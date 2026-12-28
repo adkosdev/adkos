@@ -134,6 +134,10 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   data, SYN and FIN are sent again after one second, up to eight times, and
   then the connection is dropped. Segments for unknown connections get a
   reset, and a reset only counts when its sequence number is the expected one.
+  A connection that a program closed counts against its grant, not the port's
+  queue, until it has finished closing. When a program ends, its connections
+  finish closing without it; at most 16 do at once, and past that those of the
+  program that ended first are dropped.
 - **DNS.** Names of up to 253 bytes resolve to an IPv4 address (A records)
   through the server the DHCP lease names, which `set net dns` can replace.
 

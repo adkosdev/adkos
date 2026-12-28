@@ -156,8 +156,8 @@ Block 0, encrypted like any other:
 | 68 | 4 | reserved |
 | 72 | 8 | top block of the [extent tree](#the-extent-tree), or 0 |
 | 80 | 64 | up to two extents, when all of the file's fit here: in order, the first place first, zeros for none |
-| 144 | 1 | protection class of the key, 0 without one; then the bytes up to 231 are zeros |
-| 145 | 1 | version of the wrap |
+| 144 | 1 | protection class of the key: 1 only while unlocked, 2 after first unlock, 0 without a key; then the bytes up to 231 are zeros |
+| 145 | 1 | version of the wrap and of what the key encrypts, 1 |
 | 146 | 6 | reserved |
 | 152 | 16 | nonce |
 | 168 | 32 | the file's own key, encrypted, or for a directory the key of its names |
@@ -167,15 +167,20 @@ Block 0, encrypted like any other:
 | 248 | 8 | reserved |
 
 - **The file's key.** A file of a user has a random 32-byte key of its own,
-  wrapped under the user's key for its class, as today inside the content
-  ([boot](../boot/encrypted-users.md#encrypted-users-and-the-tpm)). `users`
-  wraps and opens it; `files` only stores it. The wrap is made as
+  wrapped under the user's key for its class. `users` wraps and opens it;
+  `files` only stores it. The class key is 64 bytes: HKDF-SHA512 of the account
+  key, with no salt and as info the label `adkos-crypt5 class`, ended by a NUL,
+  and the class. The wrap is made as
   [a slot's](../volume.md#the-body-of-a-slot), from the class key with no salt
-  and info `adkos-crypt5 file ‖ volume id ‖ inode number ‖ generation ‖ class ‖
-  wrap version`, so a compromised `files` cannot give a file the key or the
-  class of another. How the content is encrypted
-  under it is [not fixed here yet](#not-fixed-here-yet).
-
+  and info `adkos-crypt5 file ‖ volume id ‖ kind ‖ inode number ‖ generation ‖
+  class ‖ wrap version`, its label ended by a NUL too, so the
+  key of a file does not open under another number, generation, kind or class.
+  `files` takes the inode's number and generation before the key is wrapped and
+  says them to `users`; the wrap goes in the entry that makes the inode. What it encrypts is under
+  [what a file's key encrypts](#what-a-files-key-encrypts). A class or a version
+  that a release does not know refuses the file, which is never read as one
+  without a key, and no `compat` or `ro_compat` feature
+  may use the bytes 144 to 231: a change there takes a new version.
 - Dates are `u64` nanoseconds since 1970 in UTC, the unit of the `clock`
   protocol (`idl/clock.adl`), good until 2554.
 - **Shared with a virtual machine.** A guest needs two things adkos does not
@@ -183,13 +188,16 @@ Block 0, encrypted like any other:
   adkos. A guest link is opaque: its target, at most 4 KiB, is its content,
   and `files` and the shell show it but never follow it. Guest attributes are
   `user.*` only, never `security.*`, `trusted.*` or access lists; `files`
-  shows them and drops them when a file is shared outside its user. All
+  shows them and drops them when a file is shared outside its user. In a file
+  with a key `users` does all this, since `files` sees neither in clear. All
   three stay unused until virtual machines come. They need no feature flag:
   every release of this format keeps them, the attributes as bytes it need
   not understand, and frees them with the file.
 - **Past the size.** The bytes of the last block past the size are zeros: a cut
   that ends inside a block writes that block again with zeros there, in the
-  commit that lowers the size. Written extents past the size are freed before
+  commit that lowers the size. In a file with a key those are the bytes in
+  clear, so `files` cannot check them and takes such a cut only with the block
+  encrypted again. Written extents past the size are freed before
   the size grows again, so what a file held never comes back.
 
 ### Extents
@@ -272,7 +280,7 @@ A block of the tree starts with 32 bytes:
   is encrypted deterministically under a key of its directory, as fscrypt does,
   so the same name in the same directory always gives the same bytes and is
   found by its hash; equal names in one directory cannot exist, so this
-  reveals nothing, and the same name in two directories gives different
+  reveals only that a name came back after it was removed, and the same name in two directories gives different
   bytes.
 
 ## Directories
@@ -564,11 +572,60 @@ above are part of what snapshots of files and of the whole volume need.
 Until they are built, the snapshots of the
 [shell](../shell/safety.md#undoing-changes) design are a plan, not a feature.
 
-## Not fixed here yet
+## What a file's key encrypts
 
-The stored form of an encrypted name, with its largest length (a leaf has 4080
-bytes for its entries and must hold several), and how a file's
-content is encrypted under its key are written here by the change that builds
-them, before the first recorded volume. Content made to replace another one is
-encrypted under the key of the file that gets it, and bound to no inode that
-only held it before. The volume is not frozen without them.
+An inode whose class is not 0 has a key of its own (`libs/vault/src/file_key.rs`).
+Its names or its content are encrypted under it by whoever holds the account's
+keys, and `files` stores the result as it stores any other bytes: the volume
+encrypts it again, so whoever has the volume key still reads none of it.
+Nothing uses this yet ([Known debt](../debt.md#known-debt)).
+
+- **Keys.** Each is 64 bytes, HKDF-SHA512 of the file's key, with no salt and as info
+  `label ‖ suite (u16) ‖ volume id ‖ version (u8)`. The labels, each ended by a
+  NUL, are `adkos-crypt5 names`, `adkos-crypt5 content` and `adkos-crypt5
+  attributes`. The version is the inode's byte 145, so a later release can
+  change how one file is encrypted without the keys of the accounts that are
+  locked.
+- **Names.** A directory with a class holds encrypted names only, and one
+  without holds names in clear only. The name is filled with zeros up to a
+  multiple of 32 bytes. Its seal is the first 32 bytes of HMAC-SHA512 over
+  that, under the second half of the key. It is then encrypted with AES-256 in
+  counter mode under the first half, whose first counter block is the first 16
+  bytes of the seal and counts as one 128-bit big-endian number. The same in
+  every suite. The stored name is the seal and then the encrypted name: 64 to 288
+  bytes, a multiple of 32, which is all that `files` can check. A leaf holds at
+  least 13. Whoever opens it checks the seal, that the filling is the shortest,
+  and the rule for names. What else a new name must meet (normalization form C,
+  no space at the start or end) `users` sees to, since `files` cannot.
+- **Content.** Each block is encrypted whole with the suite's data cipher, its
+  number in the file as the tweak, as the volume does with the block's number on
+  the disk. So content moves, and replaces that of another file, without being
+  encrypted again: it is made under the key of the file that gets it. That is for
+  key id 0; another key id will say what its tweak counts from. A guest link's
+  target is content. Guest attributes are encrypted the same way under their own
+  key, their first block being 0 and the bytes past their length zeros in clear.
+- **A block that is not there**, in a hole or in a reserved extent, reads as
+  zeros and is not decrypted. `files` says which ones are not there; bytes that
+  are all zeros do not mean it.
+- **Classes.** In a directory with a class everything has one, and none that
+  stays open longer than the directory's: a file is not made, moved or given a
+  class otherwise, since its name could not be found. One found otherwise is
+  refused, and so is `~` itself without a class. `~` is of class 2, so that it
+  can have files of both: once an account was unlocked `users` can still read the
+  names in it after a lock, and only a directory of class 1 closes its names. To
+  go from class 2 to class 1 a file takes a new key and is encrypted again, as a
+  directory's names are, since a wrap kept from before still opens the old key;
+  from 1 to 2 only the wrap changes. Otherwise a compromised `files`
+  could give what it wrote in clear as a file of the account.
+- **What it does not hide.** The volume key shows the kind of each file, its
+  class, its size, dates and executable bit, how much its guest attributes take,
+  which of its blocks are not there, how files are spread over directories, the
+  length of each name in steps of 32 bytes and, since the disk keeps old blocks
+  for a while, which 16 bytes changed between two versions of a block.
+- **What it does not stop.** The content has no seal of its own under the file's
+  key. So a compromised `files`, or whoever writes the disk with the volume key,
+  reads nothing but can damage a block, give back an old one or one made of
+  16-byte pieces of its versions, say that a block is not there, change a size or
+  a date, or say that a name leads to another file of the same account or to
+  none. A `files` that gives two inodes one number can also exchange their keys,
+  with their classes.

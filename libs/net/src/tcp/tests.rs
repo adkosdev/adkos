@@ -277,11 +277,15 @@ fn a_silent_or_refused_connection_ends() {
 }
 
 fn from(peer: u16, seq: u32, ack: u32, flags: u8) -> [u8; FRAME] {
+    towards(peer, 7, seq, ack, flags)
+}
+
+fn towards(peer: u16, local: u16, seq: u32, ack: u32, flags: u8) -> [u8; FRAME] {
     let mut frame = [0; FRAME];
     let reply = Reply {
         mac: OWN,
         route: (SERVER, GIVEN),
-        ports: (peer, 7),
+        ports: (peer, local),
         seq,
         ack,
         flags,
@@ -359,13 +363,18 @@ fn tick(stack: &mut Stack, now: u64) -> (Option<Answer>, Option<Event>) {
 }
 
 fn handshake(stack: &mut Stack, peer: u16) {
+    handshake_on(stack, 7, peer);
+}
+
+fn handshake_on(stack: &mut Stack, local: u16, peer: u16) {
     let mut out = [0; FRAME];
-    let (len, event) = stack.receive(&from(peer, 100, 0, SYN), &mut out);
+    let (len, event) = stack.receive(&towards(peer, local, 100, 0, SYN), &mut out);
     assert_eq!(event, Some(Event::Accepted(SERVER, peer)));
     let start = parse(&parse_ipv4(&out[ETHERNET..len]).unwrap())
         .unwrap()
         .seq;
-    stack.receive(&from(peer, 101, start.wrapping_add(1), ACK), &mut out);
+    let ack = towards(peer, local, 101, start.wrapping_add(1), ACK);
+    stack.receive(&ack, &mut out);
 }
 
 #[test]
@@ -549,13 +558,17 @@ fn abandoning_one_owner_leaves_the_others_alone() {
 fn end(stack: &mut Stack, owner: u16) -> Vec<(u16, u32, u8)> {
     let mut out = [0; FRAME];
     let mut sent = Vec::new();
-    while let Some(len) = stack.abandon(owner, &mut out) {
-        assert!(sent.len() < 32, "it never ends");
-        let segment = parse(&parse_ipv4(&out[ETHERNET..len]).unwrap()).unwrap();
-        sent.push((segment.local, segment.seq, segment.flags));
+    for _ in 0..32 {
+        let Some(len) = stack.abandon(owner, &mut out) else {
+            stack.release(owner);
+            return sent;
+        };
+        if len > 0 {
+            let segment = parse(&parse_ipv4(&out[ETHERNET..len]).unwrap()).unwrap();
+            sent.push((segment.local, segment.seq, segment.flags));
+        }
     }
-    stack.release(owner);
-    sent
+    panic!("it never ends");
 }
 
 /// What a peer sent to a program that ended before accepting it must not
@@ -709,6 +722,92 @@ fn accepted_connections_do_not_fill_the_backlog() {
     let mut out = [0; FRAME];
     let (_, event) = stack.receive(&from(6100, 100, 0, SYN), &mut out);
     assert_eq!(event, Some(Event::Accepted(SERVER, 6100)));
+}
+
+/// A connection its program closed no longer waits to be accepted, even while
+/// the peer takes its time to close too, and each port has a queue of its own.
+#[test]
+fn only_connections_waiting_on_a_port_fill_its_backlog() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    assert!(stack.listen(0, 7) && stack.listen(1, 8));
+    for peer in 6000..6004 {
+        handshake(&mut stack, peer);
+        let (handle, _, _) = stack.accept(0, 7).unwrap();
+        stack.close(0, handle, &mut out);
+    }
+    for peer in 6100..6104 {
+        handshake(&mut stack, peer);
+    }
+    let (_, event) = stack.receive(&from(6104, 100, 0, SYN), &mut out);
+    assert_eq!(event, None);
+    handshake_on(&mut stack, 8, 6200);
+}
+
+/// Lends `owner` one port and a connection for each of `peers`, and accepts
+/// them all on `local`.
+fn serve(stack: &mut Stack, owner: u16, local: u16, peers: core::ops::Range<u16>) {
+    let connections = u8::try_from(peers.len()).unwrap();
+    stack.grant(owner, crate::Limit::new(connections, 1));
+    assert!(stack.listen(owner, local));
+    for peer in peers {
+        handshake_on(stack, local, peer);
+        assert!(stack.accept(owner, local).is_some());
+    }
+}
+
+fn peers(stack: &mut Stack) -> Vec<u16> {
+    stack.sweep();
+    let mut peers: Vec<u16> = stack.connections.iter().map(|c| c.port).collect();
+    peers.sort_unstable();
+    peers
+}
+
+/// Programs that end one after another while their peers keep connections
+/// open leave only the last of them, and take none from a program that runs.
+#[test]
+fn ended_programs_leave_a_bounded_number_of_closing_connections() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    serve(&mut stack, 50, 7, 5000..5002);
+    let closed = stack.connections[0].id;
+    stack.close(50, closed, &mut out);
+    stack.grant(50, crate::Limit::NONE);
+    for step in 0..100 {
+        serve(&mut stack, 100 + step, 8, 6000 + step..6001 + step);
+        end(&mut stack, 100 + step);
+    }
+    let left: Vec<u16> = (5000..5002).chain(6084..6100).collect();
+    assert_eq!(peers(&mut stack), left);
+}
+
+/// What a program sent last still gets there when others ended before it,
+/// however long ago it opened its connection.
+#[test]
+fn the_last_program_to_end_keeps_its_closing_connection() {
+    let mut stack = bound();
+    serve(&mut stack, 50, 7, 5000..5001);
+    serve(&mut stack, 51, 8, 6000..6016);
+    end(&mut stack, 51);
+    end(&mut stack, 50);
+    let left: Vec<u16> = (5000..5001).chain(6001..6016).collect();
+    assert_eq!(peers(&mut stack), left);
+}
+
+/// Connections already over take no place among those still closing.
+#[test]
+fn ended_connections_push_out_no_closing_one() {
+    let mut stack = bound();
+    serve(&mut stack, 50, 7, 5000..5001);
+    end(&mut stack, 50);
+    serve(&mut stack, 51, 8, 6000..6016);
+    for connection in &mut stack.connections {
+        if connection.owner == Some(51) {
+            connection.free();
+        }
+    }
+    end(&mut stack, 51);
+    assert_eq!(peers(&mut stack), [5000]);
 }
 
 #[test]
