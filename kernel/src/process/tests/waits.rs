@@ -366,22 +366,21 @@ fn an_event_that_cannot_be_written_stays() {
 }
 
 #[test]
-fn an_interrupt_is_reported_once_in_either_mode() {
+fn an_interrupt_is_reported_once_and_does_not_last() {
     let mut waiting = Waiting::new();
     let line = Object::Interrupt { number: 5 };
     let handle = waiting.system.grant(B, line, Rights::READ).unwrap();
-    for mode in [EDGE, LEVEL] {
-        let number = waiting.register(handle, 7, READABLE, mode);
-        assert_eq!(waiting.collect(4), []);
-        waiting.user.interrupts = vec![4, 5];
-        assert_eq!(waiting.collect(4), [(7, READABLE)]);
-        assert_eq!(waiting.collect(4), []);
-        assert_eq!(waiting.unregister(number), 0);
-        waiting.user.interrupts = vec![5];
-        assert_eq!(waiting.collect(4), []);
-        assert_eq!(waiting.user.interrupts, [5]);
-        waiting.user.interrupts.clear();
-    }
+    let lasting = waiting.register(handle, 7, READABLE, LEVEL);
+    assert_eq!(lasting, Error::BadCall.code());
+    let number = waiting.register(handle, 7, READABLE, EDGE);
+    assert_eq!(waiting.collect(4), []);
+    waiting.user.interrupts = vec![4, 5];
+    assert_eq!(waiting.collect(4), [(7, READABLE)]);
+    assert_eq!(waiting.collect(4), []);
+    assert_eq!(waiting.unregister(number), 0);
+    waiting.user.interrupts = vec![5];
+    assert_eq!(waiting.collect(4), []);
+    assert_eq!(waiting.user.interrupts, [5]);
 }
 
 #[test]

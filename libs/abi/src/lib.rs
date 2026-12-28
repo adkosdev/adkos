@@ -519,7 +519,9 @@ pub mod wait_set {
     /// it lasts, so a [`LEVEL`] registration reports it until it ends.
     pub const CLOSED: u64 = 4;
 
-    /// The most events one call writes; more stay for the next.
+    /// The most events one call writes; more stay for the next, so a call
+    /// that wrote fewer than fit does not mean that nothing is left. It may
+    /// grow.
     pub const MAX_EVENTS: usize = 64;
 
     /// The most registrations of one process that watch one source, in all
@@ -534,8 +536,8 @@ pub mod wait_set {
     /// one event, and one that no longer holds then is none.
     pub const EDGE: u64 = 0;
     /// Reports a signal at every call for as long as it lasts. An interrupt
-    /// is over once it is reported, and is taken by the first set of a
-    /// process that collects it.
+    /// does not last, so it is refused with `BadCall`: it is taken by the
+    /// first set of a process that collects it.
     pub const LEVEL: u64 = 1;
 
     /// What to watch, passed by pointer as [`super::MAX_OPTIONS`] says, with
@@ -586,6 +588,8 @@ pub mod wait_set {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Event {
         pub key: u64,
+        /// What came or lasts. A program ignores the bits it does not know:
+        /// later kernels may set more.
         pub signals: u64,
         /// Reserved for what a source says of itself; zero so far.
         pub value: u64,
