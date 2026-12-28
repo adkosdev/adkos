@@ -3944,6 +3944,8 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "user-mode-wake-here").is_some_and(|wait| wait != "none")
         && field("timing", "verw-cycles").is_some_and(ten_repetitions)
         && field("timing", "memory-map-ns").is_some_and(ten_repetitions)
+        && field("timing", "message-event-ns").is_some_and(ten_repetitions)
+        && field("timing", "timeline-event-ns").is_some_and(ten_repetitions)
         && field("timing", "cr3-cycles").is_some_and(ten_repetitions)
         && field("timing", "bhi-cycles").is_some_and(ten_repetitions)
         && field("timing", "user-mode-lock-hold").is_some_and(ten_repetitions)

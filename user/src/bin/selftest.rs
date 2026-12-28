@@ -42,6 +42,8 @@ use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::protocol::{self, patience};
 use adkos_user::report::{self, BootPcrs, Fault, Marks};
+use adkos_user::timeline::{advance, timeline};
+use adkos_user::wait_set::{Events, READABLE, WaitSet};
 use adkos_user::{
     ARCH, Error, MAX_MESSAGE, Patience, clock, entropy, log, read_record, screen, send, sleep,
 };
@@ -562,12 +564,16 @@ const PAGES: usize = 1_000;
 /// How many times a page is mapped and unmapped to time it.
 const MAPS: usize = 1_000;
 
+/// How many events of each kind [`message_event`] and [`timeline_event`]
+/// time.
+const EVENTS: usize = 1_000;
+
 /// How many account unlocks [`unlock`] times: one is milliseconds of work.
 const UNLOCKS: usize = 10;
 
 /// The cycle counter's rate and how long an empty system call, encrypting
-/// 4 KiB as a disk's blocks are, mapping and unmapping a page and an account
-/// unlock take, in nanoseconds; nothing on an architecture without a counter.
+/// 4 KiB as a disk's blocks are, mapping and unmapping a page, hearing
+/// of a message and of a point of a timeline and an account unlock take, in nanoseconds; nothing on an architecture without a counter.
 fn measure() -> Fields {
     let Some(rate) = measure::cycles_per_microsecond() else {
         return Vec::new();
@@ -590,6 +596,14 @@ fn measure() -> Fields {
     if let Some(mapped) = map_cost() {
         fields.push(("memory-map-ns", format!("{}", mapped.nanoseconds(rate))));
     }
+    for (key, event) in [
+        ("message-event-ns", message_event()),
+        ("timeline-event-ns", timeline_event()),
+    ] {
+        if let Some(event) = event {
+            fields.push((key, format!("{}", event.nanoseconds(rate))));
+        }
+    }
     if let Some(unlock) = unlock() {
         fields.push(("unlock-ns", format!("{}", unlock.nanoseconds(rate))));
     }
@@ -604,6 +618,40 @@ fn map_cost() -> Option<measure::Spread> {
     let spread = measure::cycles_of(MAPS, || mapped &= adkos_user::Shared::map(page).is_ok());
     drop(shared);
     (adkos_user::close(page).is_ok() && mapped).then_some(spread?)
+}
+
+/// Times sending a byte to itself, hearing of it through a wait set and
+/// receiving it.
+fn message_event() -> Option<measure::Spread> {
+    let set = WaitSet::new().ok()?;
+    let (near, far) = adkos_user::channel().ok()?;
+    set.register(far, 0, READABLE).ok()?;
+    let (mut events, mut buffer) = (Events::new(), [0; 1]);
+    let mut heard = true;
+    let spread = measure::cycles_of(EVENTS, || {
+        heard &= adkos_user::send(near, b"m", None).is_ok()
+            && set.collect(&mut events, 0).is_ok()
+            && adkos_user::receive(far, &mut buffer).is_ok();
+    });
+    [near, far].into_iter().for_each(adkos_user::release);
+    spread.filter(|_| heard)
+}
+
+/// Times raising a timeline, hearing of it through a wait set and
+/// registering its next point.
+fn timeline_event() -> Option<measure::Spread> {
+    let set = WaitSet::new().ok()?;
+    let (signals, waits) = timeline().ok()?;
+    let mut point = 1;
+    let mut heard = set.register_point(waits, 0, point).is_ok();
+    let mut events = Events::new();
+    let spread = measure::cycles_of(EVENTS, || {
+        heard &= advance(signals, point).is_ok() && set.collect(&mut events, 0).is_ok();
+        point = point.saturating_add(1);
+        heard &= set.register_point(waits, 0, point).is_ok();
+    });
+    [signals, waits].into_iter().for_each(adkos_user::release);
+    spread.filter(|_| heard)
 }
 
 /// Times [`UNLOCKS`] key unwraps as an account unlock does them, at the

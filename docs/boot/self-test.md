@@ -192,6 +192,10 @@ encrypting the eight 512-byte blocks of 4 KiB with AES-256-XTS, timed 1,000 time
 in the same form (`xts-4k-ns`),
 mapping a page of shared memory and unmapping it, timed 1,000 times in the
 same form (`memory-map-ns`),
+hearing through a wait set of a message of one byte and receiving it
+(`message-event-ns`), and of a point of a timeline and registering the next
+(`timeline-event-ns`), each timed 1,000 times in the same form by a program
+that sends to itself, so neither counts a switch between programs,
 how long the USB driver crashed on purpose took to serve its stick again,
 once (`xhci-restart-ms`, left out when none came back),
 and the key unwrap of an account unlock, timed 10 times in the same form

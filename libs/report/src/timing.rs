@@ -41,6 +41,8 @@ pub const TIMING_KEYS: &[&str] = &[
     "syscall-ns",
     "unlock-ns",
     "memory-map-ns",
+    "message-event-ns",
+    "timeline-event-ns",
     "dma-map-cycles",
     "xhci-restart-ms",
     "xts-4k-ns",
