@@ -24,6 +24,7 @@ impl wire::arbitrary::Arbitrary<'_> for Status {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             screen: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            connection: wire::arbitrary::Arbitrary::arbitrary(source, level),
             way: wire::arbitrary::Arbitrary::arbitrary(source, level),
             steps: wire::arbitrary::Arbitrary::arbitrary(source, level),
             step: wire::arbitrary::Arbitrary::arbitrary(source, level),

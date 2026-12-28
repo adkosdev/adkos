@@ -32,12 +32,12 @@ pub const SINCE: u32 = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Way {
-    /// Fast lanes the port gives to `DisplayPort`.
+    /// Fast lanes the port gives to `DisplayPort`, or 0 if unknown.
     pub lanes: u8,
-    /// The plug is in upside down.
-    pub flipped: bool,
-    /// As `usb_c.Status` numbers them.
-    pub pins: u8,
+    /// Whether the plug is in upside down, or absent if unknown.
+    pub flipped: Option<bool>,
+    /// As `usb_c.Status` numbers them, or absent if unknown.
+    pub pins: Option<u8>,
 }
 
 impl Way {
@@ -50,14 +50,14 @@ impl Way {
 
     /// Sets `flipped`.
     #[must_use]
-    pub const fn with_flipped(mut self, flipped: bool) -> Self {
+    pub const fn with_flipped(mut self, flipped: Option<bool>) -> Self {
         self.flipped = flipped;
         self
     }
 
     /// Sets `pins`.
     #[must_use]
-    pub const fn with_pins(mut self, pins: u8) -> Self {
+    pub const fn with_pins(mut self, pins: Option<u8>) -> Self {
         self.pins = pins;
         self
     }
@@ -85,10 +85,13 @@ impl wire::Wire<'_> for Way {
 pub struct Status {
     /// Whether there is a screen, or absent if this driver does not see it.
     pub screen: Option<bool>,
+    /// Counts up each time a screen comes, so that one that took the place
+    /// of another is told apart.
+    pub connection: u32,
     /// Absent if the lanes are not of a port, or there is no screen.
     pub way: Option<Way>,
     /// How many steps of light it can set, or 0 if it does not, and the
-    /// step now, from 1.
+    /// step now, from 1, or 0 if unknown.
     pub steps: u16,
     pub step: u16,
 }
@@ -98,6 +101,13 @@ impl Status {
     #[must_use]
     pub const fn with_screen(mut self, screen: Option<bool>) -> Self {
         self.screen = screen;
+        self
+    }
+
+    /// Sets `connection`.
+    #[must_use]
+    pub const fn with_connection(mut self, connection: u32) -> Self {
+        self.connection = connection;
         self
     }
 
@@ -126,6 +136,7 @@ impl Status {
 impl wire::Wire<'_> for Status {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.screen, encoder)?;
+        wire::Wire::encode(&self.connection, encoder)?;
         wire::Wire::encode(&self.way, encoder)?;
         wire::Wire::encode(&self.steps, encoder)?;
         wire::Wire::encode(&self.step, encoder)?;
@@ -135,6 +146,7 @@ impl wire::Wire<'_> for Status {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
             screen: wire::Wire::decode(decoder)?,
+            connection: wire::Wire::decode(decoder)?,
             way: wire::Wire::decode(decoder)?,
             steps: wire::Wire::decode(decoder)?,
             step: wire::Wire::decode(decoder)?,
@@ -223,8 +235,8 @@ impl wire::Wire<'_> for StatusResponse {
     }
 }
 
-/// The status changed, also when the firmware changed the light by itself.
-/// It is sent once until the next `status`.
+/// The status changed, also when the firmware changed the light by itself,
+/// but not for `brightness`. It is sent once until the next `status`.
 pub const CHANGED: u32 = 2;
 
 /// The event of [`CHANGED`].
@@ -235,7 +247,8 @@ pub struct ChangedEvent;
 wire::empty!(ChangedEvent);
 
 /// The screen asks to be looked at: the short pulse of the hot plug line of
-/// `DisplayPort`. Several may come as one.
+/// `DisplayPort`. It is sent once until the next `status`, which the client
+/// asks for before it looks.
 pub const PULSED: u32 = 3;
 
 /// The event of [`PULSED`].
@@ -531,13 +544,14 @@ mod tests {
         assert_eq!(
             Way::default()
                 .with_lanes(<u8>::default())
-                .with_flipped(<bool>::default())
-                .with_pins(<u8>::default()),
+                .with_flipped(<Option<bool>>::default())
+                .with_pins(<Option<u8>>::default()),
             Way::default()
         );
         assert_eq!(
             Status::default()
                 .with_screen(<Option<bool>>::default())
+                .with_connection(<u32>::default())
                 .with_way(<Option<Way>>::default())
                 .with_steps(<u16>::default())
                 .with_step(<u16>::default()),

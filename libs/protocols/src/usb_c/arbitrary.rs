@@ -22,12 +22,14 @@ impl wire::arbitrary::Arbitrary<'_> for Roles {
 
 impl wire::arbitrary::Arbitrary<'_> for Partner {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true, true, true]) {
             1 => Self::Port,
             2 => Self::Cable,
             3 => Self::Audio,
             4 => Self::Debug,
             5 => Self::Faulty,
+            6 => Self::Cut,
+            7 => Self::Other,
             _ => Self::None,
         }
     }
@@ -70,12 +72,13 @@ impl wire::arbitrary::Arbitrary<'_> for Carries {
 impl wire::arbitrary::Arbitrary<'_> for Status {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
+            connection: wire::arbitrary::Arbitrary::arbitrary(source, level),
             partner: wire::arbitrary::Arbitrary::arbitrary(source, level),
             flipped: wire::arbitrary::Arbitrary::arbitrary(source, level),
             data: wire::arbitrary::Arbitrary::arbitrary(source, level),
             power: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            volts: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            amperes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            millivolts: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            milliamperes: wire::arbitrary::Arbitrary::arbitrary(source, level),
             carries: wire::arbitrary::Arbitrary::arbitrary(source, level),
             pins: wire::arbitrary::Arbitrary::arbitrary(source, level),
             lanes: wire::arbitrary::Arbitrary::arbitrary(source, level),
@@ -97,9 +100,10 @@ impl wire::arbitrary::Arbitrary<'_> for Mode {
 
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
+        match source.pick(&[true, true, true, true]) {
             1 => Self::Unsupported,
             2 => Self::Failed,
+            3 => Self::Changed,
             _ => Self::Refused,
         }
     }
@@ -170,6 +174,7 @@ impl wire::arbitrary::Arbitrary<'_> for ModesRequest {
 impl wire::arbitrary::Arbitrary<'_> for ModesResponse {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
+            connection: wire::arbitrary::Arbitrary::arbitrary(source, level),
             modes: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
@@ -179,8 +184,8 @@ impl wire::arbitrary::Arbitrary<'_> for EnterRequest {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            connection: wire::arbitrary::Arbitrary::arbitrary(source, level),
             mode: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            pins: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -195,6 +200,7 @@ impl wire::arbitrary::Arbitrary<'_> for SwapRequest {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            connection: wire::arbitrary::Arbitrary::arbitrary(source, level),
             data: wire::arbitrary::Arbitrary::arbitrary(source, level),
             power: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }

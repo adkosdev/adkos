@@ -210,7 +210,7 @@ fn the_modes_of_a_usb_c_partner_are_bounded() {
         usb_c::MAX_MODES,
         16,
         Field {
-            before: 0,
+            before: 4,
             item: 8,
             after: 0,
         },

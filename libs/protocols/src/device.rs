@@ -49,7 +49,7 @@ pub enum Class {
     Camera,
     /// Encodes or decodes pictures.
     Video,
-    /// A USB-C port: roles, power and what its lanes carry.
+    /// USB-C ports: roles, power and what their lanes carry.
     UsbC,
     /// Compares a finger or a face inside the sensor.
     Biometric,
