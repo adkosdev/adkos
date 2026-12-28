@@ -23,6 +23,7 @@ const EVERY_PACKAGE: &[&str] = &[
     ".github/actions/",
     ".github/workflows/ci-full.yml",
     "xtask/src/build.rs",
+    "xtask/src/kani.rs",
     "xtask/src/miri.rs",
     "xtask/src/touched.rs",
 ];
@@ -212,7 +213,12 @@ mod tests {
     #[test]
     fn files_of_no_package_reach_none_unless_every_build_reads_them() {
         assert_eq!(
-            reached_by(&["docs/a.md", ".github/workflows/ci-fast.yml"]).len(),
+            reached_by(&[
+                "docs/a.md",
+                ".github/workflows/ci-fast.yml",
+                ".cargo/mutants.toml"
+            ])
+            .len(),
             0
         );
         for shared in [

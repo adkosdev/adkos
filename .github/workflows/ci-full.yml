@@ -160,8 +160,9 @@ jobs:
       - run: .github/scripts/fetch.sh
       - run: .github/scripts/offline.sh cargo xtask coverage
 
-  # The packages with Miri tests that a pull request's changes reach, so
-  # that the Miri runners start only when there are some.
+  # The packages with Miri tests and the crates with proofs that a pull
+  # request's changes reach, so that the runners of Miri and Kani start only
+  # when there are some.
   reach:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
