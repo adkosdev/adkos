@@ -154,7 +154,7 @@ impl<L: Locks> System<L> {
         }
         let now = self.signals(call.id, object, asked.point);
         self.mark((id, number), now);
-        self.starve(call.id, (id, number), asked.signals);
+        self.starve(call.id, (id, number));
         Ok(number)
     }
 
@@ -283,7 +283,7 @@ impl<L: Locks> System<L> {
             Object::Interrupt { .. } => READABLE,
             _ => self.signals(owner, object, asked.point),
         };
-        self.starve(owner, (id, registration), asked.signals);
+        self.starve(owner, (id, registration));
         let signals = pending & holds;
         let value = match object {
             Object::Timeline { id, .. } => self.timeline_state(id).unwrap_or_default(),
@@ -422,12 +422,11 @@ impl<L: Locks> System<L> {
         }
     }
 
-    /// Remembers that process `id` cannot send for want of messages and that
-    /// this registration of its own asks when it can.
-    fn starve(&mut self, id: u32, watcher: Watcher, asked: u64) {
+    /// Remembers this registration of process `id` until it has messages, if
+    /// it cannot send for want of them.
+    fn starve(&mut self, id: u32, watcher: Watcher) {
         if let Some(process) = self.processes.get_mut(id)
             && process.messages == 0
-            && asked & WRITABLE != 0
         {
             process.starved.insert(watcher);
         }
@@ -437,10 +436,7 @@ impl<L: Locks> System<L> {
     /// through `handle`, where a send was just refused.
     pub(super) fn starve_handle(&mut self, id: u32, handle: u64) {
         for watcher in self.registered(id, handle) {
-            let asked = self
-                .registration(watcher)
-                .map_or(0, |watch| watch.asked.signals);
-            self.starve(id, watcher, asked);
+            self.starve(id, watcher);
         }
     }
 

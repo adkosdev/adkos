@@ -200,7 +200,8 @@ then the unwrap, on a throwaway record `selftest` wraps itself, so no
 account is read; each try also takes and gives back Argon2id's memory, and
 the field is left out when that memory is not there.
 A message sent, waited for and received, timed 1,000 times in the same form,
-shows what a wait costs among one source and among 256: with every handle
+shows what a wait that finds its message there costs, among one source and
+as the last of 256: with every handle
 listed at each wait (`wait-1-ns`, `wait-256-ns`) and with a wait set that
 knows them (`collect-1-ns`, `collect-256-ns`).
 `dma-map-cycles` is what the first disk driver, in the order the kernel started
