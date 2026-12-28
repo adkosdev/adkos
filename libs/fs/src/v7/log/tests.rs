@@ -142,6 +142,41 @@ fn an_entry_is_as_the_document_says() {
     assert_eq!(raw[64..120], set[..]);
 }
 
+#[test]
+fn every_entry_has_its_fields_in_the_order_of_the_document() {
+    let longs = |numbers: &[u64]| -> Vec<u8> {
+        numbers
+            .iter()
+            .flat_map(|number| number.to_le_bytes())
+            .collect()
+    };
+    let owner = [OWNER.inode, OWNER.generation];
+    let extent_bytes = [&longs(&[5, 11, 5000])[..], &[2, 0, 0, 0, 2, 0, 0, 0]].concat();
+    let free = Entry::FreeRange {
+        inode: 5,
+        logical: 6,
+        blocks: 7,
+    };
+    let set = [&owner[..], &[MAX_FILE, 1, 2, 3]].concat();
+    let made = [&owner[..], &[12, 2]].concat();
+    let entries = one_of_each();
+    for (entry, kind, fields) in [
+        (&entries[3], 1, longs(&set)),
+        (&entries[4], 2, extent_bytes),
+        (&free, 3, longs(&[5, 6, 7])),
+        (&entries[1], 4, longs(&made)),
+        (&entries[7], 5, [&longs(&[1, 7])[..], b"a"].concat()),
+        (&entries[8], 6, [&longs(&[1, 7])[..], &[b'x'; 254]].concat()),
+        (&entries[9], 7, longs(&owner)),
+    ] {
+        let stored = bytes(core::slice::from_ref(entry));
+        assert_eq!(
+            (stored[0], &stored[8..][..fields.len()]),
+            (kind, &fields[..])
+        );
+    }
+}
+
 /// The tag covers the whole block, the one before it and its place.
 #[test]
 fn only_the_next_block_of_the_log_is_taken() {

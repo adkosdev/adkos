@@ -183,6 +183,8 @@ mod log_props;
 #[cfg(test)]
 mod props;
 #[cfg(test)]
+mod recorded;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tree_props;
