@@ -608,6 +608,12 @@ not use them yet ([Known debt](../debt.md#known-debt)).
   key id 0; another key id will say what its tweak counts from. A guest link's
   target is content. Guest attributes are encrypted the same way under their own
   key, their first block being 0 and the bytes past their length zeros in clear.
+- **Items.** The content of an account's item (`libs/vault/src/home.rs`) is a
+  nonce of 16 bytes, a tag of 32 and up to 256 bytes of text, in one block. The
+  text is encrypted and sealed as the wrap of a key is, under the file's key
+  with the label `adkos-crypt5 item`, a NUL, the item's name and a NUL. So
+  another file in its place, or a changed one, opens nothing, though content
+  alone has no seal.
 - **A block that is not there**, in a hole or in a reserved extent, reads as
   zeros and is not decrypted. `files` says which ones are not there; bytes that
   are all zeros do not mean it.

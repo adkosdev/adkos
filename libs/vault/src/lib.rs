@@ -11,6 +11,7 @@ pub mod attempts;
 pub mod disk_secret;
 pub mod file_key;
 pub mod header;
+pub mod home;
 pub mod items;
 pub mod keyring;
 
