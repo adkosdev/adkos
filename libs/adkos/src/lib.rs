@@ -186,6 +186,15 @@ pub fn duplicate_until(handle: u64, rights: u64, expires: u64) -> Result<u64, Er
     checked(call::DUPLICATE, [handle, rights, expires, 0])
 }
 
+/// Leaves `handle` with `rights` alone; see `call::NARROW`.
+pub fn narrow(handle: u64, rights: u64) -> Result<u64, Error> {
+    narrow_until(handle, rights, FOREVER)
+}
+
+pub fn narrow_until(handle: u64, rights: u64, expires: u64) -> Result<u64, Error> {
+    checked(call::NARROW, [handle, rights, expires, 0])
+}
+
 pub fn close(handle: u64) -> Result<u64, Error> {
     checked(call::CLOSE, [handle, 0, 0, 0])
 }
@@ -231,10 +240,25 @@ fn receive_raw(handle: u64, buffer: &mut [u8]) -> (Result<u64, Error>, u64) {
     (result, received)
 }
 
+/// The length in what `RECEIVE` returned.
+const fn length(result: u64) -> usize {
+    (result & !rights::PROTOCOL) as usize
+}
+
 pub fn receive(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
-    let (len, received) = receive_raw(handle, buffer);
-    let len = usize::try_from(len?).map_err(|_| Error::BadAddress)?;
-    Ok((len, (received != NO_HANDLE).then_some(received)))
+    receive_with_rights(handle, buffer).map(|(len, received, _)| (len, received))
+}
+
+/// Like [`receive`], with the protocol rights (`rights::PROTOCOL`) of the
+/// handle the message was sent through.
+pub fn receive_with_rights(
+    handle: u64,
+    buffer: &mut [u8],
+) -> Result<(usize, Option<u64>, u64), Error> {
+    let (result, received) = receive_raw(handle, buffer);
+    let result = result?;
+    let received = (received != NO_HANDLE).then_some(received);
+    Ok((length(result), received, result & rights::PROTOCOL))
 }
 
 pub fn receive_large(handle: u64) -> Result<(Vec<u8>, Option<u64>), Error> {
@@ -248,7 +272,7 @@ pub fn receive_large(handle: u64) -> Result<(Vec<u8>, Option<u64>), Error> {
                 wait_any(&[handle], FOREVER)?;
             }
             (result, received) => {
-                buffer.truncate(usize::try_from(result?).map_err(|_| Error::BadAddress)?);
+                buffer.truncate(length(result?));
                 return Ok((buffer, (received != NO_HANDLE).then_some(received)));
             }
         }

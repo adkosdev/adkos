@@ -131,6 +131,7 @@ impl<L: Locks> System<L> {
         let event = Event::Arguments(ArgumentsEvent::default().with_text(Text(text)));
         let mut message = Message::slot();
         encode_into(&event, &mut message.bytes)?;
+        message.rights = Rights::PROTOCOL;
         Ok(Some(message))
     }
 
