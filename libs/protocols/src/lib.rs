@@ -48,6 +48,9 @@ pub mod socket;
 pub mod spi;
 pub mod usb_device;
 pub mod usb_endpoint;
+pub mod video;
+pub mod video_session;
+pub mod video_stream;
 pub mod volume;
 pub mod wireless;
 

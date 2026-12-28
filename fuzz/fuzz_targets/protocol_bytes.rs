@@ -10,7 +10,8 @@ use adkos_protocols::{
     account, audio, audio_stream, block, block_queue, clock, compute, compute_context, device,
     device_firmware, device_health, device_power, display, display_frames, echo, file, firmware,
     gpio, health, i2c, input, input_device, install, lane, network, network_queue, power_source,
-    process, screen, sensor, serial, socket, spi, usb_device, usb_endpoint, volume, wireless,
+    process, screen, sensor, serial, socket, spi, usb_device, usb_endpoint, video, video_session,
+    video_stream, volume, wireless,
 };
 use adkos_wire::{Header, Kind, MAX_BODY, MAX_HANDLES, MAX_MESSAGE};
 use libfuzzer_sys::fuzz_target;
@@ -20,7 +21,7 @@ const HANDLES: [u64; MAX_HANDLES] = [
 ];
 const TRANSACTION: u32 = 7;
 /// The requests, events and replies listed below.
-const MESSAGES: usize = 90;
+const MESSAGES: usize = 99;
 
 /// What the first four bytes of the input choose.
 struct Message<'a> {
@@ -157,6 +158,9 @@ fuzz_target!(|data: &[u8]| {
             spi,
             usb_device,
             usb_endpoint,
+            video,
+            video_session,
+            video_stream,
             volume,
             wireless
         ],
@@ -182,6 +186,9 @@ fuzz_target!(|data: &[u8]| {
             process,
             sensor,
             serial,
+            video,
+            video_session,
+            video_stream,
             wireless
         ],
         [
@@ -216,6 +223,9 @@ fuzz_target!(|data: &[u8]| {
             spi,
             usb_device,
             usb_endpoint,
+            video,
+            video_session,
+            video_stream,
             volume,
             wireless
         ]

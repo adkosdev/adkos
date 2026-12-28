@@ -10,6 +10,7 @@ mod devices;
 mod displays;
 mod limits;
 mod networks;
+mod videos;
 
 extern crate std;
 

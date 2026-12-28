@@ -1,0 +1,131 @@
+/// One video that a device codes or decodes picture by picture. The client
+/// reads or writes everything in the stream but the coded pictures themselves,
+/// and chooses which pictures each one is made from: the device remembers
+/// nothing from one to the next but what is in them. `video` opens it, for one
+/// direction, and the other is `unsupported`.
+///
+/// What is asked is done in order. A client that opened a lane sends every call
+/// the lane takes there and none on the channel. The driver checks every
+/// parameter, as they may come from outside, and whatever they say the device
+/// reaches only the memory lent. A client does not trust the driver either: it
+/// checks every answer.
+///
+/// Numbers are not used again while the channel is open. However it ends, also
+/// by `lost`, the timelines in `done` of everything unfinished fail, and the
+/// memory lent is the client's again once the device can no longer reach it.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol video_session = 39 @since(0) {
+    const MAX_LAYERS = 4;
+    const MAX_POINTS = 8;
+    const MAX_PIECES = 16;
+    const MAX_REFERENCES = 16;
+
+    /// How a picture is laid out, with the numbers of `drm_fourcc.h`, as in
+    /// `display_frames`.
+    struct Format {
+        fourcc: u32;
+        modifier: u64;
+    }
+
+    /// One of the memory areas that make a picture.
+    struct Layer {
+        region: u32;
+        /// Bytes between the starts of two rows.
+        stride: u32;
+        offset: u64;
+    }
+
+    struct Picture {
+        width: u32;
+        height: u32;
+        format: Format;
+        layers: vec<Layer, MAX_LAYERS>;
+    }
+
+    /// A part of a region.
+    struct Piece {
+        region: u32;
+        offset: u64;
+        bytes: u64;
+    }
+
+    /// A picture that another is made from, and the place that the parameters
+    /// call it by.
+    struct Reference {
+        place: u8;
+        picture: u32;
+    }
+
+    /// A value of a timeline that `follow` named.
+    struct Point {
+        timeline: u32;
+        value: u64;
+    }
+
+    enum Outcome : u8 {
+        good = 0,
+        /// The data was wrong: the picture is there, but not as it was meant.
+        damaged = 1,
+        /// The coded picture did not fit in the room given.
+        full = 2,
+        /// The device did not do it. What it wrote holds anything of this
+        /// video, or nothing.
+        failed = 3,
+    }
+
+    enum Failure : u32 {
+        /// A number that names nothing, something still in use, a range that
+        /// goes past its end, or a parameter out of range.
+        refused = 1,
+        /// The device cannot do it.
+        unsupported = 2,
+        /// There is as much lent or in flight as the driver takes, or it needs
+        /// more memory than was granted.
+        busy = 3,
+        /// It is all over: `lost` came or is on its way.
+        over = 4,
+    }
+
+    /// Lends memory, of this device or another, which is named by the number
+    /// returned. Refused for memory the client holds for a limited time.
+    /// One held only to read serves only for what the device reads.
+    @1 lend(memory: handle<memory>) -> (region: u32) ! Failure;
+    /// Refused while a picture is in it or something unfinished uses it. The
+    /// memory is the client's again once this is answered.
+    @2 take_back(region: u32) -> () ! Failure;
+    /// Names a timeline: to signal it, only in `done`, or else to wait for it,
+    /// only in `after`. Refused for one the client holds for a limited time.
+    @3 follow(timeline: handle<timeline>, signals: bool) -> (timeline: u32) ! Failure;
+    /// Refused while something unfinished uses it.
+    @4 forget(timeline: u32) -> () ! Failure;
+    /// Refused if a layer goes past its region.
+    @5 picture(picture: Picture) -> (picture: u32) ! Failure;
+    /// Refused while something unfinished uses it.
+    @6 drop(picture: u32) -> () ! Failure;
+    /// Decodes one picture from `data`, once every point of `after` has come,
+    /// and then signals those of `done`. `into` gets the picture as later ones
+    /// are made from it. `shown` gets it as it is to be seen, where that differs,
+    /// as with the film grain of AV1. `parameters` has all that the stream says
+    /// for this picture, also what does not change between pictures. The driver
+    /// copies them before it answers and checks the copy, and the client changes
+    /// neither `data` nor the pictures until it is finished.
+    ///
+    /// `number` is the client's own. It is answered at once, without waiting
+    /// for a point or for other work. If it fails it does nothing, and leaves
+    /// its timelines as they are.
+    @7 decode(number: u64, data: vec<Piece, MAX_PIECES>, parameters: Piece, references: vec<Reference, MAX_REFERENCES>, into: u32, shown: u32?, after: vec<Point, MAX_POINTS>, done: vec<Point, MAX_POINTS>) -> () ! Failure;
+    /// Codes `from` into `data`, as `decode` does the opposite. `parameters`
+    /// say how, with how coarse it is to be, so the client decides how many
+    /// bytes it takes. `into` gets the picture as a decoder will see it, for
+    /// later ones to be made from.
+    @8 encode(number: u64, from: u32, parameters: Piece, references: vec<Reference, MAX_REFERENCES>, into: u32?, data: Piece, after: vec<Point, MAX_POINTS>, done: vec<Point, MAX_POINTS>) -> () ! Failure;
+    /// How it went, and the bytes of `data` that an encoder wrote. It is sent
+    /// before `done` is signaled, which happens whatever the outcome.
+    @9 event finished(number: u64, outcome: Outcome, bytes: u64);
+    /// The session is over: the device was reset, or a timeline in `after`
+    /// failed. All that is left is to close the channel.
+    @10 event lost();
+
+    lane { decode, encode }
+}

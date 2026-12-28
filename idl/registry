@@ -38,3 +38,6 @@
 35 display
 36 display_frames
 37 compute_context
+38 video
+39 video_session
+40 video_stream
