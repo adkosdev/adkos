@@ -84,6 +84,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask chaos [--seed <n>] [--boots <n> | --kept] [--release | --kasan]
        cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
+       cargo xtask verify-crates <rev>
        cargo xtask semver [--since <rev>]
        cargo xtask size [--since <rev>]
        cargo xtask age [--since <rev>]
@@ -165,6 +166,8 @@ commands:
              only the limits that the changes since the merge base touch
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
+  verify-crates
+             print the crates `verify` proves that the changes since rev reach
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   vet        fail if an external crate has no audit, trusted publisher or
@@ -338,6 +341,7 @@ fn check_options(command: Option<&str>, options: &[String]) -> Result {
                 | "bench"
                 | "miri-times"
                 | "miri-packages"
+                | "verify-crates"
                 | "big-endian"
                 | "size"
                 | "mutants"
@@ -406,6 +410,7 @@ fn execute(args: &[String]) -> Result {
         Some("build-time") => build_time::check(),
         Some("miri") => miri::miri(&miri_options),
         Some("miri-packages") => miri::print_reached(options),
+        Some("verify-crates") => print_reached_proofs(options),
         Some("miri-times") => miri::write_times(options),
         Some("big-endian") => miri::big_endian(options),
         Some("coverage") => coverage(),
@@ -552,6 +557,29 @@ fn verified_crates(options: &[String]) -> Result<Vec<&'static str>> {
         }
     }
     Ok(crates)
+}
+
+/// `cargo xtask verify-crates <rev>`: the crates of `VERIFIED` that the
+/// changes since `rev` reach, on one line, empty if none.
+fn print_reached_proofs(args: &[String]) -> Result {
+    let [since] = args else {
+        return Err(format!("verify-crates takes one revision\n\n{USAGE}").into());
+    };
+    let packages: Vec<String> = VERIFIED.iter().copied().map(package_of).collect();
+    let names: Vec<&str> = packages.iter().map(String::as_str).collect();
+    let reached = touched::packages(since, &names)?;
+    let crates: Vec<&str> = VERIFIED
+        .iter()
+        .copied()
+        .filter(|path| reached.contains(&package_of(path).as_str()))
+        .collect();
+    println!("{}", crates.join(" "));
+    Ok(())
+}
+
+/// The name of the package in the directory `path` of the workspace.
+fn package_of(path: &str) -> String {
+    format!("adkos-{}", path.trim_start_matches("libs/"))
 }
 
 /// Proves the crates named, or every crate of `VERIFIED` when none is. A
@@ -1794,18 +1822,34 @@ mod tests {
     }
 
     #[test]
+    fn every_verified_crate_is_the_package_of_its_directory() -> Result {
+        for path in VERIFIED {
+            let manifest =
+                std::fs::read_to_string(build::workspace().join(path).join("Cargo.toml"))?;
+            let name = format!("name = \"{}\"", package_of(path));
+            assert!(
+                manifest.lines().any(|line| line == name),
+                "{path}: no {name}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn ci_full_proves_every_verified_crate() -> Result {
         let workflow = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../.github/workflows/ci-full.yml"),
         )?;
-        let mut lines = workflow.lines().map(str::trim);
-        lines
-            .find(|line| *line == "crates:")
-            .ok_or("ci-full.yml has no Kani crates matrix")?;
-        let mut listed: Vec<&str> = lines
-            .map_while(|line| line.strip_prefix("- "))
-            .flat_map(str::split_whitespace)
+        let groups = workflow
+            .split_once("needs.reach.outputs.proofs)\n")
+            .and_then(|(_, rest)| rest.split_once("|| '")?.1.split_once('\''))
+            .ok_or("ci-full.yml has no Kani crates")?
+            .0;
+        let groups: Vec<String> = serde_json::from_str(groups)?;
+        let mut listed: Vec<&str> = groups
+            .iter()
+            .flat_map(|group| group.split_whitespace())
             .collect();
         let mut verified = VERIFIED.to_vec();
         listed.sort_unstable();
