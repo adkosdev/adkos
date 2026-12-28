@@ -5159,8 +5159,8 @@ fn opens_the_scratch_disk(session: &mut Session) -> Result {
 /// password is refused, and dan's account is made; another loader or boot
 /// options on the same machine cannot release the machine secret; a copy of
 /// the disk from
-/// before that boot is then refused by the boot counter, and so is a disk
-/// without encryption put in its place. With a new TPM the password no
+/// before that boot then opens only with the recovery code, and a disk
+/// without encryption put in its place is refused. With a new TPM the password no
 /// longer opens it: the recovery code opens it and seals it to the new TPM
 /// with a new password, and dan's recovery key binds his account to it.
 fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Result {
@@ -5197,10 +5197,14 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     slots::change_volume_header(&disk, |_| Ok((1, vec![0; adkos_gpt::BLOCK])))?;
     let mut put_back = put_back.boot()?;
     opens_the_disk(&mut put_back, DISK_PASSWORD)?;
+    put_back.expect("adkos: process 9 says this disk is not as this machine left it")?;
     put_back
-        .sees("adkos: process 14 says files refused a volume out of step with the boot counter")?;
-    put_back.sees("adkos: process 9 says shell ready")?;
+        .sees("adkos: process 14 says files found a volume out of step with the boot counter")?;
     put_back.reject("files replaced the volume header")?;
+    put_back.reject("files ok")?;
+    put_back.type_serial(&format!("{code}\r"))?;
+    put_back.expect("adkos: process 9 says disk open")?;
+    put_back.sees("adkos: process 18 says users ok tpm=yes")?;
     drop(put_back);
     fs::rename(&current, disk)?;
     refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;

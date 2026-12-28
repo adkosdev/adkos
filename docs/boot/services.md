@@ -40,8 +40,9 @@ A whole volume put back to an older state still mounts: the superblock keeps
 the boot counter's epoch and the lowest generation of the header that `files`
 takes with it, both checked before anything is served
 ([users](encrypted-users.md#encrypted-users-and-the-tpm)). The journal is
-carried out while the volume mounts, before that check, so a volume the counter
-then refuses is left at its last commit; `files` serves nothing from it. A disk
+carried out while the volume mounts, before that check, so a volume out of
+step with the counter is left at its last commit; `files` serves nothing from
+it until the person gives the recovery code. A disk
 that holds an older format is refused, and has to be set up again.
 
 `files` keeps up to 1 MiB of tree nodes already checked, and every read of

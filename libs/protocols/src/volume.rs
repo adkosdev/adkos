@@ -387,6 +387,29 @@ impl wire::Wire<'_> for AdvanceResponse {
     }
 }
 
+/// Asks whether the opened volume may take the boot counter's value
+/// although it is out of step with it: an older copy of the disk, one that
+/// lost what it wrote, or a TPM whose own state was put back. `users`
+/// answers once the person at the shell typed the disk's recovery code.
+/// Until then `files` records no epoch and stores no header.
+///
+/// Fails with [`Failure`].
+pub const ADOPT: u32 = 4;
+
+/// The request of [`ADOPT`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AdoptRequest;
+
+wire::empty!(AdoptRequest);
+
+/// The response to [`ADOPT`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AdoptResponse;
+
+wire::empty!(AdoptResponse);
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -394,6 +417,7 @@ pub enum Request {
     New(NewRequest),
     Open(OpenRequest),
     Advance(AdvanceRequest),
+    Adopt(AdoptRequest),
 }
 
 impl Request {
@@ -404,6 +428,7 @@ impl Request {
             Self::New(_) => NEW,
             Self::Open(_) => OPEN,
             Self::Advance(_) => ADVANCE,
+            Self::Adopt(_) => ADOPT,
         }
     }
 
@@ -421,6 +446,7 @@ impl Request {
             NEW => wire::decode(body, handles, level).map(Self::New),
             OPEN => wire::decode(body, handles, level).map(Self::Open),
             ADVANCE => wire::decode(body, handles, level).map(Self::Advance),
+            ADOPT => wire::decode(body, handles, level).map(Self::Adopt),
             _ => Err(wire::Error::Method),
         }
     }
@@ -443,6 +469,7 @@ impl Request {
             Self::New(body) => wire::message(header, body, level, bytes, handles),
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
             Self::Advance(body) => wire::message(header, body, level, bytes, handles),
+            Self::Adopt(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -470,6 +497,9 @@ pub fn reply_again(
         ADVANCE => wire::arbitrary::reply_again::<AdvanceResponse>(
             header, body, handles, level, bytes, sent,
         ),
+        ADOPT => {
+            wire::arbitrary::reply_again::<AdoptResponse>(header, body, handles, level, bytes, sent)
+        }
         _ => None,
     }
 }
@@ -503,6 +533,8 @@ mod tests {
             round_trip!(OpenResponse::default(), level);
             round_trip!(AdvanceRequest::default(), level);
             round_trip!(AdvanceResponse::default(), level);
+            round_trip!(AdoptRequest, level);
+            round_trip!(AdoptResponse, level);
         }
     }
 
@@ -521,6 +553,7 @@ mod tests {
             Request::New(NewRequest::default()),
             Request::Open(OpenRequest::default()),
             Request::Advance(AdvanceRequest::default()),
+            Request::Adopt(AdoptRequest),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -631,5 +664,17 @@ mod proofs {
     #[kani::unwind(34)]
     fn advance_response() {
         wire::decodes_back!(AdvanceResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn adopt_request() {
+        wire::decodes_back!(AdoptRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn adopt_response() {
+        wire::decodes_back!(AdoptResponse, 32);
     }
 }

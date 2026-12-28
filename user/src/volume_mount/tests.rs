@@ -160,6 +160,14 @@ impl Part for Ram {
     }
 }
 
+/// The person who may have a volume adopt the counter's value.
+#[derive(Default)]
+struct Person {
+    agrees: bool,
+    /// How often they were asked.
+    asked: usize,
+}
+
 /// `users` with a boot counter, which moves on once in each boot.
 struct Owner {
     counter: u64,
@@ -167,6 +175,7 @@ struct Owner {
     refuses: bool,
     header: Option<(usize, Vec<u8>)>,
     adopt: bool,
+    person: Person,
     /// What it was told when the counter moved.
     kept: Vec<bool>,
     /// The counter does not move.
@@ -182,6 +191,7 @@ fn owner(counter: u64) -> Owner {
         refuses: false,
         header: None,
         adopt: false,
+        person: Person::default(),
         kept: Vec::new(),
         stuck: false,
         shown: Vec::new(),
@@ -208,6 +218,11 @@ impl Users for Owner {
             epoch: self.counter,
             adopt: self.adopt,
         })
+    }
+
+    fn adopt(&mut self) -> bool {
+        self.person.asked = self.person.asked.saturating_add(1);
+        self.person.agrees
     }
 
     fn advance(&mut self, kept: bool) -> Option<u64> {
@@ -377,10 +392,36 @@ fn a_new_counter_is_adopted_only_when_users_says_so() {
     let (disk, _) = used(3);
     let mut users = owner(90);
     assert_eq!(boot(&disk, &mut users), Err(OUT_OF_STEP));
+    assert_eq!(users.person.asked, 1);
     users.adopt = true;
     assert_eq!(boot(&disk, &mut users), Ok(91));
     users.adopt = false;
     assert_eq!(boot(&disk, &mut users), Ok(92));
+    assert_eq!(users.person.asked, 1);
+}
+
+#[test]
+fn a_volume_put_back_goes_on_once_the_person_agrees() {
+    let (disk, mut users) = used(1);
+    let earlier = disk.copy();
+    for _ in 0..3 {
+        boot(&disk, &mut users).unwrap();
+    }
+    users.person.agrees = true;
+    users.header = Some((0, changed()));
+    let machine = Machine::default();
+    let mut files = open(earlier.clone(), &header(), &mut users, &machine).unwrap();
+    assert_eq!(superblock(&mut files).epoch, 9);
+    assert_eq!((users.counter, users.person.asked), (9, 1));
+    let said = [
+        &b"files found a volume out of step with the boot counter"[..],
+        b"files replaced the volume header",
+    ];
+    assert_eq!(*machine.said.borrow(), said);
+    users.person.agrees = false;
+    users.header = None;
+    assert_eq!(boot(&earlier, &mut users), Ok(10));
+    assert_eq!(boot(&disk, &mut users), Err(OUT_OF_STEP));
 }
 
 #[test]
@@ -436,12 +477,19 @@ const FEW: usize = 8;
 fn power_lost_at_any_write_of_a_setup_or_a_boot_never_loses_the_volume() {
     let (used_disk, mut before) = used(1);
     before.header = Some((0, changed()));
-    for (disk, counter) in [(Ram::new(), 4), (used_disk, before.counter)] {
+    let past = before.counter + 5;
+    let disks = [
+        (Ram::new(), 4),
+        (used_disk.copy(), before.counter),
+        (used_disk, past),
+    ];
+    for (disk, counter) in disks {
         for writes in 0.. {
             let cut = disk.copy();
             cut.lose_power_after(writes);
             let mut users = owner(counter);
             users.header = before.header.clone();
+            users.person.agrees = counter == past;
             let whole = boot(&cut, &mut users).is_ok() && cut.0.borrow().writes_left > 0;
             let unflushed = cut.0.borrow().unflushed.len();
             let orders: [&dyn Fn(usize) -> bool; 5] = [
@@ -457,6 +505,7 @@ fn power_lost_at_any_write_of_a_setup_or_a_boot_never_loses_the_volume() {
                 }
                 let again = cut.after_power_loss(keeps);
                 let mut users = owner(users.counter);
+                users.person.agrees = counter == past;
                 let reopened = boot(&again, &mut users);
                 assert!(reopened.is_ok(), "{writes}, {order}: {reopened:?}");
             }

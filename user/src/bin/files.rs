@@ -106,6 +106,13 @@ impl Users for Owner<'_> {
         })
     }
 
+    fn adopt(&mut self) -> bool {
+        let request = volume::Request::Adopt(volume::AdoptRequest::default());
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let answer: Option<volume::AdoptResponse> = self.ask(&request, (&mut buffer, &mut slot));
+        answer.is_some()
+    }
+
     fn advance(&mut self, kept: bool) -> Option<u64> {
         let request = volume::Request::Advance(volume::AdvanceRequest::default().with_kept(kept));
         let mut buffer = [0; MAX_MESSAGE];

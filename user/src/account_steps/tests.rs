@@ -506,6 +506,31 @@ fn a_disk_asks_until_it_is_open() {
 }
 
 #[test]
+fn a_disk_out_of_step_says_what_going_on_with_it_means() {
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::OutOfStep),
+        disk(accounts::Disk::OutOfStep),
+        failed(Failure::WrongPassword),
+        disk(accounts::Disk::OutOfStep),
+        answer(accounts::StartResponse::default()),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["pass", "guess", "code"]);
+    let locked = "disk locked: type its password or recovery code\n";
+    assert_eq!(
+        person.seen,
+        format!(
+            "{locked}error: the disk is not as this machine left it\n{OUT_OF_STEP}\nerror: wrong password\n{OUT_OF_STEP}\ndisk open\n"
+        )
+    );
+    assert_eq!(person.shown, [false; 3]);
+    let start =
+        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text("code")));
+    assert_eq!(users.calls.borrow()[5], (None, format!("{start:?}")));
+}
+
+#[test]
 fn a_disk_the_service_cannot_open_stays_closed() {
     let users = scripted([failed(Failure::Unavailable)]);
     assert_eq!(

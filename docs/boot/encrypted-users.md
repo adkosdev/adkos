@@ -384,7 +384,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   with that secret, and the recovery slot, and answers `open` with it. The
   old password's slot is dropped. When the TPM
   still holds the boot counter, the volume is checked against it as on any
-  boot, so an older copy of the disk is refused; a new or cleared TPM, or one
+  boot, so an older copy of the disk asks for the recovery code again (below); a new or cleared TPM, or one
   that refuses the seal and lost its counter too, defines a new one, and the
   volume adopts its value (`adopt`). A TPM that releases the secret but whose
   counter is missing or never moved on answers `reseal` too, once the disk
@@ -397,7 +397,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   the volume header`), so a power loss before it leaves the old header,
   which is sealed again on the next boot, or, when only the counter was lost
   and the volume recorded the new one, opens with the old password (before that
-  record it is out of step, see [Known debt](../debt.md#known-debt)); a header it cannot write refuses
+  record it is out of step, and asks for the recovery code); a header it cannot write refuses
   the disk for that boot. The shell prints `disk open and sealed again`. A
   seal that is corrupt or from an earlier release, or a disk in the previous
   format, which cannot take a new header, is not sealed again: the shell
@@ -416,10 +416,14 @@ While `files` waits for its answer, `users` serves the shell, which asks
   `recover` with its recovery key binds it to the new secret with a new
   password. Accounts made before accounts recorded their tag keep a
   recovery key bound to the old secret, and are lost when it changes.
+- `out_of_step`: the disk opened, but it is not as this machine left it: the
+  shell says what that means and asks for the recovery code, which `start`
+  sends (below). After a reseal of a server, `reseal` sends it again and
+  answers the new secret.
 - `failed`: the disk could not be set up or opened (a refused volume, a TPM
   error); the shell goes on without it. When `files` refuses a volume that
-  `users` opened before the boot counter moves (out of step, or not
-  sealed), it ends without sending `advance`, which closes its channel and
+  `users` opened before the boot counter moves (not sealed, or with a header
+  older than its file system), it ends without sending `advance`, which closes its channel and
   ends the wait of `users`, so neither waits for the other.
 
 Recovery codes and a server's secret are 32 random bytes shown as eight
@@ -432,7 +436,8 @@ Users created later get no disk slot, and changing the first user's password
 does not change the disk password ([Known debt](../debt.md#known-debt)).
 
 With a TPM, a sealed volume is also checked against a boot counter, so a
-whole copy of the disk put back from an earlier boot is refused. `users`
+whole copy of the disk put back from an earlier boot opens only with the
+recovery code, after a warning. `users`
 keeps the counter at NV index `0x0180ad00`, defined under the owner
 hierarchy (with its empty password) when a volume is created: a TPM counter
 only grows, is read and moved with the index's empty password, and is never
@@ -441,8 +446,12 @@ reads its public area and refuses one with other attributes, which someone
 could have defined in its place; an index deleted and defined again starts
 above every value the old one held. `new` and `open` answer the counter's
 value (0 without a TPM), and a new volume records it as its epoch. On `open`,
-`files` refuses a volume whose epoch is neither the counter nor one more
-(`files refused a volume out of step with the boot counter`), records one more if
+`files` does not go on with a volume whose epoch is neither the counter nor
+one more (`files found a volume out of step with the boot counter`) but asks
+`users` whether it may `adopt` the counter's value ([an older
+disk](../volume.md#an-older-disk)). `users` then says the disk is
+`out_of_step`, and answers once the shell gives the recovery code.
+`files` records that value and goes on as with a volume in step: it records one more if
 it is not there yet, and only then asks `users` to `advance` the counter to
 it, so a power loss between the two leaves a volume one ahead, which the next
 boot accepts. A copy taken during one boot still mounts at the next boot,
