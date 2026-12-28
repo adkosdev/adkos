@@ -11,8 +11,8 @@ use adkos_user::client::{Client, Message};
 use adkos_user::own_key::Boot;
 use adkos_user::volume_desk::{Channels, Machine};
 use adkos_user::{
-    Error, FOREVER, MAX_MESSAGE, Text, block, boot_records, channel, clock, entropy, log, protocol,
-    query, read_record, release, send, wait_any,
+    Error, MAX_MESSAGE, Text, block, boot_records, channel, clock, entropy, log, protocol, query,
+    read_record, release, send, wait_any,
 };
 
 type Failure = &'static str;
@@ -113,8 +113,11 @@ impl Channels for Kernel {
         Channel(handle)
     }
 
-    fn ready(&self, channels: &[u64]) -> Result<usize, Error> {
-        wait_any(channels, FOREVER)
+    fn ready(&self, channels: &[u64], until: u64) -> Result<Option<usize>, Error> {
+        match wait_any(channels, until) {
+            Err(Error::TimedOut) => Ok(None),
+            ready => ready.map(Some),
+        }
     }
 
     fn receive<'b>(

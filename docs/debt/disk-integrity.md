@@ -1,7 +1,7 @@
 # Disk integrity
 
-Disk integrity: sealed volumes are checked against a TPM counter that moves once per boot, so a copy of the disk taken since the last boot still mounts, or even just the journal of one commit (its superblock and blocks, put back, make every block read as at that commit or as corrupt), and on a machine without a TPM any older copy does.
+Disk integrity: sealed volumes are checked against a TPM counter that moves at every boot and, during one, after a password or an account is taken away and every 10 minutes while something is written, so a copy of the disk taken since it last moved still mounts after a power loss, or even just the journal of one commit (its superblock and blocks, put back, make every block read as at that commit or as corrupt). To spare the TPM, a machine that writes without rest anchors every 2 hours, or after up to 6 when four passwords or accounts were just changed. On a machine without a TPM any older copy mounts.
 
 - Class: Minor
-- Why: It needs the disk in hand; a counter moved on every write would wear the TPM's NV memory, and a machine without a TPM keeps its key in clear anyway
-- Stage: 2 (item 8): the sealed volume gets an anchor in the TPM that moves with its commits without wearing the NV memory, designed with the final format; until then the [installer](../installer.md#what-a-sealed-disk-does-not-catch) states the limit
+- Why: It needs the disk in hand and the power cut, and takes back minutes, at worst 6 hours; a counter moved on every write would wear the TPM's NV memory, and nothing else in a TPM outlasts a power loss
+- Stage: 2 (item 10): an orderly power off anchors the volume last, which leaves the window to a power loss alone

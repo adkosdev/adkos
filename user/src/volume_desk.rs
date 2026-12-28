@@ -27,6 +27,7 @@ use crate::client::{Client, Message};
 use crate::own_key::Boot;
 use crate::{MAX_MESSAGE, account, refusal, seal as sealing, volume};
 
+mod anchor;
 mod answers;
 mod lockout;
 mod release;
@@ -36,6 +37,7 @@ mod secure_boot;
 mod serving;
 mod settling;
 
+use anchor::Anchor;
 pub use lockout::report as report_lockout;
 use revocation::Revocation;
 use secret::counter_for_reseal;
@@ -68,6 +70,10 @@ pub trait Storage: Files + Client {
     fn wait<'b>(&self, buffer: &'b mut [u8; MAX_MESSAGE]) -> Result<Message<'b>, Failure>;
     /// Whether it serves the volume it was answered.
     fn serving(&self) -> Result<(), Failure>;
+    /// Whether the volume changed since it last recorded an epoch.
+    fn is_written(&self) -> Result<bool, Failure>;
+    /// Records `epoch` in the volume, safe from a power loss once it answers.
+    fn record_epoch(&self, epoch: u64) -> Result<(), Failure>;
     /// New shared memory with both `headers`, to give away.
     fn lend(&self, headers: [&[u8]; 2]) -> Option<u64>;
     /// The headers of `lens` bytes that `memory` holds, which it closes.
@@ -256,6 +262,8 @@ pub struct VolumeDesk<F, S, T> {
     /// machine secret is withheld (see [`NOT_RAISED`]).
     release_lags: bool,
     disk: Disk,
+    /// None while no open volume is checked against the boot counter.
+    anchor: Option<Anchor>,
     /// Wrong disk secrets since the last right one, and when the last came.
     disk_attempts: DiskAttempts,
 }
@@ -279,6 +287,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             raise: None,
             release_lags: false,
             disk: Disk::Failed,
+            anchor: None,
             disk_attempts: DiskAttempts::default(),
         }
     }
@@ -509,6 +518,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             self.set_lockout(&built.sealed, built.lockout);
         }
         self.finish(Disk::Open(built.header), machine);
+        self.start_anchoring(built.epoch);
         let account = match (server, self.machine()) {
             (false, Ok(machine)) => {
                 let owner = Owner {
@@ -1128,12 +1138,16 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                     disk_attempts,
                     ..
                 } = self;
-                desk.handle(
+                let answer = desk.handle(
                     request,
                     machine.expose(),
                     &mut |bytes| fill_random(&system, tpm, bytes),
                     |typed| prove_owner(&system, disk, disk_attempts, typed, &machine),
-                )
+                );
+                if desk.take_revoked() {
+                    self.anchor_soon();
+                }
+                answer
             }
         }
     }

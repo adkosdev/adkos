@@ -12,8 +12,9 @@ use adkos_fs::v7::memory::Memory;
 use adkos_fs::v7::volume::{Identity, New, Volume};
 use adkos_fs::v7::{BLOCK, Block};
 use adkos_protocols::sealed::{
-    self, CreateRequest, File, FindRequest, KEY, ListRequest, MAX_BLOCKS, MakeRequest, ReadRequest,
-    ReadResponse, RemoveRequest, RenameRequest, Request, SINCE, WriteRequest,
+    self, AnchorRequest, CreateRequest, File, FindRequest, KEY, ListRequest, MAX_BLOCKS,
+    MakeRequest, ReadRequest, ReadResponse, RemoveRequest, RenameRequest, Request, SINCE,
+    WriteRequest,
 };
 use adkos_serve::file::LentMemory;
 use adkos_serve::sealed::{SealedMemory, answer};
@@ -129,7 +130,7 @@ fuzz_target!(|data: &[u8]| {
     while !source.is_empty() {
         let names = [[source.below(4) as u8; 64], [source.below(4) as u8; 64]];
         let file = pick(&mut source, &known);
-        let request = match source.below(8) {
+        let request = match source.below(9) {
             0 => {
                 let made = next(&mut files);
                 known.push(made);
@@ -201,6 +202,7 @@ fuzz_target!(|data: &[u8]| {
                     .with_directory(file)
                     .with_name(Bytes(&names[0])),
             ),
+            7 => Request::Anchor(AnchorRequest::default().with_epoch(source.below(4) as u64)),
             _ => Request::arbitrary(&mut source, SINCE),
         };
         let body = ask(&mut files, &mut lent, &request, &mut bytes);

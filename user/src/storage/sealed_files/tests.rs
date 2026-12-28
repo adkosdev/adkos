@@ -345,3 +345,18 @@ fn each_fault_has_its_reason_in_every_call() {
         assert_eq!(storage.empty(HOME), gone);
     }
 }
+
+#[test]
+fn the_volume_records_an_epoch_and_says_what_was_written_since() {
+    let mut memory = Memory::new(BLOCKS);
+    let storage = served(&mut memory);
+    assert_eq!(storage.written(), Ok(true));
+    assert_eq!(storage.anchor(7), Ok(()));
+    assert_eq!(storage.written(), Ok(false));
+    assert_eq!(storage.anchor(6), Err("storage"));
+    let epoch = storage.0.files.borrow_mut().superblock().unwrap().epoch;
+    assert_eq!(epoch, 7);
+    storage.0.fault.set(Some(Fault::Channel(Error::PeerClosed)));
+    assert_eq!(storage.written(), Err(NO_STORAGE));
+    assert_eq!(storage.anchor(8), Err(NO_STORAGE));
+}

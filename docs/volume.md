@@ -429,8 +429,8 @@ slots of a header have the same bit; a header where they do is refused.
 ## An older disk
 
 The superblock keeps the boot counter's epoch
-([boot](boot/drivers.md#pci-and-disks)), so a whole disk copied back from an
-earlier boot is out of step with it. So is one whose epoch is above the
+([boot](boot/drivers.md#pci-and-disks)), so a whole disk copied back from
+before the counter last moved is out of step with it. So is one whose epoch is above the
 counter by more than the step a power loss explains, as when the TPM's own
 state was put back, and a disk that confirms a flush and then loses what it
 wrote.

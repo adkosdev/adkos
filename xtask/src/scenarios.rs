@@ -5133,7 +5133,7 @@ fn opens_the_scratch_disk(session: &mut Session) -> Result {
 fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Result {
     let first = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     let copy = first.disk().with_extension("copy");
-    fs::copy(first.disk(), &copy)?;
+    let disk = first.disk();
     let mut again = first.boot()?;
     opens_the_disk(&mut again, "hunter43")?;
     again.expect("adkos: process 9 says error: wrong password")?;
@@ -5151,16 +5151,16 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     again.type_serial(&format!("unlock user dan\r{once}\rdanpass11\rdanpass11\r"))?;
     again.expect("adkos: process 9 says unlocked dan")?;
     let dan = shown_code(&mut again, "adkos: process 9 says recovery key ", 49)?;
-    for secret in ["hunter43", DISK_PASSWORD, "danpass11"] {
+    fs::copy(&disk, &copy)?;
+    again.type_serial("set user dan password\rdanpass11\rdanpass12\rdanpass12\r")?;
+    again.expect("adkos: process 9 says password changed for dan")?;
+    again.sees("adkos: process 18 says users anchored the disk epoch=")?;
+    for secret in ["hunter43", DISK_PASSWORD, "danpass11", "danpass12"] {
         again.reject(secret)?;
     }
     drop(again);
-    keeps_the_seal_from_another_loader_and_options(esp)?;
+    fs::rename(&copy, &disk)?;
     let put_back = Machine::new(esp.to_path_buf()).tpm().kept_disk();
-    let current = put_back.disk().with_extension("current");
-    fs::rename(put_back.disk(), &current)?;
-    fs::rename(&copy, put_back.disk())?;
-    let disk = put_back.disk();
     slots::change_volume_header(&disk, |_| Ok((1, vec![0; adkos_gpt::BLOCK])))?;
     let mut put_back = put_back.boot()?;
     opens_the_disk(&mut put_back, DISK_PASSWORD)?;
@@ -5173,7 +5173,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     put_back.expect("adkos: process 9 says disk open")?;
     put_back.sees("adkos: process 18 says users ok tpm=yes")?;
     drop(put_back);
-    fs::rename(&current, disk)?;
+    keeps_the_seal_from_another_loader_and_options(esp)?;
     refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;
     reseals_to_a_new_tpm(esp, code, &dan, key)
 }

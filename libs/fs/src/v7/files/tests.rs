@@ -387,3 +387,53 @@ fn a_boot_is_recorded_whole_and_only_when_it_changes_something() {
     let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
     assert_eq!(recorded(&mut files), (8, 6));
 }
+
+#[test]
+fn it_says_whether_it_was_written_since_an_epoch_was_recorded() {
+    let mut disk = Disk::default();
+    let mut files = Files::mount(create(&mut disk, MIN_BLOCKS)).unwrap();
+    assert!(
+        files.is_written(),
+        "it cannot tell what came before the mount"
+    );
+    files.record_boot(7, 5).unwrap();
+    assert!(!files.is_written());
+    files.lookup("/").unwrap();
+    assert!(!files.is_written(), "a read changes nothing");
+    files.create("/a", Kind::Directory, 0).unwrap();
+    assert!(files.is_written(), "in the log");
+    files.record_boot(7, 5).unwrap();
+    assert!(files.is_written(), "nothing recorded");
+    files.device().left = Some(0);
+    assert_eq!(files.record_boot(8, 5), Err(Error::Device));
+    files.device().left = None;
+    assert!(files.is_written());
+    files.record_boot(8, 5).unwrap();
+    assert!(!files.is_written());
+    files.commit_blocks().unwrap();
+    assert!(files.is_written(), "in a block commit");
+}
+
+#[test]
+fn an_epoch_recorded_after_a_refusal_at_any_step_is_safe() {
+    for refused in 0..64 {
+        let mut disk = Disk::default();
+        let mut files = Files::mount(create(&mut disk, MIN_BLOCKS)).unwrap();
+        files.record_boot(7, 5).unwrap();
+        files.create("/a", Kind::Directory, 0).unwrap();
+        files.device().left = Some(refused);
+        let recorded = files.record_boot(8, 5);
+        files.device().left = None;
+        if recorded.is_ok() {
+            assert!(refused > 8, "{refused}");
+            return;
+        }
+        files.record_boot(8, 5).unwrap();
+        drop(files);
+        disk.lose_power();
+        let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
+        assert_eq!(files.superblock().unwrap().epoch, 8, "{refused}");
+        files.lookup("/a").unwrap();
+    }
+    panic!("it never recorded the epoch");
+}

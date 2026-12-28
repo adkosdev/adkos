@@ -161,6 +161,14 @@ impl<F: Service> volume_desk::Storage for Storage<F> {
         }
     }
 
+    fn is_written(&self) -> Result<bool, Failure> {
+        self.written()
+    }
+
+    fn record_epoch(&self, epoch: u64) -> Result<(), Failure> {
+        self.anchor(epoch)
+    }
+
     fn lend(&self, headers: [&[u8]; 2]) -> Option<u64> {
         self.0.lend(headers)
     }

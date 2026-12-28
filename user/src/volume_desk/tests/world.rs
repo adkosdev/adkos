@@ -50,6 +50,14 @@ pub(super) struct Disk {
     pub(super) copies: RefCell<Option<[Vec<u8>; 2]>>,
     /// The boot counter the volume recorded last.
     pub(super) epoch: Cell<u64>,
+    /// Whether it says that something was written since.
+    pub(super) written: Cell<bool>,
+    /// The epoch cannot be recorded.
+    pub(super) unrecorded: Cell<bool>,
+    /// The epoch is recorded, and the answer that says so is lost.
+    pub(super) unheard: Cell<bool>,
+    /// The writes of files it still takes, when it refuses those after.
+    pub(super) writes_left: Cell<Option<u32>>,
     key: RefCell<Vec<u8>>,
     /// It cannot store a header it is given.
     pub(super) worn: Cell<bool>,
@@ -259,6 +267,11 @@ impl Store for &Disk {
 
     fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
         assert!(self.serving.get(), "written before the disk opened");
+        if let Some(left) = self.writes_left.get() {
+            self.writes_left
+                .set(Some(left.checked_sub(1).ok_or("storage device")?));
+        }
+        self.written.set(true);
         self.entries
             .borrow_mut()
             .insert(path.to_string(), data.to_vec());
@@ -342,6 +355,25 @@ impl Storage for &Disk {
 
     fn serving(&self) -> Result<(), Failure> {
         self.serving.get().then_some(()).ok_or(NO_STORAGE)
+    }
+
+    fn is_written(&self) -> Result<bool, Failure> {
+        self.serving()?;
+        Ok(self.written.get())
+    }
+
+    fn record_epoch(&self, epoch: u64) -> Result<(), Failure> {
+        if self.unrecorded.get() {
+            return Err("storage device");
+        }
+        assert!(epoch >= self.epoch.get(), "the epoch never goes back");
+        if self.epoch.replace(epoch) != epoch {
+            self.written.set(false);
+        }
+        if self.unheard.take() {
+            return Err(NO_STORAGE);
+        }
+        Ok(())
     }
 
     fn lend(&self, headers: [&[u8]; 2]) -> Option<u64> {

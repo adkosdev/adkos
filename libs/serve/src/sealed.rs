@@ -11,10 +11,10 @@ use adkos_fs::v7::inode::{FILE_KEY, Inode, Kind};
 use adkos_fs::v7::volume::{Device, Error};
 use adkos_fs::v7::{BLOCK, Block};
 use adkos_protocols::sealed::{
-    self, CreateRequest, CreateResponse, Failure, File, FindRequest, FindResponse, ListRequest,
-    ListResponse, MAX_BLOCKS, MAX_ENTRIES, MakeRequest, MakeResponse, NextResponse, OpenRequest,
-    OpenResponse, ReadRequest, ReadResponse, RemoveRequest, RemoveResponse, RenameRequest,
-    RenameResponse, Request, WriteRequest, WriteResponse,
+    self, AnchorResponse, CreateRequest, CreateResponse, Failure, File, FindRequest, FindResponse,
+    ListRequest, ListResponse, MAX_BLOCKS, MAX_ENTRIES, MakeRequest, MakeResponse, NextResponse,
+    OpenRequest, OpenResponse, ReadRequest, ReadResponse, RemoveRequest, RemoveResponse,
+    RenameRequest, RenameResponse, Request, WriteRequest, WriteResponse, WrittenResponse,
 };
 use adkos_wire::{self as wire, Bytes, Header, List, Wire, status};
 
@@ -86,6 +86,14 @@ pub fn answer<D: Device>(
         }
         Request::Rename(rename) => {
             let done = renamed(files, rename).map(|()| RenameResponse::default());
+            reply(header, done.as_ref(), bytes)
+        }
+        Request::Written(_) => {
+            let response = WrittenResponse::default().with_written(files.is_written());
+            reply(header, Ok(&response), bytes)
+        }
+        Request::Anchor(anchor) => {
+            let done = anchored(files, anchor.epoch).map(|()| AnchorResponse::default());
             reply(header, done.as_ref(), bytes)
         }
         _ => {
@@ -301,4 +309,14 @@ fn renamed<D: Device>(files: &mut Files<D>, request: &RenameRequest<'_>) -> Resu
     let to = (with_key(files, request.to)?, request.new.0);
     let renamed = files.rename_in(from, to, NO_DATE);
     renamed.map_err(failure)
+}
+
+/// Records `epoch`, which never goes back.
+fn anchored<D: Device>(files: &mut Files<D>, epoch: u64) -> Result<(), Failure> {
+    let recorded = *files.superblock().map_err(failure)?;
+    if epoch < recorded.epoch {
+        return Err(Failure::BadEpoch);
+    }
+    let done = files.record_boot(epoch, recorded.header_generation);
+    done.map_err(failure)
 }
