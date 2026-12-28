@@ -18,7 +18,7 @@ const EVERY_PACKAGE: &[&str] = &[
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",
-    ".cargo/",
+    ".cargo/config.toml",
     ".config/",
     ".github/actions/",
     ".github/workflows/ci-full.yml",
