@@ -318,7 +318,7 @@ fn hashes_take_the_same_time_for_every_secret() {
     assert_constant("blake2b", |seed| {
         t_of(seed, [0; 64], |secret| {
             let mut out = [0; 32];
-            adkos_crypto::blake2b(&mut out, &[secret]);
+            adkos_crypto::blake2b_keyed(&mut out, &[0x42; 32], &[secret]);
             black_box(out);
         })
     });

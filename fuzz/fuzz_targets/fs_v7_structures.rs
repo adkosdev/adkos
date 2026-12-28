@@ -8,6 +8,7 @@ use adkos_fs::v7::directory::{self, Content, LEAF_BYTES, Prefix, places};
 use adkos_fs::v7::extents::{self, Owner};
 use adkos_fs::v7::groups::{Journal, Space};
 use adkos_fs::v7::inode::{EXTENT, Extent, INODE, Inode};
+use adkos_fs::v7::log;
 use adkos_fs::v7::superblock::{Access, Flags, Superblock};
 use adkos_fs::v7::{BLOCK, Block, KEY, Reserved};
 use libfuzzer_sys::fuzz_target;
@@ -137,6 +138,24 @@ fn check_superblock(mut raw: Block) {
     assert!(superblock.flags.access() == Ok(Access::Read) || again == raw);
 }
 
+/// Reads `raw` as a block of the log, whose entries are written back the same.
+fn check_log(raw: &Block) {
+    for reserved in BOTH {
+        let Ok(entries) = log::decode(raw, space(), reserved) else {
+            continue;
+        };
+        let mut again = Vec::new();
+        for entry in &entries {
+            entry.encode(&mut again);
+        }
+        let used = &raw[BLOCK - log::LOG_BYTES..][..again.len()];
+        assert!(reserved == Reserved::Any || used == again);
+        let mut other = *raw;
+        other[BLOCK - log::LOG_BYTES..][..again.len()].copy_from_slice(&again);
+        assert_eq!(log::decode(&other, space(), reserved), Ok(entries));
+    }
+}
+
 fn word(raw: &Block, at: usize) -> u64 {
     u64::from_le_bytes(padded(&raw[at..]))
 }
@@ -152,6 +171,7 @@ fn padded<const LEN: usize>(data: &[u8]) -> [u8; LEN] {
 fuzz_target!(|data: &[u8]| {
     let raw: Block = padded(data);
     check_directory(&raw);
+    check_log(&raw);
     check_superblock(raw);
     check_inode(&padded(data));
     let (inode, generation) = (word(&raw, 8), word(&raw, 16));

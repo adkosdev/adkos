@@ -13,7 +13,7 @@ use adkos_shell::run::{self, Launch};
 use zeroize::Zeroize;
 
 use crate::lending::{Lender, Lent};
-use crate::{Child, Ended, Error, MAX_MESSAGE, Options, Quota, Text, file, unstarted};
+use crate::{Cause, Child, Ended, Error, MAX_MESSAGE, Options, Quota, Text, file, unstarted};
 
 /// The bytes of one page of memory.
 const PAGE: u64 = 4096;
@@ -164,7 +164,7 @@ impl<P: Program> Running for Lent<'_, P> {
 }
 
 /// How a program the shell followed ended, and whether Ctrl+C did it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Followed<'r> {
     ended: Result<Ended<'r>, Error>,
     stopped: bool,
@@ -198,8 +198,10 @@ impl Followed<'_> {
     pub fn say(&self, console: &mut impl Write) -> fmt::Result {
         match self.ended {
             Ok(Ended::Exited(code)) => writeln!(console, "exited code={code}"),
-            Ok(Ended::Killed("killed")) if self.stopped => writeln!(console, "stopped"),
-            Ok(Ended::Killed(fault)) => writeln!(console, "killed {fault}"),
+            Ok(Ended::Killed(fault)) if self.stopped && fault.cause == Cause::Stopped => {
+                writeln!(console, "stopped")
+            }
+            Ok(Ended::Killed(fault)) => writeln!(console, "killed {}", fault.name.0),
             Err(error) => writeln!(
                 console,
                 "error: the program could not be followed: {error:?}"

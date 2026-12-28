@@ -112,7 +112,7 @@ fn kept(text: &str, words: &[&str]) -> String {
 
 /// Whether `said` tells why the driver gave up on a port.
 fn is_failure(said: &str) -> bool {
-    said.starts_with("skipped at ") || said.starts_with("reset failed")
+    said.starts_with("skipped at ")
 }
 
 /// Adds `value` to the field `key`, after what it already holds, or before

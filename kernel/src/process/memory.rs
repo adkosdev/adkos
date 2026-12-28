@@ -4,15 +4,15 @@
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
-use adkos_abi::map;
+use adkos_abi::{DmaOptions, map};
 use alloc::vec::Vec;
 
 use crate::lock::Locks;
 
 use super::{
-    Call, Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_MAPPINGS, MAX_SHARED_PAGES,
-    Mapping, Memory, NO_HANDLE, Object, PAGE_BYTES, RESERVE_PAGES, Rights, System, UserAccess,
-    audit, pressure, pressure_level, store, tables_for,
+    Call, Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_MAPPINGS,
+    MAX_SHARED_PAGES, Mapping, Memory, NO_HANDLE, Object, PAGE_BYTES, RESERVE_PAGES, Rights,
+    System, UserAccess, audit, launch::read_options, pressure, pressure_level, store, tables_for,
 };
 
 impl<L: Locks> System<L> {
@@ -52,23 +52,13 @@ impl<L: Locks> System<L> {
                     Err(Error::BadAddress)
                 }
             }
-            Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
-                if !call.user.write(physical, &[0; 8]) {
-                    return Err(Error::BadAddress);
-                }
-                self.charge(call, pages, tables_for(pages).saturating_mul(2))?;
-                let mapped = call.user.map_memory(pages, self.device(call.id));
-                if mapped.is_ok() || mapped == Err(true) {
-                    self.own(call.id, pages);
-                } else {
-                    self.refund(call.id, pages);
-                }
-                let (address, frames) = mapped.map_err(|_| Error::NoMemory)?;
-                if call.user.write(physical, &frames.to_le_bytes()) {
-                    Ok(address)
-                } else {
-                    Err(Error::BadAddress)
-                }
+            Object::Dma if kind == map::DMA_WITHIN => {
+                let asked = DmaOptions::decode(&read_options(call, pages)?)?;
+                let pages = asked.bytes.div_ceil(PAGE_BYTES);
+                self.map_dma(call, pages, asked.last_address(), physical)
+            }
+            Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) || pages == LARGE_DMA_PAGES => {
+                self.map_dma(call, pages, u64::MAX, physical)
             }
             Object::Dma => Err(Error::BadAddress),
             Object::Memory { id } => {
@@ -91,6 +81,33 @@ impl<L: Locks> System<L> {
     fn memory(&self, id: usize) -> Result<&Memory, Error> {
         let memory = self.memories.get(id).and_then(Option::as_ref);
         memory.ok_or(Error::BadHandle)
+    }
+
+    /// Maps `pages` of DMA memory for the caller's device, which reaches no
+    /// address past `last`, and writes the one it uses at `bus`.
+    fn map_dma(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        pages: u64,
+        last: u64,
+        bus: u64,
+    ) -> Result<u64, Error> {
+        if !call.user.write(bus, &[0; 8]) {
+            return Err(Error::BadAddress);
+        }
+        self.charge(call, pages, tables_for(pages).saturating_mul(2))?;
+        let mapped = call.user.map_memory(pages, last, self.device(call.id));
+        if mapped.is_ok() || mapped == Err(true) {
+            self.own(call.id, pages);
+        } else {
+            self.refund(call.id, pages);
+        }
+        let (address, device) = mapped.map_err(|_| Error::NoMemory)?;
+        if call.user.write(bus, &device.to_le_bytes()) {
+            Ok(address)
+        } else {
+            Err(Error::BadAddress)
+        }
     }
 
     fn map_memory(
@@ -459,7 +476,7 @@ fn is_kind(object: &Object, kind: u64) -> bool {
     match object {
         Object::Display(_) => matches!(kind, map::ANY | map::DISPLAY),
         Object::Registers { .. } => matches!(kind, map::ANY | map::REGISTERS),
-        Object::Dma => matches!(kind, map::ANY | map::DMA),
+        Object::Dma => matches!(kind, map::ANY | map::DMA | map::DMA_WITHIN),
         Object::Memory { .. } => matches!(kind, map::ANY | map::MEMORY | map::LENT | map::SEALED),
         _ => true,
     }

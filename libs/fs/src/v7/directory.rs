@@ -20,7 +20,7 @@ pub const MAX_NAME: usize = 255;
 pub const FANOUT: usize = 256;
 /// The bits of the hash an inner node takes.
 const INNER_BITS: u8 = 8;
-const HASH_BITS: u8 = 64;
+pub(super) const HASH_BITS: u8 = 64;
 
 const LEAF: u8 = 1;
 const INNER: u8 = 2;

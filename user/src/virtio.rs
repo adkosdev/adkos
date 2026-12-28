@@ -11,7 +11,7 @@
 use adkos_abi::CONFIG_BYTES;
 use adkos_bytes::Fields;
 
-use super::{Dma, Error, Patience, Registers, barrier, clock, read_record, yield_now};
+use super::{Dma, Error, Patience, Registers, clock, read_record, yield_now};
 
 pub const NEXT: u16 = 1;
 pub const DEVICE_WRITES: u16 = 2;
@@ -373,12 +373,12 @@ impl Queue {
         if !self.ring.write(at, &head.to_le_bytes()) {
             return Err(Error::BadAddress);
         }
-        barrier();
+        self.ring.hand_over(0..self.used)?;
         self.offered = self.offered.wrapping_add(1);
         if !self.ring.store_u16(self.avail + 2, self.offered) {
             return Err(Error::BadAddress);
         }
-        barrier();
+        self.ring.hand_over(self.avail..self.avail + 4)?;
         device.registers.write_u16(self.notify, self.index);
         Ok(())
     }
@@ -387,18 +387,23 @@ impl Queue {
         clippy::arithmetic_side_effects,
         reason = "a queue of at most MOST_ENTRIES entries keeps every offset small, and its size is not zero"
     )]
+    /// The head and the length of the next chain the device is done with, if
+    /// any. The device chooses both; a head too large for any queue reads as
+    /// `u16::MAX`.
     pub fn take(&mut self) -> Option<(u16, usize)> {
-        barrier();
+        self.ring.take_back(self.used..self.used + 4).ok()?;
         let done = u16::try_from(self.ring.word(self.used)? >> 16).ok()?;
         if done == self.taken {
             return None;
         }
         let at = self.used + 4 + 8 * usize::from(self.taken % self.size);
+        self.ring.take_back(at..at + 8).ok()?;
         let element = self.ring.read::<8>(at)?;
         self.taken = self.taken.wrapping_add(1);
         let element = Fields::new(&element);
         let (head, len) = (element.u32_le(0)?, element.u32_le(4)?);
-        Some((u16::try_from(head).ok()?, usize::try_from(len).ok()?))
+        let head = u16::try_from(head).unwrap_or(u16::MAX);
+        Some((head, usize::try_from(len).ok()?))
     }
 }
 

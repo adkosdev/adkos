@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adkos"
-version = "0.26.0"
+version = "0.28.0"
 dependencies = [
  "adkos-abi",
  "adkos-bytes",
@@ -121,7 +121,6 @@ version = "0.1.0"
 dependencies = [
  "adkos-bytes",
  "adkos-crypto",
- "crc32fast",
  "proptest",
 ]
 
@@ -191,7 +190,7 @@ version = "0.1.0"
 
 [[package]]
 name = "adkos-protocols"
-version = "0.13.0"
+version = "0.16.0"
 dependencies = [
  "adkos-wire",
 ]
@@ -223,6 +222,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-abi",
  "adkos-bytes",
+ "adkos-crypto",
  "adkos-fs",
  "adkos-net",
  "adkos-protocols",
@@ -290,6 +290,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-bytes",
  "adkos-crypto",
+ "adkos-fs",
  "proptest",
 ]
 

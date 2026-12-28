@@ -13,6 +13,12 @@ use std::{env, fs, thread};
 
 use adkos_bytes::be;
 
+use adkos_fs::v7::BLOCK;
+use adkos_fs::v7::files::Files;
+use adkos_fs::v7::inode::Kind;
+use adkos_fs::v7::memory::Memory;
+use adkos_fs::v7::volume::{New, Volume};
+
 use crate::ek::Issuer;
 use crate::{Result, run};
 
@@ -20,13 +26,16 @@ const SHIFT_HOLD_MS: u64 = 20;
 /// How long, in seconds, a busy loop of [`Session::crowd`] runs at most.
 const CROWD_LONGEST: &str = "300";
 const KEY_GAP_MS: u64 = 20;
-pub const SCRATCH_SECTORS: usize = 6144;
+/// The 2 MiB of the header and a file system of 8 MiB.
+pub const SCRATCH_SECTORS: usize = 20480;
+/// The data partition of an installed disk: the 2 MiB of the header and the
+/// smallest file system, 4 MiB, which a scenario can fill.
+const INSTALLED_SECTORS: usize = 12288;
 const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
 pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
 /// A second PCI root bus, which the firmware sees by the port on it.
 pub const SECOND_ROOT: &str = "pxb-pcie,id=root2,bus=pcie.0,bus_nr=64";
-const FILE_CHUNK: usize = 32 * 1024;
 /// The password that opens the scratch disk's encrypted volume, and that
 /// the scenarios which set up a disk give its first user.
 pub const DISK_PASSWORD: &str = "hunter42";
@@ -149,7 +158,7 @@ const VIRTIO_SCRATCH: &str = "virtio-blk-pci,drive=scratch,serial=adkos";
 
 /// The IOMMU every machine has unless a scenario picks another or none, since
 /// the kernel gives drivers DMA only behind one.
-const INTEL_IOMMU: &str = "intel-iommu,intremap=on";
+pub const INTEL_IOMMU: &str = "intel-iommu,intremap=on";
 
 /// The transport of a machine's virtio ESP, network card and other disk,
 /// and of a virtio scratch disk. The kernel drives only modern virtio
@@ -1776,7 +1785,7 @@ impl Drop for Session {
 pub fn scratch_disk(esp: &Path, installed: bool) -> Result<PathBuf> {
     let path = sibling(esp, "scratch.img");
     if installed {
-        let mut volume = vec![0; SCRATCH_SECTORS * adkos_fs::BLOCK];
+        let mut volume = vec![0; INSTALLED_SECTORS * adkos_gpt::BLOCK];
         volume[..SCRATCH_MARK.len()].copy_from_slice(SCRATCH_MARK);
         crate::slots::write_installed_disk(&path, esp, &volume)?;
     } else {
@@ -1789,7 +1798,7 @@ pub fn scratch_disk(esp: &Path, installed: bool) -> Result<PathBuf> {
 /// place of the scratch disk.
 pub fn plain_installed_disk(esp: &Path) -> Result {
     let path = sibling(esp, "scratch.img");
-    crate::slots::write_installed_disk(&path, esp, &plain_volume(esp)?)
+    crate::slots::write_installed_disk(&path, esp, &plain_volume())
 }
 
 /// Writes an installed disk whose data partition holds the encrypted volume
@@ -1799,13 +1808,12 @@ pub fn encrypted_installed_disk(esp: &Path) -> Result {
     crate::slots::write_installed_disk(&path, esp, &encrypted_volume(esp)?)
 }
 
-/// A plain volume holding the signed programs of [`add_programs`], which
-/// `files` never mounts: every volume is encrypted.
-fn plain_volume(esp: &Path) -> Result<Vec<u8>> {
-    let mut disk = Disk(vec![[0; adkos_fs::BLOCK]; SCRATCH_SECTORS]);
-    let mut volume = adkos_fs::Fs::format(&mut disk, SCRATCH_SECTORS as u64).map_err(fs_error)?;
-    add_programs(&mut volume, esp)?;
-    Ok(disk.0.concat())
+/// A volume whose superblock is in the clear and without the header of an
+/// encrypted one, which `files` never mounts.
+fn plain_volume() -> Vec<u8> {
+    let mut volume = vec![0; SCRATCH_SECTORS * adkos_gpt::BLOCK];
+    volume[..8].copy_from_slice(b"adkfs\0\0\x07");
+    volume
 }
 
 /// An encrypted volume holding the signed programs of [`add_programs`], as
@@ -1814,27 +1822,37 @@ fn plain_volume(esp: &Path) -> Result<Vec<u8>> {
 /// recovery code, then the volume, sealed and encrypted under that key, with
 /// boot epoch 0.
 fn encrypted_volume(esp: &Path) -> Result<Vec<u8>> {
-    use adkos_vault::header::{COPY, FILE_SYSTEM};
+    use adkos_vault::header::{COPY, read};
     let key = crate::build::random::<{ adkos_vault::KEY }>()?;
-    let sectors = SCRATCH_SECTORS - usize::try_from(FILE_SYSTEM)? / adkos_fs::BLOCK;
-    let device = Encrypted {
-        disk: Disk(vec![[0; adkos_fs::BLOCK]; sectors]),
-        cipher: adkos_crypto::Xts::new(&key),
-    };
-    let blocks = u64::try_from(device.disk.0.len())?;
-    let directory_key = crate::build::random()?;
-    let mut volume = adkos_fs::Fs::format_sealed(
-        device,
-        blocks,
-        directory_key,
-        *adkos_vault::header::block_seal_key(&key).expose(),
-    )
-    .map_err(fs_error)?;
-    volume.set_epoch(0).map_err(fs_error)?;
-    add_programs(&mut volume, esp)?;
-    let mut copy = volume_header(&key, blocks * adkos_fs::BLOCK as u64)?;
+    let size = SCRATCH_SECTORS * adkos_gpt::BLOCK;
+    let len = size - 2 * COPY;
+    let mut copy = volume_header(&key, u64::try_from(len)?)?;
     copy.resize(COPY, 0);
-    Ok([&copy[..], &copy, &volume.device_mut().disk.0.concat()].concat())
+    let copies = read([&copy, &copy], u64::try_from(size)?);
+    let copies = copies.map_err(|_| "the volume header is not read")?;
+    let proved = copies
+        .prove(&key)
+        .ok_or("the volume header is not proved")?;
+    let mut disk = Memory::new(u64::try_from(len / BLOCK)?);
+    let (keys, identity) = proved.header().file_system(&key);
+    let new = New {
+        name_key: crate::build::random()?,
+        epoch: 0,
+        header_generation: proved.header().generation(),
+        created: 0,
+    };
+    let mut files = Volume::create(&mut disk, keys, identity, &new)
+        .and_then(Files::mount)
+        .map_err(fs_error)?;
+    add_programs(&mut files, esp)?;
+    drop(files);
+    let mut volume = [&copy[..], &copy].concat();
+    volume.resize(size, 0);
+    for (number, block) in disk.blocks {
+        let at = 2 * COPY + usize::try_from(number)? * BLOCK;
+        volume[at..at + BLOCK].copy_from_slice(&block[..]);
+    }
+    Ok(volume)
 }
 
 /// The header of [`encrypted_volume`], whose file system takes `len` bytes:
@@ -1869,8 +1887,8 @@ fn volume_header(key: &adkos_vault::Key, len: u64) -> Result<Vec<u8>> {
 }
 
 /// Adds `/bin/hello` signed, and `/bin/bad` whose signature does not match,
-/// to `volume`.
-fn add_programs<D: adkos_fs::Device>(volume: &mut adkos_fs::Fs<D>, esp: &Path) -> Result {
+/// to `files`.
+fn add_programs(files: &mut Files<&mut Memory>, esp: &Path) -> Result {
     let initrd = fs::read(esp.join(crate::build::INITRD_PATH))?;
     let program = adkos_initrd::files(&initrd)
         .find_map(|file| file.ok().filter(|file| file.name == SCRATCH_PROGRAM))
@@ -1881,78 +1899,19 @@ fn add_programs<D: adkos_fs::Device>(volume: &mut adkos_fs::Fs<D>, esp: &Path) -
     if let Some(byte) = tampered.last_mut() {
         *byte ^= 1;
     }
-    volume
-        .create("/bin", adkos_fs::Kind::Directory)
-        .map_err(fs_error)?;
+    files.create("/bin", Kind::Directory, 0).map_err(fs_error)?;
     for (name, bytes) in [
         ("/bin/hello", program),
         ("/bin/hello.sig", &signature),
         ("/bin/bad", &tampered),
         ("/bin/bad.sig", &signature),
     ] {
-        let inode = volume
-            .create(name, adkos_fs::Kind::File)
-            .map_err(fs_error)?;
-        for (index, chunk) in bytes.chunks(FILE_CHUNK).enumerate() {
-            let offset = u64::try_from(index * FILE_CHUNK)?;
-            volume.write_at(inode, offset, chunk).map_err(fs_error)?;
-        }
+        files.create_with(name, bytes, 0).map_err(fs_error)?;
     }
     Ok(())
 }
 
-/// The blocks of a volume, encrypted with XTS under the volume block's
-/// number as `files` encrypts them.
-struct Encrypted {
-    disk: Disk,
-    cipher: adkos_crypto::Xts,
-}
-
-impl adkos_fs::Device for Encrypted {
-    fn read(&mut self, block: u64, data: &mut [u8; adkos_fs::BLOCK]) -> bool {
-        let read = (&mut self.disk).read(block, data);
-        if read {
-            self.cipher.decrypt(block, data);
-        }
-        read
-    }
-
-    fn write(&mut self, block: u64, data: &[u8; adkos_fs::BLOCK]) -> bool {
-        let mut sealed = *data;
-        self.cipher.encrypt(block, &mut sealed);
-        (&mut self.disk).write(block, &sealed)
-    }
-
-    fn flush(&mut self) -> bool {
-        true
-    }
-}
-
-struct Disk(Vec<[u8; adkos_fs::BLOCK]>);
-
-impl adkos_fs::Device for &mut Disk {
-    fn read(&mut self, block: u64, data: &mut [u8; adkos_fs::BLOCK]) -> bool {
-        let found = usize::try_from(block)
-            .ok()
-            .and_then(|block| self.0.get(block));
-        found
-            .inspect(|stored| data.copy_from_slice(&stored[..]))
-            .is_some()
-    }
-
-    fn write(&mut self, block: u64, data: &[u8; adkos_fs::BLOCK]) -> bool {
-        let found = usize::try_from(block)
-            .ok()
-            .and_then(|block| self.0.get_mut(block));
-        found.map(|stored| stored.copy_from_slice(data)).is_some()
-    }
-
-    fn flush(&mut self) -> bool {
-        true
-    }
-}
-
-fn fs_error(error: adkos_fs::Error) -> String {
+fn fs_error(error: adkos_fs::v7::volume::Error) -> String {
     format!("scratch file system: {error:?}")
 }
 

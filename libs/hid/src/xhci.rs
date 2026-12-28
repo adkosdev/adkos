@@ -11,6 +11,7 @@ use core::fmt;
 use crate::{MAX_HUB_PORTS, port_speed};
 
 pub mod capabilities;
+pub mod identify;
 
 /// The bytes of a TRB.
 pub const TRB: usize = 16;

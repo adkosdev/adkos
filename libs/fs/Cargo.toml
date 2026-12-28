@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 adkos-bytes.workspace = true
-crc32fast.workspace = true
 adkos-crypto.workspace = true
 
 [lints]
