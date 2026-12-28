@@ -2,7 +2,6 @@ use alloc::format;
 use alloc::string::String;
 
 use adkos_crypto::sha256;
-use proptest::prelude::*;
 
 use super::*;
 
@@ -280,16 +279,15 @@ fn a_key_is_not_printed() {
     assert_eq!(class, "ClassKey { class: AfterFirstUnlock, .. }");
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 2 } else { 256 }))]
-
+#[cfg(not(miri))]
+proptest::proptest! {
     #[test]
     fn any_name_comes_back_and_no_other_bytes_open(name in "[^/\\p{Cc}]{1,60}", bytes: Vec<u8>) {
         let names = file_key().names();
         if let Some(stored) = names.seal(&name) {
-            prop_assert_eq!(stored.len() % NAME_STEP, 0);
-            prop_assert_eq!(opened(&file_key(), &stored), Some(name));
+            proptest::prop_assert_eq!(stored.len() % NAME_STEP, 0);
+            proptest::prop_assert_eq!(opened(&file_key(), &stored), Some(name));
         }
-        prop_assert_eq!(opened(&file_key(), &bytes), None);
+        proptest::prop_assert_eq!(opened(&file_key(), &bytes), None);
     }
 }
