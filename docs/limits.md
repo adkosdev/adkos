@@ -347,6 +347,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of the name of an entry of a directory | `libs/protocols/src/directory.rs::MAX_NAME` | `libs/protocols/src/tests/files.rs::the_name_of_an_entry_is_bounded` |
 | Entries of a directory listed at once | `libs/protocols/src/directory.rs::MAX_ENTRIES` | `libs/protocols/src/tests/files.rs::the_entries_listed_at_once_are_bounded` |
 | Bytes of an open file in one message | `libs/protocols/src/open_file.rs::MAX_DATA` | `libs/protocols/src/tests/files.rs::the_bytes_of_a_file_in_a_message_are_bounded` |
+| Bytes of the version of the time zones | `libs/protocols/src/time.rs::MAX_VERSION` | `libs/protocols/src/tests/time.rs::the_version_of_the_zones_is_bounded` |
 
 ## Not limits
 

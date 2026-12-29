@@ -874,7 +874,7 @@ impl<'a> wire::Wire<'a> for What<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Input<'a> {
-    /// When it was typed or happened, in nanoseconds of the monotonic
+    /// When it was typed or happened, in nanoseconds of the `boot`
     /// clock, so that what was typed before a question does not answer
     /// it. Of a text it is when its last part was.
     pub at: u64,

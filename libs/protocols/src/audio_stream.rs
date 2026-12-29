@@ -83,7 +83,7 @@ pub struct Position {
     /// which only grows. Its place in the ring is the rest of dividing it
     /// by `frames`.
     pub frames: u64,
-    /// When that was, in nanoseconds of the monotonic clock.
+    /// When that was, in nanoseconds of the `boot` clock.
     pub at: u64,
     /// Frames between the ring and the air, in the one direction of this
     /// stream, that the driver knows of.

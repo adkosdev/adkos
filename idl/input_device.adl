@@ -125,7 +125,7 @@ protocol input_device = 29 @since(0) {
     }
 
     struct Change {
-        /// When the device told it, in nanoseconds of the monotonic clock.
+        /// When the device told it, in nanoseconds of the `boot` clock.
         at: u64;
         what: What;
         /// Which finger or pen, of those that `contacts` allows, for an axis

@@ -203,7 +203,7 @@ protocol terminal = 44 @since(0) {
     }
 
     struct Input {
-        /// When it was typed or happened, in nanoseconds of the monotonic
+        /// When it was typed or happened, in nanoseconds of the `boot`
         /// clock, so that what was typed before a question does not answer
         /// it. Of a text it is when its last part was.
         at: u64;

@@ -22,7 +22,7 @@ protocol audio_stream = 30 @since(0) {
         /// which only grows. Its place in the ring is the rest of dividing it
         /// by `frames`.
         frames: u64;
-        /// When that was, in nanoseconds of the monotonic clock.
+        /// When that was, in nanoseconds of the `boot` clock.
         at: u64;
         /// Frames between the ring and the air, in the one direction of this
         /// stream, that the driver knows of.

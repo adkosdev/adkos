@@ -507,7 +507,7 @@ impl wire::Wire<'_> for What {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Change {
-    /// When the device told it, in nanoseconds of the monotonic clock.
+    /// When the device told it, in nanoseconds of the `boot` clock.
     pub at: u64,
     pub what: What,
     /// Which finger or pen, of those that `contacts` allows, for an axis

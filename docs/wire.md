@@ -11,7 +11,7 @@ Rust and without a runtime of ours.
 already use this format, and every protocol served today runs on it. The
 others (`device`, the buses, the unserved device classes, `health`, `firmware`,
 `terminal`, `launch`, `program`, `byte_stream`, `internet` and its
-sockets, `directory` and `open_file`) are defined in the IDL and are served on it when their servers come.
+sockets, `directory`, `open_file` and `time`) are defined in the IDL and are served on it when their servers come.
 
 ## Messages
 

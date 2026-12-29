@@ -1,0 +1,49 @@
+/// The time of day, for programs. The time service of the base serves it, which
+/// follows the clocks of the machine (`clock`) and whatever else the owner lets
+/// it. `docs/time.md` tells which clock is for what.
+///
+/// A program asks once and then reckons the time itself, without a call, until
+/// it is told that it changed. Nobody sets the time here: that is up to the
+/// owner of the machine.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol time = 55 @since(0) {
+    const MAX_VERSION = 16;
+
+    /// The time of day when the `boot` clock was at `at`. When that one is at
+    /// `b`, the time is `nanoseconds` plus `b - at`, and a millionth of a
+    /// millionth of `b - at` more for each unit of `rate`.
+    struct Reading {
+        /// Nanoseconds since 1970-01-01 in UTC, with no leap seconds: the day
+        /// that has one is that much longer, a little in each second.
+        nanoseconds: u64;
+        at: u64;
+        rate: i32;
+        /// How far from the truth it may be, as far as the service can tell.
+        /// Absent if nobody vouches for it: it is what the machine kept while
+        /// it was off, or, if that is nothing or older, the date of the release.
+        within: u64?;
+    }
+
+    enum Failure : u32 {
+        /// Too many channels are lent.
+        full = 1,
+        /// The machine has no data of time zones.
+        no_zones = 2,
+    }
+
+    /// The best reading there is, at once.
+    @1 now() -> (reading: Reading);
+    /// What this channel was last told is off by more than its `within`, or there
+    /// is a better one: somebody set the time or it was found to be wrong. It may
+    /// go back. It is sent once until the next `now`.
+    @2 event changed();
+    /// The rules of the time zones, to read: a directory with a TZif file for
+    /// each name of the IANA database, such as `Europe/Madrid`, and the version
+    /// they are, such as `2026c`. It stays as it is when a new one comes.
+    @3 zones() -> (zones: handle<directory>, version: string<MAX_VERSION>) ! Failure;
+    /// There is a new version of them. It is sent once until the next `zones`.
+    @4 event new_zones();
+    /// Another channel as this one.
+    @5 lend() -> (time: handle<time>) ! Failure;
+}
