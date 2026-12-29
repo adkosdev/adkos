@@ -51,7 +51,7 @@ pub const MAX_ASKS: usize = 8;
 
 /// Something waits to be taken, or `wanted` changed. It is sent once until the
 /// next `take`, and again if that one left some.
-pub const READY: u32 = 1;
+pub const READY: u32 = 3;
 
 /// The event of [`READY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -72,7 +72,7 @@ wire::empty!(ReadyEvent);
 /// else a number that was not given before. Each time that it is another, the
 /// program tells all that it tells, from nothing. So it is after `tell` failed:
 /// for `full` once there is room, and for the rest later each time in a row.
-pub const TAKE: u32 = 2;
+pub const TAKE: u32 = 1;
 
 /// The request of [`TAKE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -147,7 +147,7 @@ impl<'a> wire::Wire<'a> for TakeResponse<'a> {
 /// answer may wait, so that one program does not take the time of the others.
 ///
 /// Fails with [`Failure`].
-pub const TELL: u32 = 3;
+pub const TELL: u32 = 2;
 
 /// The request of [`TELL`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
