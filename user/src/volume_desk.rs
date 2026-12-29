@@ -141,6 +141,20 @@ struct Locked {
     machine: Result<MachineSecret, Failure>,
 }
 
+impl Locked {
+    /// Whether the recovery code may seal the disk again, and why not. It may
+    /// too while the TPM only waits for the password, which the person forgot.
+    fn takes_a_reseal(&self) -> Result<(), Failure> {
+        match self.machine {
+            Err(failure) if !self.resealable && failure != PENDING => {
+                Err(refusal::unreleased(failure))
+            }
+            Ok(_) if !self.resealable => Err("bad request"),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// A new volume: its key, its header, the bytes of that header while the
 /// volume is being made and once finished, the boot counter's value, and the
 /// machine secret with its sealed blob.
@@ -183,6 +197,9 @@ struct OldSeal<'a> {
     writer: &'a [u8],
     /// The writer's blob.
     key: &'a [u8],
+    /// The record of the boot the new seal must be made on, when that is the
+    /// one the header has.
+    boot: Option<&'a [u8]>,
 }
 
 /// The Secure Boot key that writes the release index, by its name and
@@ -198,6 +215,9 @@ struct Writer {
 struct Opened {
     key: Secret<Key>,
     header: Header,
+    /// The boot its header records, when this is still that one: not on the
+    /// first boot under the keys the machine enrolled.
+    boot: Option<Vec<u8>>,
     sealed: Vec<u8>,
 }
 
@@ -613,6 +633,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// kept for the advanced install). The slot for the old disk secret is
     /// dropped: its seal is replaced.
     ///
+    /// A disk whose TPM still waits for its password is sealed again too: the
+    /// person forgot it. The machine secret is then a new one, so each account
+    /// opens next with its recovery key.
+    ///
     /// Only the boot the header records, which its MAC under the volume key
     /// covers, seals again: a new or cleared TPM in the same machine. A new
     /// loader, a program the firmware runs before it, or a change of Secure
@@ -624,7 +648,18 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// and drop every account's machine binding.
     fn reseal(&mut self, code: &str, password: &str) -> Result<Answer, Failure> {
         let locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
-            Disk::Locked(locked) if locked.resealable => locked,
+            Disk::Locked(locked) => {
+                let may = locked.takes_a_reseal().and_then(|()| {
+                    let claimed = locked.stored.read()?;
+                    let may = locked.resealable || self.may_reseal_as(claimed.claims());
+                    may.then_some(()).ok_or(refusal::unreleased("locked"))
+                });
+                if let Err(failure) = may {
+                    self.disk = Disk::Locked(locked);
+                    return Err(failure);
+                }
+                locked
+            }
             Disk::OutOfStep(held) if held.shows_secret() && password.is_empty() => {
                 return self.adopt(held, code).map(resealed_answer);
             }
@@ -711,6 +746,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         if !self.may_reseal(boot, writer, Some(staging_key.expose())) {
             return Err("tampered");
         }
+        let same_boot = boot.filter(|_| self.same_boot(boot)).map(Vec::from);
         let recorded = sealing::mode_value(header.record(RecordKind::Mode, 0)).ok_or("tampered")?;
         if recorded != self.boot_mode()?.value() {
             return Err("tampered");
@@ -718,6 +754,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         Ok(Opened {
             key,
             header: header.clone(),
+            boot: same_boot,
             sealed: sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref()),
         })
     }
@@ -755,17 +792,17 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             sealed: &opened.sealed,
             writer: record(RecordKind::Writer)?,
             key: record(RecordKind::WriterKey)?,
+            boot: opened.boot.as_deref(),
         };
         let seal = self.fresh(machine, auth.expose(), &opened.header, Some(old))?;
         let (mut header, key) = (opened.header.clone(), opened.key.expose());
         self.fill_header(&mut header, key, &typed, &seal)?;
         let lockout = self.lockout_to_set(&mut header, &seal.machine);
-        let replaced = stored
-            .read()?
-            .prove_ready(key)
-            .ok_or("tampered")?
-            .replace(&header, key)
-            .ok_or("too large")?;
+        let copies = stored.read()?;
+        let proved = copies.prove_ready(key).ok_or("tampered")?;
+        let mut replaced = proved.replace(&header, key);
+        self.record_running(&mut header, &mut replaced, &proved, key);
+        let replaced = replaced.ok_or("too large")?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
         let is_new = !sealing::same_tpm(&opened.header, &header);

@@ -52,7 +52,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// a new [revocation index](Self::define_revocation) and to the release
     /// index (see [TPM hardening](../../../docs/tpm.md#rollback)): the one the
     /// `old` seal's writer writes, as it stands, when this TPM holds it, or
-    /// else one a [new writer](Self::new_writer) writes.
+    /// else one a [new writer](Self::new_writer) writes. When `old` names the
+    /// boot it must be made on, a device on the TPM's bus that answers another
+    /// one gets no seal.
     pub(super) fn fresh(
         &mut self,
         machine: MachineSecret,
@@ -69,6 +71,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 boot: None,
             });
         }
+        let same_boot = old.as_ref().and_then(|old| old.boot);
         let kept = match old {
             Some(old) => self
                 .kept_writer(&old)?
@@ -81,6 +84,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let bank = kept.as_ref().and_then(|(_, pinned)| pinned.as_ref());
         let bank = bank.map(|pinned| pinned.profile.hash);
         let boot = self.tpm.as_mut().ok_or("gone")?.sealable(bank, false)?;
+        if same_boot.is_some_and(|recorded| !boot.may_be(recorded)) {
+            return Err("tampered");
+        }
         let (writer, proved) = match kept {
             Some((kept, pinned)) => (kept, pinned.ok_or(NOT_HELD)?),
             None => self.proved_writer(boot.hash, boot.mode)?,

@@ -362,7 +362,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   install will, with a disk PIN apart from the first user's password
   ([installer](../installer.md#the-installer)).
 - `locked`: the shell prints `disk locked: type its password or recovery
-  code` and sends what is typed with `start`. `users` tries the PIN slot with
+  code, or forgot to set a new password` and sends what is typed with `start`. `users` tries the PIN slot with
   the TPM's secret, which it released when `files` asked, and, when the text
   parses as a recovery code, the recovery slot; a server's secret is typed
   the same way, in either case. A wrong secret answers `wrong password` and
@@ -447,6 +447,16 @@ survives_a_power_cut_changing_the_disk_password` cuts the power on both sides
 of the moment the disk has the new one, and puts a copy of the disk from
 before back: the old password is refused, and the recovery code opens it after
 the warning that it is an older copy.
+A disk password that nobody knows is replaced at the disk prompt: `forgot`
+there, once the person confirms it, takes the recovery code and a new password
+through `reseal`, as after a change of TPM and under the same condition, that
+the boot is the one the header records. What the TPM keeps for the forgotten
+password is never released, so the disk gets a new machine secret and each
+account opens next with its own recovery key. After many wrong passwords the
+TPM first makes everyone wait: the disk is sealed again and opens with the
+recovery code, and its accounts and the new password answer `too many
+attempts, wait` until the count goes down
+(`user/src/volume_desk/tests/renewing.rs::a_forgotten_password_is_replaced_with_the_recovery_code`).
 
 With a TPM, a sealed volume is also checked against a boot counter, so a
 whole copy of the disk put back from an earlier boot opens only with the
