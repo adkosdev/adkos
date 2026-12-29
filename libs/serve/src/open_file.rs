@@ -75,7 +75,7 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
                 reply(header, &self.lend_memory(file, lend.memory.raw()), answer)
             }
             Request::TakeBack(region) => reply(header, &self.take_back(file, *region), answer),
-            Request::ReadInto(read) => reply(header, &self.read_into(file, *read), answer),
+            Request::ReadInto(read) => reply(header, &self.read_into(file, &inode, *read), answer),
             Request::WriteFrom(write) => {
                 reply(header, &self.write_from(file, &inode, *write), answer)
             }
@@ -192,31 +192,28 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
     fn read_into(
         &mut self,
         file: File,
+        inode: &Inode,
         read: ReadIntoRequest,
     ) -> Result<ReadIntoResponse, Failure> {
         allow(file, Rights::READ)?;
         let memory = self.reaching(file, (read.region, read.at), read.most)?;
-        let most = read.most.min(MAX_MOVED);
+        let left = inode.size.saturating_sub(read.offset);
+        let most = left.min(read.most.min(MAX_MOVED).into());
         let mut buffer = vec![[0; BLOCK]; MOVED_BLOCKS];
-        let mut done = 0;
-        while done < most {
-            let left = usize::try_from(most.saturating_sub(done)).unwrap_or(0);
-            let bytes = buffer.as_flattened_mut();
-            let len = left.min(bytes.len());
-            let bytes = bytes.get_mut(..len).unwrap_or_default();
-            let from = read.offset.saturating_add(done.into());
+        for done in (0..most).step_by(buffer.as_flattened().len()) {
+            let bytes = first(&mut buffer, most.saturating_sub(done));
+            let from = read.offset.saturating_add(done);
             let count = self.files.read(file.owner, from, bytes).map_err(failure)?;
             let bytes = bytes.get(..count).unwrap_or_default();
-            let at = read.at.saturating_add(done.into());
-            if !self.pairs.write(memory, at, bytes) {
+            if !self
+                .pairs
+                .write(memory, read.at.saturating_add(done), bytes)
+            {
                 return Err(Failure::BadValue);
             }
-            done = done.saturating_add(u32::try_from(count).unwrap_or(0));
-            if count < len {
-                break;
-            }
         }
-        Ok(ReadIntoResponse::default().with_read(done))
+        let read = u32::try_from(most).map_err(|_| Failure::Failed)?;
+        Ok(ReadIntoResponse::default().with_read(read))
     }
 
     fn write_from(
@@ -232,12 +229,9 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
         let memory = self.reaching(file, (write.region, write.at), write.length)?;
         let offset = write.offset.unwrap_or(inode.size);
         let mut buffer = vec![[0; BLOCK]; MOVED_BLOCKS];
-        let mut done: u64 = 0;
-        while done < write.length.into() {
-            let left = u64::from(write.length).saturating_sub(done);
-            let bytes = buffer.as_flattened_mut();
-            let len = usize::try_from(left).unwrap_or(0).min(bytes.len());
-            let bytes = bytes.get_mut(..len).unwrap_or_default();
+        let length = u64::from(write.length);
+        for done in (0..length).step_by(buffer.as_flattened().len()) {
+            let bytes = first(&mut buffer, length.saturating_sub(done));
             if !self
                 .pairs
                 .read(memory, write.at.saturating_add(done), bytes)
@@ -245,7 +239,6 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
                 return Err(Failure::BadValue);
             }
             self.put(file, offset.saturating_add(done), bytes)?;
-            done = done.saturating_add(len as u64);
         }
         Ok(WriteFromResponse::default().with_offset(offset))
     }
@@ -320,6 +313,13 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
         placed.map_err(failure)?;
         Ok(PlaceResponse::default())
     }
+}
+
+/// The first `most` bytes of `buffer`, or all of them.
+fn first(buffer: &mut [[u8; BLOCK]], most: u64) -> &mut [u8] {
+    let bytes = buffer.as_flattened_mut();
+    let len = usize::try_from(most).map_or(bytes.len(), |most| most.min(bytes.len()));
+    bytes.get_mut(..len).unwrap_or_default()
 }
 
 fn about(file: File, inode: &Inode) -> AboutResponse {
