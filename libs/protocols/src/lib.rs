@@ -14,6 +14,7 @@ pub mod audio;
 pub mod audio_stream;
 pub mod block;
 pub mod block_queue;
+pub mod byte_stream;
 pub mod clock;
 pub mod compute;
 pub mod compute_context;
@@ -35,11 +36,14 @@ pub mod input;
 pub mod input_device;
 pub mod install;
 pub mod lane;
+pub mod launch;
+pub mod launch_program;
 pub mod network;
 pub mod network_queue;
 pub mod output_aid;
 pub mod power_source;
 pub mod process;
+pub mod program;
 #[cfg(test)]
 pub mod sample;
 pub mod screen;
@@ -72,6 +76,7 @@ macro_rules! every_protocol {
                 audio_stream,
                 block,
                 block_queue,
+                byte_stream,
                 clock,
                 compute,
                 compute_context,
@@ -90,10 +95,13 @@ macro_rules! every_protocol {
                 input_device,
                 install,
                 lane,
+                launch,
+                launch_program,
                 network,
                 network_queue,
                 output_aid,
                 power_source,
+                program,
                 screen,
                 sealed,
                 sensor,
@@ -114,6 +122,7 @@ macro_rules! every_protocol {
                 audio,
                 audio_stream,
                 block_queue,
+                byte_stream,
                 clock,
                 compute,
                 compute_context,
@@ -127,10 +136,12 @@ macro_rules! every_protocol {
                 health,
                 input,
                 input_device,
+                launch_program,
                 network,
                 output_aid,
                 power_source,
                 process,
+                program,
                 sensor,
                 serial,
                 terminal,
@@ -146,6 +157,7 @@ macro_rules! every_protocol {
                 audio_stream,
                 block,
                 block_queue,
+                byte_stream,
                 clock,
                 compute,
                 compute_context,
@@ -163,10 +175,13 @@ macro_rules! every_protocol {
                 i2c,
                 input_device,
                 install,
+                launch,
+                launch_program,
                 network,
                 network_queue,
                 output_aid,
                 power_source,
+                program,
                 sealed,
                 sensor,
                 serial,

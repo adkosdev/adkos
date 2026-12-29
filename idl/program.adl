@@ -1,0 +1,120 @@
+/// What a program learns once it runs: its arguments, the objects it was
+/// lent, the settings of the person it runs for, and when to end. The session,
+/// which starts programs, serves this on the channel that the program holds to
+/// it, so neither the client of `launch` that asked for the program nor
+/// anybody else stands in between. What that client chose is only what the
+/// first five calls tell.
+///
+/// The program asks for what it needs in any order. Texts never change after
+/// the start, and an object is handed over once: asked for again it is
+/// `taken`. `docs/launch.md` says how much a program may be given and how `std`
+/// tells it.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol program = 45 @since(0) {
+    const MAX_NAME = 128;
+    const MAX_ARGUMENT = 480;
+    const MAX_ARGUMENTS = 8;
+    const MAX_VALUE = 360;
+    const MAX_VARIABLES = 8;
+    const MAX_TAG = 96;
+    const MAX_LANGUAGES = 8;
+    const MAX_ZONE = 64;
+
+    /// An argument, or a part of one that is too long for one of these: the
+    /// rest comes in the next ones.
+    struct Argument {
+        text: string<MAX_ARGUMENT>;
+        /// Whether no more of it comes.
+        last: bool;
+    }
+
+    /// A variable, or a part of one: the rest of its value comes in the next
+    /// ones, which repeat the name.
+    struct Variable {
+        name: string<MAX_NAME>;
+        value: string<MAX_VALUE>;
+        /// Whether no more of it comes.
+        last: bool;
+    }
+
+    /// The three texts that every program has, if it was given them.
+    enum Which : u8 { input = 0, output = 1, errors = 2 }
+
+    union Stream {
+        /// If it is the input too, it may read.
+        @1 terminal: handle<terminal>;
+        /// A file or the end of a pipe.
+        @2 bytes: handle<byte_stream>;
+        /// The same as another, which has a channel of its own: a terminal
+        /// obeys what changes the whole screen only from the one that reads.
+        @3 same: Which;
+    }
+
+    /// Whether the person wants to be left alone.
+    enum Attention : u8 {
+        normal = 0,
+        /// Busy, as with a call, a film or a game that fills the screen: what
+        /// can wait does, such as notices and work in the background. Why is
+        /// not told.
+        busy = 1,
+        /// As `busy`, and what was put off is not told either when it ends: it
+        /// waits until the person looks.
+        silent = 2,
+    }
+
+    enum Energy : u8 {
+        normal = 0,
+        /// Work that can wait does, and the rest is done with less.
+        saving = 1,
+    }
+
+    /// The settings of the person, or of the machine for a service that runs
+    /// for nobody. They tell people apart, so a profile may have a program get
+    /// common ones instead, and the program is not told that it does.
+    struct Settings {
+        /// The languages to speak to the person in, the best first and at
+        /// least one, as BCP 47 writes them: `es-ES`.
+        languages: vec<string<MAX_TAG>, MAX_LANGUAGES>;
+        /// Whose way of writing dates, numbers and sums to follow: a BCP 47 tag
+        /// with its region, and in its `u` extension what the person chose
+        /// otherwise, as in `es-ES-u-hc-h23`.
+        formats: string<MAX_TAG>;
+        /// The time zone, as the IANA database names it: `Europe/Madrid`.
+        zone: string<MAX_ZONE>;
+        attention: Attention;
+        energy: Energy;
+    }
+
+    enum Failure : u32 {
+        /// The program was given none.
+        absent = 1,
+        /// The program took it already.
+        taken = 2,
+    }
+
+    /// The arguments, from the one in the place `from` on, where each part
+    /// counts as one, and whether more follow. The first is the name of the
+    /// program, which is always there.
+    @1 arguments(from: u32) -> (arguments: vec<Argument, MAX_ARGUMENTS>, more: bool);
+    /// The variables in the same way, each name once. Neither they nor the
+    /// arguments hold a NUL.
+    @2 variables(from: u32) -> (variables: vec<Variable, MAX_VARIABLES>, more: bool);
+    /// The directory it works in, which it knows by no path.
+    @3 directory() -> (directory: handle<file>) ! Failure;
+    @4 stream(which: Which) -> (stream: Stream) ! Failure;
+    /// An object that the client of `launch` lent it under that name. It never
+    /// is what the profile lets the program reach, such as the network, which
+    /// that client could put something else in place of.
+    @5 lent(name: string<MAX_NAME>) -> (object: handle) ! Failure;
+
+    @6 settings() -> (settings: Settings);
+    /// Some setting changed. It is sent once until the next `settings`.
+    @7 event changed();
+    /// It is to end: it takes nothing new, finishes what it has, saves and
+    /// ends. If it still runs after `within`, in nanoseconds that do not count
+    /// while the machine sleeps, it is ended. It is told so when another
+    /// version takes its place, when the machine turns off and when the person
+    /// ends it, but nobody promises it: a program may end at any moment.
+    @8 event stop(within: u64);
+}
