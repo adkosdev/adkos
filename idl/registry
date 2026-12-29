@@ -35,6 +35,7 @@
 47 launch_program
 31 network
 32 network_queue
+62 offer
 54 open_file
 43 output_aid
 59 pointer
@@ -53,6 +54,7 @@
 51 tcp_listener
 44 terminal
 55 time
+61 transfer
 52 udp
 42 usb_c
 20 usb_device
