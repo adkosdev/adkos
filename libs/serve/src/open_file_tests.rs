@@ -9,7 +9,8 @@ use std::vec;
 use std::vec::Vec;
 
 use adkos_fs::v7::memory::Memory;
-use adkos_fs::v7::{BLOCK, Error, MAX_FILE};
+use adkos_fs::v7::volume::Error;
+use adkos_fs::v7::{BLOCK, MAX_FILE};
 use adkos_protocols::directory::{How, Kind, Rights as Asked};
 use adkos_protocols::open_file::{
     self, AboutRequest, AboutResponse, AsideRequest, DateRequest, Failure, LendMemoryRequest,
@@ -23,7 +24,7 @@ use adkos_wire::{Bytes, Handle, Header, Wire, reply, status};
 use crate::channels::MAX_REGIONS;
 use crate::directory::Service;
 use crate::directory_tests::{HOME, NOW, Served};
-use crate::open_file::{MAX_MOVED, failure};
+use crate::open_file::{self as service, MAX_MOVED};
 
 const READ: Rights = Rights::READ;
 const WRITE: Rights = Rights::WRITE;
@@ -419,6 +420,6 @@ fn a_file_says_why_the_file_system_refused() {
         (Error::WrongContent, Failure::Refused),
         (Error::Device, Failure::Failed),
     ] {
-        assert_eq!(failure(error), told);
+        assert_eq!(service::failure(error), told);
     }
 }
