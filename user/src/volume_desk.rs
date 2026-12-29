@@ -10,9 +10,8 @@ use alloc::vec::Vec;
 use adkos_crypto::{Cost, Secret};
 use adkos_gpt::installed::Mode;
 use adkos_protocols::account::Request;
-use adkos_vault::account::manage::Owner;
-use adkos_vault::account::{self as records, DiskAttempts, WRONG, valid};
-use adkos_vault::disk_secret::{CODE, as_shown, code_text, parse_code, strong_pin};
+use adkos_vault::account::{self as records, DiskAttempts, WRONG};
+use adkos_vault::disk_secret::{CODE, as_shown, parse_code, strong_pin};
 use adkos_vault::header::{
     COST_FLOOR, Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password,
     SECRET, SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
@@ -36,6 +35,7 @@ mod secret;
 mod secure_boot;
 mod serving;
 mod settling;
+mod setup;
 
 use anchor::Anchor;
 pub use lockout::report as report_lockout;
@@ -43,6 +43,7 @@ use revocation::Revocation;
 use secret::counter_for_reseal;
 pub use serving::Channels;
 use settling::{OutOfStep, Pending};
+use setup::{New, nothing_shown};
 
 const ROOT: &str = records::ROOT;
 /// The rule a disk password is accepted under, as its slot records it:
@@ -94,13 +95,9 @@ pub trait Machine: Boot + Clone {
 /// of `files` until the shell gives a disk secret, with the bytes of the
 /// partition, `OutOfStep` until it gives the recovery code, and `Open` keeps the
 /// volume header, whose slots prove the machine's owner.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "there is one, and a box would leave its secrets in freed memory"
-)]
 enum Disk {
     Open(Header),
-    New(wire::Header, u64),
+    New(New),
     Locked(Locked),
     OutOfStep(OutOfStep),
     Failed,
@@ -305,7 +302,13 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// and the disk stays closed.
     pub fn begin(&mut self, tpm: Result<Option<T>, Failure>) {
         match self.first_request(tpm) {
-            Ok(Asked::New(request, partition)) => self.disk = Disk::New(request, partition),
+            Ok(Asked::New(request, partition)) => {
+                self.disk = Disk::New(New {
+                    request,
+                    partition,
+                    made: None,
+                });
+            }
             Ok(Asked::Open(request, stored)) => self.lock_volume(request, stored),
             Err(failure) => self.finish(Disk::Failed, Err(failure)),
         }
@@ -470,92 +473,6 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             Disk::OutOfStep(_) => account::Disk::OutOfStep,
             Disk::Failed => account::Disk::Failed,
         }
-    }
-
-    /// Sets up a new disk for `name` and its password, or for a server
-    /// when `name` is empty, then creates that first account. The shell
-    /// never sends an empty name: the server path is kept for the advanced
-    /// install ([installer](../../docs/installer.md#the-installer)).
-    fn setup(&mut self, name: &str, password: &str) -> Result<Answer, Failure> {
-        let Disk::New(request, partition) = self.disk else {
-            return Err("bad request");
-        };
-        let server = name.is_empty();
-        if !server && !valid(name) {
-            return Err("bad name");
-        }
-        if !server && !strong_pin(password.as_bytes()) {
-            return Err("weak password");
-        }
-        let built = self.server_secret(server).and_then(|secret| {
-            let pin = secret.as_ref().map_or(password, |secret| secret.expose());
-            let code = self.random_secret::<CODE>()?;
-            let built = self.build_volume(pin.as_bytes(), code.expose(), partition)?;
-            Ok((secret, code, built))
-        });
-        let (secret, code, built) = match built {
-            Ok(built) => built,
-            Err(failure) => {
-                answers::refuse(&self.desk.files, &request);
-                return self.fail(failure);
-            }
-        };
-        let response = volume::NewResponse::default()
-            .with_key(wire::Bytes(built.key.expose()))
-            .with_epoch(built.epoch);
-        let answered = answers::answer_new(
-            &self.desk.files,
-            &request,
-            response,
-            [&built.first, &built.finished],
-        )
-        .and_then(|()| self.desk.files.serving());
-        if let Err(failure) = answered {
-            return self.fail(failure);
-        }
-        let machine = self.mounted(&built.sealed, built.auth.expose(), Ok(built.machine));
-        if machine.is_ok() {
-            self.set_lockout(&built.sealed, built.lockout);
-        }
-        self.finish(Disk::Open(built.header), machine);
-        self.start_anchoring(built.epoch);
-        let account = match (server, self.machine()) {
-            (false, Ok(machine)) => {
-                let owner = Owner {
-                    name,
-                    password,
-                    machine: machine.expose(),
-                };
-                let (tpm, system) = (&mut self.tpm, &self.desk.system);
-                let random = &mut |bytes: &mut [u8]| fill_random(system, tpm, bytes);
-                self.desk
-                    .accounts(random)
-                    .create(owner)
-                    .map_or_else(|_| nothing_shown(), |(code, _)| code)
-            }
-            _ => nothing_shown(),
-        };
-        Ok(Answer::Setup {
-            recovery: shown(code_text(code.expose()).expose())?,
-            secret: secret.unwrap_or_else(nothing_shown),
-            account,
-        })
-    }
-
-    /// A random disk secret for a server, as shown, or `None` for a
-    /// personal machine, whose password is the disk secret.
-    fn server_secret(&mut self, server: bool) -> Result<Option<Secret<String>>, Failure> {
-        if !server {
-            return Ok(None);
-        }
-        for _ in 0..4 {
-            let code = self.random_secret::<CODE>()?;
-            let text = code_text(code.expose());
-            if strong_pin(text.expose()) {
-                return shown(text.expose()).map(Some);
-            }
-        }
-        Err("entropy")
     }
 
     /// A new volume for a partition of `partition` bytes: its key, sealed
@@ -1126,6 +1043,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         match request {
             Request::Disk(_) => Ok(Answer::Disk(self.disk_state())),
             Request::Setup(setup) => self.setup(setup.name.0, setup.password.0),
+            Request::Confirm(confirm) => self.confirm(confirm.end.0),
             Request::Start(start) => self.start(start.secret.0),
             Request::Reseal(reseal) => self.reseal(reseal.code.0, reseal.password.0),
             _ => {
@@ -1234,10 +1152,6 @@ fn resealed_answer(secret: Option<Secret<String>>) -> Answer {
 }
 
 /// The text of an answer that shows no code or disk secret.
-const fn nothing_shown() -> Secret<String> {
-    Secret::new(String::new())
-}
-
 /// A code or a disk secret as the text a person is shown.
 fn shown(text: &[u8]) -> Result<Secret<String>, Failure> {
     core::str::from_utf8(text)

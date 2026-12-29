@@ -6,14 +6,15 @@ use alloc::vec;
 
 use adkos_tpm::revocation::HANDLES;
 use adkos_vault::attempts;
+use adkos_vault::disk_secret::code_text;
 use adkos_vault::header::{Kind, MAX_HEADER, Slot};
 use adkos_wire::Text;
 
 use super::release::NEWER_SEEN;
 use super::*;
 use crate::account::{
-    CreateRequest, Disk as State, DiskRequest, ResealRequest, SetupRequest, StartRequest,
-    UnlockRequest,
+    ConfirmRequest, CreateRequest, Disk as State, DiskRequest, ResealRequest, SetupRequest,
+    StartRequest, UnlockRequest,
 };
 use crate::tests::machine::Kernel;
 use world::{PARTITION, World};
@@ -24,18 +25,36 @@ const WRONG_PASSWORD: &str = "wrong horse 3";
 
 type Service<'w> = VolumeDesk<&'w world::Disk, &'w Kernel, &'w world::Chips>;
 
-fn setup(desk: &mut Service<'_>, name: &str, password: &str) -> Result<[String; 3], Failure> {
+/// Makes a new volume and answers its recovery code and a server's secret.
+fn make(desk: &mut Service<'_>, name: &str, password: &str) -> Result<[String; 2], Failure> {
     let request = SetupRequest::default()
         .with_name(Text(name))
         .with_password(Text(password));
     match desk.handle(&Request::Setup(request))? {
-        Answer::Setup {
-            recovery,
-            secret,
-            account,
-        } => Ok([recovery, secret, account].map(|text| text.expose().clone())),
+        Answer::Setup { recovery, secret } => {
+            Ok([recovery, secret].map(|text| text.expose().clone()))
+        }
         _ => panic!("not what a setup answers"),
     }
+}
+
+/// Types back `end` and answers the first account's recovery key.
+fn confirm(desk: &mut Service<'_>, end: &str) -> Result<String, Failure> {
+    let request = ConfirmRequest::default().with_end(Text(end));
+    match desk.handle(&Request::Confirm(request))? {
+        Answer::Confirmed(account) => Ok(account.expose().clone()),
+        _ => panic!("not what a confirmation answers"),
+    }
+}
+
+fn end_of(code: &str) -> &str {
+    code.rsplit('-').next().unwrap()
+}
+
+fn setup(desk: &mut Service<'_>, name: &str, password: &str) -> Result<[String; 3], Failure> {
+    let [recovery, secret] = make(desk, name, password)?;
+    let account = confirm(desk, end_of(&recovery))?;
+    Ok([recovery, secret, account])
 }
 
 fn start(desk: &mut Service<'_>, secret: &str) -> Result<(), Failure> {
@@ -151,6 +170,37 @@ fn a_disk_set_up_opens_with_its_password_on_every_boot() {
         assert_eq!((seen.key_list, seen.floor), (3, 5));
         assert_eq!((seen.index_key_list, seen.index_floor), (3, 5));
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_disk_is_not_written_until_its_code_is_typed_back() {
+    let world = World::default();
+    let mut desk = world.boot();
+    assert_eq!(confirm(&mut desk, ""), Err("bad request"));
+    let [first, _] = make(&mut desk, "ana", PASSWORD).unwrap();
+    let [code, _] = make(&mut desk, "ana", PASSWORD).unwrap();
+    for wrong in ["", end_of(&first), &code[..9], &code] {
+        assert_eq!(confirm(&mut desk, wrong), Err("wrong code"), "{wrong}");
+    }
+    assert_eq!(state(&mut desk), State::New);
+    assert!(world.disk.copies.borrow().is_none());
+    assert_eq!(unlock(&mut desk), Err("starting"));
+
+    let mut desk = world.boot();
+    assert_eq!(
+        state(&mut desk),
+        State::New,
+        "the power went before the code"
+    );
+    assert_eq!(confirm(&mut desk, end_of(&code)), Err("bad request"));
+    let [code, _] = make(&mut desk, "ana", PASSWORD).unwrap();
+    let account = confirm(&mut desk, &end_of(&code).to_uppercase());
+    assert!(!account.unwrap().is_empty());
+    assert_eq!(unlock(&mut desk), Ok(()));
+    assert_eq!(confirm(&mut desk, end_of(&code)), Err("bad request"));
+    assert_eq!(start(&mut world.boot(), &code), Ok(()));
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
 }
 
 #[test]

@@ -239,6 +239,13 @@ impl RecordedDisk {
         lock(&self.contents).record.len()
     }
 
+    /// Counts the writes and flushes the disk has finished, from another
+    /// thread too.
+    pub fn counter(&self) -> impl Fn() -> usize + Send + 'static {
+        let contents = Arc::clone(&self.contents);
+        move || lock(&contents).record.len()
+    }
+
     /// Ends the disk, whose machine is gone, and gives its record.
     pub fn into_record(self) -> Record {
         mem::take(&mut lock(&self.contents).record)

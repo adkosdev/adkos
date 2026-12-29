@@ -374,6 +374,14 @@ const SCENARIOS: &[(&str, Check)] = &[
         crate::flush_cuts::survives_a_power_cut_at_every_flush,
     ),
     (
+        "survives_a_power_cut_in_the_first_setup_with_a_tpm",
+        crate::setup_cuts::survives_a_power_cut_in_the_first_setup_with_a_tpm,
+    ),
+    (
+        "survives_a_power_cut_sealing_to_a_new_tpm",
+        crate::setup_cuts::survives_a_power_cut_sealing_to_a_new_tpm,
+    ),
+    (
         "throttles_passwords_on_a_full_volume",
         throttles_passwords_on_a_full_volume,
     ),
@@ -435,7 +443,7 @@ impl fmt::Display for Skipped {
 
 impl std::error::Error for Skipped {}
 
-fn skip(reason: &str) -> Result {
+pub fn skip(reason: &str) -> Result {
     let reason = reason.to_owned();
     Err(Box::new(Skipped { reason }))
 }
@@ -449,7 +457,7 @@ pub fn is_skipped(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bo
 /// Whether a skipped scenario fails the run: in CI, which sets `CI`, and
 /// wherever `ADKOS_REQUIRE_TOOLS` is set, since a check that does not run
 /// there would pass unseen.
-fn skips_fail() -> bool {
+pub fn skips_fail() -> bool {
     env::var_os("CI").is_some() || env::var_os("ADKOS_REQUIRE_TOOLS").is_some()
 }
 
@@ -2816,9 +2824,20 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
     session.expect(NEW_DISK_PROMPT)?;
     let ended_before = processes_ended(&session);
     session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
-    thread::sleep(after);
+    let lost_at = Instant::now() + after;
+    let shown = session.expect_within(after, RECOVERY_CODE)?;
+    if let Some(line) = &shown {
+        types_the_end_back(&mut session, line)?;
+        thread::sleep(lost_at.saturating_duration_since(Instant::now()));
+    }
     session.pull_the_tpm()?;
     session.allow(after);
+    if shown.is_none() {
+        let line = first_of(&mut session, &[RECOVERY_CODE, SHELL_READY])?;
+        if line.contains(RECOVERY_CODE) {
+            types_the_end_back(&mut session, &line)?;
+        }
+    }
     session.sees("adkos: process 9 says shell ready")?;
     answers_a_command(&mut session)?;
     session.settle()?;
@@ -2844,7 +2863,7 @@ fn opens_or_makes_the_disk(session: &mut Session) -> Result {
     let asked = first_of(session, &[NEW_DISK_PROMPT, LOCKED_PROMPT])?;
     let made = asked.contains(NEW_DISK_PROMPT);
     if made {
-        session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+        makes_the_disk(session)?;
     } else {
         session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
     }
@@ -2874,7 +2893,7 @@ fn answers_a_command(session: &mut Session) -> Result {
 }
 
 /// Waits for the first line that holds one of `patterns`.
-fn first_of(session: &mut Session, patterns: &[&str]) -> Result<String> {
+pub fn first_of(session: &mut Session, patterns: &[&str]) -> Result<String> {
     loop {
         let line = session
             .expect("")
@@ -4733,9 +4752,13 @@ fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
     session.expect("adkos: process 9 says error: passwords differ")?;
     session.expect(asked)?;
     session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+    let shown = shown_code(session, RECOVERY_CODE, 79)?;
+    session.type_serial(&format!("{}\r", &shown[..9]))?;
+    session.expect("adkos: process 9 says error: that is not the end of the code")?;
+    let disk = shown_code(session, RECOVERY_CODE, 79)?;
+    types_the_end_back(session, &disk)?;
     session.expect("adkos: process 9 says created ana")?;
     let recovery = shown_code(session, "adkos: process 9 says recovery key ", 49)?;
-    let disk = shown_code(session, "adkos: process 9 says disk recovery code: ", 79)?;
     let mounted = session.sees("adkos: process 14 says files ok disk=0 ")?;
     if !(mounted.contains(" lost=0 blocks=") && mounted.ends_with(" formatted=yes")) {
         return Err(format!("unexpected mount {mounted:?}").into());
@@ -4779,7 +4802,7 @@ fn unlocks_once_the_wait_ends(session: &mut Session) -> Result {
 
 /// Unlocks the first user, whom setting up the disk leaves locked, which
 /// gives the shell their session.
-fn unlocks_the_first_user(session: &mut Session) -> Result {
+pub fn unlocks_the_first_user(session: &mut Session) -> Result {
     session.type_serial(&format!("unlock user ana\r{DISK_PASSWORD}\r"))?;
     session.expect("adkos: process 9 says unlocked ana")?;
     Ok(())
@@ -4885,8 +4908,24 @@ fn refuses_a_tpm_chip_without_its_certificate(esp: &Path) -> Result {
     session.reject("users sealed")
 }
 
+/// Types the name and password of the first user of a new disk, `ana` with
+/// [`DISK_PASSWORD`], and then the end of the recovery code the shell shows,
+/// which it answers.
+pub fn makes_the_disk(session: &mut Session) -> Result<String> {
+    session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+    let code = shown_code(session, RECOVERY_CODE, 79)?;
+    types_the_end_back(session, &code)?;
+    Ok(code)
+}
+
+/// Types the end of the recovery code that `line` ends with.
+pub fn types_the_end_back(session: &mut Session, line: &str) -> Result {
+    let end = line.trim_end().rsplit('-').next().unwrap_or_default();
+    session.type_serial(&format!("{end}\r"))
+}
+
 /// The code a line that starts with `prefix` shows, of `len` characters.
-fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String> {
+pub fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String> {
     let line = session.expect(prefix)?;
     line.rsplit(' ')
         .next()
@@ -5137,15 +5176,21 @@ const NO_IOMMU_WARNING: &str =
 const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM need not \
 prove it is genuine, so a device on its bus could read the disk's secret or block its writes";
 /// What the shell asks when the TPM changed and the disk can be sealed again.
-const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user may then need their recovery key";
+pub const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user may then need their recovery key";
 
 /// What the shell asks when the disk is locked.
-const LOCKED_PROMPT: &str = "adkos: process 9 says disk locked: type its password or recovery code";
+pub const LOCKED_PROMPT: &str =
+    "adkos: process 9 says disk locked: type its password or recovery code";
 /// What the shell asks on a machine whose disk holds no volume yet.
-const NEW_DISK_PROMPT: &str = "adkos: process 9 says new disk: type the first user's name";
+pub const NEW_DISK_PROMPT: &str = "adkos: process 9 says new disk: type the first user's name";
+
+/// What the shell writes before the recovery code of a new disk.
+pub const RECOVERY_CODE: &str = "adkos: process 9 says disk recovery code: ";
+/// What the shell writes once the disk is open or stays closed.
+pub const SHELL_READY: &str = "adkos: process 9 says shell ready";
 
 /// Types `secret` at the next boot prompt of a locked disk.
-fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
+pub fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
     session.expect(LOCKED_PROMPT)?;
     session.type_serial(&format!("{secret}\r"))?;
     Ok(())

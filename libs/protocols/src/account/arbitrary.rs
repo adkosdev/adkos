@@ -26,7 +26,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true, true, true,
         ]) {
             1 => Self::BadName,
             2 => Self::Exists,
@@ -50,6 +50,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             20 => Self::BootOptions,
             21 => Self::FirstUnlock,
             22 => Self::OutOfStep,
+            23 => Self::WrongCode,
             _ => Self::BadRequest,
         }
     }
@@ -248,7 +249,6 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for SetupResponse<'a> {
         Self {
             recovery: wire::arbitrary::Arbitrary::arbitrary(source, level),
             secret: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            account: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -320,11 +320,27 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for RenewRecoveryResponse<'a> {
     }
 }
 
+impl<'a> wire::arbitrary::Arbitrary<'a> for ConfirmRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            end: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl<'a> wire::arbitrary::Arbitrary<'a> for ConfirmResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            account: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true,
+            true, true, true,
         ]) {
             1 => Self::Unlock(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Get(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -341,6 +357,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             13 => Self::Reseal(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             14 => Self::Claim(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             15 => Self::RenewRecovery(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            16 => Self::Confirm(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Create(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

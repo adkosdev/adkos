@@ -82,6 +82,7 @@ examine_globs = [
     "user/src/volume_desk/anchor.rs",
     "user/src/volume_desk/answers.rs",
     "user/src/volume_desk/settling.rs",
+    "user/src/volume_desk/setup.rs",
     "user/src/boot_records.rs",
     "user/src/keyboard_controller.rs",
     "user/src/lending.rs",

@@ -1293,6 +1293,27 @@ impl Session {
         }
     }
 
+    /// The next line that holds `pattern`, if it comes within `limit`.
+    pub fn expect_within(&mut self, limit: Duration, pattern: &str) -> Result<Option<String>> {
+        let end = Instant::now() + limit;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    self.transcript.push(line.clone());
+                    if line.contains(pattern) {
+                        return Ok(Some(line));
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Err(RecvTimeoutError::Disconnected) => {
+                    let reason = self.exit_reason();
+                    return Err(self.failure(pattern, &reason));
+                }
+            }
+        }
+    }
+
     /// Resets the machine as its reset button does and forgets what it wrote
     /// until then, so that every later check reads the new boot only. Fails if
     /// the boot it interrupts had already gone wrong. The machine must be one

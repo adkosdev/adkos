@@ -28,6 +28,10 @@ const OUT_OF_STEP: &str = "this disk is not as this machine left it: it is an ol
 what was written, or the tpm was put back. Passwords changed and accounts removed since then are \
 back as they were. To go on with it, type the disk recovery code";
 
+/// What the shell asks for under the recovery code of a new disk.
+const WRITE_IT_DOWN: &str = "write it down: if the tpm fails, only this code opens the disk. \
+To set up the disk, type the last nine characters of the code";
+
 /// The users service, and the sessions it answers.
 pub trait Users {
     /// Sends `request` on the account's `session`, or on the service's own
@@ -388,15 +392,36 @@ impl<U: Users> Unlocked<U> {
             .users
             .call::<accounts::SetupResponse<'_>>(None, &request, reply, &mut slot)
         {
-            Ok(set) => {
-                if set.account.0.is_empty() {
-                    writeln!(console, "error: {name} not created")?;
-                } else {
-                    writeln!(console, "created {name}\nrecovery key {}", set.account.0)?;
-                }
-                writeln!(console, "disk recovery code: {}", set.recovery.0)
-            }
+            Ok(set) => self.confirm_code(name, set.recovery.0, console),
             Err(fault) => refused(fault, console),
+        }
+    }
+
+    /// Shows the disk's recovery `code` until the person types its end back,
+    /// which sets up the disk with the first user `name`.
+    fn confirm_code(&self, name: &str, code: &str, console: &mut impl Console) -> fmt::Result {
+        loop {
+            writeln!(console, "disk recovery code: {code}\n{WRITE_IT_DOWN}")?;
+            let mut end = Secret::unfilled();
+            let end = console.ask(end.expose_mut(), true)?;
+            let request =
+                accounts::Request::Confirm(accounts::ConfirmRequest::default().with_end(Text(end)));
+            let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
+            let (reply, mut slot) = (buffer.expose_mut(), 0);
+            let confirmed = self
+                .users
+                .call::<accounts::ConfirmResponse<'_>>(None, &request, reply, &mut slot);
+            return match confirmed {
+                Err(Fault::Failed(Failure::WrongCode) | Fault::Channel(Error::BadCall)) => {
+                    refused(Fault::Failed(Failure::WrongCode), console)?;
+                    continue;
+                }
+                Err(fault) => refused(fault, console),
+                Ok(set) if set.account.0.is_empty() => {
+                    writeln!(console, "error: {name} not created")
+                }
+                Ok(set) => writeln!(console, "created {name}\nrecovery key {}", set.account.0),
+            };
         }
     }
 

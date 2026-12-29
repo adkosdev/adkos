@@ -204,30 +204,43 @@ fn volume_key(disk: &[u8]) -> Result<Key> {
     Ok(*key.ok_or("the password does not open the disk")?.expose())
 }
 
-fn copies(disk: &[u8]) -> Result<adkos_vault::header::Copies<'_>> {
+/// The header of the volume that starts `disk`.
+pub fn copies(disk: &[u8]) -> Result<adkos_vault::header::Copies<'_>> {
     let (first, second) = disk[..2 * COPY].split_at(COPY);
     adkos_vault::header::read([first, second], disk.len() as u64)
         .map_err(|refused| format!("the header is refused: {refused:?}").into())
 }
 
-/// The files at the root of the volume on `disk`, mounted as `files` mounts
-/// it, which then takes one more file.
-fn tree(disk: &[u8], key: &Key) -> Result<Tree> {
+/// The volume on `disk`, read into `memory` and mounted with its `key` as
+/// `files` mounts it.
+pub fn mounted<'m>(
+    disk: &[u8],
+    key: &Key,
+    memory: &'m mut Memory,
+) -> Result<Files<&'m mut Memory>> {
     let copies = copies(disk)?;
     let header = copies.prove(key).ok_or("the header is not proved")?;
     let (keys, identity) = header.header().file_system(key);
     let blocks = disk[usize::try_from(FILE_SYSTEM)?..].as_chunks::<BLOCK>().0;
-    let mut memory = Memory::new(blocks.len() as u64);
+    *memory = Memory::new(blocks.len() as u64);
     memory.blocks = (0..)
         .zip(blocks.iter().map(|block: &Block| Box::new(*block)))
         .collect();
-    let mut files = Volume::mount(&mut memory, keys, identity)
+    let mut files = Volume::mount(memory, keys, identity)
         .and_then(Files::mount)
         .map_err(|error| format!("the volume does not mount: {error:?}"))?;
     let recorded = files.superblock().map_err(refused)?.header_generation;
     if header.header().generation() < recorded {
         return Err("the header is older than its volume".into());
     }
+    Ok(files)
+}
+
+/// The files at the root of the volume on `disk`, which then takes one more
+/// file.
+fn tree(disk: &[u8], key: &Key) -> Result<Tree> {
+    let mut memory = Memory::new(0);
+    let mut files = mounted(disk, key, &mut memory)?;
     let mut names = vec![PROGRAM.to_owned()];
     for listed in files.list(ROOT, 0, MOST_NAMES).map_err(refused)? {
         if listed.kind != Some(Kind::Directory) {

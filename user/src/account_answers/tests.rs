@@ -91,8 +91,7 @@ fn each_answer_reaches_the_client_whole() {
         .with_session(Handle::new(SESSION));
     let setup = SetupResponse::default()
         .with_recovery(Text("one"))
-        .with_secret(Text("two"))
-        .with_account(Text("three"));
+        .with_secret(Text("two"));
     let unlocked = UnlockResponse::default().with_session(Handle::new(SESSION));
     for (answer, expected, handle) in [
         (Answer::Done, body(&PasswordResponse::default()), None),
@@ -126,9 +125,13 @@ fn each_answer_reaches_the_client_whole() {
             Answer::Setup {
                 recovery: secret("one"),
                 secret: secret("two"),
-                account: secret("three"),
             },
             body(&setup),
+            None,
+        ),
+        (
+            Answer::Confirmed(secret("key")),
+            body(&ConfirmResponse::default().with_account(Text("key"))),
             None,
         ),
         (

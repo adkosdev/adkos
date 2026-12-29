@@ -49,7 +49,8 @@ without a limit, or open an account with its recovery key.
   only catches typing errors, and neither the BIP39 seed derivation nor BIP32,
   which rests on classical elliptic curves, is used.
 - It is typed whole, and only on the trusted path, on the machine itself.
-  Setup asks for three words at random to check that it was written down; no
+  Setup asks for three words at random to check that it was written down, as it
+  asks today for the end of the hexadecimal code; no
   later step accepts part of it, since a few words carry too few bits and
   checking them would mean storing hints.
 - Its 256 bits are the disk's recovery code written as words: the `Recovery`
