@@ -228,6 +228,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "opens_a_disk_with_a_worn_header_copy",
         opens_a_disk_with_a_worn_header_copy,
     ),
+    (
+        "opens_the_disk_after_a_firmware_update",
+        crate::firmware_update::opens_the_disk_after_a_firmware_update,
+    ),
     ("opens_the_disk_with_the_least_memory", |esp| {
         opens_the_disk_with_the_least_memory(esp)
     }),
@@ -4742,7 +4746,7 @@ fn hands_over_the_event_log(session: &mut Session) -> Result {
 /// Answers the first boot's questions on a new encrypted disk: no name and
 /// a password too weak for the disk are refused, then `ana` is created with
 /// [`DISK_PASSWORD`]. Returns her recovery key and the disk's recovery code.
-fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
+pub fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
     let asked = NEW_DISK_PROMPT;
     session.expect(asked)?;
     session.type_serial("\r")?;
