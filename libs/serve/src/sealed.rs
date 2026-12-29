@@ -119,7 +119,7 @@ const fn failure(error: Error) -> Failure {
         Error::NotFound => Failure::NotFound,
         Error::Exists => Failure::Exists,
         Error::NotEmpty => Failure::NotEmpty,
-        Error::Full => Failure::Full,
+        Error::Full | Error::TooManyAside => Failure::Full,
         Error::BadName => Failure::BadName,
         Error::NotDirectory => Failure::NotDirectory,
         Error::IsDirectory => Failure::IsDirectory,
