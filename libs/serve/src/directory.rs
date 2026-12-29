@@ -3,8 +3,6 @@
 //!
 //! Attack: `fuzz serve_directory`
 
-use core::fmt;
-
 use adkos_fs::v7::extents::Owner;
 use adkos_fs::v7::files::{Files, ROOT};
 use adkos_fs::v7::inode::{self, Inode};
@@ -28,17 +26,15 @@ pub trait Pairs {
 }
 
 /// What answers a request: the volume, its open channels and the date `now`.
+#[expect(
+    missing_debug_implementations,
+    reason = "the volume it reaches holds keys"
+)]
 pub struct Service<'s, D: Device, P> {
     pub files: &'s mut Files<D>,
     pub channels: &'s mut Channels,
     pub pairs: &'s mut P,
     pub now: u64,
-}
-
-impl<D: Device, P> fmt::Debug for Service<'_, D, P> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Service").finish_non_exhaustive()
-    }
 }
 
 /// What a path leads to.
@@ -249,18 +245,15 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
             self.place(here, asked.path.0)?,
             self.place(here, asked.to.0)?,
         );
-        let (moved, inode) = self.child(from)?;
+        let (moved, _) = self.child(from)?;
         if from == to {
             return Ok(MoveToResponse::default());
         }
         if from.1 != to.1 {
             check_new(to.1).map_err(failure)?;
         }
-        if let Some((_, there)) = self.found(to)? {
-            let is_directory = |inode: &Inode| inode.kind == inode::Kind::Directory;
-            if !asked.replace || is_directory(&inode) || is_directory(&there) {
-                return Err(Failure::Exists);
-            }
+        if self.found(to)?.is_some() && !asked.replace {
+            return Err(Failure::Exists);
         }
         let (source, target) = ((from.0, from.1.as_bytes()), (to.0, to.1.as_bytes()));
         self.files
