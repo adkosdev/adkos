@@ -276,7 +276,7 @@ fn reply<'v, T: Wire<'v>>(
     wire::answer(header, result, open_file::SINCE, bytes, handles)
 }
 
-const fn failure(error: Error) -> Failure {
+pub(crate) const fn failure(error: Error) -> Failure {
     match error {
         Error::NotFound => Failure::Gone,
         Error::Full => Failure::NoRoom,
