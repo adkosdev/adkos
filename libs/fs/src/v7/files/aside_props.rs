@@ -124,7 +124,7 @@ fn is_device(done: Result<(), Error>, state: &State) -> Result<(), Model> {
 fn place(files: &mut Volumes<'_>, state: &mut State, at: usize, path: &str) -> Result<(), Model> {
     let (aside, content) = state.aside[at].clone();
     let Ok((owner, inode)) = files.lookup(path) else {
-        return Ok(());
+        return place_in(files, state, at, path);
     };
     let placed = files.place(aside, owner, 9);
     if inode.kind == Kind::Directory {
@@ -152,6 +152,37 @@ fn place(files: &mut Volumes<'_>, state: &mut State, at: usize, path: &str) -> R
         files.place(aside, owner, 9),
         Err(Error::NotFound | Error::Device)
     ));
+    Ok(())
+}
+
+/// Gives the name `path`, which nothing has, to a file aside.
+fn place_in(
+    files: &mut Volumes<'_>,
+    state: &mut State,
+    at: usize,
+    path: &str,
+) -> Result<(), Model> {
+    let (directory, name) = path.rsplit_once('/').unwrap();
+    let Ok((directory, _)) = files.lookup(directory) else {
+        return Ok(());
+    };
+    let (aside, content) = state.aside[at].clone();
+    match files.place_in(aside, directory, name.as_bytes(), 9) {
+        Err(Error::NotDirectory) => return Ok(()),
+        Err(error) => {
+            assert_eq!(error, Error::Device);
+            state.aside.remove(at);
+            let mut after = state.tree.clone();
+            after.insert(path.into(), Some(content));
+            return Err(after);
+        }
+        Ok(owner) => {
+            assert_ne!(owner, aside);
+            assert_eq!(files.open(aside), Err(Error::NotFound));
+        }
+    }
+    state.aside.remove(at);
+    state.tree.insert(path.into(), Some(content));
     Ok(())
 }
 
@@ -414,4 +445,35 @@ fn damage_to_a_file_aside_loses_no_other_one_in_use() {
     files.drop_aside(bad);
     assert_eq!((files.lost(), files.aside.len()), (1, 0));
     files.create("new", Kind::File, 1).unwrap();
+}
+
+#[test]
+fn a_name_that_is_taken_keeps_the_file_aside() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    let directory = files.create("d", Kind::Directory, 1).unwrap();
+    let taken = files.create_with("d/a", &[1; 5], 1).unwrap();
+    let aside = files.make_aside(1).unwrap();
+    files.write(aside, 0, &[2; 3], 1).unwrap();
+    for (name, error) in [(&b"a"[..], Error::Exists), (b"a/b", Error::BadName)] {
+        assert_eq!(files.place_in(aside, directory, name, 2), Err(error));
+    }
+    assert_eq!(
+        files.place_in(aside, taken, b"b", 2),
+        Err(Error::NotDirectory)
+    );
+    assert_eq!(
+        files.place_in(taken, directory, b"b", 2),
+        Err(Error::NotFound)
+    );
+    let owner = files.place_in(aside, directory, b"b", 2).unwrap();
+    assert_eq!(files.lookup("d/b").unwrap().0, owner);
+    let mut content = [0; 4];
+    assert_eq!(files.read(owner, 0, &mut content), Ok(3));
+    assert_eq!(content, [2, 2, 2, 0]);
+    assert_eq!(
+        files.place_in(aside, directory, b"c", 2),
+        Err(Error::NotFound)
+    );
+    check_whole(&mut files);
 }

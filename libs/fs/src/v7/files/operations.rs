@@ -29,7 +29,7 @@ pub const ROOT: Owner = Owner {
 /// Where a name is: by its path from a directory, whose names are all in clear,
 /// or in the directory of a handle, as that directory keeps it.
 #[derive(Clone, Copy)]
-enum Place<'n> {
+pub(super) enum Place<'n> {
     Path(Owner, &'n str),
     In(Owner, &'n [u8]),
 }
@@ -170,17 +170,25 @@ impl<D: Device> Files<D> {
         if !matches!(inode.kind, Kind::File | Kind::Directory) {
             return Err(Error::BadName);
         }
-        let now = inode.created;
-        self.operation(|files| {
-            let (parent, name) = files.parent(place)?;
-            files.check_absent(parent, name)?;
-            let owner = files.new_inode(inode)?;
-            if promised.is_some_and(|promised| promised != owner) {
-                return Err(Error::OtherHandle);
-            }
-            files.link(parent, name, owner, now)?;
-            Ok(owner)
-        })
+        self.operation(|files| files.make_named(place, inode, promised))
+    }
+
+    /// Makes `inode`, new, with the name of `place`, which nothing has, and the
+    /// handle `promised`, if any was.
+    pub(super) fn make_named(
+        &mut self,
+        place: Place<'_>,
+        inode: Inode,
+        promised: Option<Owner>,
+    ) -> Result<Owner, Error> {
+        let (parent, name) = self.parent(place)?;
+        self.check_absent(parent, name)?;
+        let owner = self.new_inode(inode)?;
+        if promised.is_some_and(|promised| promised != owner) {
+            return Err(Error::OtherHandle);
+        }
+        self.link(parent, name, owner, inode.created)?;
+        Ok(owner)
     }
 
     /// Makes a file with `data`, all or nothing.
@@ -725,7 +733,7 @@ impl<D: Device> Files<D> {
 
     /// Refuses a file without a key in a directory with one, where it would
     /// pass for a file of the account.
-    fn check_key(&mut self, directory: Owner, inode: &Inode) -> Result<(), Error> {
+    pub(super) fn check_key(&mut self, directory: Owner, inode: &Inode) -> Result<(), Error> {
         if self.open_directory(directory)?.has_key() && !inode.has_key() {
             return Err(Error::BadName);
         }
@@ -823,7 +831,7 @@ fn named(name: &[u8], owner: Owner) -> directory::Entry {
 }
 
 /// An empty inode made `now`.
-fn new_inode(kind: Kind, now: u64) -> Inode {
+pub(super) fn new_inode(kind: Kind, now: u64) -> Inode {
     Inode {
         kind,
         created: now,
