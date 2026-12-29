@@ -343,6 +343,10 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of an address in `udp` | `libs/protocols/src/udp.rs::MAX_IP` | `libs/protocols/src/tests/internet.rs::the_bytes_of_an_address_are_bounded` |
 | Bytes of a connection in one message | `libs/protocols/src/tcp.rs::MAX_DATA` | `libs/protocols/src/tests/internet.rs::the_bytes_of_a_connection_in_a_message_are_bounded` |
 | Bytes of a datagram in one message | `libs/protocols/src/udp.rs::MAX_DATA` | `libs/protocols/src/tests/internet.rs::the_bytes_of_a_datagram_in_a_message_are_bounded` |
+| Bytes of a path below a directory that was lent | `libs/protocols/src/directory.rs::MAX_PATH` | `libs/protocols/src/tests/files.rs::the_path_below_a_directory_is_bounded` |
+| Bytes of the name of an entry of a directory | `libs/protocols/src/directory.rs::MAX_NAME` | `libs/protocols/src/tests/files.rs::the_name_of_an_entry_is_bounded` |
+| Entries of a directory listed at once | `libs/protocols/src/directory.rs::MAX_ENTRIES` | `libs/protocols/src/tests/files.rs::the_entries_listed_at_once_are_bounded` |
+| Bytes of an open file in one message | `libs/protocols/src/open_file.rs::MAX_DATA` | `libs/protocols/src/tests/files.rs::the_bytes_of_a_file_in_a_message_are_bounded` |
 
 ## Not limits
 

@@ -10,7 +10,8 @@ Rust and without a runtime of ours.
 `socket`, `block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format, and every protocol served today runs on it. The
 others (`device`, the buses, the unserved device classes, `health`, `firmware`,
-`terminal`, `launch`, `program`, `byte_stream`, `internet` and its sockets) are defined in the IDL and are served on it when their servers come.
+`terminal`, `launch`, `program`, `byte_stream`, `internet` and its
+sockets, `directory` and `open_file`) are defined in the IDL and are served on it when their servers come.
 
 ## Messages
 

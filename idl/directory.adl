@@ -1,0 +1,109 @@
+/// A directory that a program was lent, and what is in it, served by `files`. A
+/// program reaches what is below and nothing above or beside: a path goes down
+/// from here, as `notes/today.txt`, and one that is empty, begins with `/` or
+/// has a part that is empty, `.` or `..` is a `bad_name`. There are no links, so a
+/// path never leads elsewhere. `docs/files.md` says how `std` uses this. It takes
+/// the place of `file`, which programs use until this is served.
+///
+/// The channel is for the directory itself, not for its path: it stays when that
+/// one is moved, and tells `gone` once it is removed. What a user's own key
+/// protects is not seen here.
+///
+/// Each change is whole or not there after the power is cut, in the order they
+/// were answered, and is on the disk once it is answered.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol directory = 53 @since(0) {
+    const MAX_PATH = 512;
+    const MAX_NAME = 255;
+    const MAX_ENTRIES = 12;
+
+    /// What a channel is for. One never gives another more than it has itself.
+    bits Rights : u16 {
+        /// To read files, and to see what there is.
+        read = 0x1,
+        /// To change what files hold.
+        write = 0x2,
+        /// To make, move and remove what is in a directory.
+        arrange = 0x4,
+    }
+
+    enum Kind : u8 { file = 0, directory = 1 }
+
+    struct About {
+        kind: Kind;
+        /// Of a file, its bytes; of a directory, 0.
+        size: u64;
+        /// When what it holds changed last, in nanoseconds since 1970-01-01, as
+        /// `utc` of `clock`.
+        modified: u64;
+    }
+
+    struct Entry {
+        name: string<MAX_NAME>;
+        about: About;
+    }
+
+    /// How to open a file.
+    bits How : u16 {
+        /// Makes it if it is not there, which needs `arrange`.
+        make = 0x1,
+        /// Fails with `exists` if it is there. Only with `make`.
+        fresh = 0x2,
+        /// Empties it. Needs `write`.
+        empty = 0x4,
+        /// Fails with `busy` if it is open, and nobody else opens it until all
+        /// the channels that come from this one closed.
+        alone = 0x8,
+        /// Opens a new empty file to put in its place, as `aside` of
+        /// `open_file` does. With `make` there may be none yet.
+        aside = 0x10,
+    }
+
+    enum Failure : u32 {
+        /// The channel has no right to it.
+        refused = 1,
+        not_found = 2,
+        exists = 3,
+        not_empty = 4,
+        /// A part of the path that must be a directory, or a file, is not.
+        not_directory = 5,
+        is_directory = 6,
+        bad_name = 7,
+        /// The directory of this channel was removed.
+        gone = 8,
+        busy = 9,
+        /// No room left on the disk, or for this user.
+        no_room = 10,
+        read_only = 11,
+        /// The disk failed, or what it holds is not what was written.
+        failed = 12,
+        /// Too many channels are open.
+        full = 13,
+    }
+
+    @1 open(path: string<MAX_PATH>, how: How, rights: Rights) -> (file: handle<open_file>) ! Failure;
+    /// A channel to a directory below, or to this same one if the path is empty.
+    @2 enter(path: string<MAX_PATH>, rights: Rights) -> (directory: handle<directory>) ! Failure;
+    /// What comes after a name in the order of their bytes, or from the first if
+    /// it is empty, and whether more follows. So what is there all the time is
+    /// told once, whatever changes meanwhile.
+    @3 list(after: string<MAX_NAME>) -> (entries: vec<Entry, MAX_ENTRIES>, more: bool) ! Failure;
+    /// What is at a path, or this directory if it is empty.
+    @4 about(path: string<MAX_PATH>) -> (about: About, rights: Rights) ! Failure;
+    /// Makes a directory.
+    @5 make(path: string<MAX_PATH>) -> () ! Failure;
+    /// Removes a file or an empty directory. A channel that has it open tells
+    /// `gone` from now on.
+    @6 remove(path: string<MAX_PATH>) -> () ! Failure;
+    /// Moves a file or a directory below this one. If a file is there already, it
+    /// takes its place if `replace`, and else it tells `exists`.
+    @7 move_to(path: string<MAX_PATH>, to: string<MAX_PATH>, replace: bool) -> () ! Failure;
+    /// Tells from now on, or no longer, what changes in this directory, but not
+    /// further below. Needs `read`.
+    @8 watch(on: bool) -> () ! Failure;
+    /// Something changed at that name, but not who did it. One name is told once
+    /// for all its changes until the client takes it. If it is empty, more
+    /// changed than could be told: the client lists the directory again.
+    @9 event changed(name: string<MAX_NAME>);
+}

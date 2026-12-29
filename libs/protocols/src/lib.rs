@@ -22,6 +22,7 @@ pub mod device;
 pub mod device_firmware;
 pub mod device_health;
 pub mod device_power;
+pub mod directory;
 pub mod display;
 pub mod display_frames;
 pub mod echo;
@@ -41,6 +42,7 @@ pub mod launch;
 pub mod launch_program;
 pub mod network;
 pub mod network_queue;
+pub mod open_file;
 pub mod output_aid;
 pub mod power_source;
 pub mod process;
@@ -88,6 +90,7 @@ macro_rules! every_protocol {
                 device_firmware,
                 device_health,
                 device_power,
+                directory,
                 display,
                 display_frames,
                 echo,
@@ -104,6 +107,7 @@ macro_rules! every_protocol {
                 launch_program,
                 network,
                 network_queue,
+                open_file,
                 output_aid,
                 power_source,
                 program,
@@ -138,6 +142,7 @@ macro_rules! every_protocol {
                 device_firmware,
                 device_health,
                 device_power,
+                directory,
                 display,
                 display_frames,
                 gpio,
@@ -177,6 +182,7 @@ macro_rules! every_protocol {
                 device_firmware,
                 device_health,
                 device_power,
+                directory,
                 display,
                 display_frames,
                 echo,
@@ -192,6 +198,7 @@ macro_rules! every_protocol {
                 launch_program,
                 network,
                 network_queue,
+                open_file,
                 output_aid,
                 power_source,
                 program,

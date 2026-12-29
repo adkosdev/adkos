@@ -16,6 +16,7 @@
 26 device_firmware
 25 device_health
 24 device_power
+53 directory
 35 display
 36 display_frames
 1 echo
@@ -33,6 +34,7 @@
 47 launch_program
 31 network
 32 network_queue
+54 open_file
 43 output_aid
 15 power_source
 7 process

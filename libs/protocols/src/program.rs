@@ -606,13 +606,16 @@ wire::empty!(DirectoryRequest);
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct DirectoryResponse {
-    pub directory: wire::Handle<crate::file::Endpoint>,
+    pub directory: wire::Handle<crate::directory::Endpoint>,
 }
 
 impl DirectoryResponse {
     /// Sets `directory`.
     #[must_use]
-    pub const fn with_directory(mut self, directory: wire::Handle<crate::file::Endpoint>) -> Self {
+    pub const fn with_directory(
+        mut self,
+        directory: wire::Handle<crate::directory::Endpoint>,
+    ) -> Self {
         self.directory = directory;
         self
     }
@@ -1209,7 +1212,7 @@ mod tests {
         );
         assert_eq!(
             DirectoryResponse::default()
-                .with_directory(<wire::Handle<crate::file::Endpoint>>::default()),
+                .with_directory(<wire::Handle<crate::directory::Endpoint>>::default()),
             DirectoryResponse::default()
         );
     }

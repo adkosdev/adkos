@@ -101,7 +101,7 @@ protocol program = 45 @since(0) {
     /// arguments hold a NUL.
     @2 variables(from: u32) -> (variables: vec<Variable, MAX_VARIABLES>, more: bool);
     /// The directory it works in, which it knows by no path.
-    @3 directory() -> (directory: handle<file>) ! Failure;
+    @3 directory() -> (directory: handle<directory>) ! Failure;
     @4 stream(which: Which) -> (stream: Stream) ! Failure;
     /// An object that the client of `launch` lent it under that name. It never
     /// is what the profile lets the program reach, such as the network, which

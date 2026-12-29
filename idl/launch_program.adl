@@ -87,7 +87,7 @@ protocol launch_program = 47 @since(0) {
     @1 arguments(arguments: vec<Argument, MAX_ARGUMENTS>) -> () ! Failure;
     /// Adds variables. One given again takes the place of the first.
     @2 variables(variables: vec<Variable, MAX_VARIABLES>) -> () ! Failure;
-    @3 directory(directory: handle<file>) -> () ! Failure;
+    @3 directory(directory: handle<directory>) -> () ! Failure;
     @4 stream(which: Which, stream: Stream) -> () ! Failure;
     /// Lends an object under a name, in place of the one of that name.
     @5 lend(name: string<MAX_NAME>, object: handle) -> () ! Failure;

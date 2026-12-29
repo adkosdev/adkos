@@ -95,7 +95,7 @@ impl wire::Wire<'_> for Limits {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct FromFile<'a> {
-    pub file: wire::Handle<crate::file::Endpoint>,
+    pub file: wire::Handle<crate::open_file::Endpoint>,
     /// Its first argument. Nobody else takes it for what the program is.
     pub name: wire::Text<'a, MAX_NAME>,
     pub limits: Limits,
@@ -104,7 +104,7 @@ pub struct FromFile<'a> {
 impl<'a> FromFile<'a> {
     /// Sets `file`.
     #[must_use]
-    pub const fn with_file(mut self, file: wire::Handle<crate::file::Endpoint>) -> Self {
+    pub const fn with_file(mut self, file: wire::Handle<crate::open_file::Endpoint>) -> Self {
         self.file = file;
         self
     }
@@ -520,7 +520,7 @@ mod tests {
         );
         assert_eq!(
             FromFile::default()
-                .with_file(<wire::Handle<crate::file::Endpoint>>::default())
+                .with_file(<wire::Handle<crate::open_file::Endpoint>>::default())
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
                 .with_limits(<Limits>::default()),
             FromFile::default()

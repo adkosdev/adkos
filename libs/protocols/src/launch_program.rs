@@ -475,13 +475,16 @@ pub const DIRECTORY: u32 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct DirectoryRequest {
-    pub directory: wire::Handle<crate::file::Endpoint>,
+    pub directory: wire::Handle<crate::directory::Endpoint>,
 }
 
 impl DirectoryRequest {
     /// Sets `directory`.
     #[must_use]
-    pub const fn with_directory(mut self, directory: wire::Handle<crate::file::Endpoint>) -> Self {
+    pub const fn with_directory(
+        mut self,
+        directory: wire::Handle<crate::directory::Endpoint>,
+    ) -> Self {
         self.directory = directory;
         self
     }
@@ -1221,7 +1224,7 @@ mod tests {
         );
         assert_eq!(
             DirectoryRequest::default()
-                .with_directory(<wire::Handle<crate::file::Endpoint>>::default()),
+                .with_directory(<wire::Handle<crate::directory::Endpoint>>::default()),
             DirectoryRequest::default()
         );
         assert_eq!(

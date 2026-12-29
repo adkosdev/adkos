@@ -1,0 +1,89 @@
+/// A file that a program opened in a `directory` or was lent, with the rights that
+/// it was opened with. Any number of its channels read and write at once.
+///
+/// The channel is for the file itself, not for its path: it stays when that one
+/// is moved, and every call tells `gone` once it is removed or another took its
+/// place.
+///
+/// What was written is on the disk once a `write` with `durable` or a `sync` is
+/// answered. Until then all of it, a part or nothing may be there after the
+/// power is cut, in any order, but never what somebody else wrote.
+///
+/// A client that opened a lane, where many calls fit before one wake-up, sends
+/// every call the lane takes there and none on the channel. The calls of a
+/// channel are done in the order they were sent.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol open_file = 54 @since(0) {
+    const MAX_DATA = 4032;
+
+    /// As in `directory`; `arrange` means nothing here.
+    bits Rights : u16 { read = 0x1, write = 0x2 }
+
+    enum Failure : u32 {
+        /// The channel has no right to it, a value is out of range, or the
+        /// memory is not lent or ends before.
+        refused = 1,
+        /// The file was removed, or another took its place.
+        gone = 2,
+        no_room = 3,
+        read_only = 4,
+        /// The disk failed, or what it holds is not what was written.
+        failed = 5,
+        /// Too much memory, or too many channels, are lent.
+        full = 6,
+        /// It would go past the largest file.
+        too_large = 7,
+    }
+
+    /// Its bytes, when they changed last, as in `directory`, and what this
+    /// channel may do.
+    @1 about() -> (size: u64, modified: u64, rights: Rights) ! Failure;
+    /// The bytes from `offset`, at most `most`: fewer only at the end of the
+    /// file or of what fits in the answer.
+    @2 read(offset: u64, most: u32) -> (data: bytes<MAX_DATA>) ! Failure;
+    /// Writes all of the bytes at `offset`, or at the end of the file if absent,
+    /// whoever else writes there, and tells where. What it skips past the end
+    /// reads as zeros.
+    @3 write(offset: u64?, durable: bool, data: bytes<MAX_DATA>) -> (offset: u64) ! Failure;
+    /// Answered once all that was written to the file before, through any
+    /// channel, is on the disk. If any of that was lost, this tells `failed`, now
+    /// and always on the channels there were then: the client writes it again
+    /// from the start in another file or tells the person.
+    @4 sync() -> () ! Failure;
+    /// Cuts the file at `size`, or makes it longer with zeros. Kept as a `write`.
+    @5 resize(size: u64) -> () ! Failure;
+    /// Sets when it changed last, until it changes again.
+    @6 date(modified: u64) -> () ! Failure;
+    /// Lends memory for `read_into` and `write_from`, which is named by the
+    /// number returned. Refused for memory the client holds for a limited time.
+    /// One held only to read serves only to write from. Only the channel that
+    /// lent it can name it. The loan ends when `take_back` is answered or when
+    /// that channel closes.
+    @7 lend_memory(memory: handle<memory>) -> (region: u32) ! Failure;
+    /// Refused while a call uses the region.
+    @8 take_back(region: u32) -> () ! Failure;
+    /// As `read`, to `at` of a region.
+    @9 read_into(offset: u64, region: u32, at: u64, most: u32) -> (read: u32) ! Failure;
+    /// As `write`, `length` bytes from `at` of a region. The client does not
+    /// change them until it is answered, or the file may hold any mix.
+    @10 write_from(offset: u64?, durable: bool, region: u32, at: u64, length: u32) -> (offset: u64) ! Failure;
+
+    /// A new empty file that takes the place of this one with `place`, so that
+    /// nobody ever sees it half written. Until then nobody else sees it, and if
+    /// its channels close before, it is gone. Needs `write`.
+    @11 aside() -> (file: handle<open_file>) ! Failure;
+    /// Puts a file that was made aside in its place, all of it on the disk, and
+    /// is answered then. After the power is cut either the old one is there or
+    /// this one, whole. Only the channel that `aside` gave may, and once.
+    @12 place() -> () ! Failure;
+
+    /// Another channel to this file, with at most the rights of this one.
+    @13 lend(rights: Rights) -> (file: handle<open_file>) ! Failure;
+    /// The file as a stream, to lend as the input or output of a program: to
+    /// read from `offset`, or to write from there or, if absent, always at the
+    /// end. The place is one for all channels of the stream.
+    @14 stream(writes: bool, offset: u64?) -> (stream: handle<byte_stream>) ! Failure;
+
+    lane { read, write, sync, take_back, read_into, write_from }
+}
