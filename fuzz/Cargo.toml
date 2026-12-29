@@ -187,6 +187,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "serve_directory"
+path = "fuzz_targets/serve_directory.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "serve_file"
 path = "fuzz_targets/serve_file.rs"
 test = false

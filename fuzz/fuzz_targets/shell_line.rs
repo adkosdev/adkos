@@ -26,9 +26,14 @@ fuzz_target!(|data: &[u8]| {
         let _ = users::write_shown(text, &mut shown);
         let shown: Vec<&str> = shown.split(' ').collect();
         assert!(shown.len() <= 4, "{text:?} showed {shown:?}");
-        assert!(shown.get(2).is_none_or(|name| users::is_plain(name)), "{text:?} showed {shown:?}");
         assert!(
-            shown.get(3).is_none_or(|word| ["recovery", "password"].contains(word)),
+            shown.get(2).is_none_or(|name| users::is_plain(name)),
+            "{text:?} showed {shown:?}"
+        );
+        assert!(
+            shown
+                .get(3)
+                .is_none_or(|word| ["recovery", "password"].contains(word)),
             "{text:?} showed {shown:?}"
         );
         if let Some(Err(refused)) = users::ask(text) {
@@ -40,7 +45,10 @@ fuzz_target!(|data: &[u8]| {
         let _ = disk::write_shown(text, &mut shown);
         let known = |word: &str| ["disk", "password"].contains(&word);
         assert!(shown.split(' ').count() <= 3, "{text:?} showed {shown:?}");
-        assert!(shown.split(' ').skip(1).all(known), "{text:?} showed {shown:?}");
+        assert!(
+            shown.split(' ').skip(1).all(known),
+            "{text:?} showed {shown:?}"
+        );
         if let Some(Err(refused)) = disk::change(text) {
             let _ = refused.to_string();
         }
@@ -48,8 +56,13 @@ fuzz_target!(|data: &[u8]| {
     if home::hides(text) {
         let mut shown = String::new();
         let _ = home::write_shown(text, &mut shown);
-        let path = shown.split_once(' ').map_or(shown.as_str(), |(_, path)| path);
-        assert!(path == "~" || home::item(path).is_some(), "{text:?} showed {shown:?}");
+        let path = shown
+            .split_once(' ')
+            .map_or(shown.as_str(), |(_, path)| path);
+        assert!(
+            path == "~" || home::item(path).is_some(),
+            "{text:?} showed {shown:?}"
+        );
     }
     match home::ask(text) {
         Some(Ok(asked)) => assert!(users::is_plain(asked.item), "{text:?} names {asked:?}"),
@@ -92,7 +105,10 @@ fuzz_target!(|data: &[u8]| {
         let path = query.path().to_string();
         let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
         assert!(
-            matches!(segments.as_slice(), ["proc" | "sys" | "dev" | "disk"] | ["proc" | "sys" | "dev" | "disk", _]),
+            matches!(
+                segments.as_slice(),
+                ["proc" | "sys" | "dev" | "disk"] | ["proc" | "sys" | "dev" | "disk", _]
+            ),
             "{text:?} asks for {path:?}"
         );
         let mut out = String::new();
@@ -102,7 +118,10 @@ fuzz_target!(|data: &[u8]| {
         assert_whole(request.at.as_str(), text);
         assert_whole(request.to.as_str(), text);
         if let Some(pattern) = request.pattern {
-            assert!(!pattern.contains('/'), "{text:?} gave the pattern {pattern:?}");
+            assert!(
+                !pattern.contains('/'),
+                "{text:?} gave the pattern {pattern:?}"
+            );
             if let Some(one) = request.on(text) {
                 assert_whole(one.at.as_str(), text);
                 assert_eq!(one.at.parent(), request.at, "{text:?} left its directory");
@@ -115,17 +134,26 @@ fuzz_target!(|data: &[u8]| {
         assert_whole(at.as_str(), text);
     }
     let written = line.to_string();
-    assert_eq!(Line::parse(&written), Ok(line), "{text:?} was written back as {written:?}");
+    assert_eq!(
+        Line::parse(&written),
+        Ok(line),
+        "{text:?} was written back as {written:?}"
+    );
 });
 
 /// Asserts that `path` is whole: from the root, within the service's limit,
 /// with no `.`, `..` or empty part.
 fn assert_whole(path: &str, text: &str) {
-    assert!(path.starts_with('/') && path.len() <= MAX_PATH, "{text:?} gave {path:?}");
+    assert!(
+        path.starts_with('/') && path.len() <= MAX_PATH,
+        "{text:?} gave {path:?}"
+    );
     if path != "/" {
         let parts = path[1..].split('/');
         assert!(
-            parts.into_iter().all(|part| !matches!(part, "" | "." | "..")),
+            parts
+                .into_iter()
+                .all(|part| !matches!(part, "" | "." | "..")),
             "{text:?} gave {path:?}"
         );
     }

@@ -110,6 +110,21 @@ impl<D: Device> Files<D> {
         self.create_empty(Place::Path(path), new_inode(kind, now), None)
     }
 
+    /// Makes an empty file or directory called `name` in a directory without a
+    /// key, and gives its handle.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Files::create`].
+    pub fn create_in(
+        &mut self,
+        (directory, name): (Owner, &[u8]),
+        kind: Kind,
+        now: u64,
+    ) -> Result<Owner, Error> {
+        self.create_empty(Place::In(directory, name), new_inode(kind, now), None)
+    }
+
     /// The handle that the next file made will have, which its key is wrapped
     /// for.
     ///
@@ -161,6 +176,7 @@ impl<D: Device> Files<D> {
         let now = inode.created;
         self.operation(|files| {
             let (parent, name) = files.parent(place)?;
+            files.check_key(parent, &inode)?;
             files.check_absent(parent, name)?;
             let owner = files.new_inode(inode)?;
             if promised.is_some_and(|promised| promised != owner) {

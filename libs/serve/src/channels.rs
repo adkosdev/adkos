@@ -1,0 +1,322 @@
+//! The channels that `files` has open to directories and files: what each is
+//! for, how many come from one, who has a file alone, and what changed in the
+//! directories that are watched.
+//!
+//! Attack: `fuzz serve_directory`
+
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use adkos_fs::v7::extents::Owner;
+use adkos_protocols::directory::{MAX_ENTRIES, Rights};
+
+/// How many channels may come at once from one that says no other number.
+pub const MAX_CHANNELS: u32 = 256;
+
+/// How many changed names a directory that is watched keeps until they are
+/// taken.
+pub const MAX_CHANGED: usize = 64;
+
+/// What a channel to a directory is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Directory {
+    pub channel: u64,
+    pub owner: Owner,
+    pub rights: Rights,
+}
+
+/// The name of a file and the directory it is in.
+pub type Place<'n> = (Owner, &'n str);
+
+/// The names that changed in a directory, whether more did, and whether too
+/// many did to tell them.
+pub type Changes = (Vec<String>, bool, bool);
+
+#[derive(Debug)]
+struct Channel {
+    owner: Owner,
+    rights: Rights,
+    account: u64,
+    what: What,
+}
+
+#[derive(Debug)]
+enum What {
+    Directory(Option<Watch>),
+    File {
+        directory: Owner,
+        name: String,
+        alone: bool,
+    },
+}
+
+/// What changed in a directory and its client did not take yet.
+#[derive(Debug, Default)]
+struct Watch {
+    names: VecDeque<String>,
+    is_lost: bool,
+    /// Whether the client has to be told, and whether it was since it last took
+    /// what changed.
+    is_due: bool,
+    is_told: bool,
+}
+
+/// The channels that come from one, and how many more may.
+#[derive(Debug)]
+struct Account {
+    free: u32,
+    /// Its channels, and the accounts set apart from it.
+    open: u32,
+    /// The account that it was set apart from, and how much of it.
+    from: Option<(u64, u32)>,
+}
+
+/// Every channel open, by its handle.
+#[derive(Debug, Default)]
+pub struct Channels {
+    open: BTreeMap<u64, Channel>,
+    accounts: BTreeMap<u64, Account>,
+    next_account: u64,
+}
+
+impl Channels {
+    /// Adds a channel to a directory that comes from no other, from which up to
+    /// `most` may.
+    pub fn lend(&mut self, directory: Directory, most: u32) {
+        let account = self.add_account(most, None);
+        self.add_directory(directory, account);
+    }
+
+    /// The directory that `channel` is for, if it is for one.
+    #[must_use]
+    pub fn directory(&self, channel: u64) -> Option<Directory> {
+        let open = self.open.get(&channel)?;
+        matches!(open.what, What::Directory(_)).then_some(Directory {
+            channel,
+            owner: open.owner,
+            rights: open.rights,
+        })
+    }
+
+    /// Whether another channel may come from `channel`, with `most` set apart
+    /// for those that come from it.
+    #[must_use]
+    pub fn has_room(&self, channel: u64, most: Option<u32>) -> bool {
+        let needed = most.unwrap_or(0).checked_add(1);
+        let account = self.account(channel).and_then(|id| self.accounts.get(&id));
+        needed
+            .zip(account)
+            .is_some_and(|(needed, account)| needed <= account.free)
+    }
+
+    /// Adds a channel to a directory that comes from `from`, which has room.
+    pub fn enter(&mut self, from: u64, directory: Directory, most: Option<u32>) {
+        let Some(parent) = self.account(from) else {
+            return;
+        };
+        let taken = most.unwrap_or(0).saturating_add(1);
+        self.take(parent, taken);
+        let account = match most {
+            Some(most) => self.add_account(most, Some((parent, taken))),
+            None => parent,
+        };
+        self.add_directory(directory, account);
+    }
+
+    /// Adds `channel`, which comes from `from`, which has room, to the file
+    /// `owner` at `place`.
+    pub fn open(
+        &mut self,
+        (from, channel): (u64, u64),
+        (owner, place): (Owner, Place<'_>),
+        rights: Rights,
+        alone: bool,
+    ) {
+        let Some(account) = self.account(from) else {
+            return;
+        };
+        self.take(account, 1);
+        let what = What::File {
+            directory: place.0,
+            name: place.1.into(),
+            alone,
+        };
+        let opened = Channel {
+            owner,
+            rights,
+            account,
+            what,
+        };
+        self.open.insert(channel, opened);
+    }
+
+    /// Forgets a channel that closed. What was set apart for those that came
+    /// from it is given back once the last of them closes.
+    pub fn close(&mut self, channel: u64) {
+        let mut closed = self.open.remove(&channel).map(|open| (open.account, 1));
+        while let Some((id, given)) = closed {
+            let Some(account) = self.accounts.get_mut(&id) else {
+                return;
+            };
+            account.free = account.free.saturating_add(given);
+            account.open = account.open.saturating_sub(1);
+            if account.open > 0 {
+                return;
+            }
+            closed = self.accounts.remove(&id).and_then(|account| account.from);
+        }
+    }
+
+    /// Whether a file cannot be opened, or not `alone`, because of who has it
+    /// open.
+    #[must_use]
+    pub fn is_busy(&self, file: Owner, alone: bool) -> bool {
+        self.open.values().any(|open| {
+            let held = matches!(open.what, What::File { alone: held, .. } if alone || held);
+            held && open.owner == file
+        })
+    }
+
+    /// Notes that the content of a file changed.
+    pub fn written(&mut self, file: Owner) {
+        let place = self.open.values().find_map(|open| match &open.what {
+            What::File {
+                directory, name, ..
+            } if open.owner == file => Some((*directory, name.clone())),
+            _ => None,
+        });
+        if let Some((directory, name)) = place {
+            self.changed((directory, &name));
+        }
+    }
+
+    /// Notes that `moved` went from a place to another.
+    pub fn moved(&mut self, moved: Owner, from: Place<'_>, to: Place<'_>) {
+        for open in self.open.values_mut().filter(|open| open.owner == moved) {
+            if let What::File {
+                directory, name, ..
+            } = &mut open.what
+            {
+                (*directory, *name) = (to.0, to.1.into());
+            }
+        }
+        self.changed(from);
+        self.changed(to);
+    }
+
+    /// Notes that what a name of a directory leads to changed.
+    pub fn changed(&mut self, (directory, name): Place<'_>) {
+        for watch in self.watches(directory) {
+            watch.add(name);
+        }
+    }
+
+    /// Notes that a directory was removed.
+    pub fn removed(&mut self, directory: Owner) {
+        for watch in self.watches(directory) {
+            watch.tell();
+        }
+    }
+
+    /// Watches what changes in the directory of `channel` from now on, or no
+    /// longer.
+    pub fn watch(&mut self, channel: u64, on: bool) {
+        if let Some(What::Directory(watch)) = self.what(channel) {
+            *watch = on.then(|| watch.take().unwrap_or_default());
+        }
+    }
+
+    /// Takes the names that changed first in the directory of `channel`.
+    pub fn take_changes(&mut self, channel: u64) -> Changes {
+        let Some(What::Directory(Some(watch))) = self.what(channel) else {
+            return Changes::default();
+        };
+        (watch.is_due, watch.is_told) = (false, false);
+        let most = watch.names.len().min(MAX_ENTRIES);
+        let names = watch.names.drain(..most).collect();
+        let is_lost = core::mem::take(&mut watch.is_lost);
+        (names, !watch.names.is_empty(), is_lost)
+    }
+
+    /// Takes the channels that have to be told that something changed.
+    pub fn take_due(&mut self) -> Vec<u64> {
+        let due = self.open.iter_mut().filter_map(|(channel, open)| {
+            let What::Directory(Some(watch)) = &mut open.what else {
+                return None;
+            };
+            core::mem::take(&mut watch.is_due).then_some(*channel)
+        });
+        due.collect()
+    }
+
+    fn what(&mut self, channel: u64) -> Option<&mut What> {
+        self.open.get_mut(&channel).map(|open| &mut open.what)
+    }
+
+    fn account(&self, channel: u64) -> Option<u64> {
+        self.open.get(&channel).map(|open| open.account)
+    }
+
+    fn watches(&mut self, directory: Owner) -> impl Iterator<Item = &mut Watch> {
+        self.open.values_mut().filter_map(move |open| {
+            let What::Directory(Some(watch)) = &mut open.what else {
+                return None;
+            };
+            (open.owner == directory).then_some(watch)
+        })
+    }
+
+    fn add_directory(&mut self, directory: Directory, account: u64) {
+        let opened = Channel {
+            owner: directory.owner,
+            rights: directory.rights,
+            account,
+            what: What::Directory(None),
+        };
+        self.open.insert(directory.channel, opened);
+    }
+
+    fn add_account(&mut self, free: u32, from: Option<(u64, u32)>) -> u64 {
+        let id = self.next_account;
+        self.next_account = id.saturating_add(1);
+        self.accounts.insert(
+            id,
+            Account {
+                free,
+                open: 1,
+                from,
+            },
+        );
+        id
+    }
+
+    fn take(&mut self, account: u64, taken: u32) {
+        if let Some(account) = self.accounts.get_mut(&account) {
+            account.free = account.free.saturating_sub(taken);
+            account.open = account.open.saturating_add(1);
+        }
+    }
+}
+
+impl Watch {
+    /// Adds a name, once until it is taken. When too many changed none is worth
+    /// keeping, since the client lists the directory again.
+    fn add(&mut self, name: &str) {
+        self.tell();
+        if self.is_lost || self.names.iter().any(|kept| kept == name) {
+            return;
+        }
+        if self.names.len() < MAX_CHANGED {
+            self.names.push_back(name.into());
+        } else {
+            self.names.clear();
+            self.is_lost = true;
+        }
+    }
+
+    fn tell(&mut self) {
+        self.is_due |= !self.is_told;
+        self.is_told = true;
+    }
+}

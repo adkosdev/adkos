@@ -1,0 +1,381 @@
+//! The directory protocol, served by `files` over an `adkfs` volume, where each
+//! change is on the disk once it is answered.
+//!
+//! Attack: `fuzz serve_directory`
+
+use core::fmt;
+
+use adkos_fs::v7::extents::Owner;
+use adkos_fs::v7::files::{Files, ROOT};
+use adkos_fs::v7::inode::{self, Inode};
+use adkos_fs::v7::volume::{Device, Error};
+use adkos_protocols::directory::{
+    self, About, AboutRequest, AboutResponse, ChangesResponse, EnterRequest, EnterResponse,
+    Failure, How, Kind, MakeRequest, MakeResponse, MoveToRequest, MoveToResponse, Name,
+    OpenRequest, OpenResponse, RemoveRequest, RemoveResponse, Request, Rights, SyncResponse,
+    WatchRequest, WatchResponse,
+};
+use adkos_wire::{self as wire, Handle, Header, List, Text, Wire, status};
+
+use crate::channels::{Changes, Channels, Directory, Place};
+use crate::file::{PRIVATE, check_new};
+
+/// Makes the channels that are given to clients.
+pub trait Pairs {
+    /// Both ends of a new channel, first the one that stays here.
+    fn pair(&mut self) -> Option<[u64; 2]>;
+    fn close(&mut self, end: u64);
+}
+
+/// What answers a request: the volume, its open channels and the date `now`.
+pub struct Service<'s, D: Device, P> {
+    pub files: &'s mut Files<D>,
+    pub channels: &'s mut Channels,
+    pub pairs: &'s mut P,
+    pub now: u64,
+}
+
+impl<D: Device, P> fmt::Debug for Service<'_, D, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Service").finish_non_exhaustive()
+    }
+}
+
+/// What a path leads to.
+type Found = (Owner, Inode);
+
+impl<D: Device, P: Pairs> Service<'_, D, P> {
+    /// Answers `request`, which came with `header` on `channel`, into `bytes`
+    /// and `handles`, and returns how many of each it used.
+    ///
+    /// # Errors
+    ///
+    /// When there is no room for the answer.
+    pub fn answer(
+        &mut self,
+        (channel, header): (u64, &Header),
+        request: &Request<'_>,
+        answer: (&mut [u8], &mut [u64]),
+    ) -> Result<(usize, usize), wire::Error> {
+        let here = match self.here(channel) {
+            Ok(here) => here,
+            Err(failure) => return reply::<SyncResponse>(header, &Err(failure), answer),
+        };
+        match request {
+            Request::Open(open) if !open.how.contains(How::ASIDE) => {
+                reply(header, &self.open(here, open), answer)
+            }
+            Request::Enter(enter) => reply(header, &self.enter(here, enter), answer),
+            Request::About(about) => reply(header, &self.about(here, about), answer),
+            Request::Make(make) => reply(header, &self.make(here, make), answer),
+            Request::Remove(remove) => reply(header, &self.remove(here, remove), answer),
+            Request::MoveTo(moved) => reply(header, &self.move_to(here, moved), answer),
+            Request::Watch(watch) => reply(header, &self.watch(here, *watch), answer),
+            Request::Changes(_) => {
+                let changes = self.changes(here);
+                let shown = changes.as_ref().map(shown).map_err(|failure| *failure);
+                reply(header, &shown, answer)
+            }
+            Request::Sync(_) => reply(header, &Ok(SyncResponse::default()), answer),
+            _ => {
+                let unknown = Err::<&u32, _>(status::UNKNOWN_METHOD);
+                wire::answer(header, unknown, directory::SINCE, answer.0, answer.1)
+            }
+        }
+    }
+
+    /// The directory of `channel`, which is still there.
+    fn here(&mut self, channel: u64) -> Result<Directory, Failure> {
+        let here = self.channels.directory(channel).ok_or(Failure::Gone)?;
+        match self.files.open(here.owner) {
+            Ok(_) => Ok(here),
+            Err(Error::NotFound) => Err(Failure::Gone),
+            Err(error) => Err(failure(error)),
+        }
+    }
+
+    fn open(&mut self, here: Directory, open: &OpenRequest<'_>) -> Result<OpenResponse, Failure> {
+        let (how, rights) = (open.how, open.rights);
+        let is_fresh = how.contains(How::FRESH);
+        if (is_fresh && !how.contains(How::MAKE)) || rights.contains(Rights::ARRANGE) {
+            return Err(Failure::BadValue);
+        }
+        allow(here, rights)?;
+        let alone = how.contains(How::ALONE);
+        if (alone || how.contains(How::EMPTY)) && !rights.contains(Rights::WRITE) {
+            return Err(Failure::Refused);
+        }
+        let place = self.place(here, open.path.0)?;
+        let found = self.found(place)?;
+        match &found {
+            Some(_) if is_fresh => return Err(Failure::Exists),
+            Some((_, inode)) if inode.kind == inode::Kind::Directory => {
+                return Err(Failure::IsDirectory);
+            }
+            Some((file, _)) if self.channels.is_busy(*file, alone) => return Err(Failure::Busy),
+            None if !how.contains(How::MAKE) => return Err(Failure::NotFound),
+            None => {
+                allow(here, Rights::ARRANGE)?;
+                check_new(place.1).map_err(failure)?;
+            }
+            Some(_) => {}
+        }
+        let [end, given] = self.pair(here, None)?;
+        let is_emptied = how.contains(How::EMPTY);
+        let file = match self.make_ready(place, found, is_emptied) {
+            Ok(file) => file,
+            Err(failure) => {
+                self.pairs.close(end);
+                self.pairs.close(given);
+                return Err(failure);
+            }
+        };
+        let channels = (here.channel, end);
+        self.channels.open(channels, (file, place), rights, alone);
+        Ok(OpenResponse::default().with_file(Handle::new(given)))
+    }
+
+    /// The file to open at `place`: the one that was found, now empty if
+    /// `is_emptied`, or a new one.
+    fn make_ready(
+        &mut self,
+        place: Place<'_>,
+        found: Option<Found>,
+        is_emptied: bool,
+    ) -> Result<Owner, Failure> {
+        let file = match found {
+            Some((file, _)) if !is_emptied => return Ok(file),
+            Some((file, _)) => self.files.replace(file, &[], self.now).map(|()| file),
+            None => self.create(place, inode::Kind::File),
+        };
+        let file = file.map_err(failure)?;
+        self.channels.changed(place);
+        Ok(file)
+    }
+
+    fn enter(
+        &mut self,
+        here: Directory,
+        enter: &EnterRequest<'_>,
+    ) -> Result<EnterResponse, Failure> {
+        allow(here, enter.rights)?;
+        let (owner, inode) = self.reach(here, enter.path.0)?;
+        if inode.kind != inode::Kind::Directory {
+            return Err(Failure::NotDirectory);
+        }
+        let [channel, given] = self.pair(here, enter.most)?;
+        let entered = Directory {
+            channel,
+            owner,
+            rights: enter.rights,
+        };
+        self.channels.enter(here.channel, entered, enter.most);
+        Ok(EnterResponse::default().with_directory(Handle::new(given)))
+    }
+
+    fn about(
+        &mut self,
+        here: Directory,
+        about: &AboutRequest<'_>,
+    ) -> Result<AboutResponse, Failure> {
+        allow(here, Rights::READ)?;
+        let (_, inode) = self.reach(here, about.path.0)?;
+        let mut told = About::default().with_modified(inode.content_changed);
+        let mut rights = here.rights;
+        if inode.kind == inode::Kind::Directory {
+            told = told.with_kind(Kind::Directory);
+        } else {
+            told = told.with_kind(Kind::File).with_size(inode.size);
+            rights.0 &= !Rights::ARRANGE.0;
+        }
+        Ok(AboutResponse::default()
+            .with_about(told)
+            .with_rights(rights))
+    }
+
+    fn make(&mut self, here: Directory, make: &MakeRequest<'_>) -> Result<MakeResponse, Failure> {
+        allow(here, Rights::ARRANGE)?;
+        let place = self.place(here, make.path.0)?;
+        check_new(place.1).map_err(failure)?;
+        self.create(place, inode::Kind::Directory)
+            .map_err(failure)?;
+        self.channels.changed(place);
+        Ok(MakeResponse::default())
+    }
+
+    fn create(&mut self, (directory, name): Place<'_>, kind: inode::Kind) -> Result<Owner, Error> {
+        let name = (directory, name.as_bytes());
+        self.files.create_in(name, kind, self.now)
+    }
+
+    /// Removes what is at a path. What is damaged goes whichever kind was asked
+    /// for, since nothing tells its own.
+    fn remove(
+        &mut self,
+        here: Directory,
+        remove: &RemoveRequest<'_>,
+    ) -> Result<RemoveResponse, Failure> {
+        allow(here, Rights::ARRANGE)?;
+        let place = self.place(here, remove.path.0)?;
+        let removed = match self.child(place) {
+            Ok((owner, inode)) => match (inode.kind, remove.kind) {
+                (inode::Kind::Directory, Kind::File) => return Err(Failure::IsDirectory),
+                (kind, Kind::Directory) if kind != inode::Kind::Directory => {
+                    return Err(Failure::NotDirectory);
+                }
+                _ => Some(owner),
+            },
+            Err(Failure::Failed) => None,
+            Err(failure) => return Err(failure),
+        };
+        let name = place.1.as_bytes();
+        self.files
+            .remove_in(place.0, name, self.now)
+            .map_err(failure)?;
+        if let Some(removed) = removed {
+            self.channels.removed(removed);
+        }
+        self.channels.changed(place);
+        Ok(RemoveResponse::default())
+    }
+
+    fn move_to(
+        &mut self,
+        here: Directory,
+        asked: &MoveToRequest<'_>,
+    ) -> Result<MoveToResponse, Failure> {
+        allow(here, Rights::ARRANGE)?;
+        let (from, to) = (
+            self.place(here, asked.path.0)?,
+            self.place(here, asked.to.0)?,
+        );
+        let (moved, inode) = self.child(from)?;
+        if from == to {
+            return Ok(MoveToResponse::default());
+        }
+        if from.1 != to.1 {
+            check_new(to.1).map_err(failure)?;
+        }
+        if let Some((_, there)) = self.found(to)? {
+            let is_directory = |inode: &Inode| inode.kind == inode::Kind::Directory;
+            if !asked.replace || is_directory(&inode) || is_directory(&there) {
+                return Err(Failure::Exists);
+            }
+        }
+        let (source, target) = ((from.0, from.1.as_bytes()), (to.0, to.1.as_bytes()));
+        self.files
+            .rename_in(source, target, self.now)
+            .map_err(failure)?;
+        self.channels.moved(moved, from, to);
+        Ok(MoveToResponse::default())
+    }
+
+    fn watch(&mut self, here: Directory, watch: WatchRequest) -> Result<WatchResponse, Failure> {
+        allow(here, Rights::READ)?;
+        self.channels.watch(here.channel, watch.on);
+        Ok(WatchResponse::default())
+    }
+
+    fn changes(&mut self, here: Directory) -> Result<Changes, Failure> {
+        allow(here, Rights::READ)?;
+        Ok(self.channels.take_changes(here.channel))
+    }
+
+    /// Both ends of a channel that comes from `here`, which has room for it.
+    fn pair(&mut self, here: Directory, most: Option<u32>) -> Result<[u64; 2], Failure> {
+        let has_room = self.channels.has_room(here.channel, most);
+        let pair = has_room.then(|| self.pairs.pair()).flatten();
+        pair.ok_or(Failure::Full)
+    }
+
+    /// The directory that a path below `here` names last something in, and that
+    /// name.
+    fn place<'p>(&mut self, here: Directory, path: &'p str) -> Result<Place<'p>, Failure> {
+        if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+            return Err(Failure::BadName);
+        }
+        let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let mut directory = here.owner;
+        for part in above.split('/').filter(|part| !part.is_empty()) {
+            directory = self.child((directory, part))?.0;
+        }
+        Ok((directory, name))
+    }
+
+    /// What is at a path below `here`, or that directory if it is empty.
+    fn reach(&mut self, here: Directory, path: &str) -> Result<Found, Failure> {
+        if path.is_empty() {
+            let inode = self.files.open(here.owner).map_err(failure)?;
+            return Ok((here.owner, inode));
+        }
+        let place = self.place(here, path)?;
+        self.child(place)
+    }
+
+    /// What is at `place`, if anything is.
+    fn found(&mut self, place: Place<'_>) -> Result<Option<Found>, Failure> {
+        match self.child(place) {
+            Ok(found) => Ok(Some(found)),
+            Err(Failure::NotFound) => Ok(None),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    /// What is at `place`, unless it is of the users service, which serves it
+    /// itself.
+    fn child(&mut self, place: Place<'_>) -> Result<Found, Failure> {
+        if place == (ROOT, PRIVATE) {
+            return Err(Failure::Refused);
+        }
+        let found = self.files.lookup_in(place.0, place.1.as_bytes());
+        match found.map_err(failure)? {
+            (_, inode) if inode.has_key() => Err(Failure::Refused),
+            found => Ok(found),
+        }
+    }
+}
+
+/// Refuses `rights` that the channel lacks.
+fn allow(here: Directory, rights: Rights) -> Result<(), Failure> {
+    if here.rights.contains(rights) {
+        Ok(())
+    } else {
+        Err(Failure::Refused)
+    }
+}
+
+fn shown((names, more, lost): &Changes) -> ChangesResponse<'_> {
+    let mut shown = List::default();
+    for name in names {
+        let is_full = shown.push(Name::default().with_name(Text(name))).is_err();
+        debug_assert!(!is_full, "no more names are taken than fit");
+    }
+    ChangesResponse::default()
+        .with_names(shown)
+        .with_more(*more)
+        .with_lost(*lost)
+}
+
+fn reply<'v, T: Wire<'v>>(
+    header: &Header,
+    result: &Result<T, Failure>,
+    (bytes, handles): (&mut [u8], &mut [u64]),
+) -> Result<(usize, usize), wire::Error> {
+    let result = result.as_ref().map_err(|failure| failure.value());
+    wire::answer(header, result, directory::SINCE, bytes, handles)
+}
+
+const fn failure(error: Error) -> Failure {
+    match error {
+        Error::NotFound => Failure::NotFound,
+        Error::Exists => Failure::Exists,
+        Error::NotEmpty => Failure::NotEmpty,
+        Error::Full => Failure::NoRoom,
+        Error::BadName => Failure::BadName,
+        Error::NotDirectory => Failure::NotDirectory,
+        Error::IsDirectory => Failure::IsDirectory,
+        Error::ReadOnly => Failure::ReadOnly,
+        Error::WrongContent => Failure::Refused,
+        Error::Device | Error::Refused(_) | Error::OtherHandle | Error::TooLarge => Failure::Failed,
+    }
+}

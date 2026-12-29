@@ -1,6 +1,7 @@
 # The files that programs reach
 
-Two protocols, defined and not served yet. Until they are, programs use
+Two protocols that no program is given yet: `files` has the code that answers
+the first, and does not offer it. Until it does, programs use
 [`file`](../idl/file.adl), where a path names one lent file or, for the shell,
 anything of the volume ([writing programs](programs.md)).
 
@@ -35,7 +36,7 @@ told again, because what a later one says holds nothing for what was lost.
 ## How much a program may have open
 
 These are the least that a program may count on. They become
-[limits](limits.md) with tests when they are served.
+[limits](limits.md) with tests as each is served.
 
 | What | How much | Past it |
 | --- | --- | --- |
@@ -76,7 +77,9 @@ file nobody else sees asks for one with `aside` and never places it.
 
 ## Left open
 
-Until these protocols are served they may still change. What comes later adds
+Until these protocols are offered they may still change. The code that answers
+`directory` does not know `list` nor `aside` yet, and a directory moves only
+within the one it is in. What comes later adds
 calls: copies that share their blocks, older versions of a file, room set apart
 before it is written, holes, reading past the cache, and moving a file from one
 directory that was lent to another.
