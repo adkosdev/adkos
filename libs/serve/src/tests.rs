@@ -178,6 +178,11 @@ fn keys() -> Keys {
     }
 }
 
+/// The files of a volume that [`new_files`] made.
+pub(crate) fn mounted<D: Device>(device: D, len: u64) -> Files<D> {
+    Files::mount(Volume::mount(device, keys(), identity(len)).unwrap()).unwrap()
+}
+
 const fn identity(len: u64) -> Identity {
     Identity {
         suite: 1,

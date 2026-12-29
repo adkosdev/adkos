@@ -80,7 +80,12 @@ file nobody else sees asks for one with `aside` and never places it.
 
 Until these protocols are offered they may still change. The code that answers
 them does not know `list`, `date`, `aside`, `place` nor `stream` yet, and a
-directory moves only within the one it is in. What comes later adds
+directory moves only within the one it is in. It lends far [fewer
+channels](limits.md) than the table says, since the answers that clients do not
+read count as messages of `files`: those have to count for who does not read
+them first. Who watches a directory is not told of what is changed through
+`file`, which also passes over `alone`, until nobody uses that. What comes
+later adds
 calls: copies that share their blocks, older versions of a file, room set apart
 before it is written, holes, reading past the cache, and moving a file from one
 directory that was lent to another.

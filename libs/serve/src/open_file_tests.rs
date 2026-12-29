@@ -20,7 +20,7 @@ use adkos_protocols::open_file::{
 };
 use adkos_wire::{Bytes, Handle, Header, Wire, reply, status};
 
-use crate::channels::{MAX_CHANNELS, MAX_REGIONS};
+use crate::channels::MAX_REGIONS;
 use crate::directory::Service;
 use crate::directory_tests::{HOME, NOW, Served};
 use crate::open_file::MAX_MOVED;
@@ -350,7 +350,7 @@ fn another_channel_to_a_file_has_at_most_its_rights_and_counts_as_one() {
     served.close(file);
     let busy = served.open(HOME, "a", How(0), Asked::READ);
     assert!(busy.is_err());
-    for _ in 2..=MAX_CHANNELS {
+    for _ in 2..=256 {
         served.lend_file(lent, READ).unwrap();
     }
     assert_eq!(served.lend_file(lent, READ), Err(Failure::Full));
@@ -364,7 +364,7 @@ fn who_watches_a_directory_is_told_of_each_write() {
     let region = served.lend_memory(file, MEMORY, vec![0; 8]).unwrap();
     served.watch(HOME, true).unwrap();
     let is_told = |served: &mut Served<'_>| {
-        let due = served.channels.take_due();
+        let due = served.due();
         let (names, ..) = served.changes(HOME).unwrap();
         due == [HOME] && names == ["a"]
     };
