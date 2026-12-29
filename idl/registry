@@ -8,6 +8,7 @@
 30 audio_stream
 4 block
 34 block_queue
+48 byte_stream
 14 clock
 17 compute
 37 compute_context
@@ -27,11 +28,14 @@
 29 input_device
 18 install
 10 lane
+46 launch
+47 launch_program
 31 network
 32 network_queue
 43 output_aid
 15 power_source
 7 process
+45 program
 3 screen
 41 sealed
 16 sensor
