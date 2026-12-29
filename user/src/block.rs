@@ -215,6 +215,9 @@ impl Client {
         let Ok(count) = u8::try_from(data.len() / SECTOR) else {
             return false;
         };
+        if self.lane.as_ref().is_some_and(Lane::is_abandoned) {
+            return false;
+        }
         let buffer = self.buffer.as_ref();
         let (mut reply, mut slot) = ([0; MESSAGE], 0);
         if write {

@@ -232,7 +232,10 @@ wraps the `file` protocol in one function per method,
 `adkos_user::account` gives `account` calls their failure reasons, and
 `adkos::socket` calls `socket` on the channel or, with `ask_lane`
 underneath, on a lane, and `adkos_user::block` does the same for `block`,
-with the sectors inside the messages or, once `buffer` lends a page, in that page. `adkos::screen` and `adkos::input` send and
+with the sectors inside the messages or, once `buffer` lends a page, in that page.
+A call on a lane whose bell cannot ring fails and leaves nothing in the ring;
+one whose answer does not come ends the use of the lane, as its peer may
+still be at work on it. `adkos::screen` and `adkos::input` send and
 receive on the one-way channels of the text console, waiting while a channel
 is full; a text gives up after `patience::SCREEN`, and in test mode, where the
 USB driver also serves a stick, so does a key from it after `patience::KEYS`.

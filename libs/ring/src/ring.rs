@@ -5,6 +5,8 @@
 //! `libs/ring/src/proofs.rs::hostile_shared_words_never_break_the_ring`,
 //! `loom/src/tests.rs::racing_producers_lose_nothing_and_never_tear_a_message`
 
+use core::convert::Infallible;
+
 use adkos_bytes::le;
 
 use super::{AtomicU32, Ordering};
@@ -60,30 +62,56 @@ impl<'a> Ring<'a> {
     /// holds the lock; it never waits.
     #[must_use]
     pub fn push(&self, message: &[u8]) -> bool {
+        self.push_and_tell(message, || Ok::<(), Infallible>(())) == Ok(true)
+    }
+
+    /// Pushes `message`, false when [`Ring::push`] would fail, and then calls
+    /// `tell`, which tells the consumer. When that fails the message is taken
+    /// back, so a push that failed leaves nothing for a later one to bring
+    /// out, unless the consumer took it untold, which counts as told. The
+    /// consumer must pop once each time it is told: one that looks for itself
+    /// may break the ring by popping what is being taken back.
+    pub fn push_and_tell<E>(
+        &self,
+        message: &[u8],
+        tell: impl FnOnce() -> Result<(), E>,
+    ) -> Result<bool, E> {
         let Ok(length) = u32::try_from(message.len()) else {
-            return false;
+            return Ok(false);
         };
         if self
             .lock
             .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            return false;
+            return Ok(false);
         }
-        let sent = self.publish(message, length);
+        let sent = match self.publish(message, length) {
+            Some(start) => tell()
+                .or_else(|error| self.take_back(start).map_or(Ok(()), |()| Err(error)))
+                .map(|()| true),
+            None => Ok(false),
+        };
         self.lock.store(0, Ordering::Release);
         sent
     }
 
-    fn publish(&self, message: &[u8], length: u32) -> bool {
+    /// Takes back the last message, which starts at `start`, or `None` when
+    /// the consumer already has it.
+    fn take_back(&self, start: u32) -> Option<()> {
+        self.used(start, self.tail.load(Ordering::Acquire))?;
+        self.head.store(start, Ordering::Release);
+        Some(())
+    }
+
+    /// Where the message now starts, or `None` when it does not fit.
+    fn publish(&self, message: &[u8], length: u32) -> Option<u32> {
         let need = length.div_ceil(4).saturating_add(1);
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
-        let Some(used) = self.used(head, tail) else {
-            return false;
-        };
+        let used = self.used(head, tail)?;
         if need as usize > self.data.len().saturating_sub(used as usize) {
-            return false;
+            return None;
         }
         for (step, chunk) in (1..).zip(message.chunks(4)) {
             let mut word = [0; 4];
@@ -95,7 +123,7 @@ impl<'a> Ring<'a> {
         }
         self.word(head).store(length, Ordering::Relaxed);
         self.head.store(head.wrapping_add(need), Ordering::Release);
-        true
+        Some(head)
     }
 
     /// Only one consumer may pop from a ring.

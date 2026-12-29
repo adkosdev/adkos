@@ -453,8 +453,11 @@ pub fn ask_lane<'b, T: Wire<'b>, F>(
     let answer = lane
         .call(channel, limit, message, reply)
         .map_err(Fault::Channel)?;
-    let (header, body) = Header::decode(answer).map_err(|_| Fault::Channel(Error::BadAddress))?;
+    let (header, body) = Header::decode(answer)
+        .inspect_err(|_| lane.abandon())
+        .map_err(|_| Fault::Channel(Error::BadAddress))?;
     if header.transaction != transaction {
+        lane.abandon();
         return Err(Fault::Channel(Error::WrongObject));
     }
     outcome(adkos_wire::reply::<T>(&header, body, &[], level), failure)

@@ -2,16 +2,15 @@
 //! carry whole messages of the channel's protocol, with `kick` on the
 //! channel as the doorbell.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `mutants libs/adkos/src/lane.rs`, `fuzz ring_ops`
 
 pub use adkos_protocols::lane::{KICK, OPEN, PROTOCOL};
 use adkos_protocols::lane::{KickRequest, OpenRequest, Request, SINCE};
-use adkos_wire::{Handle, Header, MAX_MESSAGE};
+use adkos_wire::{HEADER_SIZE, Handle, Header, MAX_MESSAGE};
 
 use super::protocol::{self, Channel, next_within};
-use super::waiting::unless_abandoned;
-use super::{Error, Ring, Shared, release};
+use super::waiting::Line;
+use super::{Error, Ring, Shared, release, send};
 use core::cell::Cell;
 
 const RING: usize = 2048;
@@ -45,11 +44,22 @@ impl Bell {
     }
 }
 
+/// Where the bells of a lane ring.
+trait Bells {
+    fn ring(&mut self, bell: &[u8]) -> Result<(), Error>;
+}
+
+impl Bells for Channel {
+    fn ring(&mut self, bell: &[u8]) -> Result<(), Error> {
+        send(self.0, bell, None).map(drop)
+    }
+}
+
 #[derive(Debug)]
 pub struct Lane {
     shared: Shared,
     server: bool,
-    /// Whether an answer may still come after its caller stopped waiting.
+    /// Whether a call ended without its answer.
     abandoned: Cell<bool>,
 }
 
@@ -107,17 +117,25 @@ impl Lane {
         })
     }
 
-    /// Pushes one message into the outgoing ring and rings the bell.
+    /// Pushes one message into the outgoing ring and rings the bell. A
+    /// message whose bell does not ring is taken back, so the peer never
+    /// meets it.
     pub fn push(&self, channel: u64, message: &[u8]) -> Result<(), Error> {
+        self.push_on(&mut Channel(channel), message)
+    }
+
+    fn push_on(&self, bells: &mut impl Bells, message: &[u8]) -> Result<(), Error> {
         let (outgoing, _) = self.rings().ok_or(Error::NoMemory)?;
-        if message.len() > MESSAGE || !outgoing.push(message) {
+        if message.len() > MESSAGE {
             return Err(Error::WouldBlock);
         }
-        let kick = Request::Kick(KickRequest::default());
-        protocol::send_with(channel, |bytes, handles| {
-            kick.encode(0, SINCE, bytes, handles)
-        })
-        .map(drop)
+        let mut bell = [0; HEADER_SIZE];
+        let (len, _) = Request::Kick(KickRequest::default())
+            .encode(0, SINCE, &mut bell, &mut [])
+            .map_err(|_| Error::BadCall)?;
+        let kick = bell.get(..len).ok_or(Error::BadCall)?;
+        let pushed = outgoing.push_and_tell(message, || bells.ring(kick))?;
+        pushed.then_some(()).ok_or(Error::WouldBlock)
     }
 
     /// The next message in the incoming ring.
@@ -134,8 +152,9 @@ impl Lane {
 
     /// Pushes `message` and waits up to `limit` milliseconds for the bell
     /// that brings the answer; anything else on the channel is dropped. A
-    /// lane whose peer did not answer in time takes no more calls: the peer
-    /// may still answer, or be using memory lent for the call.
+    /// lane whose message went out and whose answer did not come takes no
+    /// more calls ([`Lane::is_abandoned`]); one whose message could not go
+    /// out does.
     pub fn call<'a>(
         &self,
         channel: u64,
@@ -143,16 +162,43 @@ impl Lane {
         message: &[u8],
         reply: &'a mut [u8; MESSAGE],
     ) -> Result<&'a [u8], Error> {
-        unless_abandoned(&self.abandoned, || {
-            self.push(channel, message)?;
-            let mut bell = [0; MAX_MESSAGE];
-            let not_a_kick = |bell: &[u8]| Bell::read(bell, None) != Some(Bell::Kick);
-            let rung = next_within(&mut Channel(channel), limit, &mut bell, not_a_kick)?;
-            if let (_, Some(handle)) = rung {
-                release(handle);
-            }
-            Ok(())
-        })?;
-        self.take(reply).ok_or(Error::BadAddress)
+        self.call_on(&mut Channel(channel), limit, message, reply)
+    }
+
+    fn call_on<'a>(
+        &self,
+        line: &mut (impl Line + Bells),
+        limit: u64,
+        message: &[u8],
+        reply: &'a mut [u8; MESSAGE],
+    ) -> Result<&'a [u8], Error> {
+        if self.is_abandoned() {
+            return Err(Error::TimedOut);
+        }
+        self.push_on(line, message)?;
+        self.abandon();
+        let mut bell = [0; MAX_MESSAGE];
+        let not_a_kick = |bell: &[u8]| Bell::read(bell, None) != Some(Bell::Kick);
+        if let (_, Some(handle)) = next_within(line, limit, &mut bell, not_a_kick)? {
+            line.release(handle);
+        }
+        let answer = self.take(reply).ok_or(Error::BadAddress)?;
+        self.abandoned.set(false);
+        Ok(answer)
+    }
+
+    /// Whether a call ended without its answer: the peer may still answer
+    /// it, or be using memory lent for it, so that memory must not change
+    /// and the lane takes no more calls.
+    #[must_use]
+    pub const fn is_abandoned(&self) -> bool {
+        self.abandoned.get()
+    }
+
+    pub(super) fn abandon(&self) {
+        self.abandoned.set(true);
     }
 }
+
+#[cfg(test)]
+mod tests;
