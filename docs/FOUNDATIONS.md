@@ -156,7 +156,9 @@ A machine without a TPM still runs today and its disk opens with its password
 alone, an entry of
 [Known debt](debt.md#known-debt), until roadmap item 11 refuses it. A CPU
 without no-execute pages (NX, or Execute Disable turned off in the firmware)
-does not boot: W^X rests on them.
+does not boot: W^X rests on them. Nor does a machine whose firmware runs with
+5-level paging, until it is turned off there (an entry of
+[Known debt](debt.md#known-debt)).
 
 ## Lessons from history
 
