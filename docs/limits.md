@@ -348,6 +348,11 @@ counts in [Known debt](debt.md#known-debt).
 | Entries of a directory listed at once | `libs/protocols/src/directory.rs::MAX_ENTRIES` | `libs/protocols/src/tests/files.rs::the_entries_listed_at_once_are_bounded` |
 | Bytes of an open file in one message | `libs/protocols/src/open_file.rs::MAX_DATA` | `libs/protocols/src/tests/files.rs::the_bytes_of_a_file_in_a_message_are_bounded` |
 | Bytes of the version of the time zones | `libs/protocols/src/time.rs::MAX_VERSION` | `libs/protocols/src/tests/time.rs::the_version_of_the_zones_is_bounded` |
+| Bytes of the title of a new window | `libs/protocols/src/surfaces.rs::MAX_TITLE` | `libs/protocols/src/tests/surfaces.rs::the_title_of_a_window_is_bounded` |
+| Formats for pictures told at once | `libs/protocols/src/surfaces.rs::MAX_FORMATS` | `libs/protocols/src/tests/surfaces.rs::the_formats_told_at_once_are_bounded` |
+| Bytes of the title of a window | `libs/protocols/src/surface.rs::MAX_TITLE` | `libs/protocols/src/tests/surfaces.rs::the_title_of_a_window_is_bounded` |
+| Memory areas of a picture of a window | `libs/protocols/src/surface.rs::MAX_LAYERS` | `libs/protocols/src/tests/surfaces.rs::the_layers_of_a_picture_are_bounded` |
+| Rectangles that changed in a frame | `libs/protocols/src/surface.rs::MAX_DAMAGE` | `libs/protocols/src/tests/surfaces.rs::the_damage_of_a_frame_is_bounded` |
 
 ## Not limits
 

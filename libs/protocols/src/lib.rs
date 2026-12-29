@@ -55,6 +55,8 @@ pub mod sensor;
 pub mod serial;
 pub mod socket;
 pub mod spi;
+pub mod surface;
+pub mod surfaces;
 pub mod tcp;
 pub mod tcp_listener;
 pub mod terminal;
@@ -118,6 +120,8 @@ macro_rules! every_protocol {
                 serial,
                 socket,
                 spi,
+                surface,
+                surfaces,
                 tcp,
                 tcp_listener,
                 terminal,
@@ -160,6 +164,8 @@ macro_rules! every_protocol {
                 program,
                 sensor,
                 serial,
+                surface,
+                surfaces,
                 tcp,
                 tcp_listener,
                 terminal,
@@ -210,6 +216,8 @@ macro_rules! every_protocol {
                 serial,
                 socket,
                 spi,
+                surface,
+                surfaces,
                 tcp,
                 tcp_listener,
                 terminal,

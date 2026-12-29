@@ -176,7 +176,7 @@ record that the base never requires.
   isolation and the trusted path are security rather than a desktop; the
   desktop itself stays a capsule. The display driver is separate and serves
   the `Display` class.
-- Each capsule receives a surface handle. Buffers are lent shared memory, so a
+- Each capsule opens its windows through [`surfaces`](surfaces.md). Buffers are lent shared memory, so a
   frame is never copied; when the peer is not local the protocol falls back to
   copying in pieces of at most 4080 bytes, as every bulk protocol does.
 - Only damaged rectangles are composed, at the display's refresh. A hidden
