@@ -434,6 +434,13 @@ While `files` waits for its answer, `users` serves the shell, which asks
   shell says what that means and asks for the recovery code, which `start`
   sends (below). After a reseal of a server, `reseal` sends it again and
   answers the new secret.
+- `only_read`: the disk opened, but it takes no writes, so its volume cannot
+  record the boot counter ([a disk that takes no
+  writes](../volume.md#an-older-disk)). `files` asks `users` (`only_read` of
+  `idl/volume.adl`) instead of asking it to move the counter, and the shell says
+  what that means and asks for the recovery code, as for `out_of_step`. With it
+  the files can be read, every change answers `only_read`, and the accounts
+  stay unavailable (`users unavailable reason=only read`).
 - `failed`: the disk could not be set up or opened (a refused volume, a TPM
   error); the shell goes on without it. When `files` refuses a volume that
   `users` opened before the boot counter moves (not sealed, or with a header

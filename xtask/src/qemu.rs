@@ -799,23 +799,25 @@ impl Machine {
     }
 }
 
-/// An input/output error a disk returns for every read or every write that
-/// touches one sector: once, as a disk that recovers on a retry, or every
+/// An input/output error a disk returns for every read or every write, or only
+/// for those that touch one sector: once, as a disk that recovers on a retry, or every
 /// time, as a bad sector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskError {
     pub write: bool,
-    pub sector: u64,
+    pub sector: Option<u64>,
     pub once: bool,
 }
 
 impl DiskError {
     /// The `blkdebug` rules that make the error.
     fn rules(self) -> String {
+        let sector = self
+            .sector
+            .map_or_else(String::new, |sector| format!("sector = \"{sector}\"\n"));
         format!(
-            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\nsector = \"{}\"\nerrno = \"5\"\nonce = \"{}\"\n",
+            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\n{sector}errno = \"5\"\nonce = \"{}\"\n",
             if self.write { "write" } else { "read" },
-            self.sector,
             if self.once { "on" } else { "off" },
         )
     }

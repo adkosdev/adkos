@@ -58,6 +58,9 @@ struct Platter {
     unflushed: Vec<(usize, [[u8; BLOCK]; 2])>,
     /// Writes to these blocks fail.
     broken: core::ops::Range<usize>,
+    /// Nothing is read once a write to them failed.
+    dies: bool,
+    is_dead: bool,
 }
 
 #[derive(Clone)]
@@ -70,6 +73,8 @@ impl Ram {
             writes_left: usize::MAX,
             unflushed: Vec::new(),
             broken: 0..0,
+            dies: false,
+            is_dead: false,
         })));
         assert!(disk::mark_scratch(&mut disk));
         disk
@@ -121,13 +126,14 @@ impl Ram {
         let platter = self.0.borrow();
         let found = platter.blocks.get(usize::try_from(block).unwrap());
         *data = *found.unwrap_or(&[0; BLOCK]);
-        found.is_some()
+        found.is_some() && !platter.is_dead
     }
 
     fn write_block(&self, block: u64, data: &[u8; BLOCK]) -> bool {
         let mut platter = self.0.borrow_mut();
         let block = usize::try_from(block).unwrap();
         if platter.broken.contains(&block) || block >= BLOCKS {
+            platter.is_dead = platter.dies;
             return false;
         }
         let Some(left) = platter.writes_left.checked_sub(1) else {
@@ -175,6 +181,10 @@ struct Person {
     agrees: bool,
     /// How often they were asked.
     asked: usize,
+    /// They agree to a volume that is only read.
+    reads: bool,
+    /// Whether the header was kept, each time they were asked that.
+    asked_to_read: Vec<bool>,
 }
 
 /// `users` with a boot counter, which moves on once in each boot.
@@ -249,6 +259,11 @@ impl Users for Owner {
     fn adopt(&mut self) -> bool {
         self.person.asked = self.person.asked.saturating_add(1);
         self.person.agrees
+    }
+
+    fn only_read(&mut self, kept: bool) -> bool {
+        self.person.asked_to_read.push(kept);
+        self.person.reads
     }
 
     fn advance(&mut self, kept: bool) -> Option<u64> {
@@ -425,6 +440,9 @@ fn a_volume_to_read_only_opens_when_the_boot_has_nothing_to_record() {
     use_a_later_feature(&disk);
     let counter = users.counter;
     assert_eq!(boot(&disk, &mut users), Err(READ_ONLY));
+    users.person.reads = true;
+    assert_eq!(boot(&disk, &mut users), Ok(counter));
+    assert_eq!(users.person.asked_to_read, [false; 2]);
     assert_eq!(users.counter, counter);
     let held = held(&disk);
     let mut files = open(disk, &held, &mut owner(0), &Machine::default()).unwrap();
@@ -868,5 +886,146 @@ fn each_reason_a_volume_does_not_mount_has_its_line() {
         (Error::Full, "files cannot mount the volume"),
     ] {
         assert_eq!(unmounted(error), line.as_bytes());
+    }
+}
+
+/// A disk with a file, booted once more, and its `users`.
+fn with_a_file() -> (Ram, Owner) {
+    let (disk, mut users) = used(1);
+    let system = Machine::default();
+    let mut files = open(disk.clone(), &held(&disk), &mut users, &system).unwrap();
+    files.create_with("/a", b"kept", 0).unwrap();
+    (disk, users)
+}
+
+fn content(files: &mut Volume<Ram>) -> Vec<u8> {
+    let (file, _) = files.lookup("/a").unwrap();
+    let mut content = vec![0; 9];
+    let len = files.read(file, 0, &mut content).unwrap();
+    content.truncate(len);
+    content
+}
+
+#[test]
+fn a_disk_that_refuses_writes_is_only_read_once_the_person_agrees() {
+    let (disk, mut users) = with_a_file();
+    let counter = users.counter;
+    disk.0.borrow_mut().broken = 0..BLOCKS;
+    let before = disk.0.borrow().blocks.clone();
+    assert_eq!(boot(&disk, &mut users), Err(RECORD_EPOCH));
+    users.person.reads = true;
+    let machine = Machine::default();
+    let mut files = open(disk.clone(), &held(&disk), &mut users, &machine).unwrap();
+    assert_eq!(content(&mut files), b"kept");
+    assert_eq!(*machine.said.borrow(), [RECORD_EPOCH, SERVED_TO_READ]);
+    assert_eq!(users.person.asked_to_read, [false; 2]);
+    assert_eq!((users.counter, users.kept.len()), (counter, 2));
+
+    disk.0.borrow_mut().broken = 0..0;
+    let refused = files.create_with("/b", b"b", 0);
+    assert_eq!(refused, Err(Error::ReadOnly), "the disk takes writes again");
+    let refused = files.record_boot(counter + 1, 1);
+    assert_eq!(refused, Err(Error::ReadOnly));
+    let refused = replace_header(&mut files, 1, &changed(), &machine);
+    assert_eq!(refused, Err(NotReplaced::Device));
+    assert_eq!(disk.0.borrow().blocks, before);
+    drop(files);
+    assert_eq!(boot(&disk, &mut users), Ok(counter + 1));
+    assert_eq!(users.counter, counter + 1);
+}
+
+#[test]
+fn an_older_copy_is_no_less_out_of_step_on_a_disk_that_refuses_writes() {
+    let (disk, mut users) = with_a_file();
+    let earlier = disk.copy();
+    for _ in 0..3 {
+        boot(&disk, &mut users).unwrap();
+    }
+    earlier.0.borrow_mut().broken = 0..BLOCKS;
+    users.person.reads = true;
+    let recorded = superblock_of(&earlier).epoch;
+    assert_eq!(boot(&earlier, &mut users), Err(OUT_OF_STEP));
+    assert_eq!(users.person.asked_to_read, []);
+    users.person.agrees = true;
+    users.header = Some((0, changed()));
+    assert_eq!(boot(&earlier, &mut users), Ok(recorded));
+    assert_eq!(users.person.asked_to_read, [true]);
+    assert!(earlier.holds(&finished()));
+    users.person.agrees = false;
+    assert_eq!(boot(&earlier, &mut users), Err(OUT_OF_STEP));
+}
+
+/// The superblock on `disk`, which a machine without a TPM reads.
+fn superblock_of(disk: &Ram) -> Superblock {
+    let disk = disk.copy();
+    let mut files = open(
+        disk.clone(),
+        &held(&disk),
+        &mut owner(0),
+        &Machine::default(),
+    );
+    superblock(files.as_mut().unwrap())
+}
+
+#[test]
+fn a_header_older_than_its_volume_is_not_even_read() {
+    let (disk, mut users) = used(1);
+    users.header = Some((0, changed()));
+    boot(&disk, &mut users).unwrap();
+    users.header = None;
+    let old = finished();
+    for place in [0, COPY_BLOCKS] {
+        disk.0.borrow_mut().blocks[place..place + old.len().div_ceil(BLOCK)].as_flattened_mut()
+            [..old.len()]
+            .copy_from_slice(&old);
+    }
+    disk.0.borrow_mut().broken = 0..BLOCKS;
+    users.person.reads = true;
+    assert_eq!(boot(&disk, &mut users), Err(OLD_HEADER));
+    assert_eq!(users.person.asked_to_read, []);
+}
+
+#[test]
+fn a_disk_that_no_longer_reads_either_is_not_offered() {
+    let (disk, mut users) = with_a_file();
+    users.person.reads = true;
+    disk.0.borrow_mut().broken = 0..BLOCKS;
+    disk.0.borrow_mut().dies = true;
+    let refused = boot(&disk, &mut users);
+    assert_eq!(refused, Err(unmounted(Error::Device)));
+    assert_eq!(users.person.asked_to_read, []);
+}
+
+/// The disk stops taking writes at each write of a boot, as one that wears out
+/// then does, with what it had from before in its journal.
+#[test]
+#[cfg_attr(miri, ignore = "a boot for each write takes too long")]
+fn a_disk_worn_out_at_any_write_of_a_boot_is_still_read() {
+    let (disk, before) = with_a_file();
+    let mut told = [false; 2];
+    for writes in 0.. {
+        let disk = disk.copy();
+        let mut users = owner(before.counter);
+        users.header = Some((0, changed()));
+        users.person.reads = true;
+        disk.lose_power_after(writes);
+        let mut has_asked = false;
+        for _ in 0..2 {
+            let system = Machine::default();
+            let opened = open(disk.clone(), &held(&disk), &mut users, &system);
+            let mut files = opened.unwrap_or_else(|refusal| panic!("{writes}: {refusal:?}"));
+            if let Some(kept) = users.person.asked_to_read.pop() {
+                assert!(kept || disk.starts_with(0, &changed()), "{writes}");
+                told[usize::from(kept)] = true;
+                has_asked = true;
+            }
+            assert_eq!(content(&mut files), b"kept", "{writes}");
+        }
+        if !has_asked {
+            assert_eq!(told, [true; 2]);
+            return;
+        }
+        disk.0.borrow_mut().writes_left = usize::MAX;
+        assert!(boot(&disk, &mut users).is_ok(), "{writes}");
     }
 }

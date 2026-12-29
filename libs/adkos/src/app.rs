@@ -58,7 +58,9 @@ pub mod file {
     fn fault(fault: files::Fault) -> Error {
         match fault {
             files::Fault::Channel(error) => error,
-            files::Fault::Failed(files::Failure::Denied) => Error::AccessDenied,
+            files::Fault::Failed(files::Failure::Denied | files::Failure::OnlyRead) => {
+                Error::AccessDenied
+            }
             files::Fault::Failed(_) | files::Fault::Status(_) => Error::NotFound,
         }
     }

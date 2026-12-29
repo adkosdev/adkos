@@ -117,6 +117,20 @@ impl<D: Device> Files<D> {
         self.is_written
     }
 
+    /// Writes nothing more to the disk until the next mount, for a volume that
+    /// could not record the boot counter: a change is answered
+    /// [`Error::ReadOnly`].
+    pub fn only_read(&mut self) {
+        self.abort();
+        self.volume.only_read();
+    }
+
+    /// Whether [`Self::only_read`] was asked.
+    #[must_use]
+    pub const fn is_only_read(&self) -> bool {
+        self.volume.is_only_read()
+    }
+
     /// Records the `epoch` of the boot counter and the lowest generation of the
     /// header that is taken, in one commit, unless the volume has both. Once it
     /// answers they are safe from a power loss.

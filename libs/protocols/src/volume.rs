@@ -506,6 +506,53 @@ impl wire::Wire<'_> for ResealResponse {
     }
 }
 
+/// Asks whether the opened volume may be served to be read only, since it
+/// cannot record the boot counter: the disk refuses writes, or a newer
+/// release changed the volume. `users` answers once the person at the shell
+/// typed the disk's recovery code, and opens no account. The counter does
+/// not move, and `files` writes nothing more in the volume until the next
+/// boot. With `kept` the disk refused the header it was answered, or was
+/// not given it.
+///
+/// Fails with [`Failure`].
+pub const ONLY_READ: u32 = 6;
+
+/// The request of [`ONLY_READ`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct OnlyReadRequest {
+    pub kept: bool,
+}
+
+impl OnlyReadRequest {
+    /// Sets `kept`.
+    #[must_use]
+    pub const fn with_kept(mut self, kept: bool) -> Self {
+        self.kept = kept;
+        self
+    }
+}
+
+impl wire::Wire<'_> for OnlyReadRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.kept, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            kept: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`ONLY_READ`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct OnlyReadResponse;
+
+wire::empty!(OnlyReadResponse);
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -515,6 +562,7 @@ pub enum Request {
     Advance(AdvanceRequest),
     Adopt(AdoptRequest),
     Reseal(ResealRequest),
+    OnlyRead(OnlyReadRequest),
 }
 
 impl Request {
@@ -527,6 +575,7 @@ impl Request {
             Self::Advance(_) => ADVANCE,
             Self::Adopt(_) => ADOPT,
             Self::Reseal(_) => RESEAL,
+            Self::OnlyRead(_) => ONLY_READ,
         }
     }
 
@@ -546,6 +595,7 @@ impl Request {
             ADVANCE => wire::decode(body, handles, level).map(Self::Advance),
             ADOPT => wire::decode(body, handles, level).map(Self::Adopt),
             RESEAL => wire::decode(body, handles, level).map(Self::Reseal),
+            ONLY_READ => wire::decode(body, handles, level).map(Self::OnlyRead),
             _ => Err(wire::Error::Method),
         }
     }
@@ -570,6 +620,7 @@ impl Request {
             Self::Advance(body) => wire::message(header, body, level, bytes, handles),
             Self::Adopt(body) => wire::message(header, body, level, bytes, handles),
             Self::Reseal(body) => wire::message(header, body, level, bytes, handles),
+            Self::OnlyRead(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -601,6 +652,9 @@ pub fn reply_again(
             wire::arbitrary::reply_again::<AdoptResponse>(header, body, handles, level, bytes, sent)
         }
         RESEAL => wire::arbitrary::reply_again::<ResealResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        ONLY_READ => wire::arbitrary::reply_again::<OnlyReadResponse>(
             header, body, handles, level, bytes, sent,
         ),
         _ => None,
@@ -640,6 +694,8 @@ mod tests {
             round_trip!(AdoptResponse, level);
             round_trip!(ResealRequest, level);
             round_trip!(ResealResponse::default(), level);
+            round_trip!(OnlyReadRequest::default(), level);
+            round_trip!(OnlyReadResponse, level);
         }
     }
 
@@ -660,6 +716,7 @@ mod tests {
             Request::Advance(AdvanceRequest::default()),
             Request::Adopt(AdoptRequest),
             Request::Reseal(ResealRequest),
+            Request::OnlyRead(OnlyReadRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -739,6 +796,10 @@ mod tests {
                 .with_adopt(<bool>::default()),
             ResealResponse::default()
         );
+        assert_eq!(
+            OnlyReadRequest::default().with_kept(<bool>::default()),
+            OnlyReadRequest::default()
+        );
     }
 }
 
@@ -804,5 +865,17 @@ mod proofs {
     #[kani::unwind(34)]
     fn reseal_response() {
         wire::decodes_back!(ResealResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn only_read_request() {
+        wire::decodes_back!(OnlyReadRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn only_read_response() {
+        wire::decodes_back!(OnlyReadResponse, 32);
     }
 }
