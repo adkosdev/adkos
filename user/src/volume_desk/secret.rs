@@ -60,7 +60,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         header: &Header,
         old: Option<OldSeal<'_>>,
     ) -> Result<Seal, Failure> {
-        let Some(tpm) = self.tpm.as_mut() else {
+        if self.tpm.is_none() {
             return Ok(Seal {
                 machine,
                 sealed: SealedBlob::default(),
@@ -68,8 +68,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 revocation: 0,
                 boot: None,
             });
-        };
-        let boot = tpm.sealable(None, false)?;
+        }
         let kept = match old {
             Some(old) => self
                 .kept_writer(&old)?
@@ -79,6 +78,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         if let Some((kept, _)) = &kept {
             self.release_lags = self.desk.system.enforced_release() != Some(kept.values);
         }
+        let bank = kept.as_ref().and_then(|(_, pinned)| pinned.as_ref());
+        let bank = bank.map(|pinned| pinned.profile.hash);
+        let boot = self.tpm.as_mut().ok_or("gone")?.sealable(bank, false)?;
         let (writer, proved) = match kept {
             Some((kept, pinned)) => (kept, pinned.ok_or(NOT_HELD)?),
             None => self.proved_writer(boot.hash, boot.mode)?,

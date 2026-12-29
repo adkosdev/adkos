@@ -295,6 +295,8 @@ fn a_disk_lives(world: &World) -> Outcome {
     tpm.cap(&either.blob, PASSWORD)?;
     world.refused(tpm.release(&either.blob, PASSWORD), "locked")?;
     world.refused(tpm.sealable(None, false), "pcr 15 in use")?;
+    let bank = Some(Hash::Sha384);
+    world.refused(tpm.sealable(bank, false), "pcr 15 in use")?;
     let renewed = seal_to_a_new_index(&mut tpm, &made, true)?;
     same(&tpm.define_counter()?, &false)?;
     same(&tpm.epoch(&made.primary)?, &counted)?;
@@ -306,6 +308,7 @@ fn a_disk_lives(world: &World) -> Outcome {
     released(tpm.release(&either.blob, PASSWORD))?;
     released(tpm.release(&renewed, PASSWORD))?;
     let boot = tpm.sealable(Some(Hash::Sha384), false)?;
+    same(&boot.record(), &tpm.boot_record(Hash::Sha384)?)?;
     holds(boot.is_sealed_by(&either.branches, made.at(RAISED)))?;
     holds(!boot.is_sealed_by(&either.branches[..1], made.at(RAISED)))?;
     a_new_index_revokes_the_old(world, &mut tpm, (&made, &either.blob))

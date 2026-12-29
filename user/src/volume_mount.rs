@@ -293,15 +293,17 @@ pub enum NotReplaced {
 }
 
 /// Stores `header`, which follows the newest one on the disk of the mounted
-/// `files`, over the older copy and then over the other, so a cut in between
-/// leaves one of the two whole. The volume then takes no older one; when it
-/// cannot record that, the next boot does.
+/// `files`, over the copy at `place` and then over the other, which must claim
+/// to be the newest, so a cut in between leaves one of the two whole. The
+/// volume then takes no older one; when it cannot record that, the next boot
+/// tries again.
 ///
 /// # Errors
 ///
 /// Why the header was not stored.
 pub fn replace_header<D: Part>(
     files: &mut Volume<D>,
+    place: u8,
     header: &[u8],
     system: &impl System,
 ) -> Result<(), NotReplaced> {
@@ -312,11 +314,17 @@ pub fn replace_header<D: Part>(
     };
     let copies = headers(files).ok_or(NotReplaced::Device)?;
     let [first, second] = copies.each_ref().map(|copy| claimed(copy));
-    let next = first.max(second).and_then(|newest| newest.checked_add(1));
+    let newest = first.max(second);
+    let kept = match place {
+        0 => second,
+        1 => first,
+        _ => None,
+    };
+    let next = newest.and_then(|newest| newest.checked_add(1));
     let generation = claimed(header)
-        .filter(|generation| Some(*generation) == next)
+        .filter(|generation| Some(*generation) == next && kept == newest)
         .ok_or(NotReplaced::BadHeader)?;
-    let place = usize::from(first >= second);
+    let place = usize::from(place);
     if store_header(&mut files.device().0, place, header, system) == Stored::Failed {
         return Err(NotReplaced::Device);
     }

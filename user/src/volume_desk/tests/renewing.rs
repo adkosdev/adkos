@@ -251,7 +251,8 @@ fn a_secret_is_sealed_only_to_what_opened_it_on_this_boot() {
     }
     world.chip.borrow_mut().mode = Ok(Mode::Strict);
     index_at(&world, (4, 5));
-    assert!(renew(&mut desk, PASSWORD, OTHER_PASSWORD).is_err());
+    let refused = renew(&mut desk, PASSWORD, OTHER_PASSWORD);
+    assert_eq!(refused, Err(NOT_RAISED));
     assert_eq!(revocations(&world), [revocation(&world).0]);
     drop(desk);
     index_at(&world, (3, 5));
@@ -270,4 +271,22 @@ fn a_header_swapped_on_the_disk_since_it_opened_is_not_replaced() {
     let refused = renew(&mut desk, PASSWORD, OTHER_PASSWORD);
     assert_eq!(refused, Err("tampered"));
     assert_eq!(world.disk.header().key_generation, other.key_generation);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn every_seal_under_the_same_primary_stays_in_its_bank() {
+    let (world, recovery) = ready();
+    world.chip.borrow_mut().both_banks = true;
+    world.kernel.enforced.set(Some((4, 5)));
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    assert_eq!(values(&world), (4, 5));
+    let mut desk = open(&world, PASSWORD);
+    assert_eq!(renew(&mut desk, PASSWORD, OTHER_PASSWORD), Ok(()));
+    assert_eq!(opens(&world, OTHER_PASSWORD), Ok(()));
+    world.chip.borrow_mut().counter = None;
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, OTHER_PASSWORD), Err("reseal"));
+    assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
 }

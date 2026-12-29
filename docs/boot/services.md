@@ -102,9 +102,10 @@ right and no time limit; `files` copies them out before it uses them. `users`
 keeps the items of the accounts so. When an account goes it removes them without
 its keys, one name after another as `list` gives them, and only then the account's
 records. `headers` lends `users` both copies of the volume's header, and
-`replace_header` stores the next one: `files`, which cannot prove it without
-its MAC, refuses with `bad_header` any but the generation after the disk's, and
-from then on a volume with an older header.
+`replace_header` stores the next one: `files`, which keeps no key to prove it
+with, refuses with `bad_header` any but the generation after the disk's and one
+that would go over the newest copy first, and once the volume records the new
+generation takes no older header.
 
 ## Network
 

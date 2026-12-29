@@ -384,14 +384,22 @@ impl Storage for &Disk {
         Ok((self.copies.borrow().clone().unwrap(), PARTITION))
     }
 
-    fn replace_header(&self, header: &[u8]) -> Result<(), Failure> {
+    fn replace_header(&self, place: u8, header: &[u8]) -> Result<(), Failure> {
         if self.worn.get() {
             return Err("storage device");
         }
         if self.forgets.get() {
             return Ok(());
         }
-        self.store(0, header.to_vec());
+        let next = {
+            let copies = self.copies.borrow();
+            let [first, second] = copies.as_ref().unwrap();
+            let copies = read([first, second], PARTITION).unwrap();
+            let proved = copies.prove(&self.key()).unwrap();
+            proved.replace(proved.header(), &self.key()).unwrap().0
+        };
+        assert_eq!(usize::from(place), next, "the newest copy goes last");
+        self.store(usize::from(place), header.to_vec());
         self.written.set(true);
         if self.cut.get() {
             return Err(NO_STORAGE);
@@ -419,6 +427,7 @@ impl Storage for &Disk {
 struct Object {
     secret: [u8; SECRET],
     auth: Vec<u8>,
+    hash: Hash,
     measured: [Vec<u8>; 3],
     writer: Vec<u8>,
     values: Vec<(u64, u64)>,
@@ -446,6 +455,8 @@ pub(super) struct ChipState {
     /// What a device on its bus answers before a seal for PCRs 4, 7 and 12,
     /// each a byte repeated.
     pub(super) forged: Option<[u8; 3]>,
+    /// The firmware measures into its SHA-384 bank too.
+    pub(super) both_banks: bool,
     pub(super) capped: bool,
     objects: Vec<Object>,
     /// The auth value of each signing key, from number 1 on.
@@ -472,6 +483,7 @@ impl Default for ChipState {
             boot: [4, 7],
             mode: Ok(Mode::Strict),
             forged: None,
+            both_banks: false,
             capped: false,
             objects: Vec::new(),
             keys: Vec::new(),
@@ -500,9 +512,9 @@ impl ChipState {
     }
 
     /// PCRs 4, 7 and 12.
-    fn measured(&self) -> [Vec<u8>; 3] {
+    fn measured(&self, hash: Hash) -> [Vec<u8>; 3] {
         let [loader, secure] = self.boot;
-        [loader, secure, ROOT_KEY].map(|byte| vec![byte; 32])
+        [loader, secure, ROOT_KEY].map(|byte| vec![byte; hash.size()])
     }
 
     /// The name of the primary, as a blob pins it.
@@ -614,7 +626,11 @@ impl Chip for &Chips {
         let clear = clear(sealed);
         let held = chip.revocations.get(&clear.handle) == Some(&object.revocation);
         let holds = opens && held && clear.number == object.bit;
-        if chip.capped || object.measured != chip.measured() || !holds {
+        if chip.capped
+            || object.hash != PROFILE.hash
+            || object.measured != chip.measured(object.hash)
+            || !holds
+        {
             return Err("locked");
         }
         if object.auth != auth {
@@ -634,12 +650,17 @@ impl Chip for &Chips {
         let chip = self.borrow();
         chip.works("sealable")?;
         assert_eq!(chip.capped, is_capped, "PCR 15");
-        assert!(bank.is_none_or(|bank| bank == Hash::Sha256));
+        let best = if chip.both_banks {
+            Hash::Sha384
+        } else {
+            Hash::Sha256
+        };
+        let hash = bank.unwrap_or(best);
         Ok(Sealable {
-            hash: Hash::Sha256,
+            hash,
             measured: chip.forged.map_or_else(
-                || chip.measured(),
-                |forged| forged.map(|byte| vec![byte; 32]),
+                || chip.measured(hash),
+                |forged| forged.map(|byte| vec![byte; hash.size()]),
             ),
             mode: chip.mode?,
         })
@@ -666,6 +687,7 @@ impl Chip for &Chips {
         let object = Object {
             secret: *secret.expose(),
             auth: auth.to_vec(),
+            hash: boot.hash,
             measured: boot.measured.clone(),
             writer: required.revocation.writer.to_vec(),
             values,

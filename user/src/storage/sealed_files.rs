@@ -107,13 +107,15 @@ impl<F: Service> Storage<F> {
         Ok((copies, answer.partition))
     }
 
-    /// Has `files` put `header` in place of the volume's.
-    pub(super) fn store_header(&self, header: &[u8]) -> Result<(), Failure> {
+    /// Has `files` put `header` in place of the volume's, first over the copy
+    /// at `place`.
+    pub(super) fn store_header(&self, place: u8, header: &[u8]) -> Result<(), Failure> {
         let length = u32::try_from(header.len()).map_err(|_| "too large")?;
         let lent = self.0.lend([header, &[]]).ok_or(NO_MEMORY)?;
         let request = ReplaceHeaderRequest::default()
             .with_header(Handle::new(lent))
-            .with_length(length);
+            .with_length(length)
+            .with_place(place);
         let done = self.done(&Request::ReplaceHeader(request)).map_err(reason);
         done.inspect_err(|_| self.0.release(lent))
     }

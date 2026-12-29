@@ -173,8 +173,8 @@ impl<F: Service> volume_desk::Storage for Storage<F> {
         self.held_headers()
     }
 
-    fn replace_header(&self, header: &[u8]) -> Result<(), Failure> {
-        self.store_header(header)
+    fn replace_header(&self, place: u8, header: &[u8]) -> Result<(), Failure> {
+        self.store_header(place, header)
     }
 
     fn lend(&self, headers: [&[u8]; 2]) -> Option<u64> {

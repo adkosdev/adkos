@@ -103,9 +103,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             .prove_ready(key)
             .filter(|proved| proved.header().says_the_same(header))
             .ok_or("tampered")?;
-        let (_, bytes) = proved.replace(changed, key).ok_or("too large")?;
+        let (place, bytes) = proved.replace(changed, key).ok_or("too large")?;
+        let place = u8::from(place != 0);
         self.header_in_doubt = true;
-        self.desk.files.replace_header(&bytes)?;
+        self.desk.files.replace_header(place, &bytes)?;
         let held = self.held()?;
         let copies = held.read()?;
         let stored = copies

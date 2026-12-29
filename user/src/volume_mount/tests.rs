@@ -665,12 +665,12 @@ fn mounted(copies: [&[u8]; 2]) -> (Ram, Owner, Volume<Ram>) {
 #[test]
 fn a_mounted_volume_takes_only_the_header_that_follows_its_own() {
     let (one, two, three) = (finished(), changed(), after(&changed()));
-    for (copies, next, generation) in [
-        ([&one[..], &one[..]], &two, 3),
-        ([&one, &[]], &two, 3),
-        ([&[], &one], &two, 3),
-        ([&one, &two], &three, 4),
-        ([&two, &one], &three, 4),
+    for (copies, places, next, generation) in [
+        ([&one[..], &one[..]], &[0, 1][..], &two, 3),
+        ([&one, &[]], &[1], &two, 3),
+        ([&[], &one], &[0], &two, 3),
+        ([&one, &two], &[0], &three, 4),
+        ([&two, &one], &[1], &three, 4),
     ] {
         let (disk, mut users, mut files) = mounted(copies);
         let machine = Machine::default();
@@ -678,20 +678,27 @@ fn a_mounted_volume_takes_only_the_header_that_follows_its_own() {
         damaged[40] ^= 1;
         let later = after(next);
         for header in [&one, &first(), &damaged, &later, &next[..100], &[]] {
-            let refused = replace_header(&mut files, header, &machine);
+            let refused = replace_header(&mut files, places[0], header, &machine);
             assert_eq!(refused, Err(NotReplaced::BadHeader));
+        }
+        for place in (0..=u8::MAX).filter(|place| !places.contains(place)) {
+            let refused = replace_header(&mut files, place, next, &machine);
+            assert_eq!(refused, Err(NotReplaced::BadHeader), "{place}");
         }
         assert!(disk.starts_with(0, copies[0]) && disk.starts_with(1, copies[1]));
         assert!(!files.is_written());
 
         let epoch = superblock(&mut files).epoch;
-        assert_eq!(replace_header(&mut files, next, &machine), Ok(()));
+        assert_eq!(
+            replace_header(&mut files, places[0], next, &machine),
+            Ok(())
+        );
         assert!(disk.holds(next));
         let recorded = superblock(&mut files);
         let expected = (epoch, generation);
         assert_eq!((recorded.epoch, recorded.header_generation), expected);
         assert!(files.is_written(), "it is anchored soon");
-        let again = replace_header(&mut files, next, &machine);
+        let again = replace_header(&mut files, places[0], next, &machine);
         assert_eq!(again, Err(NotReplaced::BadHeader));
         drop(files);
 
@@ -708,11 +715,11 @@ fn a_header_the_disk_refuses_is_said_not_to_be_stored() {
     let (disk, _, mut files) = mounted([&finished(), &finished()]);
     disk.0.borrow_mut().broken = COPY_BLOCKS..2 * COPY_BLOCKS;
     let machine = Machine::default();
-    let refused = replace_header(&mut files, &changed(), &machine);
+    let refused = replace_header(&mut files, 1, &changed(), &machine);
     assert_eq!(refused, Err(NotReplaced::Device));
     assert!(disk.holds(&finished()));
     disk.0.borrow_mut().broken = 2 * COPY_BLOCKS..BLOCKS;
-    let stored = replace_header(&mut files, &changed(), &machine);
+    let stored = replace_header(&mut files, 1, &changed(), &machine);
     assert_eq!(stored, Ok(()), "the next boot records it");
     disk.0.borrow_mut().broken = 0..BLOCKS;
     assert_eq!(superblock(&mut files).header_generation, 2);
@@ -724,8 +731,12 @@ fn a_new_header_whose_generation_cannot_be_recorded_still_opens_without_a_tpm() 
     use_a_later_feature(&disk);
     let machine = Machine::default();
     let mut files = open(disk.clone(), &held(&disk), &mut owner(0), &machine).unwrap();
-    assert_eq!(replace_header(&mut files, &changed(), &machine), Ok(()));
+    assert_eq!(replace_header(&mut files, 1, &changed(), &machine), Ok(()));
     drop(files);
+    let machine = Machine::default();
+    let mut files = open(disk.clone(), &held(&disk), &mut owner(0), &machine).unwrap();
+    assert_eq!(superblock(&mut files).epoch, users.counter);
+    assert_eq!(*machine.said.borrow(), [READ_ONLY]);
     disk.0.borrow_mut().broken = 0..BLOCKS;
     assert_eq!(boot(&disk, &mut owner(0)), Ok(users.counter));
 }
@@ -734,12 +745,13 @@ fn a_new_header_whose_generation_cannot_be_recorded_still_opens_without_a_tpm() 
 #[cfg_attr(miri, ignore = "a boot for each write takes too long")]
 fn power_lost_at_any_write_of_a_new_header_leaves_one_that_opens() {
     let (one, two, three) = (finished(), changed(), after(&changed()));
-    for (copies, next) in [
-        ([&one[..], &one[..]], &two),
-        ([&one, &[]], &two),
-        ([&[], &one], &two),
-        ([&one, &two], &three),
-        ([&two, &one], &three),
+    for (copies, place, next) in [
+        ([&one[..], &one[..]], 0, &two),
+        ([&one, &one], 1, &two),
+        ([&one, &[]], 1, &two),
+        ([&[], &one], 0, &two),
+        ([&one, &two], 0, &three),
+        ([&two, &one], 1, &three),
     ] {
         let mut old_and_new = [false; 2];
         let generation = |disk: &Ram| {
@@ -753,7 +765,7 @@ fn power_lost_at_any_write_of_a_new_header_leaves_one_that_opens() {
             let (disk, users, mut files) = mounted(copies);
             let before = generation(&disk);
             disk.lose_power_after(writes);
-            let done = replace_header(&mut files, next, &Machine::default());
+            let done = replace_header(&mut files, place, next, &Machine::default());
             let whole = disk.0.borrow().writes_left > 0;
             let unflushed = disk.0.borrow().unflushed.len();
             for (order, keeps) in ORDERS.iter().enumerate() {

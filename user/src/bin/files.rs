@@ -461,7 +461,7 @@ fn replace_header(
 ) -> Result<sealed::ReplaceHeaderResponse, sealed::Failure> {
     let [stored, _] = headers::read(request.header.raw(), [request.length, 0])
         .ok_or(sealed::Failure::BadMemory)?;
-    match volume_mount::replace_header(files, &stored, &Kernel) {
+    match volume_mount::replace_header(files, request.place, &stored, &Kernel) {
         Ok(()) => Ok(sealed::ReplaceHeaderResponse::default()),
         Err(NotReplaced::BadHeader) => Err(sealed::Failure::BadHeader),
         Err(NotReplaced::Device) => Err(sealed::Failure::Device),

@@ -288,6 +288,7 @@ impl wire::arbitrary::Arbitrary<'_> for ReplaceHeaderRequest {
         Self {
             header: wire::arbitrary::Arbitrary::arbitrary(source, level),
             length: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            place: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }

@@ -1179,8 +1179,9 @@ impl wire::Wire<'_> for HeadersResponse {
 }
 
 /// Stores the header of `length` bytes that `header` holds, the next one
-/// after the disk's, over the older copy and then over the other. After a
-/// failure the disk may hold either.
+/// after the disk's, over the copy at `place`, 0 or 1, and then over the
+/// other, which must be the newest. After a failure the disk may hold
+/// either.
 ///
 /// Fails with [`Failure`].
 pub const REPLACE_HEADER: u32 = 13;
@@ -1191,6 +1192,7 @@ pub const REPLACE_HEADER: u32 = 13;
 pub struct ReplaceHeaderRequest {
     pub header: wire::Handle<wire::kind::Memory>,
     pub length: u32,
+    pub place: u8,
 }
 
 impl ReplaceHeaderRequest {
@@ -1207,12 +1209,20 @@ impl ReplaceHeaderRequest {
         self.length = length;
         self
     }
+
+    /// Sets `place`.
+    #[must_use]
+    pub const fn with_place(mut self, place: u8) -> Self {
+        self.place = place;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ReplaceHeaderRequest {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.header, encoder)?;
         wire::Wire::encode(&self.length, encoder)?;
+        wire::Wire::encode(&self.place, encoder)?;
         Ok(())
     }
 
@@ -1220,6 +1230,7 @@ impl wire::Wire<'_> for ReplaceHeaderRequest {
         Ok(Self {
             header: wire::Wire::decode(decoder)?,
             length: wire::Wire::decode(decoder)?,
+            place: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1663,7 +1674,8 @@ mod tests {
         assert_eq!(
             ReplaceHeaderRequest::default()
                 .with_header(<wire::Handle<wire::kind::Memory>>::default())
-                .with_length(<u32>::default()),
+                .with_length(<u32>::default())
+                .with_place(<u8>::default()),
             ReplaceHeaderRequest::default()
         );
     }

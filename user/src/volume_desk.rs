@@ -83,9 +83,9 @@ pub trait Storage: Files + Client {
     /// The copies of the header that the disk holds now, and the bytes of its
     /// partition.
     fn headers(&self) -> Result<([Vec<u8>; 2], u64), Failure>;
-    /// Stores `header`, which follows the disk's, over the older copy and then
-    /// over the other.
-    fn replace_header(&self, header: &[u8]) -> Result<(), Failure>;
+    /// Stores `header`, which follows the disk's, over the copy at `place` and
+    /// then over the other.
+    fn replace_header(&self, place: u8, header: &[u8]) -> Result<(), Failure>;
 }
 
 /// The machine `users` runs on, besides its TPM; a clone is the same machine.

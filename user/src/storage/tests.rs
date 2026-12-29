@@ -29,6 +29,8 @@ struct Service {
     /// What it was last given: a message or both headers.
     given: RefCell<Vec<u8>>,
     released: Cell<u64>,
+    /// The copy of the header it was told to replace first.
+    place: Cell<Option<u8>>,
 }
 
 impl Service {
@@ -94,6 +96,7 @@ impl super::Service for Service {
                 assert_eq!(request.header.raw(), HANDLE);
                 let len = usize::try_from(request.length).unwrap();
                 assert_eq!(len, self.given.borrow().len());
+                self.place.set(Some(request.place));
                 let answer = sealed::ReplaceHeaderResponse::default();
                 adkos_wire::answer(&HEADER, Ok(&answer), 0, buffer, slot)
             }
@@ -245,12 +248,15 @@ fn the_headers_go_both_ways_whole() {
     let storage = storage();
     let copies = [vec![1; 3], vec![1; 5]];
     assert_eq!(storage.headers(), Ok((copies, 77)));
-    assert_eq!(storage.replace_header(b"header"), Ok(()));
-    assert_eq!(*storage.0.given.borrow(), b"header");
+    for place in [0, 1] {
+        assert_eq!(storage.replace_header(place, b"header"), Ok(()));
+        assert_eq!(*storage.0.given.borrow(), b"header");
+        assert_eq!(storage.0.place.get(), Some(place));
+    }
     assert_eq!(storage.0.released.get(), 0, "files closes it");
 
     let storage = failing(Fault::Status(1));
     assert!(storage.headers().is_err());
-    assert_eq!(storage.replace_header(b"header"), Err("storage"));
+    assert_eq!(storage.replace_header(0, b"header"), Err("storage"));
     assert_eq!(storage.0.released.get(), HANDLE);
 }

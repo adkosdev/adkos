@@ -206,8 +206,9 @@ and kind 9 the key itself, to load it when the TPM keeps no copy: the hash of
 its primary (a TPM algorithm id, 2 bytes) and that primary's AES key length in
 bits (2 bytes), the `TPM2B_PRIVATE` and `TPM2B_PUBLIC` of the key, and the TPM
 name of the primary behind its length (2 bytes), all big-endian as the TPM
-writes them. It names its own primary, and not that of kind 12, because the
-key stays when a reseal takes another bank.
+writes them. It names its own primary, so it is read without kind 12. A reseal
+that keeps the key also keeps the primary and its bank, even when the firmware
+has turned on a better one since.
 
 ### The body of a slot
 
@@ -399,7 +400,7 @@ slots of a header have the same bit; a header where they do is refused.
   seal that opened on this boot, so a device on the TPM's bus cannot have it
   seal to anything else. It seals `M` for the new password, has `files` store
   the header with it, first over the older copy and then over the other, and
-  reads both back to prove what the disk holds. A raise of the release index
+  reads the disk back to prove that it is the newest there. A raise of the release index
   checks the policy in the same way.
   Only then does it delete the old index, and it anchors the volume
   ([an older disk](#an-older-disk)). The recovery slot stays as it was, so a

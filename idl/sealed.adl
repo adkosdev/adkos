@@ -105,7 +105,8 @@ protocol sealed = 41 @since(0) {
     /// hold, in a partition of `partition` bytes.
     @12 headers() -> (copies: handle<memory>, first: u32, second: u32, partition: u64) ! Failure;
     /// Stores the header of `length` bytes that `header` holds, the next one
-    /// after the disk's, over the older copy and then over the other. After a
-    /// failure the disk may hold either.
-    @13 replace_header(header: handle<memory>, length: u32) -> () ! Failure;
+    /// after the disk's, over the copy at `place`, 0 or 1, and then over the
+    /// other, which must be the newest. After a failure the disk may hold
+    /// either.
+    @13 replace_header(header: handle<memory>, length: u32, place: u8) -> () ! Failure;
 }
