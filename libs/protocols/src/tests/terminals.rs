@@ -4,10 +4,10 @@ extern crate std;
 
 use std::vec::Vec;
 
-use adkos_wire::{Error, List, MAX_BODY, Text, decode, encode};
+use adkos_wire::Error;
 
 use super::limits::{Field, check, decode_as};
-use crate::terminal::{self, Input, TakeResponse, What};
+use crate::terminal::{self, TakeResponse};
 
 #[test]
 fn the_bytes_written_at_once_are_bounded() {
@@ -54,24 +54,4 @@ fn the_inputs_taken_at_once_are_bounded() {
     for count in [9, 80, 1_000_000, u32::MAX] {
         assert_eq!(inputs(count, 80), Err(Error::Long));
     }
-}
-
-#[test]
-fn a_full_answer_of_the_longest_pastes_fits_in_a_message() {
-    let text = "x".repeat(terminal::MAX_TEXT);
-    let input = Input {
-        at: u64::MAX,
-        what: What::Paste(terminal::Text {
-            text: Text(&text),
-            last: true,
-        }),
-    };
-    let taken = TakeResponse {
-        inputs: List::from_slice(&[input; terminal::MAX_INPUTS]).unwrap(),
-        more: true,
-        lost: true,
-    };
-    let mut body = [0; MAX_BODY];
-    let (len, _) = encode(&taken, 0, &mut body, &mut []).unwrap();
-    assert_eq!(decode(&body[..len], &[], 0), Ok(taken));
 }

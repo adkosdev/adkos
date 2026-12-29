@@ -2,7 +2,8 @@
 //! The terminal a program was lent: what is typed in it, as named keys and
 //! not as bytes to guess from, and the text it shows. The one who starts a
 //! program lends it its own terminal, so a program reaches no other, nor the
-//! screen or the keyboard of the machine.
+//! screen or the keyboard of the machine. `docs/terminal.md` says what a
+//! terminal keeps and shows.
 //!
 //! The terminal shows what a program writes as the program's own: nothing
 //! written here counts as a question of the base, which asks for its
@@ -39,7 +40,9 @@ pub enum Mode {
     #[default]
     Line,
     /// As `line`, but nothing of the line is shown or remembered, for a
-    /// secret.
+    /// secret. If the channel ends, or leaves the mode, in the middle of a
+    /// line, what is typed up to the next enter is dropped too, so that the
+    /// rest of a secret goes to nobody.
     Hidden,
     /// Every key is told as it is typed, and none is shown.
     Keys,
@@ -84,7 +87,7 @@ impl wire::Wire<'_> for Mode {
 pub struct Wants(pub u16);
 
 impl Wants {
-    /// Keys that go up.
+    /// Keys that go up, and which presses are repeats.
     pub const RELEASES: Self = Self(1);
     /// Keys that only change others, such as shift.
     pub const MODIFIERS: Self = Self(2);
@@ -435,7 +438,7 @@ impl wire::Wire<'_> for Name {
 pub enum Action {
     #[default]
     Press,
-    /// It is still down.
+    /// It is still down. Without `releases` it is told as `press`.
     Repeat,
     Release,
 }
@@ -780,22 +783,27 @@ pub enum What<'a> {
     /// input method composed.
     Text(Text<'a>),
     /// In the mode `keys`: text from elsewhere. It is not typed, so a
-    /// program does not obey it as keys, and it may hold any character.
+    /// program does not obey it as keys, and it may hold any character. In
+    /// the other modes it goes into the line, and an end of line in it ends
+    /// that one.
     Paste(Text<'a>),
     /// A line, without its end. In the modes `line` and `hidden`.
     Line(Text<'a>),
-    /// The person says that no more lines come. The next `take` waits for
-    /// new ones all the same.
+    /// The person says, with control and D, that no more lines come, though
+    /// more may. What an unfinished line held comes before it, as a `line`
+    /// without a `last`. In the modes `line` and `hidden`.
     End(Nothing),
     /// The terminal has another size. Told in every mode, and only the
     /// latest.
     Size(Size),
     Focus(bool),
     Pointer(Pointer),
-    /// The person asks to stop the program this terminal was lent to:
-    /// only who lent it is told, and what to do is up to that one. It is
-    /// Ctrl+C, but in the mode `keys` of the program, where that is a key
-    /// as any other, it is one that the terminal keeps for itself.
+    /// The person asks to stop the program that reads this terminal, which
+    /// is not told: who lent it is, and what to do is up to that one. It is
+    /// control and C, which in the mode `keys` is a key as any other. In
+    /// every mode it is also control, shift and escape, or a break on a
+    /// serial line, which no program gets as a key: that tells all who lent
+    /// it, one from another, so none in between hides it.
     Stop(Nothing),
 }
 
@@ -910,10 +918,10 @@ pub enum Failure {
     /// It was lent to write only.
     #[default]
     Refused,
-    /// Too many are lent, one from another.
+    /// Too many are lent.
     Full,
-    /// It was taken back, or the terminal is gone.
-    Gone,
+    /// Another that this one lent reads.
+    Busy,
 }
 
 impl Failure {
@@ -923,7 +931,7 @@ impl Failure {
         match self {
             Self::Refused => 1,
             Self::Full => 2,
-            Self::Gone => 3,
+            Self::Busy => 3,
         }
     }
 
@@ -933,7 +941,7 @@ impl Failure {
         match value {
             1 => Some(Self::Refused),
             2 => Some(Self::Full),
-            3 => Some(Self::Gone),
+            3 => Some(Self::Busy),
             _ => None,
         }
     }
@@ -952,7 +960,8 @@ impl wire::Wire<'_> for Failure {
 
 /// Changes how what is typed from now on is told, and answers what of
 /// `wants` this terminal can tell. A terminal starts in `line`. What
-/// waits to be taken stays as it is; a line not finished is dropped.
+/// waits to be taken stays as it is; an unfinished line is dropped. While
+/// one that this one lent reads, it is for when this one reads again.
 ///
 /// Fails with [`Failure`].
 pub const MODE: u32 = 1;
@@ -1025,8 +1034,6 @@ impl wire::Wire<'_> for ModeResponse {
     }
 }
 
-///
-/// Fails with [`Failure`].
 pub const SIZE: u32 = 2;
 
 /// The request of [`SIZE`].
@@ -1078,8 +1085,10 @@ wire::empty!(ReadyEvent);
 
 /// The oldest inputs that wait, without waiting for more, and whether
 /// others do. With `lost`, some before these were dropped because nobody
-/// took them, a text always whole: the program takes all keys and buttons
-/// for up. The terminal forgets what was taken.
+/// took them: the program takes all keys and buttons for up. A text is
+/// dropped whole, as is a paste longer than the terminal keeps; `end`,
+/// `size` and `stop` never are, but several in a row are told as one. The
+/// terminal wipes what was taken or dropped.
 ///
 /// Fails with [`Failure`].
 pub const TAKE: u32 = 4;
@@ -1141,12 +1150,11 @@ impl<'a> wire::Wire<'a> for TakeResponse<'a> {
 }
 
 /// Shows text at the cursor: UTF-8 with the sequences that
-/// `docs/terminal.md` lists, which may be cut anywhere between two writes. The answer says that the
-/// terminal took it, and comes late if it has much to show, so a program
-/// waits for it before it sends much more. No sequence is ever answered as
-/// input.
-///
-/// Fails with [`Failure`].
+/// `docs/terminal.md` lists, which may be cut anywhere between two writes
+/// of one channel. The answer says that the terminal took it. It comes
+/// later if there is much to show, but within a second and never after
+/// waiting for a person, and a program waits for it before it sends much
+/// more. No sequence is ever answered as input.
 pub const WRITE: u32 = 5;
 
 /// The request of [`WRITE`].
@@ -1187,8 +1195,6 @@ wire::empty!(WriteResponse);
 
 /// The cell of the cursor, from 0 at the top left, after every write
 /// answered before.
-///
-/// Fails with [`Failure`].
 pub const CURSOR: u32 = 6;
 
 /// The request of [`CURSOR`].
@@ -1238,9 +1244,11 @@ impl wire::Wire<'_> for CursorResponse {
 }
 
 /// Another channel to this terminal, for a program that this one starts,
-/// and a number to take it back. With `reads`, what is typed goes to it,
-/// and to this one only sizes and `stop`, until its channel closes or it
-/// is taken back; it starts in the mode `line`. One at a time reads.
+/// and a number, never given again, to take it back. With `reads`, what is
+/// typed from now on goes to it, and to this one only `size` and `stop`,
+/// until it ends; it starts in the mode `line`. What waited for this one
+/// stays for it. Without `reads`, `mode` and `take` answer `refused` there,
+/// and so does `lend` with it.
 ///
 /// Fails with [`Failure`].
 pub const LEND: u32 = 7;
@@ -1313,13 +1321,13 @@ impl wire::Wire<'_> for LendResponse {
     }
 }
 
-/// Ends a terminal this one lent, and all that were lent from it. When
-/// one that read ends in any way, this one reads again in its own mode,
-/// what the other did not take is dropped, and its colors, its cursor and
-/// its second screen are as they were when it was lent. A number that is
-/// not lent does nothing.
+/// Ends a terminal this one lent, if it did not end before.
 ///
-/// Fails with [`Failure`].
+/// One ends when it is taken back, when the program closes it, and when the
+/// one that lent it ends. The terminal closes its channel, so a program that
+/// waits for it knows. What was typed for it and not taken is dropped, and
+/// if it read, the one that lent it reads again in its own mode. What it
+/// wrote before it closed it is still shown.
 pub const TAKE_BACK: u32 = 8;
 
 /// The request of [`TAKE_BACK`].
@@ -1645,7 +1653,7 @@ mod tests {
             round_trip!(Input::default(), level);
             round_trip!(Failure::Refused, level);
             round_trip!(Failure::Full, level);
-            round_trip!(Failure::Gone, level);
+            round_trip!(Failure::Busy, level);
         }
     }
 

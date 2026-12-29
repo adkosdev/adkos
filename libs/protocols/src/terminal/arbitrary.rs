@@ -218,7 +218,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[true, true, true]) {
             1 => Self::Full,
-            2 => Self::Gone,
+            2 => Self::Busy,
             _ => Self::Refused,
         }
     }
