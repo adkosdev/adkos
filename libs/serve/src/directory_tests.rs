@@ -354,9 +354,11 @@ fn nothing_is_done_without_its_right() {
         assert_eq!(served.make(on, "d"), arranges);
         assert_eq!(served.move_to(on, "d", "e", false), arranges);
         assert_eq!(served.remove(on, "e", Kind::Directory), arranges);
-        let made = served.open(on, "new", How::MAKE, Rights(0));
-        assert_eq!(made.map(drop), arranges);
-        let removed = served.remove(HOME, "new", Kind::File);
+        let made = served.make(on, "new");
+        assert_eq!(made, arranges);
+        let removed = served.remove(HOME, "new", Kind::Directory);
+        let none = served.open(on, "a", NONE, Rights(0));
+        assert_eq!(none.map(drop), Err(Failure::BadValue));
         assert_eq!(removed.is_ok(), arranges.is_ok());
         let sync = Request::Sync(SyncRequest::default());
         assert!(served.ask::<SyncResponse>(on, &sync).is_ok());
