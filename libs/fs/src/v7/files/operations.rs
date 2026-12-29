@@ -792,6 +792,19 @@ impl<D: Device> Files<D> {
         }
     }
 
+    /// Makes an empty file called `name` in a directory, within an operation.
+    pub(super) fn add_file(
+        &mut self,
+        (directory, name): (Owner, &[u8]),
+        now: u64,
+    ) -> Result<Owner, Error> {
+        let (parent, name) = self.parent(Place::In(directory, name))?;
+        self.check_absent(parent, name)?;
+        let owner = self.new_inode(new_inode(Kind::File, now))?;
+        self.link(parent, name, owner, now)?;
+        Ok(owner)
+    }
+
     fn link(&mut self, directory: Owner, name: &[u8], to: Owner, now: u64) -> Result<(), Error> {
         let mut inode = self.open_directory(directory)?;
         self.add_name(directory, &mut inode, name, to.inode)?;

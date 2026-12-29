@@ -351,7 +351,7 @@ fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<Staging
         let (header, body, moved) = match protocol::receive_message(client, &mut request) {
             Ok(message) => message,
             Err(adkos_user::Error::PeerClosed) if known.is_none() => {
-                lent.close(client);
+                lent.close(&mut files, client);
                 continue;
             }
             Err(adkos_user::Error::PeerClosed) => return 0,
@@ -363,7 +363,7 @@ fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<Staging
         let Some((_, session)) = known.filter(|_| !is_first) else {
             let sent = lent.answer(&mut files, client, message);
             if sent == Err(adkos_user::Error::PeerClosed) {
-                lent.close(client);
+                lent.close(&mut files, client);
             }
             continue;
         };

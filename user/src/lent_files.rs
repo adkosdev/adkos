@@ -102,12 +102,7 @@ impl LentFiles {
             moved.into_iter().for_each(release);
             return accepted.map(drop);
         };
-        let mut service = Service {
-            files,
-            channels: &mut self.channels,
-            pairs: &mut self.kernel,
-            now: NO_DATE,
-        };
+        let mut service = self.service(files);
         let mut bytes = [0; MAX_MESSAGE];
         let mut handles = [0; 1];
         let answer = (&mut bytes[..], &mut handles[..]);
@@ -128,12 +123,18 @@ impl LentFiles {
     }
 
     /// Forgets a channel whose client closed it.
-    pub fn close(&mut self, channel: u64) {
+    pub fn close<D: Device>(&mut self, files: &mut Files<D>, channel: u64) {
         self.sessions.remove(&channel);
-        for memory in self.channels.close(channel) {
-            self.kernel.end(memory);
+        self.service(files).close(channel);
+    }
+
+    fn service<'s, D: Device>(&'s mut self, files: &'s mut Files<D>) -> Service<'s, D, Kernel> {
+        Service {
+            files,
+            channels: &mut self.channels,
+            pairs: &mut self.kernel,
+            now: NO_DATE,
         }
-        release(channel);
     }
 
     /// Tells the clients that watch what changed, and whether all could be told:

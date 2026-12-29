@@ -794,7 +794,7 @@ impl wire::Wire<'_> for WriteFromResponse {
 /// A new empty file, with the rights of this channel, whose bytes take the
 /// place of those of this file with `place`, so that nobody ever sees them
 /// half written. Until then nobody else sees it, and if its channels close
-/// before, it is gone. Needs `write`.
+/// before, it is gone. Needs `write`, and is `refused` for one made aside.
 ///
 /// Fails with [`Failure`].
 pub const ASIDE: u32 = 11;

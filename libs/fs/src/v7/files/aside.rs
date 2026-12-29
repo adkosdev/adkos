@@ -70,6 +70,35 @@ impl<D: Device> Files<D> {
         placed
     }
 
+    /// Gives the content of the file `aside` to a new one, `name` of a directory,
+    /// all or nothing, as [`Files::place`] does.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Exists`] when the name is taken, after which the handle is still
+    /// good, and those of [`Files::place`].
+    pub fn place_in(
+        &mut self,
+        aside: Owner,
+        directory: Owner,
+        name: &[u8],
+        now: u64,
+    ) -> Result<Owner, Error> {
+        let placed = self.operation(|files| {
+            let new = files.open(aside)?;
+            if !files.is_aside(aside.inode) {
+                return Err(Error::NotFound);
+            }
+            let owner = files.add_file((directory, name), now)?;
+            files.swap_content(owner, aside, new, now)?;
+            Ok(owner)
+        });
+        if matches!(placed, Ok(_) | Err(Error::Device)) {
+            self.drop_aside(aside);
+        }
+        placed
+    }
+
     /// Frees a file made aside, now or before the next change. Any other handle
     /// stays as it is.
     pub fn drop_aside(&mut self, owner: Owner) {

@@ -17,9 +17,10 @@ use adkos_protocols::directory::{
     RemoveRequest, Request, Rights, SINCE,
 };
 use adkos_protocols::open_file::{
-    self, LendMemoryRequest, ReadIntoRequest, ReadRequest, WriteFromRequest, WriteRequest,
+    self, AsideRequest, LendMemoryRequest, PlaceRequest, ReadIntoRequest, ReadRequest,
+    WriteFromRequest, WriteRequest,
 };
-use adkos_serve::channels::{Channels, Directory};
+use adkos_serve::channels::{Aside, Channels, Directory};
 use adkos_serve::directory::{Pairs, Service};
 use adkos_serve::open_file::Memories;
 use adkos_wire::arbitrary::{Arbitrary, Source};
@@ -100,7 +101,7 @@ fn request<'a>(source: &mut Source<'a>) -> Request<'a> {
         0 | 1 => Request::Open(
             OpenRequest::default()
                 .with_path(path)
-                .with_how(How(source.below(16) as u16))
+                .with_how(How(source.below(32) as u16))
                 .with_rights(Rights(source.below(4) as u16)),
         ),
         2 => Request::Enter(
@@ -130,7 +131,9 @@ fn file_request<'a>(source: &mut Source<'a>) -> open_file::Request<'a> {
     let offset = source.below(9000) as u64;
     let (region, at) = (source.below(3) as u32, source.below(5000) as u64);
     let length = source.below(9000) as u32;
-    match source.below(6) {
+    match source.below(8) {
+        6 => open_file::Request::Aside(AsideRequest::default()),
+        7 => open_file::Request::Place(PlaceRequest::default()),
         0 => open_file::Request::LendMemory(
             LendMemoryRequest::default().with_memory(Handle::new(source.below(20_000) as u64)),
         ),
@@ -179,7 +182,8 @@ fn ask_file(
         let is_done = header.kind == Sort::Response;
         (is_done, len, handles[..count].first().copied())
     };
-    let rights = service.channels.file(on).expect("it is a file").rights;
+    let file = service.channels.file(on).expect("it is a file");
+    let rights = file.rights;
     let mut bytes = [0; MAX_MESSAGE];
     let (is_done, _, given) = ask(service, request, &mut bytes);
     if let (open_file::Request::Write(write), true) = (request, is_done)
@@ -192,6 +196,10 @@ fn ask_file(
         let (is_done, len, _) = ask(service, &open_file::Request::Read(read), &mut bytes);
         assert_eq!(is_done, rights.contains(open_file::Rights::READ));
         assert!(!is_done || bytes[..len].ends_with(write.data.0));
+    }
+    if let (open_file::Request::Place(_), true) = (request, is_done) {
+        assert!(matches!(file.aside, Some(Aside::For(_))));
+        assert!(service.files.open(file.owner).is_err());
     }
     let kept = given? - 1;
     let lent = service.channels.file(kept).expect("a file gives files");

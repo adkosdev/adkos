@@ -48,6 +48,30 @@ pub struct File {
     pub channel: u64,
     pub owner: Owner,
     pub rights: open_file::Rights,
+    pub aside: Option<Aside>,
+    /// How many times another file took its place since it was opened.
+    pub version: u64,
+}
+
+/// What a channel to a file made aside may do with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aside {
+    /// Put it in the place of this file or, if absent, where there was none.
+    For(Option<Owner>),
+    /// Nothing: it comes from the channel that may.
+    Lent,
+}
+
+/// A file to open.
+#[derive(Debug, Clone, Copy)]
+pub struct Opening<'n> {
+    pub owner: Owner,
+    /// Where it is or, if it is aside, is going to be.
+    pub place: Place<'n>,
+    pub rights: Rights,
+    /// Whether nobody else may open it.
+    pub alone: bool,
+    pub aside: Option<Aside>,
 }
 
 /// The name of a file and the directory it is in.
@@ -72,8 +96,19 @@ enum What {
         directory: Owner,
         name: String,
         alone: bool,
+        aside: Option<Aside>,
+        version: u64,
         regions: Regions,
     },
+}
+
+/// What a channel that closed leaves to be let go of.
+#[derive(Debug, Default)]
+pub struct Closed {
+    /// The memory that was lent on it.
+    pub lent: Vec<u64>,
+    /// The file made aside that no other channel is for.
+    pub aside: Option<Owner>,
 }
 
 /// The memory lent on a channel to a file, by the number of each region.
@@ -148,10 +183,15 @@ impl Channels {
     #[must_use]
     pub fn file(&self, channel: u64) -> Option<File> {
         let open = self.open.get(&channel)?;
-        matches!(open.what, What::File { .. }).then_some(File {
+        let What::File { aside, version, .. } = open.what else {
+            return None;
+        };
+        Some(File {
             channel,
             owner: open.owner,
             rights: open_file::Rights(open.rights.0),
+            aside,
+            version,
         })
     }
 
@@ -182,28 +222,23 @@ impl Channels {
         self.add_directory(directory, account);
     }
 
-    /// Adds `channel`, which comes from `from`, which has room, to the file
-    /// `owner` at `place`.
-    pub fn open(
-        &mut self,
-        (from, channel): (u64, u64),
-        (owner, place): (Owner, Place<'_>),
-        rights: Rights,
-        alone: bool,
-    ) {
+    /// Adds `channel`, which comes from `from`, which has room, to a file.
+    pub fn open(&mut self, (from, channel): (u64, u64), file: Opening<'_>) {
         let Some(parent) = self.account(from) else {
             return;
         };
         let account = self.add_below(parent, None);
         let what = What::File {
-            directory: place.0,
-            name: place.1.into(),
-            alone,
+            directory: file.place.0,
+            name: file.place.1.into(),
+            alone: file.alone,
+            aside: file.aside,
+            version: 0,
             regions: Regions::default(),
         };
         let opened = Channel {
-            owner,
-            rights,
+            owner: file.owner,
+            rights: file.rights,
             account,
             what,
         };
@@ -212,21 +247,70 @@ impl Channels {
 
     /// Adds `channel`, which comes from `from`, which has room, to the same file.
     pub fn lend_file(&mut self, from: u64, channel: u64, rights: open_file::Rights) {
-        let Some(open) = self.open.get(&from) else {
-            return;
-        };
-        if let What::File {
+        if let Some(file) = self.file(from) {
+            let aside = file.aside.map(|_| Aside::Lent);
+            self.lend_beside((file, channel), (file.owner, aside), rights);
+        }
+    }
+
+    /// Adds `channel`, which comes from the one of `file`, which has room, to
+    /// `made`, a file made aside for that one.
+    pub fn lend_aside(&mut self, file: File, channel: u64, made: Owner) {
+        let aside = Some(Aside::For(Some(file.owner)));
+        self.lend_beside((file, channel), (made, aside), file.rights);
+    }
+
+    fn lend_beside(
+        &mut self,
+        (from, channel): (File, u64),
+        (owner, aside): (Owner, Option<Aside>),
+        rights: open_file::Rights,
+    ) {
+        if let Some(What::File {
             directory,
             name,
             alone,
             ..
-        } = &open.what
+        }) = self.what(from.channel)
         {
-            let (owner, directory, alone) = (open.owner, *directory, *alone);
-            let name = name.clone();
-            let at = (owner, (directory, name.as_str()));
-            self.open((from, channel), at, Rights(rights.0), alone);
+            let (directory, name, alone) = (*directory, name.clone(), *alone);
+            let lent = Opening {
+                owner,
+                place: (directory, &name),
+                rights: Rights(rights.0),
+                alone,
+                aside,
+            };
+            self.open((from.channel, channel), lent);
         }
+    }
+
+    /// Where the file of `channel` is or, if it is aside, is going to be.
+    #[must_use]
+    pub fn place(&self, channel: u64) -> Option<Place<'_>> {
+        match &self.open.get(&channel)?.what {
+            What::File {
+                directory, name, ..
+            } => Some((*directory, name)),
+            What::Directory(_) => None,
+        }
+    }
+
+    /// Notes that the file made aside of `channel` took the place of `owner`,
+    /// which the channel is for from now on.
+    pub fn placed(&mut self, channel: u64, owner: Owner) {
+        if let Some(open) = self.open.get_mut(&channel) {
+            open.owner = owner;
+            if let What::File { aside, .. } = &mut open.what {
+                *aside = None;
+            }
+        }
+        for open in self.open.values_mut().filter(|open| open.owner == owner) {
+            if let What::File { version, .. } = &mut open.what {
+                *version = version.wrapping_add(1);
+            }
+        }
+        self.written(owner);
     }
 
     /// Numbers `memory`, lent on `channel`, unless it has too many.
@@ -251,17 +335,20 @@ impl Channels {
         self.regions(channel)?.lent.remove(&region)
     }
 
-    /// Forgets a channel that closed, and gives the memory that was lent on it.
-    /// What was set apart for those that came from it is given back once the
+    /// Forgets a channel that closed, and gives what it leaves. What was set apart for those that came from it is given back once the
     /// last of them closes.
-    pub fn close(&mut self, channel: u64) -> Vec<u64> {
+    pub fn close(&mut self, channel: u64) -> Closed {
         let Some(open) = self.open.remove(&channel) else {
-            return Vec::new();
+            return Closed::default();
         };
         self.give_back(open.account);
-        match open.what {
-            What::File { regions, .. } => regions.lent.into_values().collect(),
-            What::Directory(_) => Vec::new(),
+        let What::File { regions, aside, .. } = open.what else {
+            return Closed::default();
+        };
+        let is_last = !self.open.values().any(|other| other.owner == open.owner);
+        Closed {
+            lent: regions.lent.into_values().collect(),
+            aside: aside.filter(|_| is_last).map(|_| open.owner),
         }
     }
 
@@ -292,17 +379,23 @@ impl Channels {
     /// open.
     #[must_use]
     pub fn is_busy(&self, file: Owner, alone: bool) -> bool {
-        self.open.values().any(|open| {
-            let held = matches!(open.what, What::File { alone: held, .. } if alone || held);
-            held && open.owner == file
+        self.open.values().any(|open| match open.what {
+            What::File {
+                alone: held, aside, ..
+            } if alone || held => open.owner == file || aside == Some(Aside::For(Some(file))),
+            _ => false,
         })
     }
 
-    /// Notes that the content of a file changed.
+    /// Notes that the content of a file changed. Of one made aside nobody is
+    /// told.
     pub fn written(&mut self, file: Owner) {
         let place = self.open.values().find_map(|open| match &open.what {
             What::File {
-                directory, name, ..
+                directory,
+                name,
+                aside: None,
+                ..
             } if open.owner == file => Some((*directory, name.clone())),
             _ => None,
         });
@@ -313,10 +406,14 @@ impl Channels {
 
     /// Notes that `moved` went from a place to another.
     pub fn moved(&mut self, moved: Owner, from: Place<'_>, to: Place<'_>) {
-        for open in self.open.values_mut().filter(|open| open.owner == moved) {
+        for open in self.open.values_mut() {
             if let What::File {
-                directory, name, ..
+                directory,
+                name,
+                aside,
+                ..
             } = &mut open.what
+                && (open.owner == moved || *aside == Some(Aside::For(Some(moved))))
             {
                 (*directory, *name) = (to.0, to.1.into());
             }

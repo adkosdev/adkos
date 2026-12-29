@@ -24,7 +24,7 @@ use adkos_protocols::directory::{
     MakeResponse, MoveToRequest, MoveToResponse, OpenRequest, OpenResponse, RemoveRequest,
     RemoveResponse, Request, Rights, SyncRequest, SyncResponse, WatchRequest, WatchResponse,
 };
-use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE, Text, Wire, reply, status};
+use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE, Text, Wire, reply};
 
 use crate::channels::{Channels, Directory, MAX_CHANGED, MAX_CHANNELS, MAX_FROM_ONE};
 use crate::directory::{Pairs, Service};
@@ -183,7 +183,7 @@ impl<'d> Served<'d> {
             .map_err(failure)
     }
 
-    fn about(&mut self, on: u64, path: &str) -> Result<AboutResponse, Failure> {
+    pub fn about(&mut self, on: u64, path: &str) -> Result<AboutResponse, Failure> {
         let about = AboutRequest::default().with_path(Text(path));
         self.ask(on, &Request::About(about)).map_err(failure)
     }
@@ -861,17 +861,4 @@ fn a_call_that_fails_leaves_no_channel_and_no_file() {
     let last = served.ends.made;
     assert_eq!(served.ends.closed, [last, last + 1]);
     assert!(served.channels.has_room(HOME, Some(255)));
-}
-
-#[test]
-fn what_is_not_served_yet_is_told_as_unknown() {
-    let mut disk = Memory::new(2048);
-    let mut served = Served::new(&mut disk);
-    let unknown = Err(status::UNKNOWN_METHOD);
-    let aside = OpenRequest::default()
-        .with_path(Text("a"))
-        .with_how(How::ASIDE)
-        .with_rights(WRITE);
-    let aside = Request::Open(aside);
-    assert_eq!(served.ask::<SyncResponse>(HOME, &aside), unknown);
 }
