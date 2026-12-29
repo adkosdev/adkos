@@ -41,15 +41,12 @@ struct Kernel {
 
 impl Kernel {
     fn map(&mut self, memory: u64) -> Option<&Shared> {
-        if self
-            .mapped
-            .as_ref()
-            .is_none_or(|(known, _)| *known != memory)
-        {
-            self.mapped = None;
-            self.mapped = Some((memory, Shared::map_lent(memory).ok()?));
-        }
-        self.mapped.as_ref().map(|(_, lent)| lent)
+        let last = self.mapped.take().filter(|(known, _)| *known == memory);
+        let lent = match last {
+            Some((_, lent)) => lent,
+            None => Shared::map_lent(memory).ok()?,
+        };
+        Some(&self.mapped.insert((memory, lent)).1)
     }
 }
 
