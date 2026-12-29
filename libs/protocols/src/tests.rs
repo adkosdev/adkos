@@ -11,6 +11,7 @@ mod displays;
 mod limits;
 mod networks;
 mod sealed;
+mod terminals;
 mod videos;
 
 extern crate std;

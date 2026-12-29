@@ -48,6 +48,7 @@ pub mod sensor;
 pub mod serial;
 pub mod socket;
 pub mod spi;
+pub mod terminal;
 pub mod usb_c;
 pub mod usb_device;
 pub mod usb_endpoint;
@@ -99,6 +100,7 @@ macro_rules! every_protocol {
                 serial,
                 socket,
                 spi,
+                terminal,
                 usb_c,
                 usb_device,
                 usb_endpoint,
@@ -131,6 +133,7 @@ macro_rules! every_protocol {
                 process,
                 sensor,
                 serial,
+                terminal,
                 usb_c,
                 video,
                 video_session,
@@ -169,6 +172,7 @@ macro_rules! every_protocol {
                 serial,
                 socket,
                 spi,
+                terminal,
                 usb_c,
                 usb_device,
                 usb_endpoint,
