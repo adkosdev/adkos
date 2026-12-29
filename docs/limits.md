@@ -364,6 +364,13 @@ counts in [Known debt](debt.md#known-debt).
 | Nodes inside another in one change | `libs/protocols/src/accessibility.rs::MAX_CHILDREN` | `libs/protocols/src/tests/accessibility.rs::the_children_in_a_change_are_bounded` |
 | Characters of a run in one change | `libs/protocols/src/accessibility.rs::MAX_CHARACTERS` | `libs/protocols/src/tests/accessibility.rs::the_characters_in_a_change_are_bounded` |
 | Acts asked of a program for the person at once | `libs/protocols/src/accessibility.rs::MAX_ASKS` | `libs/protocols/src/tests/accessibility.rs::the_acts_asked_at_once_are_bounded` |
+| Bytes of the kind of what is copied or dragged | `libs/protocols/src/transfer.rs::MAX_KIND` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_what_is_copied_are_bounded` |
+| Kinds that a window takes, told at once | `libs/protocols/src/transfer.rs::MAX_KINDS` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_what_is_copied_are_bounded` |
+| Bytes of the name of a file that is copied or dragged | `libs/protocols/src/transfer.rs::MAX_NAME` | `libs/protocols/src/tests/transfer.rs::the_name_of_a_file_that_is_copied_is_bounded` |
+| Bytes of a kind of what was pasted or dropped | `libs/protocols/src/offer.rs::MAX_KIND` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_an_offer_are_bounded` |
+| Kinds of what was pasted or dropped, told at once | `libs/protocols/src/offer.rs::MAX_KINDS` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_an_offer_are_bounded` |
+| Bytes of the name of a file that was pasted or dropped | `libs/protocols/src/offer.rs::MAX_NAME` | `libs/protocols/src/tests/transfer.rs::the_files_of_an_offer_are_bounded` |
+| Files that were pasted or dropped, told at once | `libs/protocols/src/offer.rs::MAX_FILES` | `libs/protocols/src/tests/transfer.rs::the_files_of_an_offer_are_bounded` |
 
 ## Not limits
 
