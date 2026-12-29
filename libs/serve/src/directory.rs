@@ -202,9 +202,7 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
         list: &ListRequest<'_>,
     ) -> Result<(Vec<Listed>, bool), Failure> {
         allow(here, Rights::READ)?;
-        if here.is_users && here.owner == ROOT {
-            return Err(Failure::Refused);
-        }
+        allow_all_names(here)?;
         let most = MAX_ENTRIES.saturating_add(2);
         let after = list.after.0.as_bytes();
         let listed = self.files.list_after(here.owner, after, most);
@@ -315,6 +313,7 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
 
     fn watch(&mut self, here: Directory, watch: WatchRequest) -> Result<WatchResponse, Failure> {
         allow(here, Rights::READ)?;
+        allow_all_names(here)?;
         self.channels.watch(here.channel, watch.on);
         Ok(WatchResponse::default())
     }
@@ -368,6 +367,14 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
     fn child(&mut self, place: Place<'_>) -> Result<Found, Failure> {
         in_clear(self.files.lookup_in(place.0, place.1.as_bytes()))
     }
+}
+
+/// Refuses to tell the users service the names beside its tree.
+fn allow_all_names(here: Directory) -> Result<(), Failure> {
+    if here.is_users && here.owner == ROOT {
+        return Err(Failure::Refused);
+    }
+    Ok(())
 }
 
 /// Refuses the tree of the users service to all others, and all else to it.

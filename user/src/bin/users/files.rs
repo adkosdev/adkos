@@ -28,10 +28,10 @@ fn below(path: &str) -> &str {
 impl Service for Files {
     fn read(&self, path: &str, most: usize) -> Result<Option<Vec<u8>>, Fault> {
         let file = files::open(self.0, below(path), How::default(), Rights::READ)?;
-        match file.whole(most) {
-            Err(Fault::Channel(Error::NoMemory)) => Ok(None),
-            read => read.map(Some),
+        if file.about()?.size > most as u64 {
+            return Ok(None);
         }
+        file.whole(most).map(Some)
     }
 
     fn put(&self, path: &str, data: &[u8]) -> Result<(), Fault> {

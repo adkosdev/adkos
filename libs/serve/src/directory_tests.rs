@@ -402,6 +402,7 @@ fn the_users_service_reaches_its_tree_and_nothing_beside_it() {
         assert_eq!(served.remove(2, path, Kind::Directory), no);
     }
     assert_eq!(served.list(2, "").map(drop), no);
+    assert_eq!(served.watch(2, true), no);
     let same = served.enter(2, "", READ, None).unwrap();
     assert_eq!(served.about(same, "home").map(drop), no);
     assert_eq!(served.list(same, "").map(drop), no);

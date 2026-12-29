@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 
 use adkos_fs::v7::Block;
 use adkos_protocols::{directory, open_file, sealed};
-use adkos_vault::account::Store;
 use adkos_vault::account::manage::Homes;
+use adkos_vault::account::{NO_MEMORY, Store};
 
 use adkos_wire::Wire;
 
@@ -69,7 +69,8 @@ pub trait Service: Client {
 #[derive(Debug)]
 pub struct Storage<F>(pub F);
 
-/// Why a call failed, as `users` says it.
+/// Why a call failed, as `users` says it. The service does not tell a disk that
+/// failed from one that holds something else than what was written.
 fn reason(fault: Fault) -> Failure {
     match fault {
         Fault::Failed(
@@ -89,6 +90,7 @@ fn reason(fault: Fault) -> Failure {
             | Refusal::File(open_file::Failure::NoRoom | open_file::Failure::TooLarge),
         ) => FULL,
         Fault::Failed(_) | Fault::Status(_) => "storage",
+        Fault::Channel(Error::NoMemory) => NO_MEMORY,
         Fault::Channel(_) => NO_STORAGE,
     }
 }
@@ -111,7 +113,10 @@ impl<F: Service> Store for Storage<F> {
     /// counts wrong passwords and takes a new one.
     fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
         match self.0.put(path, data).map_err(reason) {
-            Err(FULL) => self.0.write_over(path, data).map_err(reason),
+            Err(FULL) => match self.0.write_over(path, data).map_err(reason) {
+                Err(NOT_FOUND) => Err(FULL),
+                written => written,
+            },
             put => put,
         }
     }

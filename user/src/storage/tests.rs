@@ -209,7 +209,9 @@ fn a_full_volume_still_takes_what_is_as_long_as_before() {
     storage.0.is_full.set(true);
     assert_eq!(storage.write("/failures", b"0002"), Ok(()));
     assert_eq!(storage.read("/failures"), Ok(b"0002".to_vec()));
-    assert_eq!(storage.write("/failures", b"3"), Err("storage full"));
+    for path in ["/failures", "/new"] {
+        assert_eq!(storage.write(path, b"3"), Err("storage full"));
+    }
     assert_eq!(storage.read("/failures"), Ok(b"0002".to_vec()));
 }
 
@@ -237,6 +239,7 @@ fn each_fault_has_its_reason_in_every_call() {
         (of_file(open_file::Failure::TooLarge), "storage full"),
         (of(directory::Failure::BadName), "storage"),
         (Fault::Status(1), "storage"),
+        (Fault::Channel(Error::NoMemory), NO_MEMORY),
         (Fault::Channel(Error::PeerClosed), "no storage"),
     ] {
         let storage = failing(fault);
