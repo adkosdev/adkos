@@ -245,18 +245,15 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
             self.place(here, asked.path.0)?,
             self.place(here, asked.to.0)?,
         );
-        let (moved, inode) = self.child(from)?;
+        let (moved, _) = self.child(from)?;
         if from == to {
             return Ok(MoveToResponse::default());
         }
         if from.1 != to.1 {
             check_new(to.1).map_err(failure)?;
         }
-        if let Some((_, there)) = self.found(to)? {
-            let is_directory = |inode: &Inode| inode.kind == inode::Kind::Directory;
-            if !asked.replace || is_directory(&inode) || is_directory(&there) {
-                return Err(Failure::Exists);
-            }
+        if self.found(to)?.is_some() && !asked.replace {
+            return Err(Failure::Exists);
         }
         let (source, target) = ((from.0, from.1.as_bytes()), (to.0, to.1.as_bytes()));
         self.files
