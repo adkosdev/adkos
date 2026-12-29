@@ -1,5 +1,6 @@
 //! The unfinished list: files removed or cut whose blocks may take several
-//! commits to free. A power loss in between leaves the rest to the next mount.
+//! commits to free, and after them the files made aside. A power loss leaves
+//! them all to the next mount, which frees them.
 //!
 //! Attack: `fuzz fs_v7_files`,
 //! `libs/fs/src/v7/files/tree_props.rs::a_power_cut_keeps_whole_operations`
@@ -29,60 +30,73 @@ pub(super) enum Freed {
 
 impl<D: Device> Files<D> {
     /// Puts the file of `owner`, just removed or cut, in the list, as `inode`
-    /// says. Each operation leaves the list empty before the next one.
+    /// says. Each operation leaves there only the files made aside before the
+    /// next one.
     pub(super) fn begin(&mut self, owner: Owner, mut inode: Inode) -> Result<(), Error> {
-        let superblock = self.volume.superblock_mut()?;
-        if superblock.first_unfinished != 0 {
+        if self.is_unfinished()? {
             return Err(CORRUPT);
         }
-        superblock.first_unfinished = owner.inode;
-        inode.next = 0;
+        let superblock = self.volume.superblock_mut()?;
+        inode.next = core::mem::replace(&mut superblock.first_unfinished, owner.inode);
         self.store(owner.inode, &inode)
     }
 
-    /// Whether a file waits to be freed.
+    /// Whether the first file of the list waits to be freed.
     pub(super) fn is_unfinished(&mut self) -> Result<bool, Error> {
-        Ok(self.volume.superblock()?.first_unfinished != 0)
+        Ok(self.first_waiting()?.is_some())
     }
 
-    /// Frees what the files of the list have left, in as many commits as it
-    /// needs. A file whose structures are damaged leaves the list with its
-    /// blocks, so it never keeps the volume from being used.
+    fn first_waiting(&mut self) -> Result<Option<NonZeroU64>, Error> {
+        let first = NonZeroU64::new(self.volume.superblock()?.first_unfinished);
+        Ok(first.filter(|first| !self.is_aside(first.get())))
+    }
+
+    /// Frees what the files of the list have left besides those still aside, in
+    /// as many commits as it needs. A file whose structures are damaged leaves
+    /// the list with its blocks, so it never keeps the volume from being used.
     pub(super) fn finish(&mut self) -> Result<(), Error> {
         self.ready()?;
-        while let Some(first) = NonZeroU64::new(self.volume.superblock()?.first_unfinished) {
-            let mut step = self.finish_first().and_then(|_| self.commit());
-            if step == Err(CORRUPT) {
-                self.abort();
-                step = self.give_up(first.get()).and_then(|given_up| {
-                    self.volume.superblock_mut()?.first_unfinished = given_up.next;
-                    self.commit()
-                });
+        self.finish_waiting()?;
+        for _ in 0..self.aside.len() {
+            if !self.bring_dropped()? {
+                break;
             }
-            if step.is_err() {
-                self.abort();
-                return step;
+            self.finish_waiting()?;
+        }
+        Ok(())
+    }
+
+    /// Frees the files at the start of the list, up to one still aside.
+    fn finish_waiting(&mut self) -> Result<(), Error> {
+        while let Some(first) = self.first_waiting()? {
+            let first = first.get();
+            let step = self.transaction(|files| files.finish_first().map(|_| ()));
+            if step == Err(CORRUPT) {
+                self.transaction(|files| files.give_up(first))?;
+            } else {
+                step?;
             }
         }
         Ok(())
     }
 
-    /// Ends the wait of the file `first`, which keeps the blocks it has, and gives
-    /// its inode as it was: an empty one, with nothing after it in the list, when
-    /// it cannot be read or is of a kind that is never there.
-    fn give_up(&mut self, first: u64) -> Result<Inode, Error> {
+    /// Takes the file `first` out of the list with the blocks it has. The list
+    /// ends there when its inode cannot be read or is of a kind that is never in
+    /// it.
+    fn give_up(&mut self, first: u64) -> Result<(), Error> {
         self.lost.insert(first);
-        match self.load(first) {
-            Ok(inode) if matches!(inode.kind, Kind::Free | Kind::Directory) => Ok(Inode::default()),
-            Ok(given_up) => {
-                let mut alone = given_up;
-                alone.next = 0;
+        let next = match self.load(first) {
+            Ok(inode) if matches!(inode.kind, Kind::Free | Kind::Directory) => 0,
+            Ok(mut alone) => {
+                let next = core::mem::take(&mut alone.next);
                 self.store(first, &alone)?;
-                Ok(given_up)
+                next
             }
-            Err(Error::Refused(_)) => Ok(Inode::default()),
-            Err(error) => Err(error),
-        }
+            Err(Error::Refused(_)) => 0,
+            Err(error) => return Err(error),
+        };
+        self.volume.superblock_mut()?.first_unfinished = next;
+        Ok(())
     }
 
     /// Frees what fits in this commit of the first file of the list, and takes
@@ -139,7 +153,12 @@ impl<D: Device> Files<D> {
 
     /// Frees blocks from the end of the file down to its first `kept` ones, a part
     /// at least and more while this commit has room.
-    fn cut(&mut self, owner: Owner, inode: &mut Inode, kept: u64) -> Result<Freed, Error> {
+    pub(super) fn cut(
+        &mut self,
+        owner: Owner,
+        inode: &mut Inode,
+        kept: u64,
+    ) -> Result<Freed, Error> {
         let mut is_cut = false;
         let mut last_end = u64::MAX;
         while let Some(last) = self.last_extent(inode)? {

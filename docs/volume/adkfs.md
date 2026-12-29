@@ -397,6 +397,12 @@ replaced when no block is free, so a full volume still counts wrong passwords.
   in its place as an orphan. An inode leaves the list only by a block commit:
   until then no log entry frees it or raises its size, and none names an
   orphan.
+- **A file made aside**, to take the place of the content of another once it is
+  whole, is an orphan of that list too, after the ones that wait to be freed.
+  It stays there while whoever serves the volume keeps it, and every change of
+  it is a block commit; the other files go on using the log meanwhile. One
+  block commit gives its content to the other file and takes that one's, which
+  is then freed. After a power loss the next mount frees it, as any orphan.
 - **A damaged file**, whose extents or tree are refused, never keeps a volume
   from being mounted; only an error of the disk does. Its inode leaves the
   list, the blocks it has stay in use, and an orphan stays one, in no list. A
@@ -404,7 +410,8 @@ replaced when no block is free, so a full volume still counts wrong passwords.
   until it is removed or its whole content is replaced, which for a file with a
   key takes a new file that is given its name. If the inode itself is
   refused, or is a free one or a directory, the list ends there and that inode
-  is not changed. Removing a file whose inode is refused takes only its name
+  is not changed: at a mount, the files made aside after it stay orphans in no
+  list too. Removing a file whose inode is refused takes only its name
   away: the inode and its blocks stay in use. A directory with a node that is
   refused is not removed, since names it still has would go with it.
 - **Damage never keeps a new file from being made** while the rest has room. A

@@ -7,12 +7,14 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
+use aside::Aside;
 use record::Record;
 
 use super::Block;
 use super::superblock::Superblock;
 use super::volume::{Device, Error, Volume};
 
+mod aside;
 mod content;
 mod encrypted;
 mod inodes;
@@ -24,6 +26,7 @@ mod replay;
 mod space;
 mod unfinished;
 
+pub use aside::MAX_ASIDE;
 pub use encrypted::{MAX_READ, MAX_WRITTEN};
 pub use operations::{Listed, ROOT};
 
@@ -55,6 +58,8 @@ pub struct Files<D> {
     freed_inodes: Vec<u64>,
     /// How many of those the last commit had.
     freed_before: usize,
+    /// The files made aside, by their inode, which wait in the unfinished list.
+    aside: BTreeMap<u64, Aside>,
     /// Whether the inode file grows no more until the next mount.
     is_inode_file_full: bool,
     /// What was done since the last commit.
@@ -75,6 +80,7 @@ impl<D: Device> Files<D> {
             to_discard: BTreeSet::new(),
             freed_inodes: Vec::new(),
             freed_before: 0,
+            aside: BTreeMap::new(),
             is_inode_file_full: false,
             record: Record::new(),
             is_written: true,
@@ -151,9 +157,9 @@ impl<D: Device> Files<D> {
             return Ok(false);
         };
         let entries = entries.to_vec();
-        let is_unfinished =
-            self.volume.committed().first_unfinished != 0 || self.is_unfinished()?;
-        if is_unfinished || !self.has_free(chosen)? {
+        let first_unfinished = self.volume.superblock()?.first_unfinished;
+        let is_changed = first_unfinished != self.volume.committed().first_unfinished;
+        if is_changed || self.is_unfinished()? || !self.has_free(chosen)? {
             return Ok(false);
         }
         self.volume.log(&entries, chosen)
@@ -188,6 +194,8 @@ impl<D: Device> Files<D> {
     }
 }
 
+#[cfg(test)]
+mod aside_props;
 #[cfg(test)]
 mod damage_props;
 #[cfg(test)]
