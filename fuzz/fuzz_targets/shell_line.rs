@@ -5,7 +5,8 @@
 //! whole paths from the root, without `.`, `..` or empty parts, from any
 //! current directory, and a pattern acts only on entries of its own
 //! directory, whatever names the files service lists. A line on a user
-//! shows at most its first two words, a plain name and one known word. A line
+//! shows at most its first two words, a plain name and one known word, and one
+//! that may change the disk its first word and known ones. A line
 //! that writes a file below `~` shows at most its first word and that file,
 //! and one that runs names a plain file. A line that starts a program names
 //! it, and a file it lends, by a whole path.
@@ -31,6 +32,16 @@ fuzz_target!(|data: &[u8]| {
             "{text:?} showed {shown:?}"
         );
         if let Some(Err(refused)) = users::ask(text) {
+            let _ = refused.to_string();
+        }
+    }
+    if disk::hides(text) {
+        let mut shown = String::new();
+        let _ = disk::write_shown(text, &mut shown);
+        let known = |word: &str| ["disk", "password"].contains(&word);
+        assert!(shown.split(' ').count() <= 3, "{text:?} showed {shown:?}");
+        assert!(shown.split(' ').skip(1).all(known), "{text:?} showed {shown:?}");
+        if let Some(Err(refused)) = disk::change(text) {
             let _ = refused.to_string();
         }
     }
@@ -71,7 +82,7 @@ fuzz_target!(|data: &[u8]| {
     }
     match disk::ask(&line) {
         Some(Ok(disk::Ask::Install(install))) => assert!(!install.disk.is_empty(), "{text:?}"),
-        Some(Ok(disk::Ask::Check)) | None => {}
+        Some(Ok(disk::Ask::Check | disk::Ask::Password)) | None => {}
         Some(Err(refused)) => _ = refused.to_string(),
     }
     if let Some(Ok(asked)) = help::ask(&line) {

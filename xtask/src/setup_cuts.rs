@@ -1,5 +1,6 @@
 //! Power cuts while a disk is sealed to the TPM: in its first setup, in the
-//! boot that follows and when it is sealed again to a new TPM.
+//! boot that follows, when it is sealed again to a new TPM and when its
+//! password is changed.
 //!
 //! The disk records every write and flush ([`crate::recorded_disk`]), and
 //! each state the TPM stores is kept with how far the disk was then, so the
@@ -42,6 +43,8 @@ const LOOK: Duration = Duration::from_micros(500);
 const DRAWN: u64 = 10;
 /// What `users` writes last on a boot with Secure Boot off.
 const STAGED: &str = "adkos: process 18 says users secure boot staged generation=";
+/// What `users` writes once the counter has moved past the disk's new password.
+const ANCHORED: &str = "adkos: process 18 says users anchored the disk epoch=";
 /// Every scenario here starts from a machine with a TPM.
 const NO_TPM: &str = "swtpm or swtpm_setup is not installed";
 
@@ -138,9 +141,9 @@ impl Moment {
 /// A boot whose disk and TPM were recorded.
 struct Run {
     record: Record,
-    /// The states of the TPM from the prompt on.
+    /// The states of the TPM from where the answers begin.
     states: States,
-    /// How far the disk was at the prompt.
+    /// How far the disk was then.
     from: usize,
     /// How far it was once the machine had said that the answers were done.
     told: usize,
@@ -148,13 +151,14 @@ struct Run {
     volume: usize,
 }
 
-/// Boots `machine` from the disk `first` until it shows `prompt`, and records
-/// what `answers` does from there until the disk is open.
+/// Boots `machine` from the disk `first` until `begins` returns, and records
+/// what `answers` does from there until the disk is open and `last` is shown.
 fn recorded<T>(
     machine: &Machine,
     first: Vec<u8>,
-    prompt: &str,
+    begins: impl FnOnce(&mut Session) -> Result,
     answers: impl FnOnce(&mut Session, &RecordedDisk) -> Result<T>,
+    last: &str,
 ) -> Result<(Run, T)> {
     fs::write(machine.disk(), &first)?;
     let sector = slots::header_sector(&machine.disk(), 0)?;
@@ -162,13 +166,13 @@ fn recorded<T>(
     let disk = RecordedDisk::serve(qemu::socket(machine.esp(), "disk")?, first)?;
     let watch = Watch::start(machine.tpm_state().join(STATE_FILE), disk.counter());
     let mut session = machine.clone().served_disk(disk.socket()).boot()?;
-    session.expect(prompt)?;
+    begins(&mut session)?;
     let from = disk.finished();
     let before = lock(&watch.states).len().saturating_sub(1);
     let answered = answers(&mut session, &disk)?;
     let told = disk.finished();
     session.sees(SHELL_READY)?;
-    session.sees(STAGED)?;
+    session.sees(last)?;
     drop(session);
     let mut states = watch.end();
     states.drain(..before);
@@ -240,13 +244,13 @@ impl Run {
     }
 
     /// The moments around the first that leaves a header of a generation
-    /// later than at the prompt, read with the recovery `code`.
+    /// later than where the answers began, read with the recovery `code`.
     fn around_the_header(&self, code: &str) -> Result<[Moment; 2]> {
         let first = self.first_generation(code)?;
         self.around(|moment| Ok(self.generation(&self.torn(moment), code)? > first))
     }
 
-    /// The generation of the header at the prompt.
+    /// The generation of the header where the answers began.
     fn first_generation(&self, code: &str) -> Result<u64> {
         let first = Cut {
             after: self.from,
@@ -338,7 +342,8 @@ fn waits_for_its_setup(volume: &[u8]) -> Result<bool> {
 /// may reach the disk before that code is typed back.
 fn set_up(machine: &Machine) -> Result<(Run, String)> {
     let scratch = fs::read(qemu::scratch_disk(machine.esp(), true)?)?;
-    recorded(machine, scratch, NEW_DISK_PROMPT, |session, disk| {
+    let begins = |session: &mut Session| session.expect(NEW_DISK_PROMPT).map(drop);
+    let answers = |session: &mut Session, disk: &RecordedDisk| {
         let before = disk.finished();
         session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
         let code = scenarios::shown_code(session, RECOVERY_CODE, 79)?;
@@ -349,7 +354,8 @@ fn set_up(machine: &Machine) -> Result<(Run, String)> {
         scenarios::types_the_end_back(session, &code)?;
         session.expect("adkos: process 9 says created ana")?;
         Ok(code)
-    })
+    };
+    recorded(machine, scratch, begins, answers, STAGED)
 }
 
 /// Sees the disk open, with its accounts.
@@ -381,11 +387,14 @@ pub enum Stage {
     Boot,
     /// The one that seals the disk to a new TPM.
     Seal,
+    /// The one that changes the disk password, from when the disk is open.
+    Renew,
 }
 
 impl Stage {
     /// Whether the person was told that something is done which only the disk
-    /// holds: that it is set up, or sealed again.
+    /// holds: that it is set up,
+    /// sealed again or has a new password.
     fn makes_a_header(self) -> bool {
         self != Self::Boot
     }
@@ -408,6 +417,15 @@ fn seals(session: &mut Session, code: &str) -> Result {
     Ok(())
 }
 
+/// Changes the password of the open disk.
+fn renews(session: &mut Session) -> Result {
+    session.type_serial(&format!(
+        "set disk password\r{DISK_PASSWORD}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"
+    ))?;
+    session.expect("adkos: process 9 says disk password changed: ")?;
+    session.reject(NEW_PASSWORD)
+}
+
 impl Recorded {
     fn setup(machine: &Machine) -> Result<Self> {
         let (run, code) = set_up(machine)?;
@@ -425,16 +443,29 @@ impl Recorded {
     fn then(&self, stage: Stage) -> Result<Self> {
         let disk = self.run.last_disk();
         let machine = &self.machine;
-        let (run, ()) = if stage == Stage::Seal {
+        if stage == Stage::Seal {
             fs::remove_dir_all(machine.tpm_state())?;
-            recorded(machine, disk, LOCKED_PROMPT, |session, _| {
-                seals(session, &self.code)
-            })?
-        } else {
-            recorded(machine, disk, LOCKED_PROMPT, |session, _| {
-                session.type_serial(&format!("{DISK_PASSWORD}\r"))
-            })?
+        }
+        let begins = |session: &mut Session| {
+            session.expect(LOCKED_PROMPT)?;
+            if stage != Stage::Renew {
+                return Ok(());
+            }
+            session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
+            session.expect(SHELL_READY)?;
+            session.sees(STAGED).map(drop)
         };
+        let answers = |session: &mut Session, _: &RecordedDisk| match stage {
+            Stage::Seal => seals(session, &self.code),
+            Stage::Renew => renews(session),
+            Stage::Setup | Stage::Boot => session.type_serial(&format!("{DISK_PASSWORD}\r")),
+        };
+        let last = if stage == Stage::Renew {
+            ANCHORED
+        } else {
+            STAGED
+        };
+        let (run, ()) = recorded(machine, disk, begins, answers, last)?;
         let next = Self {
             machine: machine.clone(),
             stage,
@@ -521,7 +552,7 @@ impl Recorded {
                 session = self.machine.clone().boot()?;
                 NEW_PASSWORD
             }
-            (Stage::Seal, true) => NEW_PASSWORD,
+            (Stage::Seal | Stage::Renew, true) => NEW_PASSWORD,
             _ => DISK_PASSWORD,
         };
         scenarios::opens_the_disk(&mut session, password)?;
@@ -531,8 +562,31 @@ impl Recorded {
                 has_or_takes_the_first_user(&mut session)
             }
             Stage::Setup | Stage::Boot => scenarios::unlocks_the_first_user(&mut session),
-            Stage::Seal => Ok(()),
+            Stage::Seal | Stage::Renew => Ok(()),
         }
+    }
+
+    /// Puts the disk back as it was before its password changed, in a machine
+    /// whose TPM is as the last boot left it: the password it had then does
+    /// not open it, and the recovery code, which seals it again, opens it once
+    /// the person was told that it is an older copy.
+    fn refuses_the_disk_from_before(&self) -> Result {
+        let before = Cut {
+            after: self.run.from,
+            lies: 0,
+            landing: Landing::All,
+        };
+        fs::write(self.machine.disk(), self.run.record.after(before))?;
+        let mut session = self.machine.clone().boot()?;
+        scenarios::opens_the_disk(&mut session, DISK_PASSWORD)?;
+        session.expect(RESEAL_PROMPT)?;
+        session.reject("disk open")?;
+        let code = &self.code;
+        session.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
+        session.expect("adkos: process 9 says this disk is not as this machine left it")?;
+        session.reject("disk open")?;
+        session.type_serial(&format!("{code}\r"))?;
+        is_open(&mut session)
     }
 }
 
@@ -572,6 +626,27 @@ pub fn survives_a_power_cut_sealing_to_a_new_tpm(esp: &Path) -> Result {
     Ok(())
 }
 
+/// The third scenario: a cut while the disk password is changed leaves the
+/// disk with the password it had or with the new one. Once it opens with the
+/// new one, a copy of the disk from before no longer opens with the old one,
+/// also when the cut came before the TPM forgot what it needs.
+pub fn survives_a_power_cut_changing_the_disk_password(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return scenarios::skip(NO_TPM);
+    }
+    let setup = Recorded::setup(&Machine::new(esp.to_path_buf()).tpm().kept_disk())?;
+    let renew = setup.then(Stage::Renew)?;
+    renew.refuses_the_disk_from_before()?;
+    let [old, new] = renew.run.around_the_header(&renew.code)?;
+    renew.goes_on_from(old)?;
+    if old.state != new.state {
+        return Err("no cut came between the header and the end of the index before".into());
+    }
+    renew.goes_on_from(new)?;
+    renew.refuses_the_disk_from_before()?;
+    renew.goes_on_from(renew.run.end())
+}
+
 /// Cuts the power of `machine` at a moment of `stage` that `draw` picks, which
 /// also draws how the cached writes land, and sees that it goes on.
 pub fn survives_a_drawn_cut(machine: Machine, stage: Stage, draw: u64) -> Result {
@@ -581,7 +656,7 @@ pub fn survives_a_drawn_cut(machine: Machine, stage: Stage, draw: u64) -> Result
     let setup = Recorded::setup(&machine.tpm().kept_disk())?;
     let cut = match stage {
         Stage::Setup => setup,
-        Stage::Boot | Stage::Seal => setup.then(stage)?,
+        Stage::Boot | Stage::Seal | Stage::Renew => setup.then(stage)?,
     };
     let moments = cut.run.moments();
     let drawn = usize::try_from(draw % moments.len() as u64)?;

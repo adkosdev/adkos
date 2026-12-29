@@ -32,8 +32,8 @@
 //!   the volume that power cuts at 600 drawn places leave holds what the
 //!   shell had answered, that of 300 more on a disk that confirmed flushes it
 //!   did not do holds nothing false, and the system boots from one of them;
-//! - a power cut at a drawn moment of the first setup, of the boot after it
-//!   or of a seal to a new TPM, with the TPM as it was then: the next boot
+//! - a power cut at a drawn moment of the first setup, of the boot after it,
+//!   of a seal to a new TPM or of a new disk password, with the TPM as it was then: the next boot
 //!   asks for the setup or the recovery code again or opens the disk;
 //! - 64, 80, 112 or 160 MiB of memory, around the least that opens the
 //!   disk, which the line shows as its memory: the loader stops with
@@ -127,6 +127,7 @@ const STAGES: &[(&str, Stage)] = &[
     ("setup", Stage::Setup),
     ("boot", Stage::Boot),
     ("seal", Stage::Seal),
+    ("renew", Stage::Renew),
 ];
 /// The longest the network cable stays out, in seconds.
 const LONGEST_LINK_DOWN_SECONDS: u64 = 20;
@@ -765,15 +766,19 @@ mod tests {
             ),
             (
                 10,
-                "cpus=1 online=1 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=setup@d77e91a249eb9308",
+                "cpus=1 online=1 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=seal@d77e91a249eb9308",
             ),
             (
                 24,
-                "cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=boot@90de9a11db7fe1f7",
+                "cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=renew@90de9a11db7fe1f7",
             ),
             (
-                68,
-                "cpus=4 online=2 memory=1024 cpu=max seal-cut=seal@acd3ab2a4ddd2edf",
+                73,
+                "cpus=3 online=3 memory=512 cpu=qemu64 seal-cut=setup@ad7b921889ecd613",
+            ),
+            (
+                116,
+                "cpus=3 online=3 memory=512 cpu=max seal-cut=boot@25c0789b21764d18",
             ),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);

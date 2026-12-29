@@ -73,6 +73,9 @@ protocol account = 8 @since(0) {
         out_of_step = 24,
         /// `confirm` got something else than the end of the recovery code.
         wrong_code = 25,
+        /// The recovery code opened the disk on this boot, so the TPM keeps the
+        /// secret that the accounts and a new disk password need.
+        opened_by_code = 26,
     }
 
     /// Creates an account that waits for its first unlock, with no password
