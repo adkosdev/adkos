@@ -58,7 +58,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         if !server && !valid(name) {
             return Err("bad name");
         }
-        if !server && !strong_pin(password.as_bytes()) {
+        if !server && !super::is_password(password) {
             return Err("weak password");
         }
         let made = self.server_secret(server).and_then(|secret| {

@@ -142,4 +142,10 @@ protocol account = 8 @since(0) {
     /// Creates the first account, left locked, and answers its recovery code,
     /// shown once: empty on a server, or when it could not be created.
     @19 confirm(end: string<CODE_GROUP>) -> (account: string<MAX_CODE>) ! Failure;
+    /// Replaces the password of the open disk with `password`. `proof` is the
+    /// one it has or the disk recovery code. The TPM no longer opens the disk,
+    /// nor an older copy of it, with the one before; if it fails to forget it,
+    /// the console says so and the next boot tries again. No account's password
+    /// changes. After a failure to store it, `unavailable` until the next boot.
+    @20 renew_disk(proof: string<MAX_SECRET>, password: string<MAX_SECRET>) -> () ! Failure;
 }

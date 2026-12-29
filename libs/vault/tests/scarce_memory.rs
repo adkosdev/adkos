@@ -81,7 +81,7 @@ fn header() -> Option<Header> {
 #[cfg_attr(miri, ignore = "Argon2id takes too long at the least cost")]
 fn a_secret_no_memory_could_check_is_not_a_wrong_one() {
     let header = with_large_blocks(usize::MAX, header).unwrap();
-    let opens = |typed| header.proves_owner(typed, &Secret::new([0; 32]));
+    let opens = |typed| header.owner_key(typed, &Secret::new([0; 32])).map(drop);
     for typed in [PIN, b"wrong4guess"] {
         assert_eq!(
             with_large_blocks(0, || opens(typed)),

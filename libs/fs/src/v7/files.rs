@@ -119,8 +119,8 @@ impl<D: Device> Files<D> {
     ///
     /// Those of [`Volume::commit`], with nothing recorded.
     pub fn record_boot(&mut self, epoch: u64, header_generation: u64) -> Result<(), Error> {
-        let recorded = self.superblock()?;
-        if (recorded.epoch, recorded.header_generation) == (epoch, header_generation) {
+        let before = *self.superblock()?;
+        if (before.epoch, before.header_generation) == (epoch, header_generation) {
             return self.volume.secure();
         }
         self.finish()?;
@@ -128,7 +128,7 @@ impl<D: Device> Files<D> {
         (superblock.epoch, superblock.header_generation) = (epoch, header_generation);
         let recorded = self.commit_blocks();
         match recorded {
-            Ok(()) => self.is_written = false,
+            Ok(()) => self.is_written = before.epoch == epoch,
             Err(_) => self.abort(),
         }
         recorded

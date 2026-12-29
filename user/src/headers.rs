@@ -54,12 +54,14 @@ pub fn lend_block<T, F>(
 /// it; `None` when a length is past a copy of a header or it holds fewer.
 #[must_use]
 pub fn take(memory: u64, lens: [u32; 2]) -> Option<[Vec<u8>; 2]> {
-    let taken = copy(memory, lens);
+    let taken = read(memory, lens);
     release(memory);
     taken
 }
 
-fn copy(memory: u64, [first, second]: [u32; 2]) -> Option<[Vec<u8>; 2]> {
+/// As [`take`], and leaves the memory open.
+#[must_use]
+pub fn read(memory: u64, [first, second]: [u32; 2]) -> Option<[Vec<u8>; 2]> {
     let shared = Shared::map_lent(memory).ok()?;
     let part = |offset, len: u32| {
         let len = usize::try_from(len).ok().filter(|len| *len <= COPY)?;

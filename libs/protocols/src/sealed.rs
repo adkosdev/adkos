@@ -4,7 +4,8 @@
 //! whole encrypted blocks. Each is named by its number and generation, and
 //! every method that takes one refuses with `denied` what has no key, so no
 //! number reaches a file of another program. `users` also anchors the volume in
-//! the TPM through it, with `written` and `anchor`.
+//! the TPM through it, with `written` and `anchor`, and replaces the volume's
+//! header with `headers` and `replace_header`.
 //!
 //! Blocks go in shared memory that the caller makes, and so pays for, and
 //! lends with the write right and no time limit, also to `write`. `files`
@@ -109,6 +110,8 @@ pub enum Failure {
     BadKey,
     /// The volume already records a later epoch.
     BadEpoch,
+    /// The header is not the one that follows the disk's.
+    BadHeader,
 }
 
 impl Failure {
@@ -132,6 +135,7 @@ impl Failure {
             Self::BadRange => 14,
             Self::BadKey => 15,
             Self::BadEpoch => 16,
+            Self::BadHeader => 17,
         }
     }
 
@@ -155,6 +159,7 @@ impl Failure {
             14 => Some(Self::BadRange),
             15 => Some(Self::BadKey),
             16 => Some(Self::BadEpoch),
+            17 => Some(Self::BadHeader),
             _ => None,
         }
     }
@@ -1100,6 +1105,143 @@ pub struct AnchorResponse;
 
 wire::empty!(AnchorResponse);
 
+/// The copies of the volume's header as the disk holds them now: `first`
+/// bytes and then `second` bytes of `copies`, either 0 for one it does not
+/// hold, in a partition of `partition` bytes.
+///
+/// Fails with [`Failure`].
+pub const HEADERS: u32 = 12;
+
+/// The request of [`HEADERS`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct HeadersRequest;
+
+wire::empty!(HeadersRequest);
+
+/// The response to [`HEADERS`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct HeadersResponse {
+    pub copies: wire::Handle<wire::kind::Memory>,
+    pub first: u32,
+    pub second: u32,
+    pub partition: u64,
+}
+
+impl HeadersResponse {
+    /// Sets `copies`.
+    #[must_use]
+    pub const fn with_copies(mut self, copies: wire::Handle<wire::kind::Memory>) -> Self {
+        self.copies = copies;
+        self
+    }
+
+    /// Sets `first`.
+    #[must_use]
+    pub const fn with_first(mut self, first: u32) -> Self {
+        self.first = first;
+        self
+    }
+
+    /// Sets `second`.
+    #[must_use]
+    pub const fn with_second(mut self, second: u32) -> Self {
+        self.second = second;
+        self
+    }
+
+    /// Sets `partition`.
+    #[must_use]
+    pub const fn with_partition(mut self, partition: u64) -> Self {
+        self.partition = partition;
+        self
+    }
+}
+
+impl wire::Wire<'_> for HeadersResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.copies, encoder)?;
+        wire::Wire::encode(&self.first, encoder)?;
+        wire::Wire::encode(&self.second, encoder)?;
+        wire::Wire::encode(&self.partition, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            copies: wire::Wire::decode(decoder)?,
+            first: wire::Wire::decode(decoder)?,
+            second: wire::Wire::decode(decoder)?,
+            partition: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// Stores the header of `length` bytes that `header` holds, the next one
+/// after the disk's, over the copy at `place`, 0 or 1, and then over the
+/// other, which must be the newest. After a failure the disk may hold
+/// either.
+///
+/// Fails with [`Failure`].
+pub const REPLACE_HEADER: u32 = 13;
+
+/// The request of [`REPLACE_HEADER`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ReplaceHeaderRequest {
+    pub header: wire::Handle<wire::kind::Memory>,
+    pub length: u32,
+    pub place: u8,
+}
+
+impl ReplaceHeaderRequest {
+    /// Sets `header`.
+    #[must_use]
+    pub const fn with_header(mut self, header: wire::Handle<wire::kind::Memory>) -> Self {
+        self.header = header;
+        self
+    }
+
+    /// Sets `length`.
+    #[must_use]
+    pub const fn with_length(mut self, length: u32) -> Self {
+        self.length = length;
+        self
+    }
+
+    /// Sets `place`.
+    #[must_use]
+    pub const fn with_place(mut self, place: u8) -> Self {
+        self.place = place;
+        self
+    }
+}
+
+impl wire::Wire<'_> for ReplaceHeaderRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.header, encoder)?;
+        wire::Wire::encode(&self.length, encoder)?;
+        wire::Wire::encode(&self.place, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            header: wire::Wire::decode(decoder)?,
+            length: wire::Wire::decode(decoder)?,
+            place: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`REPLACE_HEADER`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ReplaceHeaderResponse;
+
+wire::empty!(ReplaceHeaderResponse);
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1116,6 +1258,8 @@ pub enum Request<'a> {
     Rename(RenameRequest<'a>),
     Written(WrittenRequest),
     Anchor(AnchorRequest),
+    Headers(HeadersRequest),
+    ReplaceHeader(ReplaceHeaderRequest),
 }
 
 impl<'a> Request<'a> {
@@ -1135,6 +1279,8 @@ impl<'a> Request<'a> {
             Self::Rename(_) => RENAME,
             Self::Written(_) => WRITTEN,
             Self::Anchor(_) => ANCHOR,
+            Self::Headers(_) => HEADERS,
+            Self::ReplaceHeader(_) => REPLACE_HEADER,
         }
     }
 
@@ -1161,6 +1307,8 @@ impl<'a> Request<'a> {
             RENAME => wire::decode(body, handles, level).map(Self::Rename),
             WRITTEN => wire::decode(body, handles, level).map(Self::Written),
             ANCHOR => wire::decode(body, handles, level).map(Self::Anchor),
+            HEADERS => wire::decode(body, handles, level).map(Self::Headers),
+            REPLACE_HEADER => wire::decode(body, handles, level).map(Self::ReplaceHeader),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1192,6 +1340,8 @@ impl<'a> Request<'a> {
             Self::Rename(body) => wire::message(header, body, level, bytes, handles),
             Self::Written(body) => wire::message(header, body, level, bytes, handles),
             Self::Anchor(body) => wire::message(header, body, level, bytes, handles),
+            Self::Headers(body) => wire::message(header, body, level, bytes, handles),
+            Self::ReplaceHeader(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1246,6 +1396,12 @@ pub fn reply_again(
         ANCHOR => wire::arbitrary::reply_again::<AnchorResponse>(
             header, body, handles, level, bytes, sent,
         ),
+        HEADERS => wire::arbitrary::reply_again::<HeadersResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        REPLACE_HEADER => wire::arbitrary::reply_again::<ReplaceHeaderResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -1290,6 +1446,7 @@ mod tests {
             round_trip!(Failure::BadRange, level);
             round_trip!(Failure::BadKey, level);
             round_trip!(Failure::BadEpoch, level);
+            round_trip!(Failure::BadHeader, level);
             round_trip!(File::default(), level);
             round_trip!(Entry::default(), level);
             round_trip!(OpenRequest::default(), level);
@@ -1316,6 +1473,10 @@ mod tests {
             round_trip!(WrittenResponse::default(), level);
             round_trip!(AnchorRequest::default(), level);
             round_trip!(AnchorResponse, level);
+            round_trip!(HeadersRequest, level);
+            round_trip!(HeadersResponse::default(), level);
+            round_trip!(ReplaceHeaderRequest::default(), level);
+            round_trip!(ReplaceHeaderResponse, level);
         }
     }
 
@@ -1348,6 +1509,8 @@ mod tests {
             Request::Rename(RenameRequest::default()),
             Request::Written(WrittenRequest),
             Request::Anchor(AnchorRequest::default()),
+            Request::Headers(HeadersRequest),
+            Request::ReplaceHeader(ReplaceHeaderRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1500,6 +1663,21 @@ mod tests {
             AnchorRequest::default().with_epoch(<u64>::default()),
             AnchorRequest::default()
         );
+        assert_eq!(
+            HeadersResponse::default()
+                .with_copies(<wire::Handle<wire::kind::Memory>>::default())
+                .with_first(<u32>::default())
+                .with_second(<u32>::default())
+                .with_partition(<u64>::default()),
+            HeadersResponse::default()
+        );
+        assert_eq!(
+            ReplaceHeaderRequest::default()
+                .with_header(<wire::Handle<wire::kind::Memory>>::default())
+                .with_length(<u32>::default())
+                .with_place(<u8>::default()),
+            ReplaceHeaderRequest::default()
+        );
     }
 }
 
@@ -1631,5 +1809,29 @@ mod proofs {
     #[kani::unwind(34)]
     fn anchor_response() {
         wire::decodes_back!(AnchorResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn headers_request() {
+        wire::decodes_back!(HeadersRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn headers_response() {
+        wire::decodes_back!(HeadersResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn replace_header_request() {
+        wire::decodes_back!(ReplaceHeaderRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn replace_header_response() {
+        wire::decodes_back!(ReplaceHeaderResponse, 32);
     }
 }
