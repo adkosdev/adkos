@@ -110,6 +110,18 @@ fn lock(states: &Mutex<States>) -> MutexGuard<'_, States> {
 struct Moment {
     after: usize,
     state: usize,
+    /// What draws how the cached writes land.
+    landing: u64,
+}
+
+impl Moment {
+    const fn new(after: usize, state: usize) -> Self {
+        Self {
+            after,
+            state,
+            landing: after as u64,
+        }
+    }
 }
 
 /// A boot whose disk and TPM were recorded.
@@ -166,11 +178,8 @@ impl Run {
             let next = self.states.get(state + 1);
             let end = next.map_or(self.record.len(), |(at, _)| *at);
             let within = flushes.iter().filter(|&&at| at > start && at < end);
-            moments.push(Moment {
-                after: start,
-                state,
-            });
-            moments.extend(within.map(|&after| Moment { after, state }));
+            moments.push(Moment::new(start, state));
+            moments.extend(within.map(|&after| Moment::new(after, state)));
         }
         moments.push(self.end());
         moments
@@ -178,19 +187,15 @@ impl Run {
 
     /// The end of the run, with all it wrote.
     fn end(&self) -> Moment {
-        Moment {
-            after: self.record.len(),
-            state: self.states.len().saturating_sub(1),
-        }
+        Moment::new(self.record.len(), self.states.len().saturating_sub(1))
     }
 
     /// The disk that a cut at `moment` leaves, its cached writes torn.
     fn torn(&self, moment: Moment) -> Vec<u8> {
-        let after = moment.after;
         self.record.after(Cut {
-            after,
+            after: moment.after,
             lies: 0,
-            landing: Landing::Drawn(after as u64),
+            landing: Landing::Drawn(moment.landing),
         })
     }
 
@@ -218,14 +223,18 @@ impl Run {
     /// The moments around the first that leaves a header of a generation
     /// later than at the prompt, read with the recovery `code`.
     fn around_the_header(&self, code: &str) -> Result<[Moment; 2]> {
-        let generation = |disk: &[u8]| self.generation(disk, code);
+        let first = self.first_generation(code)?;
+        self.around(|moment| Ok(self.generation(&self.torn(moment), code)? > first))
+    }
+
+    /// The generation of the header at the prompt.
+    fn first_generation(&self, code: &str) -> Result<u64> {
         let first = Cut {
             after: self.from,
             lies: 0,
             landing: Landing::None,
         };
-        let first = generation(&self.record.after(first))?;
-        self.around(|moment| Ok(generation(&self.torn(moment))? > first))
+        self.generation(&self.record.after(first), code)
     }
 
     /// The moments around the last change of the TPM.
@@ -380,12 +389,107 @@ fn has_or_takes_the_first_user(session: &mut Session) -> Result {
     Ok(())
 }
 
-/// The machine boots again and opens with `password` alone.
-fn opens_again(machine: &Machine, password: &str) -> Result<Session> {
-    let mut session = machine.clone().boot()?;
-    scenarios::opens_the_disk(&mut session, password)?;
-    is_open(&mut session)?;
-    Ok(session)
+/// Which boot a cut comes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Setup,
+    /// The one after the setup, opened with the password.
+    Boot,
+    /// The one that seals the disk to a new TPM.
+    Seal,
+}
+
+/// The recorded boot of a stage and what the person had written down.
+struct Recorded {
+    machine: Machine,
+    stage: Stage,
+    run: Run,
+    code: String,
+}
+
+/// Seals the locked disk of a machine with a new TPM to it.
+fn seals(session: &mut Session, code: &str) -> Result {
+    session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
+    session.expect(RESEAL_PROMPT)?;
+    session.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says disk open and sealed again")?;
+    Ok(())
+}
+
+impl Recorded {
+    fn setup(machine: &Machine) -> Result<Self> {
+        let (run, code) = set_up(machine)?;
+        run.opens_with_the_code("first setup", &code)?;
+        Ok(Self {
+            machine: machine.clone(),
+            stage: Stage::Setup,
+            run,
+            code,
+        })
+    }
+
+    /// The next boot of the disk this one leaves, with its TPM or a new one.
+    fn then(&self, stage: Stage) -> Result<Self> {
+        let disk = self.run.last_disk();
+        let machine = &self.machine;
+        let (name, run) = if stage == Stage::Seal {
+            fs::remove_dir_all(machine.tpm_state())?;
+            let sealed = recorded(machine, disk, LOCKED_PROMPT, |session, _| {
+                seals(session, &self.code)
+            });
+            ("seal to a new tpm", sealed?.0)
+        } else {
+            let opened = recorded(machine, disk, LOCKED_PROMPT, |session, _| {
+                session.type_serial(&format!("{DISK_PASSWORD}\r"))
+            });
+            ("next boot", opened?.0)
+        };
+        run.opens_with_the_code(name, &self.code)?;
+        Ok(Self {
+            machine: machine.clone(),
+            stage,
+            run,
+            code: self.code.clone(),
+        })
+    }
+
+    /// Boots from a cut at `moment`: the system asks for what it has to and
+    /// the disk opens, with its first user, and again on the boot after one
+    /// that had to begin again.
+    fn goes_on_from(&self, moment: Moment) -> Result {
+        let generation = self.run.generation(&self.run.torn(moment), &self.code)?;
+        let is_done = generation > self.run.first_generation(&self.code)?;
+        let mut session = self.run.boot_from(&self.machine, moment)?;
+        let password = match (self.stage, is_done) {
+            (Stage::Setup, false) => {
+                session.expect(NEW_DISK_PROMPT)?;
+                scenarios::makes_the_disk(&mut session)?;
+                session.expect("adkos: process 9 says created ana")?;
+                session.sees(SHELL_READY)?;
+                session.sees("adkos: process 18 says users lockout set")?;
+                drop(session);
+                session = self.machine.clone().boot()?;
+                DISK_PASSWORD
+            }
+            (Stage::Seal, false) => {
+                session.expect(LOCKED_PROMPT)?;
+                seals(&mut session, &self.code)?;
+                session.sees(SHELL_READY)?;
+                drop(session);
+                session = self.machine.clone().boot()?;
+                NEW_PASSWORD
+            }
+            (Stage::Seal, true) => NEW_PASSWORD,
+            _ => DISK_PASSWORD,
+        };
+        scenarios::opens_the_disk(&mut session, password)?;
+        is_open(&mut session)?;
+        match self.stage {
+            Stage::Setup => has_or_takes_the_first_user(&mut session),
+            Stage::Boot => scenarios::unlocks_the_first_user(&mut session),
+            Stage::Seal => Ok(()),
+        }
+    }
 }
 
 /// The first scenario: see the module. A cut while the disk is made asks for
@@ -396,32 +500,13 @@ pub fn survives_a_power_cut_in_the_first_setup_with_a_tpm(esp: &Path) -> Result 
     if !qemu::has_tpm() {
         return scenarios::skip(NO_TPM);
     }
-    let machine = Machine::new(esp.to_path_buf()).tpm().kept_disk();
-    let (setup, code) = set_up(&machine)?;
-    setup.opens_with_the_code("first setup", &code)?;
-    let (boot, ()) = recorded(&machine, setup.last_disk(), LOCKED_PROMPT, |session, _| {
-        session.type_serial(&format!("{DISK_PASSWORD}\r"))
-    })?;
-    boot.opens_with_the_code("next boot", &code)?;
-    let [making, made] = setup.around_the_header(&code)?;
-    let mut session = setup.boot_from(&machine, making)?;
-    session.expect(NEW_DISK_PROMPT)?;
-    scenarios::makes_the_disk(&mut session)?;
-    session.expect("adkos: process 9 says created ana")?;
-    session.sees(SHELL_READY)?;
-    session.sees("adkos: process 18 says users lockout set")?;
-    drop(session);
-    drop(opens_again(&machine, DISK_PASSWORD)?);
-    let mut session = setup.boot_from(&machine, made)?;
-    scenarios::opens_the_disk(&mut session, DISK_PASSWORD)?;
-    is_open(&mut session)?;
-    has_or_takes_the_first_user(&mut session)?;
-    drop(session);
-    for moment in boot.around_the_tpm()? {
-        let mut session = boot.boot_from(&machine, moment)?;
-        scenarios::opens_the_disk(&mut session, DISK_PASSWORD)?;
-        is_open(&mut session)?;
-        scenarios::unlocks_the_first_user(&mut session)?;
+    let setup = Recorded::setup(&Machine::new(esp.to_path_buf()).tpm().kept_disk())?;
+    let boot = setup.then(Stage::Boot)?;
+    for moment in setup.run.around_the_header(&setup.code)? {
+        setup.goes_on_from(moment)?;
+    }
+    for moment in boot.run.around_the_tpm()? {
+        boot.goes_on_from(moment)?;
     }
     Ok(())
 }
@@ -433,31 +518,33 @@ pub fn survives_a_power_cut_sealing_to_a_new_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return scenarios::skip(NO_TPM);
     }
-    let machine = Machine::new(esp.to_path_buf()).tpm().kept_disk();
-    let (setup, code) = set_up(&machine)?;
-    fs::remove_dir_all(machine.tpm_state())?;
-    let seals = |session: &mut Session| -> Result {
-        session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
-        session.expect(RESEAL_PROMPT)?;
-        session.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
-        session.expect("adkos: process 9 says disk open and sealed again")?;
-        Ok(())
-    };
-    let (seal, ()) = recorded(&machine, setup.last_disk(), LOCKED_PROMPT, |session, _| {
-        seals(session)
-    })?;
-    seal.opens_with_the_code("seal to a new tpm", &code)?;
-    let [sealing, sealed] = seal.around_the_header(&code)?;
-    let mut session = seal.boot_from(&machine, sealing)?;
-    session.expect(LOCKED_PROMPT)?;
-    seals(&mut session)?;
-    session.sees(SHELL_READY)?;
-    drop(session);
-    drop(opens_again(&machine, NEW_PASSWORD)?);
-    for moment in seal.each_state_from(sealed) {
-        let mut session = seal.boot_from(&machine, moment)?;
-        scenarios::opens_the_disk(&mut session, NEW_PASSWORD)?;
-        is_open(&mut session)?;
+    let setup = Recorded::setup(&Machine::new(esp.to_path_buf()).tpm().kept_disk())?;
+    let seal = setup.then(Stage::Seal)?;
+    let [sealing, sealed] = seal.run.around_the_header(&seal.code)?;
+    seal.goes_on_from(sealing)?;
+    for moment in seal.run.each_state_from(sealed) {
+        seal.goes_on_from(moment)?;
     }
     Ok(())
+}
+
+/// Cuts the power of `machine` at a moment of `stage` that `draw` picks, which
+/// also draws how the cached writes land, and sees that it goes on.
+pub fn survives_a_drawn_cut(machine: Machine, stage: Stage, draw: u64) -> Result {
+    if !qemu::has_tpm() {
+        return scenarios::skip(NO_TPM);
+    }
+    let setup = Recorded::setup(&machine.tpm().kept_disk())?;
+    let cut = match stage {
+        Stage::Setup => setup,
+        Stage::Boot | Stage::Seal => setup.then(stage)?,
+    };
+    let moments = cut.run.moments();
+    let drawn = usize::try_from(draw % moments.len() as u64)?;
+    let moment = Moment {
+        landing: draw,
+        ..moments[drawn]
+    };
+    cut.goes_on_from(moment)
+        .map_err(|error| format!("cut at {moment:?} of {}: {error}", cut.run.record.len()).into())
 }
