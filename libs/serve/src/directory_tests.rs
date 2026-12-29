@@ -8,6 +8,7 @@ extern crate std;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::format;
+use std::rc::Rc;
 use std::string::{String, ToString};
 use std::vec;
 use std::vec::Vec;
@@ -24,12 +25,12 @@ use adkos_protocols::directory::{
     MakeResponse, MoveToRequest, MoveToResponse, OpenRequest, OpenResponse, RemoveRequest,
     RemoveResponse, Request, Rights, SyncRequest, SyncResponse, WatchRequest, WatchResponse,
 };
-use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE, Text, Wire, reply, status};
+use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE, Text, Wire, reply};
 
 use crate::channels::{Channels, Directory, MAX_CHANGED, MAX_CHANNELS, MAX_FROM_ONE};
 use crate::directory::{Pairs, Service};
 use crate::open_file::Memories;
-use crate::tests::{mounted, new_files};
+use crate::tests::{files_on, mounted, new_files};
 
 pub(crate) const HOME: u64 = 1;
 pub(crate) const NOW: u64 = 77;
@@ -86,8 +87,34 @@ impl Memories for Ends {
     }
 }
 
+/// A disk that no longer flushes once it is told so.
+pub(crate) struct Flushing<'d> {
+    disk: &'d mut Memory,
+    fails: Rc<Cell<bool>>,
+}
+
+impl Device for Flushing<'_> {
+    fn read(&mut self, first: u64, blocks: &mut [Block]) -> bool {
+        self.disk.read(first, blocks)
+    }
+
+    fn write(&mut self, first: u64, blocks: &[Block]) -> bool {
+        self.disk.write(first, blocks)
+    }
+
+    fn flush(&mut self) -> bool {
+        !self.fails.get()
+    }
+
+    fn discard(&mut self, first: u64, len: u64) {
+        self.disk.discard(first, len);
+    }
+}
+
 pub(crate) struct Served<'d> {
-    pub files: Files<&'d mut Memory>,
+    pub files: Files<Flushing<'d>>,
+    /// Whether the disk fails to flush.
+    pub fails: Rc<Cell<bool>>,
     pub channels: Channels,
     pub ends: Ends,
     pub bytes: [u8; MAX_MESSAGE],
@@ -98,12 +125,18 @@ impl<'d> Served<'d> {
     /// A volume whose directory `home` is lent as [`HOME`], beside a file and
     /// the tree of the users service.
     pub fn new(disk: &'d mut Memory) -> Self {
-        let mut files = new_files(disk);
+        let (len, fails) = (disk.len, Rc::new(Cell::new(false)));
+        let disk = Flushing {
+            disk,
+            fails: Rc::clone(&fails),
+        };
+        let mut files = files_on(disk, len);
         files.create("/users", Made::Directory, 0).unwrap();
         files.create_with("/beside", b"not lent", 0).unwrap();
         let owner = files.create("/home", Made::Directory, 0).unwrap();
         let mut served = Self {
             files,
+            fails,
             channels: Channels::default(),
             ends: Ends {
                 made: 100,
@@ -183,7 +216,7 @@ impl<'d> Served<'d> {
             .map_err(failure)
     }
 
-    fn about(&mut self, on: u64, path: &str) -> Result<AboutResponse, Failure> {
+    pub fn about(&mut self, on: u64, path: &str) -> Result<AboutResponse, Failure> {
         let about = AboutRequest::default().with_path(Text(path));
         self.ask(on, &Request::About(about)).map_err(failure)
     }
@@ -861,17 +894,4 @@ fn a_call_that_fails_leaves_no_channel_and_no_file() {
     let last = served.ends.made;
     assert_eq!(served.ends.closed, [last, last + 1]);
     assert!(served.channels.has_room(HOME, Some(255)));
-}
-
-#[test]
-fn what_is_not_served_yet_is_told_as_unknown() {
-    let mut disk = Memory::new(2048);
-    let mut served = Served::new(&mut disk);
-    let unknown = Err(status::UNKNOWN_METHOD);
-    let aside = OpenRequest::default()
-        .with_path(Text("a"))
-        .with_how(How::ASIDE)
-        .with_rights(WRITE);
-    let aside = Request::Open(aside);
-    assert_eq!(served.ask::<SyncResponse>(HOME, &aside), unknown);
 }

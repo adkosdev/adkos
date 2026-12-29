@@ -17,7 +17,7 @@ use adkos_protocols::directory::{
 };
 use adkos_wire::{self as wire, Handle, Header, List, Text, Wire, status};
 
-use crate::channels::{Changes, Channels, Directory, Place};
+use crate::channels::{Aside, Changes, Channels, Directory, Opening, Place};
 use crate::file::{PRIVATE, check_new};
 
 /// Makes the channels that are given to clients.
@@ -60,9 +60,7 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
             Err(failure) => return reply::<SyncResponse>(header, &Err(failure), answer),
         };
         match request {
-            Request::Open(open) if !open.how.contains(How::ASIDE) => {
-                reply(header, &self.open(here, open), answer)
-            }
+            Request::Open(open) => reply(header, &self.open(here, open), answer),
             Request::Enter(enter) => reply(header, &self.enter(here, enter), answer),
             Request::List(list) => {
                 let listed = self.list(here, list);
@@ -108,8 +106,12 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
             return Err(Failure::BadValue);
         }
         allow(here, rights)?;
-        let alone = how.contains(How::ALONE);
-        if (alone || how.contains(How::EMPTY)) && !rights.contains(Rights::WRITE) {
+        let (alone, is_aside) = (how.contains(How::ALONE), how.contains(How::ASIDE));
+        let is_emptied = how.contains(How::EMPTY);
+        if is_aside && (alone || is_emptied) {
+            return Err(Failure::BadValue);
+        }
+        if (alone || is_emptied || is_aside) && !rights.contains(Rights::WRITE) {
             return Err(Failure::Refused);
         }
         let place = self.place(here, open.path.0)?;
@@ -128,8 +130,13 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
             Some(_) => {}
         }
         let [end, given] = self.pair(here, None)?;
-        let is_emptied = how.contains(How::EMPTY);
-        let file = match self.make_ready(place, found, is_emptied) {
+        let aside = is_aside.then(|| Aside::For(found.as_ref().map(|(file, _)| *file)));
+        let ready = if is_aside {
+            self.files.make_aside(self.now).map_err(failure)
+        } else {
+            self.make_ready(place, found, is_emptied)
+        };
+        let owner = match ready {
             Ok(file) => file,
             Err(failure) => {
                 self.pairs.close(end);
@@ -137,8 +144,14 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
                 return Err(failure);
             }
         };
-        let channels = (here.channel, end);
-        self.channels.open(channels, (file, place), rights, alone);
+        let opening = Opening {
+            owner,
+            place,
+            rights,
+            alone,
+            aside,
+        };
+        self.channels.open((here.channel, end), opening);
         Ok(OpenResponse::default().with_file(Handle::new(given)))
     }
 

@@ -9,14 +9,15 @@ use adkos_fs::v7::BLOCK;
 use adkos_fs::v7::inode::Inode;
 use adkos_fs::v7::volume::{Device, Error};
 use adkos_protocols::open_file::{
-    self, AboutResponse, DateRequest, DateResponse, Failure, LendMemoryResponse, LendRequest,
-    LendResponse, MAX_DATA, ReadIntoRequest, ReadIntoResponse, ReadRequest, ReadResponse, Request,
-    ResizeRequest, ResizeResponse, Rights, SyncResponse, TakeBackRequest, TakeBackResponse,
-    WriteFromRequest, WriteFromResponse, WriteRequest, WriteResponse,
+    self, AboutResponse, AsideResponse, DateRequest, DateResponse, Failure, LendMemoryResponse,
+    LendRequest, LendResponse, MAX_DATA, PlaceResponse, ReadIntoRequest, ReadIntoResponse,
+    ReadRequest, ReadResponse, Request, ResizeRequest, ResizeResponse, Rights, SyncResponse,
+    TakeBackRequest, TakeBackResponse, WriteFromRequest, WriteFromResponse, WriteRequest,
+    WriteResponse,
 };
 use adkos_wire::{self as wire, Bytes, Handle, Header, Wire, status};
 
-use crate::channels::File;
+use crate::channels::{Aside, File};
 use crate::directory::{Pairs, Service};
 
 /// The most bytes that a call moves to or from memory that was lent.
@@ -78,6 +79,8 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
             Request::WriteFrom(write) => {
                 reply(header, &self.write_from(file, &inode, *write), answer)
             }
+            Request::Aside(_) => reply(header, &self.aside(file), answer),
+            Request::Place(_) => reply(header, &self.put_in_place(file), answer),
             Request::Lend(lend) => reply(header, &self.lend(file, *lend), answer),
             _ => {
                 let unknown = Err::<&u32, _>(status::UNKNOWN_METHOD);
@@ -88,8 +91,12 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
 
     /// Forgets a channel that closed, to a file or to a directory.
     pub fn close(&mut self, channel: u64) {
-        for memory in self.channels.close(channel) {
+        let closed = self.channels.close(channel);
+        for memory in closed.lent {
             self.pairs.end(memory);
+        }
+        if let Some(aside) = closed.aside {
+            self.files.drop_aside(aside);
         }
         self.pairs.close(channel);
     }
@@ -245,11 +252,57 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
 
     fn lend(&mut self, file: File, lend: LendRequest) -> Result<LendResponse, Failure> {
         allow(file, lend.rights)?;
-        let has_room = self.channels.has_room(file.channel, None);
-        let pair = has_room.then(|| self.pairs.pair()).flatten();
-        let [channel, given] = pair.ok_or(Failure::Full)?;
+        let [channel, given] = self.pair_below(file)?;
         self.channels.lend_file(file.channel, channel, lend.rights);
         Ok(LendResponse::default().with_file(Handle::new(given)))
+    }
+
+    /// Both ends of a channel that comes from the one of `file`, which has room
+    /// for it.
+    fn pair_below(&mut self, file: File) -> Result<[u64; 2], Failure> {
+        let has_room = self.channels.has_room(file.channel, None);
+        let pair = has_room.then(|| self.pairs.pair()).flatten();
+        pair.ok_or(Failure::Full)
+    }
+
+    fn aside(&mut self, file: File) -> Result<AsideResponse, Failure> {
+        allow(file, Rights::WRITE)?;
+        if file.aside.is_some() {
+            return Err(Failure::Refused);
+        }
+        let [channel, given] = self.pair_below(file)?;
+        let made = match self.files.make_aside(self.now) {
+            Ok(made) => made,
+            Err(error) => {
+                self.pairs.close(channel);
+                self.pairs.close(given);
+                return Err(failure(error));
+            }
+        };
+        self.channels.lend_aside(file, channel, made);
+        Ok(AsideResponse::default().with_file(Handle::new(given)))
+    }
+
+    fn put_in_place(&mut self, file: File) -> Result<PlaceResponse, Failure> {
+        let Some(Aside::For(target)) = file.aside else {
+            return Err(Failure::Refused);
+        };
+        let placed = if let Some(owner) = target {
+            let placed = self.files.place(file.owner, owner, self.now);
+            placed.map(|()| owner)
+        } else {
+            let place = self.channels.place(file.channel);
+            let (directory, name) = place.ok_or(Failure::Gone)?;
+            let name = name.as_bytes();
+            self.files.place_in(file.owner, directory, name, self.now)
+        };
+        match placed {
+            Ok(owner) => self.channels.placed(file.channel, owner),
+            Err(Error::Device) => self.channels.replaced(file.channel, target),
+            Err(_) => {}
+        }
+        placed.map_err(failure)?;
+        Ok(PlaceResponse::default())
     }
 }
 
@@ -265,6 +318,7 @@ fn about(file: File, inode: &Inode) -> AboutResponse {
         .with_size(inode.size)
         .with_modified(inode.content_changed)
         .with_rights(file.rights)
+        .with_version(file.version)
 }
 
 /// Refuses `rights` that the channel lacks.
@@ -289,6 +343,8 @@ pub(crate) const fn failure(error: Error) -> Failure {
     match error {
         Error::NotFound => Failure::Gone,
         Error::Full => Failure::NoRoom,
+        Error::TooManyAside => Failure::Full,
+        Error::Exists => Failure::Exists,
         Error::ReadOnly => Failure::ReadOnly,
         Error::TooLarge => Failure::TooLarge,
         Error::WrongContent => Failure::Refused,

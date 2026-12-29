@@ -258,7 +258,7 @@ impl How {
     pub const EMPTY: Self = Self(4);
     /// Fails with `busy` if it is open, and nobody else opens it until all
     /// the channels that come from this one closed or the file is removed.
-    /// Needs `write`.
+    /// Those lent from a file made aside do not count. Needs `write`.
     pub const ALONE: Self = Self(8);
     /// Opens a new empty file to put in its place, as `aside` of
     /// `open_file` does. Needs `write`, and goes with `make` and `fresh`

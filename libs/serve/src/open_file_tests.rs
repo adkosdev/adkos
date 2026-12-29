@@ -9,16 +9,18 @@ use std::format;
 use std::vec;
 use std::vec::Vec;
 
+use adkos_fs::v7::files::MAX_ASIDE;
 use adkos_fs::v7::memory::Memory;
 use adkos_fs::v7::volume::Error;
 use adkos_fs::v7::{BLOCK, MAX_FILE};
-use adkos_protocols::directory::{How, Kind, Rights as Asked};
+use adkos_protocols::directory::{Failure as Refusal, How, Kind, Rights as Asked};
 use adkos_protocols::open_file::{
-    self, AboutRequest, AboutResponse, AsideRequest, DateRequest, DateResponse, Failure,
-    LendMemoryRequest, LendMemoryResponse, LendRequest, LendResponse, MAX_DATA, PlaceRequest,
-    ReadIntoRequest, ReadIntoResponse, ReadRequest, ReadResponse, Request, ResizeRequest,
-    ResizeResponse, Rights, StreamRequest, SyncRequest, SyncResponse, TakeBackRequest,
-    TakeBackResponse, WriteFromRequest, WriteFromResponse, WriteRequest, WriteResponse,
+    self, AboutRequest, AboutResponse, AsideRequest, AsideResponse, DateRequest, DateResponse,
+    Failure, LendMemoryRequest, LendMemoryResponse, LendRequest, LendResponse, MAX_DATA,
+    PlaceRequest, PlaceResponse, ReadIntoRequest, ReadIntoResponse, ReadRequest, ReadResponse,
+    Request, ResizeRequest, ResizeResponse, Rights, StreamRequest, SyncRequest, SyncResponse,
+    TakeBackRequest, TakeBackResponse, WriteFromRequest, WriteFromResponse, WriteRequest,
+    WriteResponse,
 };
 use adkos_wire::{Bytes, Handle, Header, Wire, reply, status};
 
@@ -144,6 +146,18 @@ impl Served<'_> {
             .with_length(length);
         let answer: Result<WriteFromResponse, _> = self.ask_file(on, &Request::WriteFrom(write));
         answer.map(|written| written.offset).map_err(failure)
+    }
+
+    fn aside(&mut self, on: u64) -> Result<u64, Failure> {
+        let aside = Request::Aside(AsideRequest::default());
+        let answer: Result<AsideResponse, _> = self.ask_file(on, &aside);
+        answer.map(|made| made.file.raw() - 1).map_err(failure)
+    }
+
+    fn place(&mut self, on: u64) -> Result<(), Failure> {
+        let place = Request::Place(PlaceRequest::default());
+        let answer: Result<PlaceResponse, _> = self.ask_file(on, &place);
+        answer.map(drop).map_err(failure)
     }
 
     fn lend_file(&mut self, on: u64, rights: Rights) -> Result<u64, Failure> {
@@ -465,18 +479,238 @@ fn a_file_moved_to_another_directory_is_told_of_there() {
 }
 
 #[test]
+fn a_file_made_aside_is_seen_once_it_is_placed() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let (file, reads) = (served.file(READ.union(WRITE)), served.file(READ));
+    served.write(file, None, b"old").unwrap();
+    let before = served.told(reads).unwrap().version;
+    served.watch(HOME, true).unwrap();
+
+    let aside = served.aside(file).unwrap();
+    assert_eq!(served.size(aside), 0);
+    served.write(aside, None, b"newer").unwrap();
+    served.resize(aside, 4).unwrap();
+    assert_eq!(served.read(reads, 0, 9), Ok(b"old".to_vec()));
+    assert!(served.due().is_empty());
+    assert_eq!(served.told(reads).unwrap().version, before);
+
+    served.place(aside).unwrap();
+    assert_eq!(served.changes(HOME).unwrap().0, ["a"]);
+    for channel in [file, reads, aside] {
+        assert_eq!(served.read(channel, 0, 9), Ok(b"newe".to_vec()));
+        assert_ne!(served.told(channel).unwrap().version, before);
+    }
+    served.write(aside, None, b"!").unwrap();
+    assert_eq!(served.changes(HOME).unwrap().0, ["a"]);
+    assert_eq!(served.size(reads), 5);
+    assert_eq!(served.place(aside), Err(Failure::Refused));
+}
+
+#[test]
+fn only_the_channel_that_made_a_file_aside_places_it() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let (file, reads) = (served.file(READ.union(WRITE)), served.file(READ));
+    assert_eq!(served.aside(reads), Err(Failure::Refused));
+    assert_eq!(served.place(file), Err(Failure::Refused));
+    let aside = served.aside(file).unwrap();
+    assert_eq!(served.aside(aside), Err(Failure::Refused));
+    let lent = served.lend_file(aside, READ.union(WRITE)).unwrap();
+    assert_eq!(served.place(lent), Err(Failure::Refused));
+    assert_eq!(served.aside(lent), Err(Failure::Refused));
+    served.write(lent, None, b"lent").unwrap();
+    served.place(aside).unwrap();
+    assert_eq!(served.read(reads, 0, 9), Ok(b"lent".to_vec()));
+    assert_eq!(served.told(lent).map(drop), Err(Failure::Gone));
+}
+
+#[test]
+fn a_file_aside_is_gone_once_the_last_of_its_channels_closes() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let file = served.file(READ.union(WRITE));
+    let aside = served.aside(file).unwrap();
+    let made = served.channels.file(aside).unwrap().owner;
+    let lent = served.lend_file(aside, READ).unwrap();
+    served.close(aside);
+    assert_eq!(served.size(lent), 0);
+    served.close(lent);
+    assert_eq!(served.files.open(made), Err(Error::NotFound));
+
+    for _ in 0..2 * MAX_ASIDE {
+        let aside = served.aside(file).unwrap();
+        served.close(aside);
+    }
+    served.close(file);
+    let file = served.file(READ);
+    assert_eq!(served.size(file), 0);
+}
+
+#[test]
+fn a_disk_that_fails_while_a_file_is_placed_leaves_nobody_untold() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let file = served.file(READ.union(WRITE));
+    let aside = served.aside(file).unwrap();
+    let how = How::ASIDE.union(How::MAKE);
+    let new = served.open(HOME, "new", how, Asked(3)).unwrap();
+    let before = served.told(file).unwrap().version;
+    served.watch(HOME, true).unwrap();
+    for (channel, name) in [(aside, "a"), (new, "new")] {
+        served.fails.set(true);
+        assert_eq!(served.place(channel), Err(Failure::Failed));
+        served.fails.set(false);
+        assert_eq!(served.changes(HOME).unwrap().0, [name]);
+        assert_eq!(served.told(channel).map(drop), Err(Failure::Gone));
+    }
+    assert_ne!(served.told(file).unwrap().version, before);
+}
+
+#[test]
+fn all_channels_to_a_file_tell_the_same_version() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let file = served.file(READ.union(WRITE));
+    let mut versions = Vec::new();
+    for _ in 0..3 {
+        let lent = served.lend_file(file, READ).unwrap();
+        let other = served.file(READ);
+        let version = served.told(file).unwrap().version;
+        for channel in [lent, other] {
+            assert_eq!(served.told(channel).unwrap().version, version);
+            served.close(channel);
+        }
+        assert!(!versions.contains(&version));
+        versions.push(version);
+        let aside = served.aside(file).unwrap();
+        served.place(aside).unwrap();
+        served.close(aside);
+    }
+    let aside = served.aside(file).unwrap();
+    served.close(file);
+    served.place(aside).unwrap();
+    served.close(aside);
+    let file = served.file(READ);
+    assert!(!versions.contains(&served.told(file).unwrap().version));
+}
+
+#[test]
+fn a_file_put_in_the_place_of_another_changes_no_other_version() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let other = served.open(HOME, "b", How::MAKE, Asked(3)).unwrap();
+    let file = served.file(READ);
+    let version = served.told(file).unwrap().version;
+    let aside = served.aside(other).unwrap();
+    served.place(aside).unwrap();
+    let again = served.file(READ);
+    for channel in [file, again] {
+        assert_eq!(served.told(channel).unwrap().version, version);
+    }
+}
+
+#[test]
+fn a_file_aside_follows_the_one_whose_place_it_takes() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let file = served.file(READ.union(WRITE));
+    let [first, last] = [(); 2].map(|()| served.aside(file).unwrap());
+    served.write(first, None, b"1").unwrap();
+    served.move_to(HOME, "a", "b", false).unwrap();
+    served.watch(HOME, true).unwrap();
+    served.place(first).unwrap();
+    assert_eq!(served.changes(HOME).unwrap().0, ["b"]);
+    assert_eq!(served.size(file), 1);
+    served.remove(HOME, "b", Kind::File).unwrap();
+    assert_eq!(served.place(last), Err(Failure::Gone));
+    assert_eq!(served.size(last), 0);
+}
+
+#[test]
+fn a_new_file_opened_aside_gets_its_name_when_it_is_placed() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let how = How::ASIDE.union(How::MAKE);
+    let both = Asked(3);
+    let [first, last] = [(); 2].map(|()| served.open(HOME, "a", how, both).unwrap());
+    served.write(first, None, b"1").unwrap();
+    served.watch(HOME, true).unwrap();
+    assert!(served.about(HOME, "a").is_err());
+    served.place(first).unwrap();
+    assert_eq!(served.changes(HOME).unwrap().0, ["a"]);
+    assert_eq!(served.about(HOME, "a").unwrap().about.size, 1);
+    assert_eq!(served.size(first), 1);
+    assert_eq!(served.place(last), Err(Failure::Exists));
+    served.remove(HOME, "a", Kind::File).unwrap();
+    served.place(last).unwrap();
+    assert_eq!(served.about(HOME, "a").unwrap().about.size, 0);
+
+    served.make(HOME, "d").unwrap();
+    let below = served.open(HOME, "d/a", how, both).unwrap();
+    served.remove(HOME, "d", Kind::Directory).unwrap();
+    assert_eq!(served.place(below), Err(Failure::Gone));
+}
+
+#[test]
+fn to_open_aside_goes_with_make_and_fresh_and_needs_to_write() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let mut open = |how: How, rights| {
+        let opened = served.open(HOME, "a", How::ASIDE.union(how), Asked(rights));
+        opened.map(|channel| served.close(channel))
+    };
+    assert_eq!(open(How(0), 3), Err(Refusal::NotFound));
+    assert_eq!(open(How::MAKE, 1), Err(Refusal::Refused));
+    for how in [How::EMPTY, How::ALONE, How::FRESH] {
+        assert_eq!(open(how, 3), Err(Refusal::BadValue));
+    }
+    assert_eq!(open(How::MAKE.union(How::FRESH), 2), Ok(()));
+    served.put("a", b"");
+    let arranges = served.enter(HOME, "", Asked(3), None).unwrap();
+    let new = served.open(arranges, "new", How::ASIDE.union(How::MAKE), Asked(3));
+    assert_eq!(new, Err(Refusal::Refused));
+    let there = served.open(arranges, "a", How::ASIDE, Asked(3)).unwrap();
+    served.write(there, None, b"1").unwrap();
+    served.place(there).unwrap();
+    assert_eq!(served.about(HOME, "a").unwrap().about.size, 1);
+    let fresh = How::ASIDE.union(How::MAKE).union(How::FRESH);
+    assert_eq!(
+        served.open(HOME, "a", fresh, Asked(3)),
+        Err(Refusal::Exists)
+    );
+}
+
+#[test]
+fn a_file_with_another_aside_is_not_opened_alone() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    served.put("a", b"1");
+    let aside = served.open(HOME, "a", How::ASIDE, Asked(3)).unwrap();
+    let alone = |served: &mut Served<'_>| served.open(HOME, "a", How::ALONE, Asked(3));
+    assert_eq!(alone(&mut served), Err(Refusal::Busy));
+    served.close(aside);
+    let file = alone(&mut served).unwrap();
+    let aside = served.aside(file).unwrap();
+    served.close(file);
+    for how in [How(0), How::ASIDE] {
+        let opened = served.open(HOME, "a", how, Asked(3));
+        assert_eq!(opened, Err(Refusal::Busy));
+    }
+    served.place(aside).unwrap();
+    assert!(alone(&mut served).is_err());
+    served.close(aside);
+    alone(&mut served).unwrap();
+}
+
+#[test]
 fn what_is_not_served_yet_is_told_as_unknown() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
     let file = served.file(WRITE);
-    for request in [
-        Request::Aside(AsideRequest::default()),
-        Request::Place(PlaceRequest::default()),
-        Request::Stream(StreamRequest::default()),
-    ] {
-        let answer = served.ask_file::<SyncResponse>(file, &request);
-        assert_eq!(answer, Err(status::UNKNOWN_METHOD));
-    }
+    let stream = Request::Stream(StreamRequest::default());
+    let answer = served.ask_file::<SyncResponse>(file, &stream);
+    assert_eq!(answer, Err(status::UNKNOWN_METHOD));
 }
 
 #[test]
@@ -484,6 +718,8 @@ fn a_file_says_why_the_file_system_refused() {
     for (error, told) in [
         (Error::NotFound, Failure::Gone),
         (Error::Full, Failure::NoRoom),
+        (Error::TooManyAside, Failure::Full),
+        (Error::Exists, Failure::Exists),
         (Error::ReadOnly, Failure::ReadOnly),
         (Error::TooLarge, Failure::TooLarge),
         (Error::WrongContent, Failure::Refused),

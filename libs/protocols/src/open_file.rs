@@ -794,7 +794,7 @@ impl wire::Wire<'_> for WriteFromResponse {
 /// A new empty file, with the rights of this channel, whose bytes take the
 /// place of those of this file with `place`, so that nobody ever sees them
 /// half written. Until then nobody else sees it, and if its channels close
-/// before, it is gone. Needs `write`.
+/// before, it is gone. Needs `write`, and is `refused` for one made aside.
 ///
 /// Fails with [`Failure`].
 pub const ASIDE: u32 = 11;
@@ -840,8 +840,9 @@ impl wire::Wire<'_> for AsideResponse {
 /// stays the same file, and all its channels go on with the new bytes. Of
 /// two that do this, the last stays. After the power is cut either the old
 /// ones are there or these, whole, and with `durable` it is answered once
-/// these are on the disk. Then this channel is for that same file. Only the
-/// channel that `aside` gave may, and once.
+/// these are on the disk. Then this channel is for that same file, but after
+/// `failed` it is for none, and either bytes may be there. Only the channel
+/// that `aside` gave may, and once.
 ///
 /// Fails with [`Failure`].
 pub const PLACE: u32 = 12;
