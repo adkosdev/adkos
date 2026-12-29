@@ -15,7 +15,12 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    them, as this does). A page the firmware does not hand over as free is
    left untouched, so a real machine whose RAM there is in use never fails for
    it; the reservation costs 8 KiB.
-2. The loader reads `\adkos\kernel`, `\adkos\initrd` and
+2. The loader enables no-execute pages, which W^X needs, and stops with an
+   error when CPUID does not report them (the CPU lacks them or the firmware
+   turned off Execute Disable). It also stops when the firmware runs with
+   5-level paging, as it may on some servers, until that is turned off in the
+   firmware settings (a row of [Known debt](../debt.md#known-debt)). Both
+   checks come before any boot try is spent. It reads `\adkos\kernel`, `\adkos\initrd` and
    `\adkos\signature` and refuses to go on unless the signature verifies (see
    "Signed images" below). It then checks the kernel with `libs/elf` (W^X: no
    segment may be writable and executable; at most 64 program headers) and
@@ -66,9 +71,7 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    registers or buffers reach its own registers or the framebuffer (`refused=registers`).
    The shell shows the same TPM line as `get sys tpm` (`name=tpm interface=...`),
    so it can be read on a machine whose boot lines go by too fast.
-4. It enables no-execute pages, which W^X needs, and stops with an error
-   when CPUID does not report them (the CPU lacks them or the firmware turned
-   off Execute Disable). It builds the kernel address space (below), reserves
+4. It builds the kernel address space (below), reserves
    the boot information and builds blocking tables for each VT-d unit (see
    "DMA at the handover" below). It exits boot services, turns those units
    on and translates the firmware memory map into adkos memory kinds, on

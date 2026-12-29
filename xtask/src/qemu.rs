@@ -224,6 +224,8 @@ pub struct Machine {
     other_disk: Option<(PathBuf, Attached)>,
     /// An error the scratch disk returns, as QEMU's `blkdebug` serves it.
     disk_error: Option<DiskError>,
+    /// The UNIX socket of the NBD server that holds the scratch disk.
+    served_disk: Option<PathBuf>,
     /// The I/O port and PC-AT line of the UART the session reads, which the
     /// SPCR table names; with the second UART, the first goes nowhere.
     console: (u16, u8),
@@ -261,6 +263,7 @@ impl Machine {
             secure_boot: false,
             other_disk: None,
             disk_error: None,
+            served_disk: None,
             console: FIRST_UART,
         }
     }
@@ -422,9 +425,23 @@ impl Machine {
         }
     }
 
+    /// Makes the scratch disk the one served on the UNIX socket `socket`.
+    pub fn served_disk(self, socket: &Path) -> Self {
+        Self {
+            served_disk: Some(socket.to_owned()),
+            ..self
+        }
+    }
+
     /// The scratch disk's `-drive` option: through `blkdebug` when it fails
     /// on purpose, with the rules in a file beside the disk.
     fn scratch_drive_option(&self) -> Result<String> {
+        if let Some(socket) = &self.served_disk {
+            return Ok(format!(
+                "if=none,id=scratch,driver=raw,file.driver=nbd,file.server.type=unix,file.server.path={}",
+                escape(socket)
+            ));
+        }
         let disk = escape(&self.scratch_drive()?);
         let Some(error) = self.disk_error else {
             return Ok(format!("if=none,id=scratch,format=raw,file={disk}"));
@@ -952,7 +969,7 @@ pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
 /// in `sun_path` (108 bytes), which a deep or spaced checkout overruns, so
 /// they live in a private directory under the temporary one, named after
 /// the user that owns `esp`, under a name derived from `esp`.
-fn socket(esp: &Path, suffix: &str) -> Result<PathBuf> {
+pub fn socket(esp: &Path, suffix: &str) -> Result<PathBuf> {
     let owner = fs::metadata(esp)?.uid();
     let directory = env::temp_dir().join(format!("adkos-{owner}"));
     match fs::DirBuilder::new().mode(0o700).create(&directory) {

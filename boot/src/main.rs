@@ -240,19 +240,22 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     firmware.use_native_mode();
     enrol::apply(&firmware);
     say!(&firmware, "adkos-boot: loading {KERNEL_PATH}");
-    let prepared = verified(&firmware).and_then(|verified| {
-        let kernel = load_kernel(&firmware, verified.kernel)?;
-        let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
-            .map_err(BootError::CommandLineUnreadable)?;
-        measure_options(&firmware, command_line)?;
-        if verified.install_image {
-            measure_mark(&firmware, b"adkos install image", "install image")?;
-        }
-        if let Some(mark) = verified.mode.mark() {
-            measure_mark(&firmware, mark, mark_label(verified.mode))?;
-        }
-        handoff::prepare(&firmware, &kernel, command_line, &verified)
-    });
+    let supported = arch::prepare_cpu().map_err(BootError::CpuUnsupported);
+    let prepared = supported
+        .and_then(|()| verified(&firmware))
+        .and_then(|verified| {
+            let kernel = load_kernel(&firmware, verified.kernel)?;
+            let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
+                .map_err(BootError::CommandLineUnreadable)?;
+            measure_options(&firmware, command_line)?;
+            if verified.install_image {
+                measure_mark(&firmware, b"adkos install image", "install image")?;
+            }
+            if let Some(mark) = verified.mode.mark() {
+                measure_mark(&firmware, mark, mark_label(verified.mode))?;
+            }
+            handoff::prepare(&firmware, &kernel, command_line, &verified)
+        });
     match prepared {
         Ok(handoff) => handoff.start(firmware),
         Err(error) => {
