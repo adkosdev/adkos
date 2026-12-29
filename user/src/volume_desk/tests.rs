@@ -289,7 +289,7 @@ fn the_recovery_code_opens_the_disk_but_not_the_accounts() {
     assert_eq!(start(&mut desk, PASSWORD), Err("tpm changed"));
     assert_eq!(
         reseal(&mut desk, &recovery, OTHER_PASSWORD),
-        Err("bad request")
+        Err("tpm changed")
     );
     let counted = world.chip.borrow().counter;
     assert_eq!(start(&mut desk, &recovery), Ok(()));
@@ -314,7 +314,7 @@ fn a_boot_with_options_keeps_the_machine_secret() {
         let mut desk = world.boot();
         assert_eq!(start(&mut desk, PASSWORD), Err("boot options"));
         let code = reseal(&mut desk, &recovery, OTHER_PASSWORD);
-        assert_eq!(code, Err("bad request"));
+        assert_eq!(code, Err("boot options"));
         assert_eq!(start(&mut desk, &recovery), Ok(()));
         assert_eq!(unlock(&mut desk), Err("boot options"));
     }

@@ -387,6 +387,7 @@ fn each_line_goes_to_the_service_of_its_step() {
     for (line, service) in [
         ("unlock user ana\rword", "users"),
         ("set disk password\rold\rnew\rnew", "users"),
+        ("new disk recovery\rold", "users"),
         ("ping 10.0.2.2:7", "net"),
         ("get net dns adkos.dev", "net"),
         ("check sys", "machine"),

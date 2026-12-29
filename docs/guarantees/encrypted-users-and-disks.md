@@ -111,6 +111,11 @@ Part of the [guarantees](../guarantees.md).
   `scenario survives_a_power_cut_sealing_to_a_new_tpm`. A cut while its
   password is changed leaves it with the old or the new one:
   `scenario survives_a_power_cut_changing_the_disk_password`.
+- A new recovery code ends the one before on this disk, once its end is typed
+  back and not sooner (a copy of the disk from before is a row of
+  [Known debt](../debt.md#known-debt)):
+  `user/src/volume_desk/tests/renewing.rs::a_new_recovery_code_replaces_the_old_one_only_once_its_end_is_typed`,
+  `scenario keeps_users_encrypted_with_a_tpm`.
 - Planned: Adiantum on CPUs without AES instructions, a row of
   [Known debt](../debt.md#known-debt).
 - A disk that refuses to write a block of one header copy still opens with

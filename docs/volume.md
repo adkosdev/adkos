@@ -425,6 +425,13 @@ slots of a header have the same bit; a header where they do is refused.
   answer is a new volume key, not a bit.
 - A factor that works without the TPM (the recovery code, a moved disk's
   password, an escrow) is revoked only by a new volume key.
+- A new recovery code (`new disk recovery` in the shell, `new_disk_code` and
+  `confirm_disk_code` of `idl/account.adl`) replaces the recovery slot in the
+  same change of the header as a password's, once the disk's password or the
+  code before gave the volume key and the person typed the end of the new code
+  back; until then the disk does not change. It ends the code before on this
+  disk, not on a copy of the header from before, whose volume key is still
+  this disk's ([Known debt](debt.md#known-debt)).
 - The bit makes the TPM refuse `M`; it does not make a removed slot useless to
   someone who already knows `M`, who opens it from an old header with that
   slot's password. If `M` may be known, as when the phrase was, a new `M` goes

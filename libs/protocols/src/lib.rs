@@ -9,6 +9,7 @@
     reason = "messages are kept inline, so nothing allocates"
 )]
 
+pub mod accessibility;
 pub mod account;
 pub mod audio;
 pub mod audio_stream;
@@ -82,6 +83,7 @@ macro_rules! every_protocol {
         $run!(
             $($given,)*
             [
+                accessibility,
                 account,
                 audio,
                 audio_stream,
@@ -141,6 +143,7 @@ macro_rules! every_protocol {
                 wireless,
             ],
             [
+                accessibility,
                 audio,
                 audio_stream,
                 block_queue,
@@ -183,6 +186,7 @@ macro_rules! every_protocol {
                 wireless,
             ],
             [
+                accessibility,
                 account,
                 audio,
                 audio_stream,
