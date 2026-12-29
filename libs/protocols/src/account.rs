@@ -120,7 +120,8 @@ pub enum Failure {
     StorageCorrupt,
     NoStorage,
     Unavailable,
-    /// A disk password needs eight characters with letters and digits.
+    /// A new password needs eight characters, with a digit when it has
+    /// under fourteen, and may not be a common one.
     WeakPassword,
     /// The TPM no longer releases the disk's secret: only the recovery
     /// code opens it.

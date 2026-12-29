@@ -14,6 +14,7 @@ use adkos_vault::Key;
 use adkos_vault::account::manage::{Accounts, Homes, Owner, owner_may_remove};
 use adkos_vault::account::{self as records, Attempt, NO_MEMORY, Record, valid};
 use adkos_vault::attempts::Attempts;
+use adkos_vault::disk_secret::strong_pin;
 use adkos_vault::file_key::Class;
 use adkos_vault::header::Suite;
 pub use adkos_vault::home::Random;
@@ -152,7 +153,8 @@ impl<F: Files, S: System> Desk<F, S> {
                 let key = self.check(owner(unlock.password.0), Record::Key)?;
                 self.open_session(name, &key).map(Answer::Session)
             }
-            Request::Claim(claim) if !claim.password.0.is_empty() => {
+            Request::Claim(claim) => {
+                check_new(claim.password.0)?;
                 let ends = self.system.channel().ok_or(NO_MEMORY)?;
                 match self.claim(owner(claim.password.0), claim.code.0, random) {
                     Ok((code, key)) => self
@@ -164,7 +166,8 @@ impl<F: Files, S: System> Desk<F, S> {
                     }
                 }
             }
-            Request::Password(change) if !change.new.0.is_empty() => {
+            Request::Password(change) => {
+                check_new(change.new.0)?;
                 let key = self.check(owner(change.old.0), Record::Key)?;
                 self.revoked = true;
                 self.accounts(random)
@@ -178,7 +181,8 @@ impl<F: Files, S: System> Desk<F, S> {
                     .renew_recovery(name, machine, key.expose())
                     .map(Answer::Renewed)
             }
-            Request::Recover(recover) if !recover.new.0.is_empty() => {
+            Request::Recover(recover) => {
+                check_new(recover.new.0)?;
                 let key = self.check(owner(recover.code.0), Record::Recovery)?;
                 self.keys.room_for(name)?;
                 self.revoked = true;
@@ -393,6 +397,15 @@ impl<F: Files, S: System> Desk<F, S> {
             !ended
         });
         self.keys.lock(name);
+    }
+}
+
+/// Refuses a new password that is easy to guess.
+fn check_new(password: &str) -> Result<(), Failure> {
+    if strong_pin(password.as_bytes()) {
+        Ok(())
+    } else {
+        Err("weak password")
     }
 }
 

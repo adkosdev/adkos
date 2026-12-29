@@ -275,7 +275,9 @@ is refused.
   nor stop the machine. Setup raises it from the floor until it takes about a
   second.
 - **The rule.** `policy` 1: a password with the TPM, at least eight
-  characters, not only digits, and not in a list of common passwords.
+  characters, not only digits, and not in a list of common passwords. `users` also asks
+  for a digit in one under fourteen characters, and for letters that do not
+  just repeat and are not all within two characters.
   `policy` 2: without the TPM, at least fourteen characters or a generated
   five-word phrase, since the search then needs only the disk. `policy` 3: a
   password with a firmware TPM or one whose bus is not protected, stricter
