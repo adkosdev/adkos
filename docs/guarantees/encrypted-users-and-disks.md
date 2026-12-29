@@ -86,6 +86,12 @@ Part of the [guarantees](../guarantees.md).
   `libs/fs/src/v7/volume/tests.rs::a_failed_commit_cannot_put_an_older_volume_in_force`,
   `libs/fs/src/v7/volume/tests.rs::a_failed_commit_cannot_drop_what_the_log_made_safe`,
   `xtask/src/scenarios.rs::refuses_a_plain_disk_in_place_of_the_encrypted_one`.
+- A power cut loses nothing the shell answered `ok` to, at any flush of a run
+  that makes, replaces, copies, moves and removes files over the NVMe, SATA
+  and virtio drivers, with the writes since the flush before it all lost, all
+  but one landed, or a sample of them landed, whole or in part; a disk that confirms flushes it did not do may lose files,
+  but never shows one with content it never had:
+  `scenario survives_a_power_cut_at_every_flush`.
 - Planned: Adiantum on CPUs without AES instructions, a row of
   [Known debt](../debt.md#known-debt).
 - A disk that refuses to write a block of one header copy still opens with

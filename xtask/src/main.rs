@@ -27,6 +27,7 @@ mod ek;
 mod fail_open;
 mod fat;
 mod firmware_keys;
+mod flush_cuts;
 mod fuzz_coverage;
 mod guarantees;
 #[cfg(test)]
@@ -50,6 +51,7 @@ mod power_cuts;
 mod qemu;
 mod qemu_aarch64;
 mod raw_bytes;
+mod recorded_disk;
 #[cfg(test)]
 mod registries;
 mod release;

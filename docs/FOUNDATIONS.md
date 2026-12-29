@@ -156,7 +156,9 @@ A machine without a TPM still runs today and its disk opens with its password
 alone, an entry of
 [Known debt](debt.md#known-debt), until roadmap item 11 refuses it. A CPU
 without no-execute pages (NX, or Execute Disable turned off in the firmware)
-does not boot: W^X rests on them.
+does not boot: W^X rests on them. Nor does a machine whose firmware runs with
+5-level paging, until it is turned off there (an entry of
+[Known debt](debt.md#known-debt)).
 
 ## Lessons from history
 
@@ -314,7 +316,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 | `cargo xtask build-time` | `ci-fast` | every external crate whose code runs on the build host (a build script, a procedural macro, a build dependency, or what those depend on) is listed at its exact version in `supply-chain/build-time.txt`, so a new one needs a reviewed change to that list; git sources are refused by `cargo deny` | what that code does once listed (its `cargo vet` review covers it) |
 | `cargo xtask semver` | `ci-fast` | the public API of the app library and the protocols does not break without a new version | wire compatibility, kept by [wire.md](wire.md) and API levels |
 | `cargo xtask age` | `ci-fast`, on pull requests and in the merge queue | every crates.io version a pull request adds to a lock file has been published for seven days, the wait Cargo's `global-min-publish-age` applies when it resolves, unless `supply-chain/cooldown-exceptions.txt` lets it in early for the RustSec advisory it fixes, or because it is the release just after a version crates.io yanked | whether the advisory's fix is the version taken |
-| QEMU scenarios | `ci-full` | boot, drivers, services and isolation end to end on several emulated CPU models, and that a file mapped into a program and a directory made and removed, repeated, give back their handles and memory | real device timing, firmware bugs and real cycle counts; leaks under 1 KiB per round, network programs, and failure paths |
+| QEMU scenarios | `ci-full` | boot, drivers, services and isolation end to end on several emulated CPU models, and that a file mapped into a program and a directory made and removed, repeated, give back their handles and memory; files written through each disk driver, against a power cut at every flush | real device timing, firmware bugs and real cycle counts; leaks under 1 KiB per round, network programs, and failure paths |
 | Coverage | `ci-full` | a 96 % line floor for the host tests | whether the covered lines are checked well (mutation testing does) |
 | Miri | `ci-full` | undefined behaviour in the host tests of the kernel, the shared libraries and the library for programs | inline assembly, MMIO and live page tables; slow tests run shrunk (see [Known debt](debt.md)) |
 | Kani | `ci-full` | bounded proofs of rings, parsers, the kernel's PCI capability walk, USB descriptors, the size a TPM answer declares, the handle table, every protocol message without text, large lists or a list beside an optional value, and shared memory release; each harness has 600 s, and `cargo xtask verify` warns about one that takes over a fifth of that, since runners differ in speed by twice or more | unbounded state; channel collection is beyond CBMC, so an exhaustive test covers three channels |
