@@ -8,6 +8,7 @@
 30 audio_stream
 4 block
 34 block_queue
+48 byte_stream
 14 clock
 17 compute
 37 compute_context

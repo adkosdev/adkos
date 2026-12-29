@@ -1,0 +1,33 @@
+/// Bytes in order, one way: a file that is read or written from one place on,
+/// or an end of a pipe between two programs. Who made it chose the way and, of
+/// a file, the place or that everything goes to its end.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol byte_stream = 48 @since(0) {
+    const MAX_DATA = 4064;
+
+    enum Failure : u32 {
+        /// It goes the other way.
+        refused = 1,
+        /// Nobody reads the pipe any more.
+        closed = 2,
+        /// The file cannot be read or written, or no room is left for it.
+        failed = 3,
+        /// Too many channels are lent.
+        full = 4,
+    }
+
+    /// The next bytes, without waiting for more, and whether it has ended:
+    /// after them no more come.
+    @1 read(most: u32) -> (data: bytes<MAX_DATA>, ended: bool) ! Failure;
+    /// Writes as many of the bytes as there is room for, and says how many.
+    @2 write(data: bytes<MAX_DATA>) -> (written: u32) ! Failure;
+    /// A `read` that gave nothing, or a `write` that took only some, may be
+    /// tried again. It is sent once after each of those.
+    @3 event ready();
+    /// Another channel to the same end, which shares its place. The end closes
+    /// when all its channels did.
+    @4 lend() -> (stream: handle<byte_stream>) ! Failure;
+
+    lane { read, write }
+}

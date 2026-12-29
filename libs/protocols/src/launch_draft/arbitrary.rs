@@ -39,19 +39,11 @@ impl wire::arbitrary::Arbitrary<'_> for Which {
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for FileFrom {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            file: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 impl wire::arbitrary::Arbitrary<'_> for Stream {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::File(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        match source.pick(&[true, true, true]) {
+            1 => Self::Bytes(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Same(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Terminal(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -59,13 +51,14 @@ impl wire::arbitrary::Arbitrary<'_> for Stream {
 
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true, true, true]) {
             1 => Self::TooLarge,
-            2 => Self::BadName,
+            2 => Self::BadText,
             3 => Self::Unfinished,
             4 => Self::NotAProgram,
             5 => Self::Unsigned,
             6 => Self::NoMemory,
+            7 => Self::NotNow,
             _ => Self::Refused,
         }
     }
@@ -143,6 +136,22 @@ impl wire::arbitrary::Arbitrary<'_> for LendResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for PipeRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            which: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for PipeResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            end: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for StartRequest {
     fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         Self
@@ -150,6 +159,12 @@ impl wire::arbitrary::Arbitrary<'_> for StartRequest {
 }
 
 impl wire::arbitrary::Arbitrary<'_> for StartResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for StartedEvent {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             process: wire::arbitrary::Arbitrary::arbitrary(source, level),
@@ -157,15 +172,48 @@ impl wire::arbitrary::Arbitrary<'_> for StartResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for FailedEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            why: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for StopRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            within: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for StopResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true, true, true]) {
             1 => Self::Variables(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Directory(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Stream(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             4 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Start(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            5 => Self::Pipe(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            6 => Self::Start(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            7 => Self::Stop(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Arguments(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for Event {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Failed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Started(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

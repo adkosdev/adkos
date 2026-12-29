@@ -42,9 +42,10 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Program<'a> {
 
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
+        match source.pick(&[true, true, true, true]) {
             1 => Self::Refused,
             2 => Self::Full,
+            3 => Self::Ambiguous,
             _ => Self::NotFound,
         }
     }
@@ -66,8 +67,25 @@ impl wire::arbitrary::Arbitrary<'_> for DraftResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for LendRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for LendResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            launch: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self::Draft(wire::arbitrary::Arbitrary::arbitrary(source, level))
+        match source.pick(&[true, true]) {
+            1 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Draft(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
     }
 }

@@ -1,7 +1,7 @@
 //! The limits of what a program is given when it starts.
 
 use super::limits::{Decode, Field, check, decode_as};
-use crate::{launch, launch_draft, program};
+use crate::{byte_stream, launch, launch_draft, program};
 
 fn bytes(before: usize, after: usize) -> Field {
     Field {
@@ -87,4 +87,12 @@ fn the_languages_are_bounded() {
 fn the_time_zone_is_bounded() {
     let settings: Decode = |body| decode_as::<program::Settings<'_>>(body);
     check(settings, program::MAX_ZONE, 64, bytes(8, 2));
+}
+
+#[test]
+fn the_bytes_of_a_stream_in_a_message_are_bounded() {
+    let read: Decode = |body| decode_as::<byte_stream::ReadResponse<'_>>(body);
+    let written: Decode = |body| decode_as::<byte_stream::WriteRequest<'_>>(body);
+    check(read, byte_stream::MAX_DATA, 4064, bytes(0, 1));
+    check(written, byte_stream::MAX_DATA, 4064, bytes(0, 0));
 }

@@ -1,10 +1,14 @@
-/// What a program learns from the one who started it: its arguments, the
-/// objects it was lent, the settings of the person it runs for, and when to
-/// end. The one who started it serves this on the channel the program holds to
-/// it, so the program asks for what it needs, in any order and as often as it
-/// likes. What it was given at the start never changes, and an object asked for
-/// twice is the same one. `docs/launch.md` says how much that may be and how
-/// `std` tells it.
+/// What a program learns once it runs: its arguments, the objects it was
+/// lent, the settings of the person it runs for, and when to end. The session,
+/// which starts programs, serves this on the channel that the program holds to
+/// it, so neither the client of `launch` that asked for the program nor
+/// anybody else stands in between. What that client chose is only what the
+/// first five calls tell.
+///
+/// The program asks for what it needs in any order. Texts never change after
+/// the start, and an object is handed over once: asked for again it is
+/// `absent`. `docs/launch.md` says how much a program may be given and how `std`
+/// tells it.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol program = 45 @since(0) {
@@ -37,26 +41,25 @@ protocol program = 45 @since(0) {
     /// The three texts that every program has, if it was given them.
     enum Which : u8 { input = 0, output = 1, errors = 2 }
 
-    struct FileFrom {
-        file: handle<file>;
-        /// Where to start reading or writing, in bytes from its start.
-        offset: u64;
-    }
-
     union Stream {
-        /// Each has a channel of its own, also when they are the same terminal.
+        /// If it is the input too, it may read.
         @1 terminal: handle<terminal>;
-        @2 file: FileFrom;
+        /// A file or the end of a pipe.
+        @2 bytes: handle<byte_stream>;
+        /// The same as another, on its channel: a terminal obeys what changes
+        /// the whole screen only from the one that reads.
+        @3 same: Which;
     }
 
     /// Whether the person wants to be left alone.
     enum Attention : u8 {
         normal = 0,
         /// Busy, as with a call, a film or a game that fills the screen: what
-        /// can wait does, such as notices and work in the background. Why it
-        /// is busy is not told.
+        /// can wait does, such as notices and work in the background. Why is
+        /// not told.
         busy = 1,
-        /// As `busy`, because the person asked for it.
+        /// As `busy`, and what was put off is not told either when it ends: it
+        /// waits until the person looks.
         silent = 2,
     }
 
@@ -84,47 +87,32 @@ protocol program = 45 @since(0) {
     }
 
     enum Failure : u32 {
-        /// The program was given none.
+        /// The program was given none, or took it already.
         absent = 1,
-        /// It cannot be kept for this program, or not under that name.
-        refused = 2,
-        /// Too many are kept.
-        full = 3,
     }
 
     /// The arguments, from the one in the place `from` on, where each part
     /// counts as one, and whether more follow. The first is the name of the
     /// program, which is always there.
     @1 arguments(from: u32) -> (arguments: vec<Argument, MAX_ARGUMENTS>, more: bool);
-    /// The variables in the same way, each name once. They are only those that
-    /// whoever started it chose to give.
+    /// The variables in the same way, each name once. Neither they nor the
+    /// arguments hold a NUL.
     @2 variables(from: u32) -> (variables: vec<Variable, MAX_VARIABLES>, more: bool);
     /// The directory it works in, which it knows by no path.
     @3 directory() -> (directory: handle<file>) ! Failure;
     @4 stream(which: Which) -> (stream: Stream) ! Failure;
-    /// An object that whoever started it lent it under that name.
+    /// An object that the client of `launch` lent it under that name. It never
+    /// is what the profile lets the program reach, such as the network, which
+    /// that client could put something else in place of.
     @5 lent(name: string<MAX_NAME>) -> (object: handle) ! Failure;
 
-    /// Keeps an object for the next start of this same capsule, in place of
-    /// the one of that name: after it fails, or in another version of it by
-    /// the same publisher. So a service leaves the port it listens on, and
-    /// nobody finds it closed. Only a service may. If the object is a
-    /// channel, the program makes a new one to leave and does not use it.
-    @6 keep(name: string<MAX_NAME>, object: handle) -> () ! Failure;
-    /// What an earlier start of this same capsule kept under that name, which
-    /// stays kept, so that it is there also if this one fails. Nobody else
-    /// can leave anything here, unlike in `lent`.
-    @7 kept(name: string<MAX_NAME>) -> (object: handle) ! Failure;
-    /// Keeps it no longer, if it was.
-    @8 forget(name: string<MAX_NAME>) -> ();
-
-    @9 settings() -> (settings: Settings);
+    @6 settings() -> (settings: Settings);
     /// Some setting changed. It is sent once until the next `settings`.
-    @10 event changed();
+    @7 event changed();
     /// It is to end: it takes nothing new, finishes what it has, saves and
     /// ends. If it still runs after `within`, in nanoseconds that do not count
     /// while the machine sleeps, it is ended. It is told so when another
     /// version takes its place, when the machine turns off and when the person
     /// ends it, but nobody promises it: a program may end at any moment.
-    @11 event stop(within: u64);
+    @8 event stop(within: u64);
 }

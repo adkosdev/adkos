@@ -330,6 +330,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of the value of a variable in one piece; a longer one takes several, as a program to start is given it | `libs/protocols/src/launch_draft.rs::MAX_VALUE` | `libs/protocols/src/tests/launches.rs::the_value_of_a_variable_is_bounded` |
 | Variables, or pieces of them, in one message, as a program to start is given them | `libs/protocols/src/launch_draft.rs::MAX_VARIABLES` | `libs/protocols/src/tests/launches.rs::the_variables_in_a_message_are_bounded` |
 | Bytes of the name of a variable or an object, as a program to start is given it | `libs/protocols/src/launch_draft.rs::MAX_NAME` | `libs/protocols/src/tests/launches.rs::the_names_are_bounded` |
+| Bytes read or written in one message of a byte stream | `libs/protocols/src/byte_stream.rs::MAX_DATA` | `libs/protocols/src/tests/launches.rs::the_bytes_of_a_stream_in_a_message_are_bounded` |
 | Bytes of the name of a program to start | `libs/protocols/src/launch.rs::MAX_NAME` | `libs/protocols/src/tests/launches.rs::the_names_are_bounded` |
 | Bytes of a language tag in the settings of a program | `libs/protocols/src/program.rs::MAX_TAG` | `libs/protocols/src/tests/launches.rs::the_tags_of_the_settings_are_bounded` |
 | Languages in the settings of a program | `libs/protocols/src/program.rs::MAX_LANGUAGES` | `libs/protocols/src/tests/launches.rs::the_languages_are_bounded` |

@@ -14,6 +14,7 @@ pub mod audio;
 pub mod audio_stream;
 pub mod block;
 pub mod block_queue;
+pub mod byte_stream;
 pub mod clock;
 pub mod compute;
 pub mod compute_context;
@@ -75,6 +76,7 @@ macro_rules! every_protocol {
                 audio_stream,
                 block,
                 block_queue,
+                byte_stream,
                 clock,
                 compute,
                 compute_context,
@@ -120,6 +122,7 @@ macro_rules! every_protocol {
                 audio,
                 audio_stream,
                 block_queue,
+                byte_stream,
                 clock,
                 compute,
                 compute_context,
@@ -133,6 +136,7 @@ macro_rules! every_protocol {
                 health,
                 input,
                 input_device,
+                launch_draft,
                 network,
                 output_aid,
                 power_source,
@@ -153,6 +157,7 @@ macro_rules! every_protocol {
                 audio_stream,
                 block,
                 block_queue,
+                byte_stream,
                 clock,
                 compute,
                 compute_context,

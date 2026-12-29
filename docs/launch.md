@@ -1,6 +1,6 @@
 # Starting programs
 
-Three protocols, defined and not served yet. Today the shell starts programs
+Four protocols, defined and not served yet. Today the shell starts programs
 itself with a system call and gives them one text
 ([writing programs](programs.md)).
 
@@ -9,12 +9,19 @@ itself with a system call and gives them one text
   ([capsules](capsules.md#session-and-launcher)).
 - [`launch_draft`](../idl/launch_draft.adl): that program while it is prepared.
 - [`program`](../idl/program.adl): what the program itself asks for once it runs.
-  It asks on the channel that every program has to the one who started it, so
-  the kernel knows nothing of arguments, variables or settings.
+  It asks the session, on the channel that every program has to the one who
+  started it, so the kernel knows nothing of arguments, variables or settings.
+- [`byte_stream`](../idl/byte_stream.adl): a file or a pipe as its input
+  or output.
 
 A program starts with nothing but what it was given: it gets no variable,
-directory or terminal of whoever started it unless that one says so, and no
+directory or terminal of whoever asked for it unless that one says so, and no
 path reaches further than the directory it was lent.
+
+A capsule has rights that the one who asked for it may lack. So that nobody uses
+them through it, as with the variables that make a program load or trust something
+else, a capsule takes no variables, and arguments only if its manifest says
+so. A program from a file has no rights but those of its client, and takes both.
 
 ## How much a program may be given
 
@@ -25,8 +32,9 @@ They become [limits](limits.md) with tests when they are served.
 | --- | --- | --- |
 | Arguments and variables, names included | 256 KiB of text in 4096 pieces | `too_large` |
 | Objects lent by name | 16 | `too_large` |
-| Objects kept for the next start | 16 | `full` |
 | Drafts of one client that did not start | 4 | `full` |
+| Channels lent and not closed, of all that come from one | 16 | `full` |
+| Bytes that a pipe holds | 64 KiB | Less, or nothing, is written |
 | Time from `stop` until the program is ended | at least 5 s | it is ended |
 
 Variables are no place for secrets: a program often hands its own to all those it
@@ -42,12 +50,12 @@ starts. A secret is lent as an object, by name.
 | `env::current_exe` | An error |
 | `io::stdin`, `stdout`, `stderr` | `stream`. One that is absent reads as ended, and what is written to it is dropped |
 | `io::IsTerminal` | Whether the stream is a `terminal` |
-| `process::Command` | `launch`, with a file found from the directory or lent; it copies the variables, the directory and the streams of the program unless told otherwise, as `Command` does everywhere |
+| `process::Command` | `launch`, with a file. A name with a `/` is a path from the directory; one without is looked up only among the objects lent, never in the directory, where anyone may have left a file of that name |
+| What a `Command` inherits | `std` gives the program's own variables, directory and streams, as everywhere, unless told otherwise |
+| `Stdio::piped`, `null`, a `ChildStdout` as input | `pipe`; no stream; the `byte_stream` as it is |
 | `Child::wait`, `kill` | The events of the `process` handle; ending the process with it |
+| `process::id`, `Child::id` | A number drawn at random when it starts, which nothing takes |
 | `Command::exec`, `pre_exec`, signals, user and group | Do not exist |
-
-A pipe between two programs (`Stdio::piped`) is one more kind of stream, which
-comes with its own protocol.
 
 ### Exit codes
 
@@ -64,27 +72,22 @@ services with no screen, and `changed` that some are others. What the zone means
 on a date is in the zone data of the system, not here.
 
 - Only the base sets the attention: a program cannot say that the person is
-  busy, to silence the others. It learns that the person is, and not why.
+  busy, to silence the others. It learns no reason.
 - Being busy puts off notices, downloads and work in the background. It never
   puts off what the base warns of (camera and microphone in use, battery,
   security), and a security fix for a day at most.
 
-## Replacing a service without closing its port
-
-1. The service opens its port, makes a second handle to listen on it and leaves
-   that one with `keep`.
-2. When a new version starts, it finds the handle with `kept`, listens on it and
-   says through [`health`](../idl/health.adl) that it is ready.
-3. The old one then gets `stop`: it takes no new connection, and ends the ones
-   it has within the time.
-4. If the new one fails instead, the old one goes on, and the handle stays kept.
-
-What is kept goes only to the same capsule of the same publisher, which
-no other can start with something of its own in its place: `lent` tells what
-came from whoever started it, `kept` what the service itself left.
-
 ## Left open
 
-Until these protocols are served they may still change. A capsule that is
-started again while it runs, and what an app does when the system puts it aside
-(to save its state), are not defined yet.
+Until these protocols are served they may still change. They lack:
+
+- In `file`, a channel of its own to a file or a directory inside one, and a
+  `byte_stream` of a file, without which a program cannot lend what it has.
+- How a program gets what its profile lets it reach, such as the network. `lent`
+  never is that.
+- How a service hands its port to its next version, so that nobody finds it
+  closed. For that `socket` needs a port that is an object and can be lent;
+  today it is a number in one channel. `stop` already lets the old version
+  finish the connections it has.
+- What happens when a capsule that runs is started again, and how an app is told
+  to save its state when the system puts it aside.
