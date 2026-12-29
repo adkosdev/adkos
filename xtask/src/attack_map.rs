@@ -205,7 +205,6 @@ const STARTING_PENDING: &[&str] = &[
     "libs/adkos/src/app.rs",
     "libs/adkos/src/file.rs",
     "libs/adkos/src/input.rs",
-    "libs/adkos/src/lane.rs",
     "libs/adkos/src/lib.rs",
     "libs/adkos/src/protocol.rs",
     "libs/adkos/src/screen.rs",
@@ -273,7 +272,8 @@ struct Tree {
     sources: Vec<(String, String)>,
     /// The formats `docs/naming.md` lists.
     formats: Vec<String>,
-    /// The `examine_globs` of `.cargo/mutants.toml`.
+    /// The `examine_globs` of `.cargo/mutants.toml` that no `exclude_globs`
+    /// of it turns off.
     mutant_globs: Vec<String>,
 }
 
@@ -381,7 +381,7 @@ impl Tree {
                 .into_iter()
                 .map(String::from)
                 .collect(),
-            mutant_globs: examine_globs(&mutants),
+            mutant_globs: mutant_globs(&mutants),
         })
     }
 }
@@ -488,9 +488,22 @@ fn is_gated(gated: &[String], path: &str) -> bool {
     })
 }
 
-/// The quoted entries of the `examine_globs` list.
-fn examine_globs(mutants: &str) -> Vec<String> {
-    let Some((_, rest)) = mutants.split_once("examine_globs") else {
+/// The globs `cargo mutants` examines: it leaves out what `exclude_globs`
+/// covers, even when `examine_globs` names it.
+fn mutant_globs(mutants: &str) -> Vec<String> {
+    let excluded = quoted_list(mutants, "exclude_globs = ");
+    let covers = |excluded: &str, glob: &str| match excluded.strip_suffix("**") {
+        Some(directory) => glob.starts_with(directory),
+        None => glob == excluded,
+    };
+    let mut examined = quoted_list(mutants, "examine_globs = ");
+    examined.retain(|glob| !excluded.iter().any(|excluded| covers(excluded, glob)));
+    examined
+}
+
+/// The quoted entries of the list that `start` opens.
+fn quoted_list(mutants: &str, start: &str) -> Vec<String> {
+    let Some((_, rest)) = mutants.split_once(start) else {
         return Vec::new();
     };
     let list = rest.split_once(']').map_or(rest, |(list, _)| list);
@@ -897,9 +910,12 @@ mod tests {
     }
 
     #[test]
-    fn examine_globs_are_read_from_their_list_only() {
+    fn a_mutant_glob_that_is_also_excluded_attacks_nothing() {
         let mutants =
             "examine_globs = [\n    \"a/*.rs\",\n    \"b.rs\",\n]\nexclude_globs = [\"c.rs\"]\n";
-        assert_eq!(examine_globs(mutants), ["a/*.rs", "b.rs"]);
+        assert_eq!(mutant_globs(mutants), ["a/*.rs", "b.rs"]);
+        for (excluded, left) in [("a/**", "b.rs"), ("b.rs", "a/*.rs")] {
+            assert_eq!(mutant_globs(&mutants.replace("c.rs", excluded)), [left]);
+        }
     }
 }
