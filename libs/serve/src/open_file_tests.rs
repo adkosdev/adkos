@@ -596,6 +596,21 @@ fn all_channels_to_a_file_tell_the_same_version() {
 }
 
 #[test]
+fn a_file_put_in_the_place_of_another_changes_no_other_version() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let other = served.open(HOME, "b", How::MAKE, Asked(3)).unwrap();
+    let file = served.file(READ);
+    let version = served.told(file).unwrap().version;
+    let aside = served.aside(other).unwrap();
+    served.place(aside).unwrap();
+    let again = served.file(READ);
+    for channel in [file, again] {
+        assert_eq!(served.told(channel).unwrap().version, version);
+    }
+}
+
+#[test]
 fn a_file_aside_follows_the_one_whose_place_it_takes() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
