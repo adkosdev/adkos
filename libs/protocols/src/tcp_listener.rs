@@ -152,7 +152,8 @@ impl wire::Wire<'_> for Failure {
 }
 
 /// The next connection that waits, already open. It counts for the port,
-/// whoever takes it.
+/// whoever takes it, but one of a program that ended is broken off if a new
+/// one needs its room.
 ///
 /// Fails with [`Failure`].
 pub const ACCEPT: u32 = 1;

@@ -32,7 +32,8 @@ protocol tcp_listener = 51 @since(0) {
     }
 
     /// The next connection that waits, already open. It counts for the port,
-    /// whoever takes it.
+    /// whoever takes it, but one of a program that ended is broken off if a new
+    /// one needs its room.
     @1 accept() -> (connection: handle<tcp>, peer: Place) ! Failure;
     /// It is worth trying `accept`. It is sent to each channel after its own
     /// calls that told `none` or `no_room`, once for all those before it, so

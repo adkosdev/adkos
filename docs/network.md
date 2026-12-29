@@ -91,11 +91,14 @@ its next version, without anybody finding the port closed:
   gets a channel of its own to it. Once it says that it is `ready`
   ([`health`](../idl/health.adl)), the old one is told `stop`
   ([starting programs](launch.md)), closes its channel and finishes the
-  connections it has. If the new one never is ready, the old one goes on.
+  connections it has in the time that `stop` gives; the rest are lost. If the new
+  one never is ready, the old one goes on.
 
-Nothing passes from one version to the next, so one that was broken into leaves
-nothing behind, and each start opens only what its profile allows then. A service
-should ask for `accept` only when it is ready, since the two share what comes.
+No object passes from one version to the next, so one that was broken into leaves
+none behind, and each start opens only what its profile allows then. A service
+should ask for `accept` only when it is ready, since the two share what comes and
+how many may be open. A version that changes the address or port, or is the first
+with a `keep`, needs the old one stopped first.
 
 A UDP socket has no `keep`: the next one binds the port when the old one has
 closed it, and what comes in between is lost, as UDP may always lose it.

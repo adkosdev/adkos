@@ -432,15 +432,19 @@ impl wire::Wire<'_> for ConnectNameResponse {
 ///
 /// With a `keep` a service can be started again without anybody finding its
 /// port closed. The port stays open for that many seconds, 60 at most, after
-/// its last channel closes, and the connections that come wait; but it closes
-/// at once if the profile no longer allows it.
-/// The same capsule, running for the same person or also for nobody, gets
-/// another channel to it with the same call, now or in that time, if both
-/// ask for a `keep`; the new `connections` and `keep` then take the place of
-/// the old ones. To all others the port is `in_use`. With 0 it closes with
-/// its last channel. It is `refused` for any free port, and on a channel
-/// that came from `lend`, so that a program that was lent the network does
-/// not take the connections of the one that lent it.
+/// its last channel closes, and the connections that come wait. It closes at
+/// once if the capsule is turned off or its profile no longer allows it.
+///
+/// Meanwhile, and while the port is open, the same capsule gets a channel to
+/// it by asking for the same `at`, if both starts are for the same person or
+/// both for nobody. To all others the port is `in_use`, also to a channel of
+/// `internet` that came from `lend`. While several have it, the larger of
+/// their `connections` and of their `keep` hold, and the port counts once in
+/// the share of the capsule, also when none has it.
+///
+/// A `keep` is `refused` with port 0 and on a channel that came from `lend`.
+/// With one, what is lent from the listener closes with it, so that nothing
+/// of a start outlives it.
 ///
 /// Fails with [`Failure`].
 pub const LISTEN: u32 = 3;

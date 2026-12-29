@@ -88,6 +88,7 @@ Until these protocols are served they may still change. They lack:
 
 - How a program gets what its profile lets it reach, such as the network. `lent`
   never is that.
-- What happens when an app that runs is started again (for a service,
-  [the network](network.md#starting-a-service-again) says it), and how an app is told
-  to save its state when the system puts it aside.
+- What happens when an app that runs is started again, and how it is told to save
+  its state when the system puts it aside. A service that runs is started a
+  second time only by the system, to replace it
+  ([the network](network.md#starting-a-service-again)).
