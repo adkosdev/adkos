@@ -1,0 +1,120 @@
+/// Copying, pasting and dragging between programs, as one window does it.
+/// `window_input` gives it. The base stands in between: what one puts here the
+/// other gets as an `offer`, only when the person pastes or drops it there, and
+/// neither learns who the other is.
+///
+/// To copy or drag, the program puts together what it is: the same thing in one
+/// or more forms, some files, or both. `begin` starts one, and `copy` or `drag`
+/// ends it. The base reads each form when it wants, at once or when it is asked
+/// for, so a program does not learn from it that somebody pasted.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol transfer = 61 @since(0) {
+    const MAX_KIND = 96;
+    const MAX_KINDS = 32;
+    const MAX_NAME = 255;
+
+    bits Hints : u16 {
+        /// A password or the like: it is kept in no history, shown nowhere and
+        /// forgotten once pasted or after a minute.
+        secret = 0x1,
+    }
+
+    /// What may be done with it. To `move` it, the one that had it removes it once
+    /// it is told `taken`. With `link` it stays the same thing: of a file, that
+    /// one itself and not another like it.
+    bits Ways : u16 { copy = 0x1, move_it = 0x2, link = 0x4 }
+
+    enum Way : u8 { copy = 0, move_it = 1, link = 2 }
+
+    /// A file or a directory of the service of files of the base, with the rights
+    /// that the program has to it or fewer. No other is taken.
+    union File {
+        @1 file: handle<open_file>;
+        @2 directory: handle<directory>;
+    }
+
+    /// As in `window_input`.
+    struct Place {
+        x: i32;
+        y: i32;
+    }
+
+    /// What goes with the pointer meanwhile: a picture of the surface that this is
+    /// of, copied before the answer, and the pixel of it that is at the pointer.
+    struct Image {
+        picture: u32;
+        x: u16;
+        y: u16;
+    }
+
+    /// Something is dragged over the window.
+    struct Over {
+        /// Another each time.
+        number: u64;
+        at: Place;
+        /// Which of the kinds that `accept` told it has, the first as 1, in that
+        /// order, and no word of others.
+        kinds: u32;
+        files: bool;
+        ways: Ways;
+        /// The one that the person asks for, such as by holding a key.
+        asked: Way?;
+    }
+
+    enum Failure : u32 {
+        /// A value out of range, nothing begun, or the person is not doing what
+        /// it needs.
+        refused = 1,
+        /// There is nothing to paste.
+        empty = 2,
+        /// Too many forms or files.
+        full = 3,
+        /// The profile of one of the two does not allow it.
+        unsupported = 4,
+    }
+
+    /// Starts to put something together, and forgets what was begun.
+    @1 begin(hints: Hints);
+    /// It in one form, the best first: its media type, in lower case, as
+    /// `text/plain;charset=utf-8` or `image/png`, and its bytes, which the program
+    /// serves or a pipe has. The base reads them once at most.
+    @2 form(kind: string<MAX_KIND>, bytes: handle<byte_stream>) -> () ! Failure;
+    /// One of the files that it is, and the name to give it.
+    @3 file(name: string<MAX_NAME>, file: File) -> () ! Failure;
+    /// It is what the person pastes from now on, in place of the last. Refused if
+    /// they did not just act on the window. With `move_it` it was cut, and is
+    /// pasted once.
+    @4 copy(ways: Ways) -> () ! Failure;
+    /// The person drags it with the button or finger that is down on the window,
+    /// which is told as up or undone. Refused if none is.
+    @5 drag(ways: Ways, image: Image?) -> () ! Failure;
+    /// What was last copied or dragged from here was moved, and the program removes
+    /// it now; or, only of what was dragged, that ended in another way, or absent if
+    /// nobody took it.
+    @6 event ended(way: Way?);
+
+    /// What the person pastes. Each `paste` that `window_input` told and the base
+    /// saw the person do gives it once. Without one, as for a button of the program,
+    /// the base itself asks them, and answers once they said yes or no; `refused` if
+    /// they said no or did not just act on the window. No program is told what there
+    /// is to paste, nor whether there is any, before that.
+    @7 paste() -> (offer: handle<offer>) ! Failure;
+
+    /// What may be dropped on this window, the best first. Of anything else it is
+    /// told nothing. Empty and without files, as at first, it takes nothing.
+    @8 accept(kinds: vec<string<MAX_KIND>, MAX_KINDS>, files: bool) -> () ! Failure;
+    /// Something is over the window or moved there. The next is not sent until
+    /// `answer`, and has the latest place.
+    @9 event over(over: Over);
+    /// What dropping it there would do, or nothing if absent, with the number of
+    /// the last `over`.
+    @10 answer(number: u64, way: Way?);
+    /// It went away, or the person let go of it where nothing takes it.
+    @11 event away();
+    /// The person dropped it at the place of the last `over`, for what `answer`
+    /// told of that.
+    @12 event dropped();
+    /// What was dropped, once for each.
+    @13 receive() -> (offer: handle<offer>) ! Failure;
+}

@@ -18,6 +18,7 @@ mod sealed;
 mod surfaces;
 mod terminals;
 mod time;
+mod transfer;
 mod videos;
 
 extern crate std;

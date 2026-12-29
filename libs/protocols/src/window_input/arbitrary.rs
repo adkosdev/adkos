@@ -462,13 +462,28 @@ impl wire::arbitrary::Arbitrary<'_> for AccessibilityResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for TransferRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for TransferResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            transfer: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true]) {
             1 => Self::Take(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Field(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Pointer(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             4 => Self::Accessibility(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            5 => Self::Transfer(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Want(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
