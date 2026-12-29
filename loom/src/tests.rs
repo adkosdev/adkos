@@ -103,3 +103,26 @@ fn a_producer_reuses_only_words_the_consumer_has_read() {
         assert_eq!(seen, expected);
     });
 }
+
+/// A producer takes back a message it could not tell the consumer of while
+/// the consumer pops the one it was told of: only the told ones come out.
+#[test]
+fn a_message_taken_back_never_comes_out() {
+    loom::model(|| {
+        let words = memory();
+        assert!(ring(&words).push(&message(0, 0)));
+        let producer = {
+            let words = Arc::clone(&words);
+            thread::spawn(move || {
+                let ring = ring(&words);
+                assert_eq!(ring.push_and_tell(&message(0, 1), || Err(())), Err(()));
+                assert!(ring.push(&message(0, 2)));
+            })
+        };
+        let early = consumer(&words);
+        producer.join().expect("producer");
+        assert_eq!(early.join().expect("consumer"), Some(message(0, 0)));
+        assert_eq!(pop(&ring(&words)), Some(message(0, 2)));
+        assert_eq!(pop(&ring(&words)), None);
+    });
+}

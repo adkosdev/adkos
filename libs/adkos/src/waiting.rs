@@ -4,8 +4,6 @@
 //!
 //! Attack: `mutants libs/adkos/src/waiting.rs`
 
-use core::cell::Cell;
-
 use super::{Error, FOREVER, LONGEST_STEP, Patience};
 
 /// The channel a program waits on, and its clock.
@@ -67,21 +65,6 @@ pub(crate) fn next(
             }
         }
     }
-}
-
-/// Makes `call` unless an earlier one was `abandoned`, which one that runs
-/// out of time is: its peer may still answer it, or be using memory lent for
-/// it, so the next would meet what is left of it.
-pub(crate) fn unless_abandoned<T>(
-    abandoned: &Cell<bool>,
-    call: impl FnOnce() -> Result<T, Error>,
-) -> Result<T, Error> {
-    if abandoned.get() {
-        return Err(Error::TimedOut);
-    }
-    let result = call();
-    abandoned.set(matches!(result, Err(Error::TimedOut)));
-    result
 }
 
 #[cfg(test)]
