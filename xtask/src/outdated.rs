@@ -430,6 +430,21 @@ mod tests {
         assert!(!holds(&text).unwrap().is_empty());
     }
 
+    /// Asked on the day before the first review, so that only a change to the
+    /// holds or to a dependency makes it fail, and not the calendar.
+    #[test]
+    fn every_hold_in_the_repository_keeps_something_back() -> Result {
+        let holds = holds(&std::fs::read_to_string(
+            crate::build::workspace().join(HOLDS),
+        )?)?;
+        let Some(first_review) = holds.iter().map(|hold| hold.until).min() else {
+            return Ok(());
+        };
+        let problems = hold_problems(&holds, &direct_dependencies()?, first_review - 1);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        Ok(())
+    }
+
     #[test]
     fn only_the_systems_normal_registry_dependencies_count() {
         let metadata = serde_json::json!({
