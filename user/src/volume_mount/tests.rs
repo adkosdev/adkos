@@ -184,6 +184,9 @@ struct Owner {
     refuses: bool,
     header: Option<(usize, Vec<u8>)>,
     adopt: bool,
+    /// How often it was asked to seal the disk again, when it does so once the
+    /// volume took its header.
+    reseals: Option<usize>,
     person: Person,
     /// What it was told when the counter moved.
     kept: Vec<bool>,
@@ -200,10 +203,21 @@ fn owner(counter: u64) -> Owner {
         refuses: false,
         header: None,
         adopt: false,
+        reseals: None,
         person: Person::default(),
         kept: Vec::new(),
         stuck: false,
         shown: Vec::new(),
+    }
+}
+
+impl Owner {
+    fn settled(&self) -> Settled {
+        Settled {
+            header: self.header.clone(),
+            epoch: self.counter,
+            adopt: self.adopt,
+        }
     }
 }
 
@@ -223,10 +237,13 @@ impl Users for Owner {
         self.shown.push(copies.clone());
         (!self.refuses).then(|| Opened {
             key: Secret::new([self.key; KEY]),
-            header: self.header.clone(),
-            epoch: self.counter,
-            adopt: self.adopt,
+            settled: self.reseals.is_none().then(|| self.settled()),
         })
+    }
+
+    fn reseal(&mut self) -> Option<Settled> {
+        self.reseals = self.reseals.map(|times| times.saturating_add(1));
+        (!self.stuck).then(|| self.settled())
     }
 
     fn adopt(&mut self) -> bool {
@@ -629,8 +646,26 @@ fn a_header_older_than_its_volume_is_refused() {
     assert!(boot(&disk, &mut users).is_ok());
     disk.0.borrow_mut().blocks[..2 * COPY_BLOCKS].copy_from_slice(&old);
     let before = users.counter;
-    assert_eq!(boot(&disk, &mut users), Err(OLD_HEADER));
-    assert_eq!(users.counter, before);
+    for reseals in [None, Some(0)] {
+        users.reseals = reseals;
+        assert_eq!(boot(&disk, &mut users), Err(OLD_HEADER));
+        assert_eq!((users.counter, users.reseals), (before, reseals));
+    }
+}
+
+#[test]
+fn a_disk_is_sealed_again_once_its_volume_took_the_header() {
+    let (disk, mut users) = used(1);
+    users.header = Some((0, changed()));
+    users.reseals = Some(0);
+    let mut files = open(disk.clone(), &held(&disk), &mut users, &Machine::default()).unwrap();
+    assert_eq!(superblock(&mut files).header_generation, 3);
+    assert_eq!(users.reseals, Some(1));
+    drop(files);
+
+    let (disk, mut users) = used(1);
+    (users.reseals, users.stuck) = (Some(0), true);
+    assert_eq!(boot(&disk, &mut users), Err(NO_SEAL));
 }
 
 #[test]

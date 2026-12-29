@@ -49,6 +49,10 @@ Part of the [guarantees](../guarantees.md).
   someone who knows its password:
   `user/src/volume_desk/tests.rs::a_reseal_revokes_every_older_copy_of_the_header`,
   `user/src/tpm_chip/tests.rs::every_story_ends_as_it_did_on_a_tpm`.
+- An older copy of the header alone, put back on the disk, is refused before the disk
+  is sealed again, so it costs no account its recovery key:
+  `user/src/volume_mount/tests.rs::a_header_older_than_its_volume_is_refused`,
+  `user/src/volume_desk/tests.rs::sealing_an_older_header_again_changes_nothing_in_the_tpm`.
 - With a TPM, a new disk password ends the one before, also on an older copy
   of the disk, and a power loss while it changes leaves one of the two and the
   recovery code (the console says when the TPM fails to forget the old one, and
