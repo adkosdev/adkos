@@ -4962,7 +4962,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.type_serial(&format!(
         "unlock user ana\rwrong\runlock user ana\r{DISK_PASSWORD}\r"
     ))?;
-    session.type_serial("get ~/notes\rget /users/ana/key\r")?;
+    session.type_serial("get ~/notes\rget /users/ana/key\rls / | where name = users | count\r")?;
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for line in [
         "> set ~/notes",
@@ -4982,6 +4982,8 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "top secret",
         "> get /users/ana/key",
         "error: that place is kept by the users service; the shell cannot reach it",
+        "> ls / | where name = users | count",
+        "count=0",
     ] {
         session.expect(&says(line))?;
     }

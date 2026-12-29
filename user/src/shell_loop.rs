@@ -4,6 +4,7 @@
 //! Attack: `mutants user/src/shell_loop.rs`
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
@@ -212,7 +213,34 @@ pub fn entry<'a>(name: &'a str, about: &files::About) -> Entry<'a> {
     }
 }
 
-/// How many times [`read`] starts again for a file that another program puts
+/// Hands `each` the entries that `gather` finds, in the order of the bytes of
+/// their names, also when it fails.
+pub fn sorted(
+    gather: impl FnOnce(&mut Vec<(String, files::About)>) -> Result<(), files::Fault>,
+    each: &mut dyn FnMut(Entry<'_>),
+) -> Result<(), files::Fault> {
+    let mut found = Vec::new();
+    let gathered = gather(&mut found);
+    found.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
+    for (name, about) in &found {
+        each(entry(name, about));
+    }
+    gathered
+}
+
+/// Removes a file or an empty directory with `remove`, which takes the kind of
+/// what is to go. A file is tried first, as what is damaged is one.
+pub fn remove_either(
+    remove: impl Fn(files::Kind) -> Result<(), files::Fault>,
+) -> Result<(), files::Fault> {
+    let is_directory = files::Refusal::Directory(Failure::IsDirectory);
+    match remove(files::Kind::File) {
+        Err(fault) if fault == files::Fault::Failed(is_directory) => remove(files::Kind::Directory),
+        removed => removed,
+    }
+}
+
+/// How many times [`read`] tries to read a file that another program puts
 /// new bytes in the place of meanwhile.
 const TRIES: usize = 4;
 

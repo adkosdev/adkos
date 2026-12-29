@@ -51,8 +51,9 @@ pub trait Files {
     /// Why a call did not succeed.
     type Fault;
 
-    /// Calls `each` with every entry of `path`, or with the file itself, and
-    /// fails past `most` of them.
+    /// Calls `each` with every entry of `path`, or with the file itself. Past
+    /// `most` of them it fails, once it called it with those it had found,
+    /// more than `most`.
     fn each(
         &self,
         most: u32,
@@ -75,8 +76,9 @@ pub trait Files {
     fn append(&self, path: &str, data: &[u8]) -> Result<(), Self::Fault>;
     /// Removes a file or an empty directory.
     fn remove(&self, path: &str) -> Result<(), Self::Fault>;
-    /// Moves `path` to `to`, over a file there but never over a directory.
-    fn rename(&self, path: &str, to: &str) -> Result<(), Self::Fault>;
+    /// Moves `path` to `to`, over a file there only if `replaces` and never
+    /// over a directory.
+    fn rename(&self, path: &str, to: &str, replaces: bool) -> Result<(), Self::Fault>;
 }
 
 /// The console and the person at it, who agrees to a step or not.
@@ -423,7 +425,7 @@ fn move_to<S: Files>(store: &S, at: &Place, to: &Place, put: Put) -> Result<(), 
         Some(_) if put == Put::Replace && moved == Kind::File => {}
         Some(_) => return Err(Failed::Exists),
     }
-    Ok(store.rename(at.as_str(), to.as_str())?)
+    Ok(store.rename(at.as_str(), to.as_str(), put == Put::Replace)?)
 }
 
 /// Copies the file `at` to the path `to`, doing what `put` says with a

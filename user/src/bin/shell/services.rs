@@ -48,15 +48,13 @@ impl Files for Storage {
             return Ok(());
         }
         let directory = files::enter(FILES, below(path), Rights::READ)?;
-        let mut found = Vec::new();
-        directory.each(usize::try_from(most).unwrap_or(usize::MAX), |entry| {
-            found.push((String::from(entry.name.0), entry.about));
-        })?;
-        found.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
-        for (name, about) in &found {
-            each(shell_loop::entry(name, about));
-        }
-        Ok(())
+        let most = usize::try_from(most).unwrap_or(usize::MAX);
+        let gather = |found: &mut Vec<_>| {
+            directory.each(most, |entry| {
+                found.push((String::from(entry.name.0), entry.about));
+            })
+        };
+        shell_loop::sorted(gather, each)
     }
 
     fn about(&self, path: &str) -> Result<Option<(Kind, u64)>, Fault> {
@@ -93,16 +91,11 @@ impl Files for Storage {
     }
 
     fn remove(&self, path: &str) -> Result<(), Fault> {
-        match files::remove(FILES, below(path), files::Kind::File) {
-            Err(Fault::Failed(Refusal::Directory(Failure::IsDirectory))) => {
-                files::remove(FILES, below(path), files::Kind::Directory)
-            }
-            removed => removed,
-        }
+        shell_loop::remove_either(|kind| files::remove(FILES, below(path), kind))
     }
 
-    fn rename(&self, path: &str, to: &str) -> Result<(), Fault> {
-        files::move_to(FILES, below(path), below(to), true)
+    fn rename(&self, path: &str, to: &str, replaces: bool) -> Result<(), Fault> {
+        files::move_to(FILES, below(path), below(to), replaces)
     }
 }
 

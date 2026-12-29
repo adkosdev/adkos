@@ -174,7 +174,7 @@ impl Files for Services {
         panic!("no line removes a file")
     }
 
-    fn rename(&self, _: &str, _: &str) -> Result<(), files::Fault> {
+    fn rename(&self, _: &str, _: &str, _: bool) -> Result<(), files::Fault> {
         panic!("no line renames a file")
     }
 }
@@ -695,4 +695,52 @@ fn a_file_with_other_bytes_put_in_its_place_is_read_again() {
     let busy = files::Refusal::Directory(Failure::Busy);
     assert_eq!(read_until(u64::MAX), Err(files::Fault::Failed(busy)));
     assert_eq!(reads.get(), TRIES * 2);
+}
+
+#[test]
+fn a_listing_is_in_order_and_what_was_found_is_told_when_it_fails() {
+    let found = |names: &[&str]| {
+        let entries = names
+            .iter()
+            .map(|name| (String::from(*name), files::About::default()));
+        entries.collect::<Vec<_>>()
+    };
+    for result in [Ok(()), Err(files::Fault::Channel(Error::NoMemory))] {
+        let mut names = Vec::new();
+        let gather = |into: &mut Vec<_>| {
+            into.extend(found(&["b", "a.b", "B", "a"]));
+            result
+        };
+        let listed = sorted(gather, &mut |entry| names.push(String::from(entry.name)));
+        assert_eq!(listed, result);
+        assert_eq!(names, ["B", "a", "a.b", "b"]);
+    }
+}
+
+#[test]
+fn a_directory_is_removed_only_once_it_is_known_to_be_one() {
+    let answer = |of_file, asked: &RefCell<Vec<files::Kind>>| {
+        remove_either(|kind| {
+            asked.borrow_mut().push(kind);
+            if kind == files::Kind::File {
+                of_file
+            } else {
+                Ok(())
+            }
+        })
+    };
+    let failed = |failure| Err(files::Fault::Failed(files::Refusal::Directory(failure)));
+    let (file, both) = (
+        files::Kind::File,
+        [files::Kind::File, files::Kind::Directory],
+    );
+    for (of_file, result, kinds) in [
+        (Ok(()), Ok(()), &[file][..]),
+        (failed(Failure::IsDirectory), Ok(()), &both),
+        (failed(Failure::Refused), failed(Failure::Refused), &[file]),
+    ] {
+        let asked = RefCell::default();
+        assert_eq!(answer(of_file, &asked), result);
+        assert_eq!(asked.into_inner(), kinds);
+    }
 }

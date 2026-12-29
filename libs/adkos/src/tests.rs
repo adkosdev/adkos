@@ -403,6 +403,43 @@ fn every_refusal_of_the_files_says_what_to_do() {
 }
 
 #[test]
+fn a_directory_is_told_page_by_page_up_to_the_most() {
+    use crate::Error;
+    use crate::files::{Fault, Page, paged};
+    use std::string::{String, ToString};
+    let listed = |names: usize, most| {
+        let mut asked = std::vec::Vec::new();
+        let result = paged(most, |after| {
+            asked.push(String::from(after));
+            let before = after.parse().unwrap_or(0);
+            let last = names.min(before + 2);
+            Ok(Page {
+                told: last - before,
+                last: Some(last.to_string()),
+                more: last < names,
+            })
+        });
+        (result, asked)
+    };
+    let few = Err(Fault::Channel(Error::NoMemory));
+    assert_eq!(
+        listed(5, 5),
+        (Ok(()), ["", "2", "4"].map(String::from).into())
+    );
+    assert_eq!(listed(5, 4), (few, ["", "2", "4"].map(String::from).into()));
+    assert_eq!(listed(usize::MAX, 1), (few, [String::new()].into()));
+    let endless = |_: &str| {
+        Ok(Page {
+            told: 0,
+            last: None,
+            more: true,
+        })
+    };
+    let bad = Err(Fault::Channel(Error::BadCall));
+    assert_eq!(paged(usize::MAX, endless), bad);
+}
+
+#[test]
 fn every_network_fault_says_what_happened() {
     use crate::protocol::Fault;
     use crate::socket::explain;

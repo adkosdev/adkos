@@ -74,8 +74,7 @@ text), `set <file> text=<text>`, `mv <from> <to>` and `rm <path>`. A path
 starts at the root with `/` and at the current directory otherwise, `.` and
 `..` are resolved by the shell, and `..` at the root stays there; `cd`
 alone goes to the root, and `cd` to a path that is no directory, or is
-missing, says so. `new <file> text=<text>` creates the file and then
-writes it, so a write that fails leaves the file empty. `ls` takes every
+missing, says so. `ls` takes every
 filter. A file's text is shown
 with its control characters escaped. `cp <from> <to>` copies a file, and
 `mv` and `cp` put it inside `<to>` when that is a directory. `> file` after
@@ -88,7 +87,7 @@ the question and writes `audit: --force` and the path to the console log;
 `--dry` shows the path and changes nothing, on `new`, `set`, `rm`, `mv`,
 `cp` and after `>`. `new`, `set`, `cp` and `>` put what they write in its
 place in one step, so a write that fails, or a loss of power, leaves all as it
-was; `mv` and
+was, but for `--append`, which may leave a part of it; `mv` and
 `cp` onto the file itself, or over a directory, are refused before asking. A `*` in
 the last name of a path is a pattern: `ls logs/*.log` lists the entries it
 matches, as `| where name like *.log` would, and `rm`, `cp` and `mv` show

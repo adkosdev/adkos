@@ -36,6 +36,8 @@ struct Memory {
     held: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
     /// The call, by name, and the path that fail.
     broken: Cell<Option<(&'static str, &'static str)>>,
+    /// The file that another program makes just before the next move.
+    appears: Cell<Option<&'static str>>,
     /// Every call that changes something, in order.
     calls: RefCell<Vec<String>>,
 }
@@ -205,13 +207,18 @@ impl Files for Memory {
         gone.map(drop).ok_or(Fault::NotFound)
     }
 
-    fn rename(&self, path: &str, to: &str) -> Result<(), Fault> {
+    fn rename(&self, path: &str, to: &str, replaces: bool) -> Result<(), Fault> {
         self.called("rename", path)?;
         self.has_directory_for(to)?;
         if to.starts_with(&format!("{path}/")) {
             return Err(Fault::Inside);
         }
+        let theirs = self.appears.take().map(|path| (path, Vec::new()));
         let mut held = self.held.borrow_mut();
+        held.extend(theirs.map(|(path, bytes)| (path.to_string(), Some(bytes))));
+        if held.contains_key(to) && !replaces {
+            return Err(Fault::Exists);
+        }
         if matches!(held.get(to), Some(None)) {
             return Err(Fault::Exists);
         }
@@ -546,6 +553,16 @@ fn a_file_that_appears_after_the_question_is_not_replaced() {
         assert_eq!(memory.text("/d/b").as_deref(), Some("theirs"), "{line}");
         assert_eq!(memory.text("/d/a").as_deref(), Some("one\n"), "{line}");
     }
+}
+
+#[test]
+fn a_file_that_appears_as_another_is_moved_there_is_not_replaced() {
+    let memory = some_files();
+    memory.appears.set(Some("/c"));
+    let person = run(&memory, "mv a c", true);
+    assert_eq!(person.seen, "fault: Exists\n");
+    assert_eq!(memory.text("/a").as_deref(), Some("one\n"));
+    assert_eq!(memory.text("/c").as_deref(), Some(""));
 }
 
 #[test]

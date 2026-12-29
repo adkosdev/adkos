@@ -6,7 +6,7 @@
 //! from the record, with the writes since the flush before it lost, torn or
 //! out of order, and its volume is opened here as `files` does: it must hold
 //! what the shell had answered `ok` to, whole, and the command under way
-//! done, not done or, for a new file, begun.
+//! done or not done.
 //!
 //! A disk that confirms flushes it did not do can cost what those flushes
 //! held, and no file system prevents it. Its volume must then be refused with

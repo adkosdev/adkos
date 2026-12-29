@@ -4,6 +4,7 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos_protocols::{directory, open_file};
@@ -142,29 +143,48 @@ impl Directory {
     /// Calls `each` with what is in it, up to `most`, past which it fails with
     /// [`Error::NoMemory`]. The order is the service's own.
     pub fn each(&self, most: usize, mut each: impl FnMut(&Entry<'_>)) -> Result<(), Fault> {
-        let mut after = Text::default();
-        let mut last;
-        let mut told: usize = 0;
-        loop {
-            let next = directory::ListRequest::default().with_after(after);
+        paged(most, |after| {
+            let next = directory::ListRequest::default().with_after(Text(after));
             let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
             let request = directory::Request::List(next);
             let page: directory::ListResponse<'_> = ask(self.0, &request, &mut buffer, &mut slot)?;
             let entries = page.entries.as_slice();
             entries.iter().for_each(&mut each);
-            told = told.saturating_add(entries.len());
-            if told > most {
-                return Err(Fault::Channel(Error::NoMemory));
-            }
-            if !page.more {
-                return Ok(());
-            }
-            let Some(entry) = entries.last() else {
-                return Err(Fault::Channel(Error::BadCall));
-            };
-            last = alloc::string::String::from(entry.name.0);
-            after = Text(&last);
+            Ok(Page {
+                told: entries.len(),
+                last: entries.last().map(|entry| String::from(entry.name.0)),
+                more: page.more,
+            })
+        })
+    }
+}
+
+/// How many names a page of a directory told, the last of them, and whether
+/// more follow.
+pub(super) struct Page {
+    pub told: usize,
+    pub last: Option<String>,
+    pub more: bool,
+}
+
+/// Takes every page of a directory, each after the last name of the one
+/// before. It fails past `most` names, and when more follow a page with none,
+/// so that a listing always ends.
+pub(super) fn paged(
+    most: usize,
+    mut page: impl FnMut(&str) -> Result<Page, Fault>,
+) -> Result<(), Fault> {
+    let (mut after, mut told) = (String::new(), 0_usize);
+    loop {
+        let page = page(&after)?;
+        told = told.saturating_add(page.told);
+        if told > most {
+            return Err(Fault::Channel(Error::NoMemory));
         }
+        if !page.more {
+            return Ok(());
+        }
+        after = page.last.ok_or(Fault::Channel(Error::BadCall))?;
     }
 }
 
