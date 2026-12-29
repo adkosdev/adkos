@@ -177,8 +177,10 @@ impl wire::arbitrary::Arbitrary<'_> for EndedEvent {
 }
 
 impl wire::arbitrary::Arbitrary<'_> for PasteRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            command: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 

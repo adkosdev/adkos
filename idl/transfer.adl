@@ -7,10 +7,11 @@
 /// or more forms, some files, or both. `begin` starts one, and `copy` or `drag`
 /// ends it. What was copied outlives this channel and the window.
 ///
-/// The base reads the forms at once, the best first, while all that it has is not
-/// more than 64 MiB, and any other when somebody asks for it: so of a large one a
-/// program may learn that it was pasted, though not where. The program serves each
-/// until the base closes it. One that was not read ends with the program.
+/// The base answers each call without reading any form, and reads them all once
+/// `copy` or `drag` was answered, so a program does not learn from it that somebody
+/// pasted. The program serves each until the base closes it. One that fails or is
+/// more than the base keeps is left out, and the others are not. What is larger
+/// goes as a file.
 ///
 /// An act on a menu counts for its window here.
 ///
@@ -22,8 +23,7 @@ protocol transfer = 61 @since(0) {
 
     bits Hints : u16 {
         /// A password or the like: it is kept in no history, shown nowhere and
-        /// forgotten once pasted or after a minute. All its forms are read at
-        /// once.
+        /// forgotten once pasted or after a minute.
         secret = 0x1,
     }
 
@@ -36,7 +36,9 @@ protocol transfer = 61 @since(0) {
     enum Way : u8 { copy = 0, move_it = 1, link = 2 }
 
     /// A file or a directory of the service of files of the base, with the rights
-    /// that the program has to it or fewer. No other is taken.
+    /// that the program has to it or fewer. No other is taken. What the base opens
+    /// from it does not count as opened by the program, which for many files says
+    /// in `enter` of `directory` how many it will open.
     union File {
         @1 file: handle<open_file>;
         @2 directory: handle<directory>;
@@ -98,8 +100,9 @@ protocol transfer = 61 @since(0) {
     /// It is what the person pastes from now on, in place of the last. Refused if
     /// at `begin` they had not just acted on the window, or something else was
     /// copied since. If they did not ask to copy or cut with a command, the base
-    /// shows them that it was replaced. With `move_it`, one at a time may paste it,
-    /// until one is `done` with it.
+    /// shows them that it was replaced. With `move_it` it is moved by the last that
+    /// pasted it, and nothing is left to paste once that one is `done`. If this
+    /// channel closes first it is pasted as `copy`.
     @4 copy(ways: Ways) -> () ! Failure;
     /// The person drags it with the button or finger that is down on the window,
     /// which is told as up or undone. Refused if none is. After a refused one, as after a refused
@@ -108,15 +111,18 @@ protocol transfer = 61 @since(0) {
     /// What `begin` gave that number was moved, and the program removes it now; or,
     /// if it was dragged, it ended in another way, or absent if nobody took it; or,
     /// if it was cut, something else was copied and it stays, which is absent too.
+    /// It comes once for each number.
     @6 event ended(number: u64, way: Way?);
 
-    /// What the person pastes. The last command `paste` that `window_input` told, whatever
-    /// the person gave it with, gives once what there was at that moment, for ten
-    /// seconds. Without one, as for a button of the program, the base itself asks
-    /// them, and answers once they said yes or no; `refused` if they said no or did
-    /// not just act on the window. No program is told what there
+    /// What the person pastes. `command` is the `at` of the act of `window_input` that
+    /// told a command `paste`, whatever the person gave it with. It gives once what
+    /// there was at that moment, and is good for ten seconds. If absent, as for a
+    /// button of the program, the base itself asks the person, and answers once
+    /// they said yes; it is `refused` if they said no or nothing for a while, did not
+    /// just act on the window, or did by an aid, which cannot answer the base. No
+    /// program is told what there
     /// is to paste, nor whether there is any, before that.
-    @7 paste() -> (offer: handle<offer>) ! Failure;
+    @7 paste(command: u64?) -> (offer: handle<offer>) ! Failure;
 
     /// What may be dropped on this window, the best first. Of anything else it is
     /// told nothing. Empty and without files, as at first, it takes nothing.
@@ -127,7 +133,8 @@ protocol transfer = 61 @since(0) {
     /// What dropping it there would do, or nothing if absent or not one of its
     /// `ways`, with the number of the last `over`. Only the first for each counts.
     /// If the person did not ask for `link` and it would let the program change a
-    /// file, the base asks them once it is dropped.
+    /// file, the base asks them once it is dropped, and `away` comes if they do not
+    /// say yes.
     @10 answer(number: u64, way: Way?);
     /// It went away, or the person let go of it where nothing takes it.
     @11 event away();

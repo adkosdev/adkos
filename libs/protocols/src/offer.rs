@@ -206,6 +206,10 @@ pub enum Failure {
     Full,
     /// It is to be moved, and some file of it was not asked for yet.
     Incomplete,
+    /// It is not to be moved any more: it was pasted elsewhere or something else
+    /// was copied since, or the program that had it closed. What was taken is a
+    /// copy.
+    Stays,
 }
 
 impl Failure {
@@ -217,6 +221,7 @@ impl Failure {
             Self::Failed => 2,
             Self::Full => 3,
             Self::Incomplete => 4,
+            Self::Stays => 5,
         }
     }
 
@@ -228,6 +233,7 @@ impl Failure {
             2 => Some(Self::Failed),
             3 => Some(Self::Full),
             4 => Some(Self::Incomplete),
+            5 => Some(Self::Stays),
             _ => None,
         }
     }
@@ -247,6 +253,9 @@ impl wire::Wire<'_> for Failure {
 /// What the person does with it: of what was dropped, what was answered; of
 /// what was pasted, `move_it` if it was cut, and else `copy`. One that is
 /// `secret` is not to be kept anywhere that the person does not expect.
+///
+/// `own` is the number that `begin` gave it, if this same program did: it can
+/// move its own files without copying them, and then say `done`.
 pub const ABOUT: u32 = 1;
 
 /// The request of [`ABOUT`].
@@ -262,6 +271,7 @@ wire::empty!(AboutRequest);
 pub struct AboutResponse {
     pub way: Way,
     pub hints: Hints,
+    pub own: Option<u64>,
 }
 
 impl AboutResponse {
@@ -278,12 +288,20 @@ impl AboutResponse {
         self.hints = hints;
         self
     }
+
+    /// Sets `own`.
+    #[must_use]
+    pub const fn with_own(mut self, own: Option<u64>) -> Self {
+        self.own = own;
+        self
+    }
 }
 
 impl wire::Wire<'_> for AboutResponse {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.way, encoder)?;
         wire::Wire::encode(&self.hints, encoder)?;
+        wire::Wire::encode(&self.own, encoder)?;
         Ok(())
     }
 
@@ -291,6 +309,7 @@ impl wire::Wire<'_> for AboutResponse {
         Ok(Self {
             way: wire::Wire::decode(decoder)?,
             hints: wire::Wire::decode(decoder)?,
+            own: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -370,8 +389,9 @@ impl<'a> wire::Wire<'a> for KindsResponse<'a> {
     }
 }
 
-/// Its bytes in a form. They may be slow to come, and if the other program ends
-/// or fails before the last, reading tells `failed` and not the end.
+/// Its bytes in a form, from the first each time. They may be slow to come, and
+/// if the other program ends or fails before the last, reading tells `failed` and
+/// not the end.
 ///
 /// Fails with [`Failure`].
 pub const READ: u32 = 3;
@@ -738,6 +758,7 @@ mod tests {
             round_trip!(Failure::Failed, level);
             round_trip!(Failure::Full, level);
             round_trip!(Failure::Incomplete, level);
+            round_trip!(Failure::Stays, level);
             round_trip!(AboutRequest, level);
             round_trip!(AboutResponse::default(), level);
             round_trip!(KindsRequest::default(), level);
@@ -827,7 +848,8 @@ mod tests {
         assert_eq!(
             AboutResponse::default()
                 .with_way(<Way>::default())
-                .with_hints(<Hints>::default()),
+                .with_hints(<Hints>::default())
+                .with_own(<Option<u64>>::default()),
             AboutResponse::default()
         );
         assert_eq!(

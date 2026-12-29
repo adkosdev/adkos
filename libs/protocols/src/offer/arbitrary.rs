@@ -50,10 +50,11 @@ impl wire::arbitrary::Arbitrary<'_> for File {
 
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true]) {
             1 => Self::Failed,
             2 => Self::Full,
             3 => Self::Incomplete,
+            4 => Self::Stays,
             _ => Self::Refused,
         }
     }
@@ -70,6 +71,7 @@ impl wire::arbitrary::Arbitrary<'_> for AboutResponse {
         Self {
             way: wire::arbitrary::Arbitrary::arbitrary(source, level),
             hints: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            own: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }

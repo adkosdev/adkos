@@ -69,6 +69,8 @@ the person:
 - **A password** is marked as `secret`: it stays in no history and is forgotten soon.
 - **What can be dragged can also be copied or cut, and where it can be dropped it
   can be pasted.** That is up to each program, for who cannot drag.
+- **To move between two programs is to copy and remove.** Within one program, as in
+  another folder of a file manager, it tells its own by `own` and moves it.
 - **Neither side learns who the other is.** The one that had it is told only that it
   was moved, or how a drag ended.
 
@@ -129,8 +131,7 @@ with tests when they are served.
 | Pixels on a side of a picture or a place | 16,384 | `unsupported` |
 | Forms of what is copied or dragged | 32 | `full` |
 | Files of it | 1,024 | `full` |
-| Bytes of all its forms that the base keeps, with those still open in an `offer` | 64 MiB for each program that copies | The rest is read when it is asked for |
-| Bytes of all the forms if it is `secret` | 1 MiB | `refused` |
+| Bytes of all its forms, the best first | 64 MiB, or 1 MiB if it is `secret` | Those past it are left out |
 | Channels of `offer` of a program | 16 | `full` |
 | What was done on a window and waits | 256 | Moves are joined, as without `every`; then the oldest are dropped, and `lost` tells it |
 

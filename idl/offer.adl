@@ -38,17 +38,25 @@ protocol offer = 62 @since(0) {
         full = 3,
         /// It is to be moved, and some file of it was not asked for yet.
         incomplete = 4,
+        /// It is not to be moved any more: it was pasted elsewhere or something else
+        /// was copied since, or the program that had it closed. What was taken is a
+        /// copy.
+        stays = 5,
     }
 
     /// What the person does with it: of what was dropped, what was answered; of
     /// what was pasted, `move_it` if it was cut, and else `copy`. One that is
     /// `secret` is not to be kept anywhere that the person does not expect.
-    @1 about() -> (way: Way, hints: Hints);
+    ///
+    /// `own` is the number that `begin` gave it, if this same program did: it can
+    /// move its own files without copying them, and then say `done`.
+    @1 about() -> (way: Way, hints: Hints, own: u64?);
     /// The forms that it has, the best first, from the one in the place `from` on,
     /// and whether more follow.
     @2 kinds(from: u32) -> (kinds: vec<string<MAX_KIND>, MAX_KINDS>, more: bool);
-    /// Its bytes in a form. They may be slow to come, and if the other program ends
-    /// or fails before the last, reading tells `failed` and not the end.
+    /// Its bytes in a form, from the first each time. They may be slow to come, and
+    /// if the other program ends or fails before the last, reading tells `failed` and
+    /// not the end.
     @3 read(kind: string<MAX_KIND>) -> (bytes: handle<byte_stream>) ! Failure;
     /// The names of its files, in the same way.
     @4 files(from: u32) -> (files: vec<Name, MAX_FILES>, more: bool);

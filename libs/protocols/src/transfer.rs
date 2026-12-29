@@ -8,10 +8,11 @@
 //! or more forms, some files, or both. `begin` starts one, and `copy` or `drag`
 //! ends it. What was copied outlives this channel and the window.
 //!
-//! The base reads the forms at once, the best first, while all that it has is not
-//! more than 64 MiB, and any other when somebody asks for it: so of a large one a
-//! program may learn that it was pasted, though not where. The program serves each
-//! until the base closes it. One that was not read ends with the program.
+//! The base answers each call without reading any form, and reads them all once
+//! `copy` or `drag` was answered, so a program does not learn from it that somebody
+//! pasted. The program serves each until the base closes it. One that fails or is
+//! more than the base keeps is left out, and the others are not. What is larger
+//! goes as a file.
 //!
 //! An act on a menu counts for its window here.
 //!
@@ -44,8 +45,7 @@ pub struct Hints(pub u16);
 
 impl Hints {
     /// A password or the like: it is kept in no history, shown nowhere and
-    /// forgotten once pasted or after a minute. All its forms are read at
-    /// once.
+    /// forgotten once pasted or after a minute.
     pub const SECRET: Self = Self(1);
     /// Every bit the protocol defines.
     pub const ALL: Self = Self(1);
@@ -176,7 +176,9 @@ impl wire::Wire<'_> for Way {
 }
 
 /// A file or a directory of the service of files of the base, with the rights
-/// that the program has to it or fewer. No other is taken.
+/// that the program has to it or fewer. No other is taken. What the base opens
+/// from it does not count as opened by the program, which for many files says
+/// in `enter` of `directory` how many it will open.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum File {
@@ -609,8 +611,9 @@ wire::empty!(FileResponse);
 /// It is what the person pastes from now on, in place of the last. Refused if
 /// at `begin` they had not just acted on the window, or something else was
 /// copied since. If they did not ask to copy or cut with a command, the base
-/// shows them that it was replaced. With `move_it`, one at a time may paste it,
-/// until one is `done` with it.
+/// shows them that it was replaced. With `move_it` it is moved by the last that
+/// pasted it, and nothing is left to paste once that one is `done`. If this
+/// channel closes first it is pasted as `copy`.
 ///
 /// Fails with [`Failure`].
 pub const COPY: u32 = 4;
@@ -707,6 +710,7 @@ wire::empty!(DragResponse);
 /// What `begin` gave that number was moved, and the program removes it now; or,
 /// if it was dragged, it ended in another way, or absent if nobody took it; or,
 /// if it was cut, something else was copied and it stays, which is absent too.
+/// It comes once for each number.
 pub const ENDED: u32 = 6;
 
 /// The event of [`ENDED`].
@@ -748,11 +752,13 @@ impl wire::Wire<'_> for EndedEvent {
     }
 }
 
-/// What the person pastes. The last command `paste` that `window_input` told, whatever
-/// the person gave it with, gives once what there was at that moment, for ten
-/// seconds. Without one, as for a button of the program, the base itself asks
-/// them, and answers once they said yes or no; `refused` if they said no or did
-/// not just act on the window. No program is told what there
+/// What the person pastes. `command` is the `at` of the act of `window_input` that
+/// told a command `paste`, whatever the person gave it with. It gives once what
+/// there was at that moment, and is good for ten seconds. If absent, as for a
+/// button of the program, the base itself asks the person, and answers once
+/// they said yes; it is `refused` if they said no or nothing for a while, did not
+/// just act on the window, or did by an aid, which cannot answer the base. No
+/// program is told what there
 /// is to paste, nor whether there is any, before that.
 ///
 /// Fails with [`Failure`].
@@ -761,9 +767,31 @@ pub const PASTE: u32 = 7;
 /// The request of [`PASTE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct PasteRequest;
+pub struct PasteRequest {
+    pub command: Option<u64>,
+}
 
-wire::empty!(PasteRequest);
+impl PasteRequest {
+    /// Sets `command`.
+    #[must_use]
+    pub const fn with_command(mut self, command: Option<u64>) -> Self {
+        self.command = command;
+        self
+    }
+}
+
+impl wire::Wire<'_> for PasteRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.command, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            command: wire::Wire::decode(decoder)?,
+        })
+    }
+}
 
 /// The response to [`PASTE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -885,7 +913,8 @@ impl wire::Wire<'_> for OverEvent {
 /// What dropping it there would do, or nothing if absent or not one of its
 /// `ways`, with the number of the last `over`. Only the first for each counts.
 /// If the person did not ask for `link` and it would let the program change a
-/// file, the base asks them once it is dropped.
+/// file, the base asks them once it is dropped, and `away` comes if they do not
+/// say yes.
 pub const ANSWER: u32 = 10;
 
 /// The request of [`ANSWER`].
@@ -1276,7 +1305,7 @@ mod tests {
             round_trip!(DragRequest::default(), level);
             round_trip!(DragResponse, level);
             round_trip!(EndedEvent::default(), level);
-            round_trip!(PasteRequest, level);
+            round_trip!(PasteRequest::default(), level);
             round_trip!(PasteResponse::default(), level);
             round_trip!(AcceptRequest::default(), level);
             round_trip!(AcceptResponse, level);
@@ -1331,7 +1360,7 @@ mod tests {
             Request::File(FileRequest::default()),
             Request::Copy(CopyRequest::default()),
             Request::Drag(DragRequest::default()),
-            Request::Paste(PasteRequest),
+            Request::Paste(PasteRequest::default()),
             Request::Accept(AcceptRequest::default()),
             Request::Answer(AnswerRequest::default()),
             Request::Receive(ReceiveRequest::default()),
@@ -1463,6 +1492,10 @@ mod tests {
             EndedEvent::default()
         );
         assert_eq!(
+            PasteRequest::default().with_command(<Option<u64>>::default()),
+            PasteRequest::default()
+        );
+        assert_eq!(
             PasteResponse::default().with_offer(<wire::Handle<crate::offer::Endpoint>>::default()),
             PasteResponse::default()
         );
@@ -1486,14 +1519,14 @@ mod tests {
             DroppedEvent::default().with_number(<u64>::default()),
             DroppedEvent::default()
         );
-        assert_eq!(
-            ReceiveRequest::default().with_number(<u64>::default()),
-            ReceiveRequest::default()
-        );
     }
 
     #[test]
     fn setters_build_values_2() {
+        assert_eq!(
+            ReceiveRequest::default().with_number(<u64>::default()),
+            ReceiveRequest::default()
+        );
         assert_eq!(
             ReceiveResponse::default()
                 .with_offer(<wire::Handle<crate::offer::Endpoint>>::default()),
