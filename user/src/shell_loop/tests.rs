@@ -14,7 +14,7 @@ use super::*;
 use crate::client::Client;
 use crate::lending::Lender;
 use crate::run_steps::Next;
-use crate::{Cause, Ended, Killed, Options};
+use crate::{Cause, Ended, Killed, Options, file};
 
 const SESSION: u64 = 40;
 const GONE: Error = Error::PeerClosed;
@@ -111,10 +111,17 @@ impl Network for Services {
     fn release(&self, _: u64) {}
 }
 
-impl Files for Services {
-    type Fault = file::Fault;
+const NOT_FOUND: files::Refusal = files::Refusal::Directory(Failure::NotFound);
 
-    fn each(&self, _: u32, path: &str, each: &mut dyn FnMut(Entry<'_>)) -> Result<(), file::Fault> {
+impl Files for Services {
+    type Fault = files::Fault;
+
+    fn each(
+        &self,
+        _: u32,
+        path: &str,
+        each: &mut dyn FnMut(Entry<'_>),
+    ) -> Result<(), files::Fault> {
         self.note(format!("files {path}"));
         each(Entry {
             name: "apps",
@@ -131,39 +138,43 @@ impl Files for Services {
         Ok(())
     }
 
-    fn read(&self, path: &str) -> Result<Vec<u8>, file::Fault> {
+    fn read(&self, path: &str) -> Result<Vec<u8>, files::Fault> {
         let files = self.files.borrow();
         let found = files.get(path).cloned();
-        found.ok_or(file::Fault::Failed(file::Failure::NotFound))
+        found.ok_or(files::Fault::Failed(NOT_FOUND))
     }
 
-    fn create(&self, path: &str, data: &[u8]) -> Result<(), file::Fault> {
+    fn create(&self, path: &str, data: &[u8]) -> Result<(), files::Fault> {
         let mut files = self.files.borrow_mut();
         files.insert(String::from(path), Vec::from(data));
         Ok(())
     }
 
-    fn make(&self, _: &str, _: bool) -> Result<(), file::Fault> {
-        panic!("no line makes a file")
+    fn about(&self, path: &str) -> Result<Option<(Kind, u64)>, files::Fault> {
+        if matches!(path, "/" | "/apps") {
+            return Ok(Some((Kind::Directory, 0)));
+        }
+        let files = self.files.borrow();
+        Ok(files.get(path).map(|data| (Kind::File, data.len() as u64)))
     }
 
-    fn set(&self, _: &str, _: &[u8]) -> Result<(), file::Fault> {
-        panic!("no line sets a file")
+    fn make(&self, _: &str) -> Result<(), files::Fault> {
+        panic!("no line makes a directory")
     }
 
-    fn write(&self, _: &str, _: u64, _: &[u8]) -> Result<(), file::Fault> {
-        panic!("no line writes to a file")
+    fn append(&self, _: &str, _: &[u8]) -> Result<(), files::Fault> {
+        panic!("no line adds to a file")
     }
 
-    fn replace(&self, _: &str, _: &str, _: &[u8]) -> Result<(), file::Fault> {
+    fn replace(&self, _: &str, _: &[u8]) -> Result<(), files::Fault> {
         panic!("no line replaces a file")
     }
 
-    fn remove(&self, _: &str) -> Result<(), file::Fault> {
+    fn remove(&self, _: &str) -> Result<(), files::Fault> {
         panic!("no line removes a file")
     }
 
-    fn rename(&self, _: &str, _: &str) -> Result<(), file::Fault> {
+    fn rename(&self, _: &str, _: &str) -> Result<(), files::Fault> {
         panic!("no line renames a file")
     }
 }
@@ -199,7 +210,7 @@ impl Programs for Services {
 
     fn release(&self, _: u64) {}
 
-    fn read(&self, _: &str, _: &[u8]) -> Result<Vec<u8>, file::Fault> {
+    fn read(&self, _: &str, _: &[u8]) -> Result<Vec<u8>, files::Fault> {
         panic!("every program is in the boot archive")
     }
 
@@ -609,7 +620,7 @@ fn a_file_is_shown_whole_and_records_only_up_to_the_most() {
 #[test]
 fn a_file_or_a_disk_that_is_not_there_says_why() {
     let gone = "error: not found\n";
-    let explained = file::explain(file::Failure::NotFound);
+    let explained = files::explain(NOT_FOUND);
     let seen = desk(&["get /none"]).typed();
     assert!(
         seen.ends_with(&gone.replace("not found", explained)),
@@ -622,26 +633,22 @@ fn a_file_or_a_disk_that_is_not_there_says_why() {
 #[test]
 fn an_entry_keeps_its_name_its_kind_and_its_size() {
     for (kind, taken) in [
-        (file::Kind::File, Kind::File),
-        (file::Kind::Directory, Kind::Directory),
+        (files::Kind::File, Kind::File),
+        (files::Kind::Directory, Kind::Directory),
     ] {
-        let found = file::Entry::default()
-            .with_name(Text("notes"))
-            .with_kind(kind)
-            .with_size(9);
+        let about = files::About::default().with_kind(kind).with_size(9);
         let expected = Entry {
             name: "notes",
             kind: taken,
             size: 9,
         };
-        assert_eq!(entry(&found), expected);
+        assert_eq!(entry("notes", &about), expected);
     }
 }
 
 /// Gives a file of `len` bytes, 1000 at a time.
-fn holding(len: usize) -> impl FnMut(&str, u64, &mut Vec<u8>) -> Result<usize, file::Fault> {
-    move |name, offset, into| {
-        assert_eq!(name, "/hello.sig");
+fn holding(len: usize) -> impl Fn(u64, &mut Vec<u8>) -> Result<usize, files::Fault> {
+    move |offset, into| {
         let left = len.saturating_sub(usize::try_from(offset).unwrap());
         let given = left.min(1000);
         into.extend(vec![7; given]);
@@ -652,20 +659,40 @@ fn holding(len: usize) -> impl FnMut(&str, u64, &mut Vec<u8>) -> Result<usize, f
 #[test]
 fn a_file_is_read_whole_up_to_the_largest() {
     for len in [0, 1, 1000, 1001, LARGEST] {
-        let whole = read("/hello", b".sig", holding(len));
+        let whole = read(|| Ok(3), holding(len));
         assert_eq!(whole.map(|bytes| bytes.len()), Ok(len));
     }
-    let large = Err(file::Fault::Channel(Error::NoMemory));
+    let large = Err(files::Fault::Channel(Error::NoMemory));
     for len in [LARGEST + 1, 10 * LARGEST, usize::MAX] {
-        assert_eq!(read("/hello", b".sig", holding(len)), large, "{len}");
+        assert_eq!(read(|| Ok(3), holding(len)), large, "{len}");
     }
 }
 
 #[test]
-fn a_file_with_a_name_that_is_not_text_or_that_fails_is_not_read() {
-    let never = |_: &str, _, _: &mut Vec<u8>| panic!("it has no name");
-    let unnamed = Err(file::Fault::Channel(Error::BadAddress));
-    assert_eq!(read("/hello", b"\xff", never), unnamed);
-    let fault = file::Fault::Failed(file::Failure::NotFound);
-    assert_eq!(read("/hello", b"", |_, _, _| Err(fault)), Err(fault));
+fn a_file_that_fails_is_not_read() {
+    let fault = files::Fault::Failed(NOT_FOUND);
+    assert_eq!(read(|| Ok(3), |_, _| Err(fault)), Err(fault));
+    assert_eq!(read(|| Err(fault), holding(1)), Err(fault));
+}
+
+#[test]
+fn a_file_with_other_bytes_put_in_its_place_is_read_again() {
+    let (versions, reads) = (Cell::new(0), Cell::new(0));
+    let read_until = |last: u64| {
+        versions.set(0);
+        reads.set(0);
+        let version = || {
+            versions.set(versions.get() + 1);
+            Ok(versions.get().min(last))
+        };
+        read(version, |offset, into| {
+            reads.set(reads.get() + 1);
+            holding(1)(offset, into)
+        })
+    };
+    assert_eq!(read_until(4), Ok(vec![7]));
+    assert_eq!(reads.get(), 3 * 2);
+    let busy = files::Refusal::Directory(Failure::Busy);
+    assert_eq!(read_until(u64::MAX), Err(files::Fault::Failed(busy)));
+    assert_eq!(reads.get(), TRIES * 2);
 }

@@ -59,19 +59,20 @@ pub trait Files {
         path: &str,
         each: &mut dyn FnMut(Entry<'_>),
     ) -> Result<(), Self::Fault>;
+    /// The kind and size of what is at `path`, or `None` when nothing is.
+    fn about(&self, path: &str) -> Result<Option<(Kind, u64)>, Self::Fault>;
     /// The whole of a file, which fails past [`LARGEST`] bytes.
     fn read(&self, path: &str) -> Result<Vec<u8>, Self::Fault>;
-    /// Creates an empty file, or a directory; fails when `path` exists.
-    fn make(&self, path: &str, directory: bool) -> Result<(), Self::Fault>;
-    /// Replaces the contents of a file, creating it if needed.
-    fn set(&self, path: &str, data: &[u8]) -> Result<(), Self::Fault>;
-    /// Writes `data` from `offset` on.
-    fn write(&self, path: &str, offset: u64, data: &[u8]) -> Result<(), Self::Fault>;
-    /// Creates the file `path` with `data`; fails when it exists.
+    /// Makes a directory; fails when `path` exists.
+    fn make(&self, path: &str) -> Result<(), Self::Fault>;
+    /// Makes the file `path` with `data`; fails when it exists. When it fails,
+    /// or the power is lost, no part of the file is there.
     fn create(&self, path: &str, data: &[u8]) -> Result<(), Self::Fault>;
-    /// Puts `data` in place of the file `path` in one step, through the free
-    /// path `beside`.
-    fn replace(&self, path: &str, beside: &str, data: &[u8]) -> Result<(), Self::Fault>;
+    /// Puts `data` in place of what the file `path` holds. When it fails, or
+    /// the power is lost, the file holds all of the old bytes or of `data`.
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), Self::Fault>;
+    /// Writes `data` after the end of the file `path`.
+    fn append(&self, path: &str, data: &[u8]) -> Result<(), Self::Fault>;
     /// Removes a file or an empty directory.
     fn remove(&self, path: &str) -> Result<(), Self::Fault>;
     /// Moves `path` to `to`, over a file there but never over a directory.
@@ -299,25 +300,9 @@ fn on_found<S: Files, P: Person<S::Fault>>(
     }
 }
 
-/// The kind and size of the entry at `at`, from its parent's listing, or
-/// `None` when there is none; the root is a directory.
-fn entry_of<S: Files>(store: &S, at: &Place) -> Result<Option<(Kind, u64)>, S::Fault> {
-    if at.is_root() {
-        return Ok(Some((Kind::Directory, 0)));
-    }
-    let mut found = None;
-    store.each(MAX_LISTED, at.parent().as_str(), &mut |entry| {
-        if entry.name == at.name() {
-            found = Some((entry.kind, entry.size));
-        }
-    })?;
-    Ok(found)
-}
-
-/// Whether `at` is a directory: the root, or an entry of its parent of
-/// that kind.
 fn is_directory<S: Files>(store: &S, at: &Place) -> Result<bool, S::Fault> {
-    Ok(matches!(entry_of(store, at)?, Some((Kind::Directory, _))))
+    let about = store.about(at.as_str())?;
+    Ok(matches!(about, Some((Kind::Directory, _))))
 }
 
 /// Why a file step did not finish.
@@ -333,8 +318,6 @@ pub enum Failed<F> {
     /// The file to write appeared after the person was asked, or a file is in
     /// the way of a directory.
     Exists,
-    /// `LEFT_BEHIND` files cut short lie beside the one to replace.
-    LeftBehind,
     IsDirectory,
     NotText,
     /// A path that grew past the service's limit.
@@ -370,10 +353,6 @@ fn failed<F, P: Person<F>>(failure: Failed<F>, console: &mut P) -> fmt::Result {
         ),
         Failed::OneFile => writeln!(console, "error: this verb takes one file"),
         Failed::Exists => writeln!(console, "error: the target exists"),
-        Failed::LeftBehind => writeln!(
-            console,
-            "error: too many files cut short beside it; rm the .adkos-new ones first"
-        ),
         Failed::IsDirectory => writeln!(console, "error: the target is a directory"),
         Failed::Same => writeln!(console, "error: the target is the file itself"),
         Failed::NotText => writeln!(
@@ -409,37 +388,15 @@ enum Put {
 }
 
 /// Writes `bytes` to the file `at`, creating it if needed, and does what
-/// `put` says with one that exists: a replaced file is written first under
-/// a name of its own beside it, so a write that fails, or a loss of power,
-/// leaves it as it was.
+/// `put` says with one that exists.
 fn write<S: Files>(store: &S, at: &Place, bytes: &[u8], put: Put) -> Result<(), Failed<S::Fault>> {
-    match (entry_of(store, at)?, put) {
+    match (store.about(at.as_str())?, put) {
         (Some((Kind::Directory, _)), _) => Err(Failed::IsDirectory),
         (Some(_), Put::New) => Err(Failed::Exists),
-        (Some((_, size)), Put::Append) => Ok(store.write(at.as_str(), size, bytes)?),
-        (Some(_), Put::Replace) => {
-            let fresh = beside(store, at)?;
-            Ok(store.replace(at.as_str(), fresh.as_str(), bytes)?)
-        }
+        (Some(_), Put::Append) => Ok(store.append(at.as_str(), bytes)?),
+        (Some(_), Put::Replace) => Ok(store.replace(at.as_str(), bytes)?),
         (None, _) => Ok(store.create(at.as_str(), bytes)?),
     }
-}
-
-/// How many files cut short may stay beside one before it is not replaced.
-const LEFT_BEHIND: u32 = 8;
-
-/// A free name beside `at`, for a replacing write until it is whole. Names
-/// that earlier writes left behind, cut short, are passed over: only the
-/// person removes them.
-fn beside<S: Files>(store: &S, at: &Place) -> Result<Place, Failed<S::Fault>> {
-    for number in 0..LEFT_BEHIND {
-        let name = format!(".{}.{number}.adkos-new", at.name());
-        let place = at.parent().join(&name).map_err(|_| Failed::TooLong)?;
-        if entry_of(store, &place)?.is_none() {
-            return Ok(place);
-        }
-    }
-    Err(Failed::LeftBehind)
 }
 
 /// Where `mv` or `cp` takes `asked.at`: into `asked.to` when that is a
@@ -457,10 +414,10 @@ fn move_to<S: Files>(store: &S, at: &Place, to: &Place, put: Put) -> Result<(), 
     if at == to {
         return Err(Failed::Same);
     }
-    let Some((moved, _)) = entry_of(store, at)? else {
+    let Some((moved, _)) = store.about(at.as_str())? else {
         return Err(Failed::NotFound);
     };
-    match entry_of(store, to)? {
+    match store.about(to.as_str())? {
         None => {}
         Some((Kind::Directory, _)) => return Err(Failed::IsDirectory),
         Some(_) if put == Put::Replace && moved == Kind::File => {}
@@ -575,7 +532,7 @@ pub fn deliver<S: Files, P: Person<S::Fault>>(
 /// What `>` does with the file `at`: adds to it after `--append`, replaces
 /// one that exists, else creates it. A directory is refused before asking.
 fn put_of<S: Files>(store: &S, at: &Place, append: bool) -> Result<Put, Failed<S::Fault>> {
-    match (entry_of(store, at)?, append) {
+    match (store.about(at.as_str())?, append) {
         (Some((Kind::Directory, _)), _) => Err(Failed::IsDirectory),
         (_, true) => Ok(Put::Append),
         (Some(_), false) => Ok(Put::Replace),
@@ -687,7 +644,7 @@ fn step_of<S: Files>(store: &S, asked: &Request<'_>) -> Result<Step, Failed<S::F
                 touched,
             });
         }
-        Action::Write { .. } | Action::Move | Action::Copy => entry_of(store, &touched)?,
+        Action::Write { .. } | Action::Move | Action::Copy => store.about(touched.as_str())?,
         _ => None,
     };
     match found {
@@ -709,8 +666,8 @@ fn step_of<S: Files>(store: &S, asked: &Request<'_>) -> Result<Step, Failed<S::F
     }
 }
 
-/// Runs `step` on one file; `mv` and `cp` replace a file only when the
-/// step was destructive.
+/// Runs `step` on one file, which replaces another only when the step was
+/// destructive.
 fn change<S: Files>(store: &S, asked: &Request<'_>, step: &Step) -> Result<(), Failed<S::Fault>> {
     let path = asked.at.as_str();
     let put = if step.level == Level::Normal {
@@ -719,17 +676,14 @@ fn change<S: Files>(store: &S, asked: &Request<'_>, step: &Step) -> Result<(), F
         Put::Replace
     };
     match asked.action {
-        Action::Create { directory, text } => store
-            .make(path, directory)
-            .and_then(|()| match text {
-                "" => Ok(()),
-                text => store.set(path, text.as_bytes()),
-            })
-            .map_err(Failed::from),
-        Action::Write { text } => store.set(path, text.as_bytes()).map_err(Failed::from),
+        Action::Create {
+            directory: true, ..
+        } => Ok(store.make(path)?),
+        Action::Create { text, .. } => Ok(store.create(path, text.as_bytes())?),
+        Action::Write { text } => write(store, &asked.at, text.as_bytes(), put),
         Action::Move => move_to(store, &asked.at, &step.touched, put),
         Action::Copy => copy_to(store, &asked.at, &step.touched, put),
-        Action::Remove => store.remove(path).map_err(Failed::from),
+        Action::Remove => Ok(store.remove(path)?),
         Action::List | Action::Read | Action::Enter | Action::Search { .. } => Ok(()),
     }
 }

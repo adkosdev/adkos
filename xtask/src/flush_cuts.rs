@@ -361,46 +361,18 @@ impl Run {
     }
 
     /// Whether `tree` is what the `done` changes made, or that with the next
-    /// one done or, if it writes a file, begun.
+    /// one done.
     fn holds(&self, tree: &Tree, done: usize) -> bool {
-        let before = &self.trees[done];
-        if tree == before || self.trees.get(done + 1) == Some(tree) {
-            return true;
-        }
-        let Some((path, whole)) = self.written_at(done) else {
-            return false;
-        };
-        let mut rest = tree.clone();
-        let begun = rest.remove(&path).flatten();
-        rest == *before && begun.is_some_and(|begun| whole.starts_with(&begun))
-    }
-
-    /// Where change number `index` writes a file and what it writes: beside
-    /// the file it takes the place of, if there is one.
-    fn written_at(&self, index: usize) -> Option<(String, &[u8])> {
-        let (Change::Set(name, _) | Change::Copy(_, name)) = self.changes.get(index)? else {
-            return None;
-        };
-        let whole = self.trees.get(index + 1)?.get(name)?.as_ref()?;
-        let path = if self.trees.get(index)?.contains_key(name) {
-            format!(".{name}.0.adkos-new")
-        } else {
-            name.clone()
-        };
-        Some((path, whole))
+        tree == &self.trees[done] || self.trees.get(done + 1) == Some(tree)
     }
 
     /// Whether each file of `tree` holds what it held at some point of the run
-    /// up to the change after the `done` ones, or the start of what was being
-    /// written there, or reads as an error.
+    /// up to the change after the `done` ones, or reads as an error.
     fn once_held(&self, tree: &Tree, done: usize) -> bool {
         let past = &self.trees[..self.trees.len().min(done + 2)];
         tree.iter().all(|(name, held)| {
-            let Some(held) = held else { return true };
             let mut were = past.iter().filter_map(|tree| tree.get(name)?.as_deref());
-            let written = (0..=done).filter_map(|index| self.written_at(index));
-            let mut beside = written.filter(|(path, _)| path == name);
-            were.any(|once| once == held) || beside.any(|(_, whole)| whole.starts_with(held))
+            held.is_none() || were.any(|once| Some(once) == held.as_deref())
         })
     }
 }

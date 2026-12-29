@@ -13,7 +13,7 @@ use adkos_shell::run::{self, Launch};
 use zeroize::Zeroize;
 
 use crate::lending::{Lender, Lent};
-use crate::{Cause, Child, Ended, Error, MAX_MESSAGE, Options, Quota, Text, file, unstarted};
+use crate::{Cause, Child, Ended, Error, MAX_MESSAGE, Options, Quota, Text, files, unstarted};
 
 /// The bytes of one page of memory.
 const PAGE: u64 = 4096;
@@ -24,7 +24,7 @@ pub trait Programs {
     fn output(&self) -> Option<u64>;
     fn release(&self, handle: u64);
     /// The whole file at `path` with `suffix` after it.
-    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault>;
+    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, files::Fault>;
     /// Starts the program `name` of the boot archive.
     fn spawn(&self, name: &str, options: &Options<'_>) -> Result<Child, Error>;
     /// Starts `image`, a program followed by its signature.
@@ -72,7 +72,7 @@ fn launched(
             Ok(image)
         })
         .map_err(|fault| match fault {
-            file::Fault::Failed(failure) => file::explain(failure),
+            files::Fault::Failed(failure) => files::explain(failure),
             _ => "the files service did not hand over the program",
         })?;
     programs.load(&image, options).map_err(unstarted)

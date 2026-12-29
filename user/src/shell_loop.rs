@@ -9,6 +9,7 @@ use core::fmt::{self, Write};
 
 use adkos_console::Editor;
 use adkos_crypto::Secret;
+use adkos_protocols::directory::Failure;
 use adkos_shell::Echo;
 use adkos_shell::asked::{Asked, asked};
 use adkos_shell::disk;
@@ -27,7 +28,7 @@ use crate::protocol::{self, patience};
 use crate::run_steps::{self, Program, Programs};
 use crate::storage::whole;
 use crate::terminal::{Device, Terminal};
-use crate::{Child, Error, MAX_MESSAGE, file, then_wiped};
+use crate::{Child, Error, MAX_MESSAGE, files, then_wiped};
 
 /// The boot's modes in which the shell starts with something else than a
 /// prompt. In any other, install mode or an unknown one, the disk and the
@@ -37,7 +38,7 @@ const MODE_TEST: u64 = 1;
 
 /// The terminal's device and what the shell reaches besides.
 pub trait Machine: Device + Programs {
-    type Files: Files<Fault = file::Fault>;
+    type Files: Files<Fault = files::Fault>;
     type Installer: Installer;
     type Network: Network;
     type Program: Program;
@@ -197,31 +198,39 @@ fn show_records(
     )
 }
 
-/// An entry of a directory as the steps on files take it.
+/// What `about` tells of the entry `name` as the steps on files take it.
 #[must_use]
-pub fn entry<'a>(found: &file::Entry<'a>) -> Entry<'a> {
+pub fn entry<'a>(name: &'a str, about: &files::About) -> Entry<'a> {
     Entry {
-        name: found.name.0,
-        kind: if found.kind == file::Kind::Directory {
+        name,
+        kind: if about.kind == files::Kind::Directory {
             Kind::Directory
         } else {
             Kind::File
         },
-        size: found.size,
+        size: about.size,
     }
 }
 
-/// The whole of the file at `path`, `suffix` added to its name, up to
-/// [`LARGEST`] bytes. `get` appends what a file holds from an offset on.
+/// How many times [`read`] starts again for a file that another program puts
+/// new bytes in the place of meanwhile.
+const TRIES: usize = 4;
+
+/// The whole of a file, up to [`LARGEST`] bytes, all of them of the same
+/// `version`. `get` appends what the file holds from an offset on.
 pub fn read(
-    path: &str,
-    suffix: &[u8],
-    mut get: impl FnMut(&str, u64, &mut Vec<u8>) -> Result<usize, file::Fault>,
-) -> Result<Vec<u8>, file::Fault> {
-    let name = [path.as_bytes(), suffix].concat();
-    let name = core::str::from_utf8(&name).map_err(|_| file::Fault::Channel(Error::BadAddress))?;
-    whole(LARGEST, |offset, into| get(name, offset, into))?
-        .ok_or(file::Fault::Channel(Error::NoMemory))
+    version: impl Fn() -> Result<u64, files::Fault>,
+    get: impl Fn(u64, &mut Vec<u8>) -> Result<usize, files::Fault>,
+) -> Result<Vec<u8>, files::Fault> {
+    for _ in 0..TRIES {
+        let before = version()?;
+        let bytes = whole(LARGEST, &get)?;
+        if version()? == before {
+            return bytes.ok_or(files::Fault::Channel(Error::NoMemory));
+        }
+    }
+    let busy = files::Refusal::Directory(Failure::Busy);
+    Err(files::Fault::Failed(busy))
 }
 
 /// Why the kernel's namespace did not answer a query.

@@ -86,8 +86,9 @@ replace a file: the shell shows the path, drops whatever was typed before
 it asks, and goes ahead only when the person types `yes`. `--force` skips
 the question and writes `audit: --force` and the path to the console log;
 `--dry` shows the path and changes nothing, on `new`, `set`, `rm`, `mv`,
-`cp` and after `>`. `cp` and `>` write a replacing file beside the old
-one first, so a write that fails leaves the old one as it was; `mv` and
+`cp` and after `>`. `new`, `set`, `cp` and `>` put what they write in its
+place in one step, so a write that fails, or a loss of power, leaves all as it
+was; `mv` and
 `cp` onto the file itself, or over a directory, are refused before asking. A `*` in
 the last name of a path is a pattern: `ls logs/*.log` lists the entries it
 matches, as `| where name like *.log` would, and `rm`, `cp` and `mv` show
@@ -105,9 +106,10 @@ file, of the files of a directory, of those a `*` pattern matches or, with
 over a line that is not UTF-8, and refuses an answer of more than 4096 lines
 or 1 MiB and files that hold over 64 MiB in all. A listing or
 a search that meets more than 4096 entries is refused as a whole; what it
-cannot read below its start, such as the `users` directory, which is closed to
-the shell, a damaged file or, for `grep`, one over 1 MiB, is left out, and a
-last line says how many. A directory is listed with size 0. `ls --json` writes the entries as JSON,
+cannot read below its start, such as a file with a key of its own, a damaged
+one or, for `grep`, one over 1 MiB, is left out, and a
+last line says how many. The names of a directory come in the order of their
+bytes; the tree of the users service is not among them. A directory is listed with size 0. `ls --json` writes the entries as JSON,
 as on `proc`. Not built yet: `cp` of a directory,
 `--all`,
 readable sizes and times in the table, `edit`, the levels of other

@@ -359,6 +359,50 @@ fn every_file_failure_says_what_to_do() {
 }
 
 #[test]
+fn every_refusal_of_the_files_says_what_to_do() {
+    use crate::files::{Refusal, explain};
+    use adkos_protocols::{directory, open_file};
+    let newer = "the files service refused it for a reason newer than this shell";
+    let of_directory = |code| directory::Failure::from_value(code).map(Refusal::Directory);
+    let of_file = |code| open_file::Failure::from_value(code).map(Refusal::File);
+    let not_typed = [
+        Refusal::Directory(directory::Failure::BadValue),
+        Refusal::File(open_file::Failure::BadValue),
+    ];
+    let all = (1..=14)
+        .filter_map(of_directory)
+        .chain((1..=9).filter_map(of_file));
+    let mut told = 0;
+    for refusal in all {
+        let text = explain(refusal);
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+        assert_eq!(text == newer, not_typed.contains(&refusal), "{refusal:?}");
+        told += 1;
+    }
+    assert_eq!(told, 14 + 9);
+    for (refusal, text) in [
+        (
+            directory::Failure::NotFound,
+            "no such file or directory; ls shows what is there",
+        ),
+        (
+            directory::Failure::NotEmpty,
+            "the directory is not empty; rm what it holds first",
+        ),
+        (
+            directory::Failure::Refused,
+            "that place is kept by the users service; the shell cannot reach it",
+        ),
+        (
+            directory::Failure::NoRoom,
+            "no room is left on the volume or in that directory; rm what you no longer need",
+        ),
+    ] {
+        assert_eq!(explain(Refusal::Directory(refusal)), text);
+    }
+}
+
+#[test]
 fn every_network_fault_says_what_happened() {
     use crate::protocol::Fault;
     use crate::socket::explain;
