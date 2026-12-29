@@ -131,7 +131,7 @@ impl<'a> Ring<'a> {
     pub fn pop(&self, out: &mut [u8]) -> Option<usize> {
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
-        let used = self.used(head, tail).filter(|&used| used > 0)?;
+        let used = self.used(head, tail)?;
         let length = self.word(tail).load(Ordering::Relaxed);
         let need = length.div_ceil(4).saturating_add(1);
         let length = usize::try_from(length).ok()?;

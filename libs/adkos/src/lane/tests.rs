@@ -248,7 +248,8 @@ fn a_lane_needs_memory_for_both_rings() {
     let memory = memory();
     for (words, fits) in [(2 * HALF, true), (2 * HALF - 1, false), (0, false)] {
         let [client, _] = ends(&memory[..words]);
-        assert_eq!(client.rings().is_some(), fits);
+        let capacity = client.rings().map(|(ring, _)| ring.capacity());
+        assert_eq!(capacity, fits.then_some(MESSAGE));
     }
 }
 

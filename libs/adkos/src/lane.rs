@@ -17,6 +17,7 @@ const RING: usize = 2048;
 const HALF: usize = 32 + RING;
 const PAGES: u64 = 5;
 const _: () = assert!(2 * HALF as u64 * 4 <= PAGES * 4096);
+const _: () = assert!(RING.is_power_of_two());
 /// The largest message a ring takes.
 pub const MESSAGE: usize = 4 * (RING - 1);
 
@@ -107,9 +108,6 @@ impl Lane {
             Ring::new(words.get(..HALF)?)?,
             Ring::new(words.get(HALF..2 * HALF)?)?,
         );
-        if first.capacity() < MESSAGE {
-            return None;
-        }
         Some(if self.server {
             (second, first)
         } else {
