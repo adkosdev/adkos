@@ -4491,9 +4491,10 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     session.type_serial("set ~/notes text=\"top secret\"\rset ~/token text=sync --keep\r")?;
     session.type_serial("lock user ana\rget ~/token\rget ~/notes\r")?;
     session.type_serial(&format!(
-        "unlock user ana recovery\r{code}\rswordfish\rswordfish\r"
+        "unlock user ana recovery\r{code}\rmarlin58reef\rmarlin58reef\r"
     ))?;
-    session.type_serial("get ~/notes\rget ~/token\rlock user ana\runlock user ana\rswordfish\r")?;
+    session
+        .type_serial("get ~/notes\rget ~/token\rlock user ana\runlock user ana\rmarlin58reef\r")?;
     for line in [
         "locked ana",
         "error: no user is unlocked",
@@ -4994,9 +4995,9 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.reject("> set ~/notes text")?;
     waits_after_three_wrong_passwords(&mut session)?;
     session.type_serial(&format!(
-        "set user ana password\r{DISK_PASSWORD}\rswordfish\rswordfish\rlock user ana\runlock user ana\r{DISK_PASSWORD}\r"
+        "set user ana password\r{DISK_PASSWORD}\rmarlin58reef\rmarlin58reef\rlock user ana\runlock user ana\r{DISK_PASSWORD}\r"
     ))?;
-    session.type_serial("unlock user ana\rswordfish\rget ~/notes\r")?;
+    session.type_serial("unlock user ana\rmarlin58reef\rget ~/notes\r")?;
     for line in [
         "> set user ana password",
         "old password for ana:",
@@ -5018,7 +5019,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     for secret in [
         "hunter2",
         DISK_PASSWORD,
-        "swordfish",
+        "marlin58reef",
         "bobpass1",
         "bobpass2",
         "bobpass3",
@@ -5091,7 +5092,9 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.type_serial(&format!("set ~/plan{item} text=\"secret plans\"\r"))?;
     }
     session.type_serial("set ~/plans text=\"secret plans\"\r")?;
-    session.type_serial(&format!("new user bob\rswordfish\rnew user bob\r{code}\r"))?;
+    session.type_serial(&format!(
+        "new user bob\rmarlin58reef\rnew user bob\r{code}\r"
+    ))?;
     for line in [
         "stored plans sealed=",
         "to create bob, the disk password or recovery code:",
@@ -5123,7 +5126,7 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         ("rm user bob", "bobpass2", "error: wrong password"),
         ("rm user bob", DISK_PASSWORD, "removed bob"),
         ("rm user ana", "bobpass1", "error: wrong password"),
-        ("rm user ana", "swordfish", "removed ana"),
+        ("rm user ana", "marlin58reef", "removed ana"),
     ] {
         let name = if line.contains("bob") { "bob" } else { "ana" };
         removes(session, line, name, name)?;
@@ -5131,7 +5134,7 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.type_serial(&format!("{secret}\r"))?;
         session.expect(&says(outcome))?;
     }
-    session.type_serial("unlock user ana\rswordfish\r")?;
+    session.type_serial("unlock user ana\rmarlin58reef\r")?;
     session.expect(&says("error: not found"))?;
     session.sees("adkos: process 18 says users remove bob refused reason=wrong password")?;
     session.sees("adkos: process 18 says users remove ana proof accepted")?;
