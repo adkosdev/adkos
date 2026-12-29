@@ -622,13 +622,16 @@ fn a_file_is_copied_whole_with_room_to_see_that_it_grew() {
 
 #[test]
 fn a_copy_holds_at_most_max_copied_pages() {
-    use crate::files::Fault;
-    let most = 1 << 20;
+    use crate::files::{Fault, MAX_COPIED};
+    let most = MAX_COPIED * 4096;
     let all = usize::try_from(most).unwrap();
-    assert_eq!(copy_of(&[most], &[most]), (Ok(all), std::vec![256]));
+    assert_eq!(copy_of(&[most], &[most]), (Ok(all), std::vec![MAX_COPIED]));
     for size in [most + 1, most * 10, u64::MAX] {
         let too_large = Err(Fault::Channel(Error::NoMemory));
-        assert_eq!(copy_of(&[size], &[size]), (too_large, std::vec![256]));
+        assert_eq!(
+            copy_of(&[size], &[size]),
+            (too_large, std::vec![MAX_COPIED])
+        );
     }
 }
 

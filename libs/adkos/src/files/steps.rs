@@ -84,7 +84,7 @@ pub(crate) fn whole(
 pub(crate) const PAGE: u64 = 4096;
 
 /// The most pages of a file that one call copies.
-const MAX_COPIED: u64 = 256;
+pub(crate) const MAX_COPIED: u64 = 256;
 
 /// What `fill` copies of a file in as many pages as it is told, and how many
 /// bytes: with room for one more than the file has, so that a copy that fills

@@ -18,6 +18,9 @@ use super::{Shared, release};
 pub use steps::explain;
 pub(super) use steps::{PAGE, Page, copied, either, paged, whole};
 
+#[cfg(test)]
+pub(super) use steps::MAX_COPIED;
+
 mod steps;
 
 /// Why the service did not do what was asked.

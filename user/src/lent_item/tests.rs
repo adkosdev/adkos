@@ -228,6 +228,10 @@ fn a_program_holds_max_ends_channels_to_an_item() {
     for _ in 0..10 * MAX_ENDS {
         assert_eq!(set_aside(&shell, item, FIRST), full);
     }
+    for _ in 0..1_000_000 {
+        let lent = item.lend(&&shell, For::Aside(copied(b"")));
+        assert_eq!(lent, Err(Failure::Full));
+    }
     assert_eq!(shell.made.get(), MAX_ENDS as u64);
     item.close(&&shell, ASIDE.0);
     assert_eq!(*shell.released.borrow(), [ASIDE.0]);
