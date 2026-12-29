@@ -44,6 +44,7 @@ pub mod network;
 pub mod network_queue;
 pub mod open_file;
 pub mod output_aid;
+pub mod pointer;
 pub mod power_source;
 pub mod process;
 pub mod program;
@@ -69,6 +70,7 @@ pub mod video;
 pub mod video_session;
 pub mod video_stream;
 pub mod volume;
+pub mod window_input;
 pub mod wireless;
 
 /// Calls the macro `$run` with `$given` and three lists: the modules with
@@ -112,6 +114,7 @@ macro_rules! every_protocol {
                 network_queue,
                 open_file,
                 output_aid,
+                pointer,
                 power_source,
                 program,
                 screen,
@@ -134,6 +137,7 @@ macro_rules! every_protocol {
                 video_session,
                 video_stream,
                 volume,
+                window_input,
                 wireless,
             ],
             [
@@ -175,6 +179,7 @@ macro_rules! every_protocol {
                 video,
                 video_session,
                 video_stream,
+                window_input,
                 wireless,
             ],
             [
@@ -209,6 +214,7 @@ macro_rules! every_protocol {
                 network_queue,
                 open_file,
                 output_aid,
+                pointer,
                 power_source,
                 program,
                 sealed,
@@ -230,6 +236,7 @@ macro_rules! every_protocol {
                 video_session,
                 video_stream,
                 volume,
+                window_input,
                 wireless,
             ]
         )

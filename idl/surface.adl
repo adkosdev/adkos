@@ -154,7 +154,7 @@ protocol surface = 57 @since(0) {
         width: u32;
         height: u32;
         /// It only tells something, such as what a button does: what the person
-        /// does goes through it to what is under.
+        /// does goes through it to this surface, and to no other.
         passive: bool;
     }
 
@@ -349,6 +349,9 @@ protocol surface = 57 @since(0) {
     /// The person wants it closed. The program asks what it must and closes the
     /// channel. A menu is gone already.
     @19 event close();
+    /// What the person does on this window or menu. It is given once, and
+    /// `refused` after that and for a part.
+    @20 input() -> (input: handle<window_input>) ! Failure;
 
     lane { commit, pace }
 }
