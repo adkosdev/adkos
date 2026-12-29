@@ -30,7 +30,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Place<'a> {
 
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true, true, true, true, true]) {
             1 => Self::Opening,
             2 => Self::Rejected,
             3 => Self::Unreachable,
@@ -38,6 +38,8 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             5 => Self::Reset,
             6 => Self::Closed,
             7 => Self::Full,
+            8 => Self::NotFound,
+            9 => Self::NoNetwork,
             _ => Self::Refused,
         }
     }
@@ -60,6 +62,7 @@ impl wire::arbitrary::Arbitrary<'_> for Options {
             gather: wire::arbitrary::Arbitrary::arbitrary(source, level),
             alive: wire::arbitrary::Arbitrary::arbitrary(source, level),
             hops: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            ahead: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -145,6 +148,20 @@ impl wire::arbitrary::Arbitrary<'_> for TuneResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for OptionsRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for OptionsResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            options: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for LendMemoryRequest {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
@@ -226,16 +243,19 @@ impl wire::arbitrary::Arbitrary<'_> for LendResponse {
 
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true, true, true, true]) {
+        match source.pick(&[
+            true, true, true, true, true, true, true, true, true, true, true,
+        ]) {
             1 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Finish(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             4 => Self::Tune(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::LendMemory(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            6 => Self::TakeBack(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            7 => Self::ReadInto(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            8 => Self::WriteFrom(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            9 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            5 => Self::Options(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            6 => Self::LendMemory(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            7 => Self::TakeBack(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            8 => Self::ReadInto(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            9 => Self::WriteFrom(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            10 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Ends(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

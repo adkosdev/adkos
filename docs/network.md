@@ -11,9 +11,10 @@ connections ([writing programs](programs.md)).
 - [`udp`](../idl/udp.adl): a socket for UDP.
 
 Each socket is an object, a channel of its own. So a program can wait for it with
-the others it waits for, and lend one connection or one port without lending the
-network. A channel lent never does more than the one it came from, and what it
-holds counts for that one too.
+the others it waits for, and lend one connection, one port or, of a UDP socket,
+one peer, without lending the network. A UDP socket lent without naming a peer
+sends to any that the profile allows. A channel lent never does more than the one
+it came from, and cannot use the memory that another lent.
 
 ## What there is not
 
@@ -34,12 +35,13 @@ when they are served.
 | What | How much | Past it |
 | --- | --- | --- |
 | Connections that wait for one to take them, for each port | 128 | New ones are not answered, so the peer tries again |
-| Bytes read ahead, and written and not sent yet, for each connection | 64 KiB each way | The peer waits; `write` takes fewer |
-| Messages that wait in a UDP socket | 64 KiB | The new ones are dropped, and counted |
-| Regions of memory lent to a socket | 8 | `full`, `too_many` |
+| Bytes read ahead, and written and not sent yet, for each connection | 64 KiB each way at the start; more as the connection needs it, up to what the profile gives | The peer waits; `write` takes fewer |
+| Messages that wait in a UDP socket | 256 KiB | The new ones are dropped, and counted |
+| Regions of memory lent by one channel of a socket | 8 | `full`, `too_many` |
 | Groups that a UDP socket is in | 16 | `too_many` |
 | Channels lent and not closed, of all that come from one | 16 | `full`, `too_many` |
-| Calls of one channel without an answer | 16, besides those of its lane | The service reads no more until it answers |
+| `resolve` and `ping` of one channel without an answer | 8 | `full` |
+| `write_from` and `send_from` of one channel without an answer | 64 | The service reads no more of that channel until it answers one |
 
 A socket that nobody reads costs its own program memory, and no other's.
 
@@ -50,21 +52,24 @@ A socket that nobody reads costs its own program memory, and no other's.
 | `TcpStream::connect` | `connect` for an address and `connect_name` for a name, then `ends` until it stops telling `opening` |
 | `peek`, `shutdown(Write)` | `read` with `keep`; `finish` |
 | `shutdown(Read)` | Nothing is told to the peer: `std` reads no more |
-| `set_nodelay`, `set_ttl` | `tune`, with `gather` the opposite and `hops` |
+| `set_nodelay`, `set_ttl`, and what tells them | `tune`, with `gather` the opposite and `hops`; `options` |
 | `try_clone` | `lend` |
 | `TcpListener::bind`, `accept` | `listen`; `accept`, waiting for `ready` when it tells `none` |
-| `UdpSocket` | `udp`. `recv_from` with less room than the message drops the rest, as elsewhere |
-| `ToSocketAddrs` for a name | `resolve` |
+| `UdpSocket` | `udp`. `recv_from` with less room than the message drops the rest, as elsewhere, after `receive_into` if it is longer than one of these messages holds |
+| `ToSocketAddrs` for a name | `resolve`, whose addresses may be connected to if the name may |
+| `take_error` | What `ends` tells |
 | `set_nonblocking`, the timeouts | `std` waits or not, and for how long: the service never does |
 
 `mio` waits for the channel: its `Poll` tells a socket readable and writable at
-each `ready`, and tries again, as it asks its users to do. A program that opened a
-lane finds its answers there without a system call.
+each `ready`, and its users try again, as it asks them to do. The first `ready` of
+a connection comes when it opened or failed. A program that opened a lane finds
+its answers there without a system call.
 
 | `io::ErrorKind` | Told by |
 | --- | --- |
+| `NotFound` | `not_found` |
 | `PermissionDenied` | `refused` of `internet` and of `udp` |
-| `InvalidInput` | `refused` of `tcp` |
+| `InvalidInput` | `refused` of `tcp`; `too_long` when a `udp` sends |
 | `AddrInUse`, `AddrNotAvailable` | `in_use`, `not_here` |
 | `ConnectionRefused` | `rejected` |
 | `ConnectionReset`, `BrokenPipe` | `reset`; `closed` |
@@ -76,7 +81,14 @@ lane finds its answers there without a system call.
 ## Starting a service again
 
 A service lends a second channel to its port with `lend`, and the next version
-takes connections from it while the old one finishes those it has. The port stays open
-in between, and the connections that come wait. How a service leaves
+takes connections from it while the old one finishes those it has. The port stays
+open in between, and the connections that come wait. How a service leaves
 that channel for its next version is still missing in `program`
 ([starting programs](launch.md#left-open)).
+
+## Left open
+
+Until these protocols are served they may still change. What is to be measured
+first is a server with thousands of connections: with a lane and memory lent for
+each one, little goes together. One lane and one loan for all the sockets of an
+`internet` may be better.

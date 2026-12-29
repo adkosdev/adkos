@@ -43,6 +43,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Burst<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             peer: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            here: wire::arbitrary::Arbitrary::arbitrary(source, level),
             each: wire::arbitrary::Arbitrary::arbitrary(source, level),
             congestion: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
@@ -73,11 +74,23 @@ impl wire::arbitrary::Arbitrary<'_> for Class {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for Pieces {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Whole,
+            2 => Self::Probe,
+            _ => Self::Split,
+        }
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for Options {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             class: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            pieces: wire::arbitrary::Arbitrary::arbitrary(source, level),
             hops: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            group_hops: wire::arbitrary::Arbitrary::arbitrary(source, level),
             broadcast: wire::arbitrary::Arbitrary::arbitrary(source, level),
             loops: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
@@ -149,6 +162,20 @@ impl wire::arbitrary::Arbitrary<'_> for TuneRequest {
 impl wire::arbitrary::Arbitrary<'_> for TuneResponse {
     fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         Self
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for OptionsRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for OptionsResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            options: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -264,6 +291,7 @@ impl wire::arbitrary::Arbitrary<'_> for ReceiveIntoRequest {
             region: wire::arbitrary::Arbitrary::arbitrary(source, level),
             offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
             most: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            messages: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -278,9 +306,11 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ReceiveIntoResponse<'a> {
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for LendRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
+impl<'a> wire::arbitrary::Arbitrary<'a> for LendRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            peer: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -295,20 +325,21 @@ impl wire::arbitrary::Arbitrary<'_> for LendResponse {
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
         ]) {
             1 => Self::Send(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Receive(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Tune(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Join(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Leave(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            6 => Self::Most(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            7 => Self::Place(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            8 => Self::LendMemory(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            9 => Self::TakeBack(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            10 => Self::SendFrom(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            11 => Self::ReceiveInto(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            12 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            4 => Self::Options(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            5 => Self::Join(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            6 => Self::Leave(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            7 => Self::Most(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            8 => Self::Place(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            9 => Self::LendMemory(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            10 => Self::TakeBack(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            11 => Self::SendFrom(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            12 => Self::ReceiveInto(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            13 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Connect(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

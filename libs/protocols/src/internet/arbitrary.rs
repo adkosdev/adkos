@@ -99,6 +99,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ListenRequest<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             at: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            connections: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }

@@ -112,7 +112,7 @@ pub enum Failure {
     /// Too many channels are lent.
     #[default]
     Full,
-    /// The share of connections is used up: the next one waits.
+    /// As many are open as the port was opened with: the next one waits.
     NoRoom,
     /// None is waiting.
     None,
@@ -152,8 +152,8 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-/// The next connection that waits, already open. It counts in the share of
-/// the `internet` that opened the port, whoever takes it.
+/// The next connection that waits, already open. It counts for the port,
+/// whoever takes it.
 ///
 /// Fails with [`Failure`].
 pub const ACCEPT: u32 = 1;
@@ -204,9 +204,10 @@ impl<'a> wire::Wire<'a> for AcceptResponse<'a> {
     }
 }
 
-/// After an `accept` that told `none` or `no_room`, it is worth trying
-/// again. It is sent once for all of those before it, to every channel, so
-/// another may have taken the connection.
+/// It is worth trying `accept`. It is sent to each channel after its own
+/// calls that told `none` or `no_room`, once for all those before it, so
+/// another may have taken the connection. A new channel counts as one that
+/// made such a call.
 pub const READY: u32 = 2;
 
 /// The event of [`READY`].

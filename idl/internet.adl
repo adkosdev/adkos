@@ -6,8 +6,13 @@
 ///
 /// Which names, addresses and ports it may reach or open is up to the profile:
 /// what goes past is `refused`, and nothing leaves the machine for it. The
-/// names are looked up by the service, so a rule by name holds, and a name of
-/// the internet never leads to an address of the local network.
+/// service looks the names up. If only a name is allowed, so are the addresses
+/// that `resolve` told of it, for as long as they hold or a socket uses them,
+/// and with them whatever else is served there. A name of the internet never
+/// leads to an address of the local network.
+///
+/// The addresses that a machine has for itself, such as `127.0.0.1`, reach only
+/// what the same capsule opened, unless the profile says more.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol internet = 49 @since(0) {
@@ -17,7 +22,9 @@ protocol internet = 49 @since(0) {
 
     struct Address {
         /// 4 bytes for IPv4 or 16 for IPv6, as they are on the wire. An IPv4
-        /// address is never written as an IPv6 one.
+        /// address is never written as an IPv6 one. Where a program listens or
+        /// binds, all zeros is any of its addresses of that kind, and empty any
+        /// of both.
         ip: bytes<MAX_IP>;
         /// The network it is in, for an address that is only valid within one,
         /// such as `fe80::1`; else 0.
@@ -42,7 +49,8 @@ protocol internet = 49 @since(0) {
         no_network = 5,
         /// Nobody answered in time.
         timed_out = 6,
-        /// More sockets, or channels, than the client may have.
+        /// More sockets, channels or questions at once than the client may
+        /// have.
         full = 7,
     }
 
@@ -67,18 +75,21 @@ protocol internet = 49 @since(0) {
     /// Opens a connection, which is there at once and tells itself when it is
     /// open or failed.
     @1 connect(to: Place) -> (connection: handle<tcp>) ! Failure;
-    /// The same, to a port of a name. If it has several addresses, more than one
-    /// is tried, and the first that opens is kept.
+    /// The same, to a port of a name, which the connection also tells if it has
+    /// no address. If it has several, more than one is tried, and the first that
+    /// opens is kept.
     @2 connect_name(name: string<MAX_NAME>, port: u16) -> (connection: handle<tcp>) ! Failure;
     /// Takes the connections that come to a port of this machine, or to any
-    /// free one if it is 0, and says which. An empty address is any of its
-    /// addresses, of both kinds.
-    @3 listen(at: Place) -> (listener: handle<tcp_listener>, port: u16) ! Failure;
+    /// free one if it is 0, and says which. At most `connections` of them are
+    /// open at once. They are set apart from the share of the client, and stay
+    /// with the port for as long as it is open.
+    @3 listen(at: Place, connections: u32) -> (listener: handle<tcp_listener>, port: u16) ! Failure;
     /// A socket for UDP at such a place.
     @4 bind(at: Place) -> (socket: handle<udp>, port: u16) ! Failure;
     /// The addresses of a name, the best first, and for how many seconds they
     /// hold. The answer comes when they are known or after 30 s at most, and
-    /// later calls may be answered before.
+    /// later calls are answered before. It tells nothing of the names that other
+    /// capsules asked for: no answer is kept from one for another.
     @5 resolve(name: string<MAX_NAME>) -> (addresses: vec<Address, MAX_ADDRESSES>, seconds: u32) ! Failure;
     /// Asks a machine whether it is there, and tells how long its answer took,
     /// in nanoseconds. Answered as `resolve` is.
@@ -87,6 +98,7 @@ protocol internet = 49 @since(0) {
     /// it holds counts for this one too.
     @7 lend(share: Share) -> (internet: handle<internet>) ! Failure;
     @8 state() -> (state: State);
-    /// The state changed. It is sent once until the next `state`.
+    /// The state changed. It is sent once until the next `state`, and at first
+    /// only after one.
     @9 event changed();
 }

@@ -7,8 +7,13 @@
 //!
 //! Which names, addresses and ports it may reach or open is up to the profile:
 //! what goes past is `refused`, and nothing leaves the machine for it. The
-//! names are looked up by the service, so a rule by name holds, and a name of
-//! the internet never leads to an address of the local network.
+//! service looks the names up. If only a name is allowed, so are the addresses
+//! that `resolve` told of it, for as long as they hold or a socket uses them,
+//! and with them whatever else is served there. A name of the internet never
+//! leads to an address of the local network.
+//!
+//! The addresses that a machine has for itself, such as `127.0.0.1`, reach only
+//! what the same capsule opened, unless the profile says more.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -38,7 +43,9 @@ pub const MAX_ADDRESSES: usize = 16;
 #[non_exhaustive]
 pub struct Address<'a> {
     /// 4 bytes for IPv4 or 16 for IPv6, as they are on the wire. An IPv4
-    /// address is never written as an IPv6 one.
+    /// address is never written as an IPv6 one. Where a program listens or
+    /// binds, all zeros is any of its addresses of that kind, and empty any
+    /// of both.
     pub ip: wire::Bytes<'a, MAX_IP>,
     /// The network it is in, for an address that is only valid within one,
     /// such as `fe80::1`; else 0.
@@ -130,7 +137,8 @@ pub enum Failure {
     NoNetwork,
     /// Nobody answered in time.
     TimedOut,
-    /// More sockets, or channels, than the client may have.
+    /// More sockets, channels or questions at once than the client may
+    /// have.
     Full,
 }
 
@@ -342,8 +350,9 @@ impl wire::Wire<'_> for ConnectResponse {
     }
 }
 
-/// The same, to a port of a name. If it has several addresses, more than one
-/// is tried, and the first that opens is kept.
+/// The same, to a port of a name, which the connection also tells if it has
+/// no address. If it has several, more than one is tried, and the first that
+/// opens is kept.
 ///
 /// Fails with [`Failure`].
 pub const CONNECT_NAME: u32 = 2;
@@ -417,8 +426,9 @@ impl wire::Wire<'_> for ConnectNameResponse {
 }
 
 /// Takes the connections that come to a port of this machine, or to any
-/// free one if it is 0, and says which. An empty address is any of its
-/// addresses, of both kinds.
+/// free one if it is 0, and says which. At most `connections` of them are
+/// open at once. They are set apart from the share of the client, and stay
+/// with the port for as long as it is open.
 ///
 /// Fails with [`Failure`].
 pub const LISTEN: u32 = 3;
@@ -428,6 +438,7 @@ pub const LISTEN: u32 = 3;
 #[non_exhaustive]
 pub struct ListenRequest<'a> {
     pub at: Place<'a>,
+    pub connections: u32,
 }
 
 impl<'a> ListenRequest<'a> {
@@ -437,17 +448,26 @@ impl<'a> ListenRequest<'a> {
         self.at = at;
         self
     }
+
+    /// Sets `connections`.
+    #[must_use]
+    pub const fn with_connections(mut self, connections: u32) -> Self {
+        self.connections = connections;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ListenRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.at, encoder)?;
+        wire::Wire::encode(&self.connections, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             at: wire::Wire::decode(decoder)?,
+            connections: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -569,7 +589,8 @@ impl wire::Wire<'_> for BindResponse {
 
 /// The addresses of a name, the best first, and for how many seconds they
 /// hold. The answer comes when they are known or after 30 s at most, and
-/// later calls may be answered before.
+/// later calls are answered before. It tells nothing of the names that other
+/// capsules asked for: no answer is kept from one for another.
 ///
 /// Fails with [`Failure`].
 pub const RESOLVE: u32 = 5;
@@ -811,7 +832,8 @@ impl wire::Wire<'_> for StateResponse {
     }
 }
 
-/// The state changed. It is sent once until the next `state`.
+/// The state changed. It is sent once until the next `state`, and at first
+/// only after one.
 pub const CHANGED: u32 = 9;
 
 /// The event of [`CHANGED`].
@@ -1177,7 +1199,9 @@ mod tests {
     #[test]
     fn setters_build_values_1() {
         assert_eq!(
-            ListenRequest::default().with_at(<Place<'_>>::default()),
+            ListenRequest::default()
+                .with_at(<Place<'_>>::default())
+                .with_connections(<u32>::default()),
             ListenRequest::default()
         );
         assert_eq!(

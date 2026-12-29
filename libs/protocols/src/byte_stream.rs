@@ -212,9 +212,10 @@ impl wire::Wire<'_> for WriteResponse {
 
 /// After a `read` that gave nothing and did not say `ended`, or a `write`
 /// that took only some, it is worth trying again: there are bytes or room,
-/// or the other end closed. It is sent once for all such calls before it. It
-/// may come before their answers, if these travel on a lane, so a client
-/// remembers it.
+/// or the other end closed. It is sent to each channel for its own calls,
+/// once for all those before it, and a new channel counts as one that made
+/// such calls. It may come before their answers, if these travel on a lane,
+/// so a client remembers it.
 pub const READY: u32 = 3;
 
 /// The event of [`READY`].

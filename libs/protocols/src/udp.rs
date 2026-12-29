@@ -3,8 +3,9 @@
 //! at all, in any order, maybe twice, and from anybody who knows the port.
 //!
 //! Many calls fit in a lane before one wake-up: a client that opened one sends
-//! every call the lane takes there and none on the channel. The service never
-//! waits before it answers.
+//! every call the lane takes there and none on the channel. The calls of a
+//! channel are done in the order they were sent, and each is answered at once,
+//! but for a `send_from` with a time: later ones are answered before it.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -158,6 +159,9 @@ impl wire::Wire<'_> for Congestion {
 #[non_exhaustive]
 pub struct Burst<'a> {
     pub peer: Place<'a>,
+    /// The address of this machine that it came to or, if not empty, that
+    /// it leaves from, among those that the socket is bound to.
+    pub here: Address<'a>,
     /// If not 0, the data are messages of this many bytes, the last maybe of
     /// fewer; else it is one.
     pub each: u16,
@@ -169,6 +173,13 @@ impl<'a> Burst<'a> {
     #[must_use]
     pub const fn with_peer(mut self, peer: Place<'a>) -> Self {
         self.peer = peer;
+        self
+    }
+
+    /// Sets `here`.
+    #[must_use]
+    pub const fn with_here(mut self, here: Address<'a>) -> Self {
+        self.here = here;
         self
     }
 
@@ -190,6 +201,7 @@ impl<'a> Burst<'a> {
 impl<'a> wire::Wire<'a> for Burst<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.peer, encoder)?;
+        wire::Wire::encode(&self.here, encoder)?;
         wire::Wire::encode(&self.each, encoder)?;
         wire::Wire::encode(&self.congestion, encoder)?;
         Ok(())
@@ -198,6 +210,7 @@ impl<'a> wire::Wire<'a> for Burst<'a> {
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             peer: wire::Wire::decode(decoder)?,
+            here: wire::Wire::decode(decoder)?,
             each: wire::Wire::decode(decoder)?,
             congestion: wire::Wire::decode(decoder)?,
         })
@@ -213,7 +226,9 @@ pub enum Failure {
     Refused,
     /// There is no way to that address.
     Unreachable,
-    /// Too long for the way to the peer: `most` tells how long may be.
+    /// To send: too long for the way to the peer, unless `pieces` says
+    /// otherwise, or for a burst. To receive: too long for this call, and it
+    /// still waits, for `receive_into` or with more room.
     TooLong,
     /// No room to send now.
     Full,
@@ -312,24 +327,84 @@ impl wire::Wire<'_> for Class {
     }
 }
 
+/// What to do with a message that is longer than `most`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Pieces {
+    /// Send it in pieces, which all have to arrive, as at the start.
+    #[default]
+    Split,
+    /// Tell `too_long`.
+    Whole,
+    /// Send it in one all the same if the card takes it, to find out how
+    /// much goes through.
+    Probe,
+}
+
+impl Pieces {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::Split => 0,
+            Self::Whole => 1,
+            Self::Probe => 2,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Split),
+            1 => Some(Self::Whole),
+            2 => Some(Self::Probe),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for Pieces {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+/// In `tune`, what is absent stays as it was.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Options {
-    pub class: Class,
-    /// How many routers a message may cross; absent, what is usual, which
-    /// for a group is none.
+    pub class: Option<Class>,
+    pub pieces: Option<Pieces>,
+    /// The TTL or hop limit that a message leaves with, from 1 up.
     pub hops: Option<u8>,
-    /// Whether it may send to all of a network at once.
-    pub broadcast: bool,
-    /// Whether what it sends to a group comes back to this machine.
-    pub loops: bool,
+    /// The same for one to a group. 1 at the start, which stays in the
+    /// network.
+    pub group_hops: Option<u8>,
+    /// Whether it may send to all of a network at once. False at the start.
+    pub broadcast: Option<bool>,
+    /// Whether what it sends to a group comes back to this machine. True at
+    /// the start.
+    pub loops: Option<bool>,
 }
 
 impl Options {
     /// Sets `class`.
     #[must_use]
-    pub const fn with_class(mut self, class: Class) -> Self {
+    pub const fn with_class(mut self, class: Option<Class>) -> Self {
         self.class = class;
+        self
+    }
+
+    /// Sets `pieces`.
+    #[must_use]
+    pub const fn with_pieces(mut self, pieces: Option<Pieces>) -> Self {
+        self.pieces = pieces;
         self
     }
 
@@ -340,16 +415,23 @@ impl Options {
         self
     }
 
+    /// Sets `group_hops`.
+    #[must_use]
+    pub const fn with_group_hops(mut self, group_hops: Option<u8>) -> Self {
+        self.group_hops = group_hops;
+        self
+    }
+
     /// Sets `broadcast`.
     #[must_use]
-    pub const fn with_broadcast(mut self, broadcast: bool) -> Self {
+    pub const fn with_broadcast(mut self, broadcast: Option<bool>) -> Self {
         self.broadcast = broadcast;
         self
     }
 
     /// Sets `loops`.
     #[must_use]
-    pub const fn with_loops(mut self, loops: bool) -> Self {
+    pub const fn with_loops(mut self, loops: Option<bool>) -> Self {
         self.loops = loops;
         self
     }
@@ -358,7 +440,9 @@ impl Options {
 impl wire::Wire<'_> for Options {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.class, encoder)?;
+        wire::Wire::encode(&self.pieces, encoder)?;
         wire::Wire::encode(&self.hops, encoder)?;
+        wire::Wire::encode(&self.group_hops, encoder)?;
         wire::Wire::encode(&self.broadcast, encoder)?;
         wire::Wire::encode(&self.loops, encoder)?;
         Ok(())
@@ -367,7 +451,9 @@ impl wire::Wire<'_> for Options {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
             class: wire::Wire::decode(decoder)?,
+            pieces: wire::Wire::decode(decoder)?,
             hops: wire::Wire::decode(decoder)?,
+            group_hops: wire::Wire::decode(decoder)?,
             broadcast: wire::Wire::decode(decoder)?,
             loops: wire::Wire::decode(decoder)?,
         })
@@ -375,7 +461,7 @@ impl wire::Wire<'_> for Options {
 }
 
 /// Takes messages only from this peer from now on, or again from any if
-/// absent. What waits from others is dropped.
+/// absent. What waits from others is dropped. In all the channels.
 ///
 /// Fails with [`Failure`].
 pub const CONNECT: u32 = 1;
@@ -416,9 +502,11 @@ pub struct ConnectResponse;
 
 wire::empty!(ConnectResponse);
 
-/// Sends it, no sooner than the time `at` of the `boot` clock, in
-/// nanoseconds, if it is not 0. An answer without failure says nothing of
-/// whether it arrives.
+/// Sends it, no sooner than the time `at` in nanoseconds of the monotonic
+/// clock, if there is one, which is at most a second ahead. Those without a
+/// time do not wait for those with one. It is answered once it is taken to
+/// be sent, which says nothing of whether it arrives. A burst has at most 64
+/// messages.
 ///
 /// Fails with [`Failure`].
 pub const SEND: u32 = 2;
@@ -428,7 +516,7 @@ pub const SEND: u32 = 2;
 #[non_exhaustive]
 pub struct SendRequest<'a> {
     pub burst: Burst<'a>,
-    pub at: u64,
+    pub at: Option<u64>,
     pub data: wire::Bytes<'a, MAX_DATA>,
 }
 
@@ -442,7 +530,7 @@ impl<'a> SendRequest<'a> {
 
     /// Sets `at`.
     #[must_use]
-    pub const fn with_at(mut self, at: u64) -> Self {
+    pub const fn with_at(mut self, at: Option<u64>) -> Self {
         self.at = at;
         self
     }
@@ -479,9 +567,8 @@ pub struct SendResponse;
 
 wire::empty!(SendResponse);
 
-/// The next one that waits, with how many were dropped since the last
-/// because nobody took them. One longer than `MAX_DATA` is only given by
-/// `receive_into`, and is dropped here and counted. With `keep` it stays.
+/// The next message that waits, always one, and how many were dropped since
+/// the last answer because nobody took them. With `keep` it stays.
 ///
 /// Fails with [`Failure`].
 pub const RECEIVE: u32 = 3;
@@ -564,8 +651,9 @@ impl<'a> wire::Wire<'a> for ReceiveResponse<'a> {
     }
 }
 
-/// After a call that told `none` or `full`, it is worth trying again. It is
-/// sent once for all of those before it. It may come before their answers, if
+/// It is worth trying again. It is sent to each channel after its own calls
+/// that told `none` or `full`, once for all those before it. A new channel
+/// counts as one that made such calls. It may come before their answers, if
 /// these travel on a lane, so a client remembers it.
 pub const READY: u32 = 4;
 
@@ -615,6 +703,45 @@ impl wire::Wire<'_> for TuneRequest {
 pub struct TuneResponse;
 
 wire::empty!(TuneResponse);
+
+/// What holds now, with nothing absent.
+pub const OPTIONS: u32 = 15;
+
+/// The request of [`OPTIONS`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct OptionsRequest;
+
+wire::empty!(OptionsRequest);
+
+/// The response to [`OPTIONS`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct OptionsResponse {
+    pub options: Options,
+}
+
+impl OptionsResponse {
+    /// Sets `options`.
+    #[must_use]
+    pub const fn with_options(mut self, options: Options) -> Self {
+        self.options = options;
+        self
+    }
+}
+
+impl wire::Wire<'_> for OptionsResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.options, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            options: wire::Wire::decode(decoder)?,
+        })
+    }
+}
 
 /// Takes also what is sent to a group, in a network or, if it is 0, in the
 /// usual one; and no more. A right of its own, as it lets others on the
@@ -905,8 +1032,7 @@ pub struct TakeBackResponse;
 
 wire::empty!(TakeBackResponse);
 
-/// As `send`, from a region. The memory can be used again once it is
-/// answered.
+/// As `send`, from a region, and answered once the memory can be used again.
 ///
 /// Fails with [`Failure`].
 pub const SEND_FROM: u32 = 12;
@@ -916,7 +1042,7 @@ pub const SEND_FROM: u32 = 12;
 #[non_exhaustive]
 pub struct SendFromRequest<'a> {
     pub burst: Burst<'a>,
-    pub at: u64,
+    pub at: Option<u64>,
     pub region: u32,
     pub offset: u64,
     pub length: u32,
@@ -932,7 +1058,7 @@ impl<'a> SendFromRequest<'a> {
 
     /// Sets `at`.
     #[must_use]
-    pub const fn with_at(mut self, at: u64) -> Self {
+    pub const fn with_at(mut self, at: Option<u64>) -> Self {
         self.at = at;
         self
     }
@@ -987,9 +1113,9 @@ pub struct SendFromResponse;
 
 wire::empty!(SendFromResponse);
 
-/// As `receive`, to at most `most` bytes from `offset` of a region: as many
-/// messages of one peer as fit whole. One that does not fit even alone is
-/// dropped and counted.
+/// As `receive`, to at most `most` bytes from `offset` of a region: up to
+/// `messages` that wait in a row from one peer to one address, if they fit
+/// whole.
 ///
 /// Fails with [`Failure`].
 pub const RECEIVE_INTO: u32 = 13;
@@ -1001,6 +1127,7 @@ pub struct ReceiveIntoRequest {
     pub region: u32,
     pub offset: u64,
     pub most: u32,
+    pub messages: u16,
 }
 
 impl ReceiveIntoRequest {
@@ -1024,6 +1151,13 @@ impl ReceiveIntoRequest {
         self.most = most;
         self
     }
+
+    /// Sets `messages`.
+    #[must_use]
+    pub const fn with_messages(mut self, messages: u16) -> Self {
+        self.messages = messages;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ReceiveIntoRequest {
@@ -1031,6 +1165,7 @@ impl wire::Wire<'_> for ReceiveIntoRequest {
         wire::Wire::encode(&self.region, encoder)?;
         wire::Wire::encode(&self.offset, encoder)?;
         wire::Wire::encode(&self.most, encoder)?;
+        wire::Wire::encode(&self.messages, encoder)?;
         Ok(())
     }
 
@@ -1039,6 +1174,7 @@ impl wire::Wire<'_> for ReceiveIntoRequest {
             region: wire::Wire::decode(decoder)?,
             offset: wire::Wire::decode(decoder)?,
             most: wire::Wire::decode(decoder)?,
+            messages: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1093,6 +1229,9 @@ impl<'a> wire::Wire<'a> for ReceiveIntoResponse<'a> {
 }
 
 /// Another channel to the same socket. Each message is taken by one of them.
+/// If it is lent for one peer, it sends to no other and takes nothing from
+/// any other, and `connect`, `tune`, `join`, `leave` and another peer in
+/// `lend` are `refused` there. Without one it may do all that this one does.
 ///
 /// Fails with [`Failure`].
 pub const LEND: u32 = 14;
@@ -1100,9 +1239,31 @@ pub const LEND: u32 = 14;
 /// The request of [`LEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct LendRequest;
+pub struct LendRequest<'a> {
+    pub peer: Option<Place<'a>>,
+}
 
-wire::empty!(LendRequest);
+impl<'a> LendRequest<'a> {
+    /// Sets `peer`.
+    #[must_use]
+    pub const fn with_peer(mut self, peer: Option<Place<'a>>) -> Self {
+        self.peer = peer;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for LendRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.peer, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            peer: wire::Wire::decode(decoder)?,
+        })
+    }
+}
 
 /// The response to [`LEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -1152,6 +1313,7 @@ pub enum Request<'a> {
     Send(SendRequest<'a>),
     Receive(ReceiveRequest),
     Tune(TuneRequest),
+    Options(OptionsRequest),
     Join(JoinRequest<'a>),
     Leave(LeaveRequest<'a>),
     Most(MostRequest<'a>),
@@ -1160,7 +1322,7 @@ pub enum Request<'a> {
     TakeBack(TakeBackRequest),
     SendFrom(SendFromRequest<'a>),
     ReceiveInto(ReceiveIntoRequest),
-    Lend(LendRequest),
+    Lend(LendRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -1172,6 +1334,7 @@ impl<'a> Request<'a> {
             Self::Send(_) => SEND,
             Self::Receive(_) => RECEIVE,
             Self::Tune(_) => TUNE,
+            Self::Options(_) => OPTIONS,
             Self::Join(_) => JOIN,
             Self::Leave(_) => LEAVE,
             Self::Most(_) => MOST,
@@ -1199,6 +1362,7 @@ impl<'a> Request<'a> {
             SEND => wire::decode(body, handles, level).map(Self::Send),
             RECEIVE => wire::decode(body, handles, level).map(Self::Receive),
             TUNE => wire::decode(body, handles, level).map(Self::Tune),
+            OPTIONS => wire::decode(body, handles, level).map(Self::Options),
             JOIN => wire::decode(body, handles, level).map(Self::Join),
             LEAVE => wire::decode(body, handles, level).map(Self::Leave),
             MOST => wire::decode(body, handles, level).map(Self::Most),
@@ -1231,6 +1395,7 @@ impl<'a> Request<'a> {
             Self::Send(body) => wire::message(header, body, level, bytes, handles),
             Self::Receive(body) => wire::message(header, body, level, bytes, handles),
             Self::Tune(body) => wire::message(header, body, level, bytes, handles),
+            Self::Options(body) => wire::message(header, body, level, bytes, handles),
             Self::Join(body) => wire::message(header, body, level, bytes, handles),
             Self::Leave(body) => wire::message(header, body, level, bytes, handles),
             Self::Most(body) => wire::message(header, body, level, bytes, handles),
@@ -1270,6 +1435,9 @@ pub fn reply_again(
         TUNE => {
             wire::arbitrary::reply_again::<TuneResponse>(header, body, handles, level, bytes, sent)
         }
+        OPTIONS => wire::arbitrary::reply_again::<OptionsResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         JOIN => {
             wire::arbitrary::reply_again::<JoinResponse>(header, body, handles, level, bytes, sent)
         }
@@ -1391,6 +1559,9 @@ mod tests {
             round_trip!(Class::Normal, level);
             round_trip!(Class::Interactive, level);
             round_trip!(Class::Background, level);
+            round_trip!(Pieces::Split, level);
+            round_trip!(Pieces::Whole, level);
+            round_trip!(Pieces::Probe, level);
             round_trip!(Options::default(), level);
             round_trip!(ConnectRequest::default(), level);
             round_trip!(ConnectResponse, level);
@@ -1401,6 +1572,8 @@ mod tests {
             round_trip!(ReadyEvent, level);
             round_trip!(TuneRequest::default(), level);
             round_trip!(TuneResponse, level);
+            round_trip!(OptionsRequest, level);
+            round_trip!(OptionsResponse::default(), level);
             round_trip!(JoinRequest::default(), level);
             round_trip!(JoinResponse, level);
             round_trip!(LeaveRequest::default(), level);
@@ -1417,7 +1590,7 @@ mod tests {
             round_trip!(SendFromResponse, level);
             round_trip!(ReceiveIntoRequest::default(), level);
             round_trip!(ReceiveIntoResponse::default(), level);
-            round_trip!(LendRequest, level);
+            round_trip!(LendRequest::default(), level);
             round_trip!(LendResponse::default(), level);
         }
     }
@@ -1439,6 +1612,11 @@ mod tests {
             wire::decode::<Class>(&3_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
+        assert_eq!(Pieces::from_value(3), None);
+        assert_eq!(
+            wire::decode::<Pieces>(&3_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
     }
 
     #[test]
@@ -1448,6 +1626,7 @@ mod tests {
             Request::Send(SendRequest::default()),
             Request::Receive(ReceiveRequest::default()),
             Request::Tune(TuneRequest::default()),
+            Request::Options(OptionsRequest),
             Request::Join(JoinRequest::default()),
             Request::Leave(LeaveRequest::default()),
             Request::Most(MostRequest::default()),
@@ -1456,7 +1635,7 @@ mod tests {
             Request::TakeBack(TakeBackRequest::default()),
             Request::SendFrom(SendFromRequest::default()),
             Request::ReceiveInto(ReceiveIntoRequest::default()),
-            Request::Lend(LendRequest),
+            Request::Lend(LendRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1538,16 +1717,19 @@ mod tests {
         assert_eq!(
             Burst::default()
                 .with_peer(<Place<'_>>::default())
+                .with_here(<Address<'_>>::default())
                 .with_each(<u16>::default())
                 .with_congestion(<Congestion>::default()),
             Burst::default()
         );
         assert_eq!(
             Options::default()
-                .with_class(<Class>::default())
+                .with_class(<Option<Class>>::default())
+                .with_pieces(<Option<Pieces>>::default())
                 .with_hops(<Option<u8>>::default())
-                .with_broadcast(<bool>::default())
-                .with_loops(<bool>::default()),
+                .with_group_hops(<Option<u8>>::default())
+                .with_broadcast(<Option<bool>>::default())
+                .with_loops(<Option<bool>>::default()),
             Options::default()
         );
         assert_eq!(
@@ -1557,7 +1739,7 @@ mod tests {
         assert_eq!(
             SendRequest::default()
                 .with_burst(<Burst<'_>>::default())
-                .with_at(<u64>::default())
+                .with_at(<Option<u64>>::default())
                 .with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
             SendRequest::default()
         );
@@ -1579,6 +1761,10 @@ mod tests {
         assert_eq!(
             TuneRequest::default().with_options(<Options>::default()),
             TuneRequest::default()
+        );
+        assert_eq!(
+            OptionsResponse::default().with_options(<Options>::default()),
+            OptionsResponse::default()
         );
         assert_eq!(
             JoinRequest::default().with_group(<Address<'_>>::default()),
@@ -1604,14 +1790,14 @@ mod tests {
             LendMemoryRequest::default().with_memory(<wire::Handle<wire::kind::Memory>>::default()),
             LendMemoryRequest::default()
         );
-        assert_eq!(
-            LendMemoryResponse::default().with_region(<u32>::default()),
-            LendMemoryResponse::default()
-        );
     }
 
     #[test]
     fn setters_build_values_2() {
+        assert_eq!(
+            LendMemoryResponse::default().with_region(<u32>::default()),
+            LendMemoryResponse::default()
+        );
         assert_eq!(
             TakeBackRequest::default().with_region(<u32>::default()),
             TakeBackRequest::default()
@@ -1619,7 +1805,7 @@ mod tests {
         assert_eq!(
             SendFromRequest::default()
                 .with_burst(<Burst<'_>>::default())
-                .with_at(<u64>::default())
+                .with_at(<Option<u64>>::default())
                 .with_region(<u32>::default())
                 .with_offset(<u64>::default())
                 .with_length(<u32>::default()),
@@ -1629,7 +1815,8 @@ mod tests {
             ReceiveIntoRequest::default()
                 .with_region(<u32>::default())
                 .with_offset(<u64>::default())
-                .with_most(<u32>::default()),
+                .with_most(<u32>::default())
+                .with_messages(<u16>::default()),
             ReceiveIntoRequest::default()
         );
         assert_eq!(
@@ -1638,6 +1825,10 @@ mod tests {
                 .with_dropped(<u32>::default())
                 .with_length(<u32>::default()),
             ReceiveIntoResponse::default()
+        );
+        assert_eq!(
+            LendRequest::default().with_peer(<Option<Place<'_>>>::default()),
+            LendRequest::default()
         );
         assert_eq!(
             LendResponse::default().with_socket(<wire::Handle<Endpoint>>::default()),
@@ -1702,6 +1893,18 @@ mod proofs {
     #[kani::unwind(34)]
     fn tune_response() {
         wire::decodes_back!(TuneResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn options_request() {
+        wire::decodes_back!(OptionsRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn options_response() {
+        wire::decodes_back!(OptionsResponse, 32);
     }
 
     #[kani::proof]

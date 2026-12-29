@@ -26,18 +26,19 @@ protocol tcp_listener = 51 @since(0) {
     enum Failure : u32 {
         /// Too many channels are lent.
         full = 1,
-        /// The share of connections is used up: the next one waits.
+        /// As many are open as the port was opened with: the next one waits.
         no_room = 2,
         /// None is waiting.
         none = 3,
     }
 
-    /// The next connection that waits, already open. It counts in the share of
-    /// the `internet` that opened the port, whoever takes it.
+    /// The next connection that waits, already open. It counts for the port,
+    /// whoever takes it.
     @1 accept() -> (connection: handle<tcp>, peer: Place) ! Failure;
-    /// After an `accept` that told `none` or `no_room`, it is worth trying
-    /// again. It is sent once for all of those before it, to every channel, so
-    /// another may have taken the connection.
+    /// It is worth trying `accept`. It is sent to each channel after its own
+    /// calls that told `none` or `no_room`, once for all those before it, so
+    /// another may have taken the connection. A new channel counts as one that
+    /// made such a call.
     @2 event ready();
     /// Where it listens.
     @3 place() -> (here: Place);

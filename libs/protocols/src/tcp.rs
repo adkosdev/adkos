@@ -5,12 +5,13 @@
 //!
 //! The bytes go in the messages, or in memory that the client lent. A client
 //! that opened a lane, where many calls fit before one wake-up, sends every
-//! call the lane takes there and none on the channel. The service never waits
-//! before it answers.
+//! call the lane takes there and none on the channel. The calls of a channel are
+//! done in the order they were sent, and the service answers each at once, but
+//! for `write_from`: later ones are answered before it.
 //!
-//! It ends when all its channels closed, or the program did: what was written is
-//! still sent, unless something was left to read, and then the peer is told that
-//! it broke off.
+//! It ends when all its channels closed. What was written is still sent, for a
+//! minute at most, unless something was left to read: then, as after that
+//! minute, the peer is told that it broke off. Until then it counts in its share.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -132,6 +133,11 @@ pub enum Failure {
     Closed,
     /// Too much memory, or too many channels, are lent.
     Full,
+    /// It never opened: the name has no address, or none that the client
+    /// may reach.
+    NotFound,
+    /// It never opened: no network is up.
+    NoNetwork,
 }
 
 impl Failure {
@@ -147,6 +153,8 @@ impl Failure {
             Self::Reset => 6,
             Self::Closed => 7,
             Self::Full => 8,
+            Self::NotFound => 9,
+            Self::NoNetwork => 10,
         }
     }
 
@@ -162,6 +170,8 @@ impl Failure {
             6 => Some(Self::Reset),
             7 => Some(Self::Closed),
             8 => Some(Self::Full),
+            9 => Some(Self::NotFound),
+            10 => Some(Self::NoNetwork),
             _ => None,
         }
     }
@@ -224,31 +234,35 @@ impl wire::Wire<'_> for Class {
     }
 }
 
+/// In `tune`, what is absent stays as it was.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Options {
-    pub class: Class,
+    pub class: Option<Class>,
     /// Whether little pieces wait for a moment to go together. False at
     /// the start.
-    pub gather: bool,
+    pub gather: Option<bool>,
     /// After how many quiet seconds to ask whether the peer is still there,
-    /// more or less; absent, never.
+    /// more or less; 0, as at the start, is never.
     pub alive: Option<u32>,
-    /// How many routers a packet may cross; absent, what is usual.
+    /// The TTL or hop limit that its packets leave with, from 1 up.
     pub hops: Option<u8>,
+    /// The most bytes that the service keeps for the client to read. It
+    /// grows by itself up to there, and may be less than asked for.
+    pub ahead: Option<u32>,
 }
 
 impl Options {
     /// Sets `class`.
     #[must_use]
-    pub const fn with_class(mut self, class: Class) -> Self {
+    pub const fn with_class(mut self, class: Option<Class>) -> Self {
         self.class = class;
         self
     }
 
     /// Sets `gather`.
     #[must_use]
-    pub const fn with_gather(mut self, gather: bool) -> Self {
+    pub const fn with_gather(mut self, gather: Option<bool>) -> Self {
         self.gather = gather;
         self
     }
@@ -266,6 +280,13 @@ impl Options {
         self.hops = hops;
         self
     }
+
+    /// Sets `ahead`.
+    #[must_use]
+    pub const fn with_ahead(mut self, ahead: Option<u32>) -> Self {
+        self.ahead = ahead;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Options {
@@ -274,6 +295,7 @@ impl wire::Wire<'_> for Options {
         wire::Wire::encode(&self.gather, encoder)?;
         wire::Wire::encode(&self.alive, encoder)?;
         wire::Wire::encode(&self.hops, encoder)?;
+        wire::Wire::encode(&self.ahead, encoder)?;
         Ok(())
     }
 
@@ -283,6 +305,7 @@ impl wire::Wire<'_> for Options {
             gather: wire::Wire::decode(decoder)?,
             alive: wire::Wire::decode(decoder)?,
             hops: wire::Wire::decode(decoder)?,
+            ahead: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -487,10 +510,12 @@ impl wire::Wire<'_> for WriteResponse {
     }
 }
 
-/// A call told `opening`, a `read` gave nothing and did not say `ended`, or a
-/// `write` took only some, and now it is worth trying again. It is sent once
-/// for all such calls before it. It may come before their answers, if these
-/// travel on a lane, so a client remembers it.
+/// It is worth trying again: it opened or failed, or there are bytes to read,
+/// room to write or an end to be told of. It is sent to each channel after
+/// its own calls that told `opening`, read fewer bytes than `most` and no
+/// end, or wrote only some, once for all those before it. A new channel
+/// counts as one that made such calls. It may come before their answers, if
+/// these travel on a lane, so a client remembers it.
 pub const READY: u32 = 4;
 
 /// The event of [`READY`].
@@ -559,10 +584,50 @@ pub struct TuneResponse;
 
 wire::empty!(TuneResponse);
 
+/// What holds now, with nothing absent.
+pub const OPTIONS: u32 = 12;
+
+/// The request of [`OPTIONS`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct OptionsRequest;
+
+wire::empty!(OptionsRequest);
+
+/// The response to [`OPTIONS`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct OptionsResponse {
+    pub options: Options,
+}
+
+impl OptionsResponse {
+    /// Sets `options`.
+    #[must_use]
+    pub const fn with_options(mut self, options: Options) -> Self {
+        self.options = options;
+        self
+    }
+}
+
+impl wire::Wire<'_> for OptionsResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.options, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            options: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 /// Lends memory for `read_into` and `write_from`, which is named by the
 /// number returned. Refused for memory the client holds for a limited time.
-/// One held only to read serves only to write from, such as a file. The
-/// loan ends when `take_back` is answered or the connection ends.
+/// One held only to read serves only to write from, such as a file. Only the
+/// channel that lent it can name it. The loan ends when `take_back` is
+/// answered, when that channel closes or when the connection ends.
 ///
 /// Fails with [`Failure`].
 pub const LEND_MEMORY: u32 = 7;
@@ -762,7 +827,8 @@ impl wire::Wire<'_> for ReadIntoResponse {
 /// Sends `length` bytes from `offset` of a region, after what was written
 /// before, and is answered once the peer has them all, so that the memory
 /// can be used again without a copy. The client does not change it before,
-/// or the peer may get any mix.
+/// or the peer may get any mix. If the channel closes meanwhile, the
+/// service sends no more of it, and the connection breaks off.
 ///
 /// Fails with [`Failure`].
 pub const WRITE_FROM: u32 = 10;
@@ -884,6 +950,7 @@ pub enum Request<'a> {
     Write(WriteRequest<'a>),
     Finish(FinishRequest),
     Tune(TuneRequest),
+    Options(OptionsRequest),
     LendMemory(LendMemoryRequest),
     TakeBack(TakeBackRequest),
     ReadInto(ReadIntoRequest),
@@ -901,6 +968,7 @@ impl<'a> Request<'a> {
             Self::Write(_) => WRITE,
             Self::Finish(_) => FINISH,
             Self::Tune(_) => TUNE,
+            Self::Options(_) => OPTIONS,
             Self::LendMemory(_) => LEND_MEMORY,
             Self::TakeBack(_) => TAKE_BACK,
             Self::ReadInto(_) => READ_INTO,
@@ -925,6 +993,7 @@ impl<'a> Request<'a> {
             WRITE => wire::decode(body, handles, level).map(Self::Write),
             FINISH => wire::decode(body, handles, level).map(Self::Finish),
             TUNE => wire::decode(body, handles, level).map(Self::Tune),
+            OPTIONS => wire::decode(body, handles, level).map(Self::Options),
             LEND_MEMORY => wire::decode(body, handles, level).map(Self::LendMemory),
             TAKE_BACK => wire::decode(body, handles, level).map(Self::TakeBack),
             READ_INTO => wire::decode(body, handles, level).map(Self::ReadInto),
@@ -954,6 +1023,7 @@ impl<'a> Request<'a> {
             Self::Write(body) => wire::message(header, body, level, bytes, handles),
             Self::Finish(body) => wire::message(header, body, level, bytes, handles),
             Self::Tune(body) => wire::message(header, body, level, bytes, handles),
+            Self::Options(body) => wire::message(header, body, level, bytes, handles),
             Self::LendMemory(body) => wire::message(header, body, level, bytes, handles),
             Self::TakeBack(body) => wire::message(header, body, level, bytes, handles),
             Self::ReadInto(body) => wire::message(header, body, level, bytes, handles),
@@ -992,6 +1062,9 @@ pub fn reply_again(
         TUNE => {
             wire::arbitrary::reply_again::<TuneResponse>(header, body, handles, level, bytes, sent)
         }
+        OPTIONS => wire::arbitrary::reply_again::<OptionsResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         LEND_MEMORY => wire::arbitrary::reply_again::<LendMemoryResponse>(
             header, body, handles, level, bytes, sent,
         ),
@@ -1094,6 +1167,8 @@ mod tests {
             round_trip!(Failure::Reset, level);
             round_trip!(Failure::Closed, level);
             round_trip!(Failure::Full, level);
+            round_trip!(Failure::NotFound, level);
+            round_trip!(Failure::NoNetwork, level);
             round_trip!(Class::Normal, level);
             round_trip!(Class::Interactive, level);
             round_trip!(Class::Background, level);
@@ -1109,6 +1184,8 @@ mod tests {
             round_trip!(FinishResponse, level);
             round_trip!(TuneRequest::default(), level);
             round_trip!(TuneResponse, level);
+            round_trip!(OptionsRequest, level);
+            round_trip!(OptionsResponse::default(), level);
             round_trip!(LendMemoryRequest::default(), level);
             round_trip!(LendMemoryResponse::default(), level);
             round_trip!(TakeBackRequest::default(), level);
@@ -1144,6 +1221,7 @@ mod tests {
             Request::Write(WriteRequest::default()),
             Request::Finish(FinishRequest),
             Request::Tune(TuneRequest::default()),
+            Request::Options(OptionsRequest),
             Request::LendMemory(LendMemoryRequest::default()),
             Request::TakeBack(TakeBackRequest::default()),
             Request::ReadInto(ReadIntoRequest::default()),
@@ -1229,10 +1307,11 @@ mod tests {
         );
         assert_eq!(
             Options::default()
-                .with_class(<Class>::default())
-                .with_gather(<bool>::default())
+                .with_class(<Option<Class>>::default())
+                .with_gather(<Option<bool>>::default())
                 .with_alive(<Option<u32>>::default())
-                .with_hops(<Option<u8>>::default()),
+                .with_hops(<Option<u8>>::default())
+                .with_ahead(<Option<u32>>::default()),
             Options::default()
         );
         assert_eq!(
@@ -1270,6 +1349,10 @@ mod tests {
             TuneRequest::default()
         );
         assert_eq!(
+            OptionsResponse::default().with_options(<Options>::default()),
+            OptionsResponse::default()
+        );
+        assert_eq!(
             LendMemoryRequest::default().with_memory(<wire::Handle<wire::kind::Memory>>::default()),
             LendMemoryRequest::default()
         );
@@ -1301,6 +1384,10 @@ mod tests {
                 .with_length(<u32>::default()),
             WriteFromRequest::default()
         );
+    }
+
+    #[test]
+    fn setters_build_values_2() {
         assert_eq!(
             LendResponse::default().with_connection(<wire::Handle<Endpoint>>::default()),
             LendResponse::default()
@@ -1376,6 +1463,18 @@ mod proofs {
     #[kani::unwind(34)]
     fn tune_response() {
         wire::decodes_back!(TuneResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn options_request() {
+        wire::decodes_back!(OptionsRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn options_response() {
+        wire::decodes_back!(OptionsResponse, 32);
     }
 
     #[kani::proof]

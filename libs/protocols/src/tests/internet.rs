@@ -59,7 +59,7 @@ fn the_bytes_of_a_connection_in_a_message_are_bounded() {
 fn the_bytes_of_a_datagram_in_a_message_are_bounded() {
     let sent: Decode = |body| decode_as::<udp::SendRequest<'_>>(body);
     let taken: Decode = |body| decode_as::<udp::ReceiveResponse<'_>>(body);
-    let burst = 13;
-    check(sent, udp::MAX_DATA, 3968, bytes(burst + 8, 0));
+    let burst = 21;
+    check(sent, udp::MAX_DATA, 3968, bytes(burst + 1, 0));
     check(taken, udp::MAX_DATA, 3968, bytes(burst + 4, 0));
 }
