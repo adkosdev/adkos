@@ -7,7 +7,7 @@
 ///
 /// The program asks for what it needs in any order. Texts never change after
 /// the start, and an object is handed over once: asked for again it is
-/// `absent`. `docs/launch.md` says how much a program may be given and how `std`
+/// `taken`. `docs/launch.md` says how much a program may be given and how `std`
 /// tells it.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
@@ -87,8 +87,10 @@ protocol program = 45 @since(0) {
     }
 
     enum Failure : u32 {
-        /// The program was given none, or took it already.
+        /// The program was given none.
         absent = 1,
+        /// The program took it already.
+        taken = 2,
     }
 
     /// The arguments, from the one in the place `from` on, where each part

@@ -8,7 +8,7 @@
 //!
 //! The program asks for what it needs in any order. Texts never change after
 //! the start, and an object is handed over once: asked for again it is
-//! `absent`. `docs/launch.md` says how much a program may be given and how `std`
+//! `taken`. `docs/launch.md` says how much a program may be given and how `std`
 //! tells it.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
@@ -400,9 +400,11 @@ impl<'a> wire::Wire<'a> for Settings<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
-    /// The program was given none, or took it already.
+    /// The program was given none.
     #[default]
     Absent,
+    /// The program took it already.
+    Taken,
 }
 
 impl Failure {
@@ -411,6 +413,7 @@ impl Failure {
     pub const fn value(self) -> u32 {
         match self {
             Self::Absent => 1,
+            Self::Taken => 2,
         }
     }
 
@@ -419,6 +422,7 @@ impl Failure {
     pub const fn from_value(value: u32) -> Option<Self> {
         match value {
             1 => Some(Self::Absent),
+            2 => Some(Self::Taken),
             _ => None,
         }
     }
@@ -1044,6 +1048,7 @@ mod tests {
             round_trip!(Energy::Saving, level);
             round_trip!(Settings::default(), level);
             round_trip!(Failure::Absent, level);
+            round_trip!(Failure::Taken, level);
             round_trip!(ArgumentsRequest::default(), level);
             round_trip!(ArgumentsResponse::default(), level);
             round_trip!(VariablesRequest::default(), level);

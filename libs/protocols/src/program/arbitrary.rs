@@ -81,8 +81,11 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Settings<'a> {
 }
 
 impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self::Absent
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Taken,
+            _ => Self::Absent,
+        }
     }
 }
 
