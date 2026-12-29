@@ -13,14 +13,15 @@ use core::fmt::Write;
 use adkos_crypto::Secret;
 use adkos_fs::v7::Block;
 use adkos_protocols::file::{self, Request};
-use adkos_protocols::sealed;
+use adkos_protocols::{directory, sealed};
 use adkos_serve::file::{self as serve, Reply};
 use adkos_serve::sealed::SealedMemory;
+use adkos_user::lent_files::LentFiles;
 use adkos_user::protocol::{self, Beside, patience};
 use adkos_user::volume_mount::{self, New, NotReplaced, Opened, Part, System, Users, Volume, open};
 use adkos_user::{
-    FOREVER, MAX_MESSAGE, Shared, Text, block, disk_parts, entropy, fill, headers, log, release,
-    volume, wait, wait_any, write,
+    FOREVER, MAX_MESSAGE, Shared, Text, block, clock, disk_parts, entropy, fill, headers, log,
+    release, volume, wait, wait_any, write,
 };
 use adkos_vault::header::disk::{self, Held};
 use adkos_wire::{self as wire, Bytes, Handle, status};
@@ -31,6 +32,8 @@ const CONSOLE: u64 = 0;
 const SHELL: u64 = 1;
 const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
+/// Milliseconds until a client that had no room for an event is told again.
+const TELL_AGAIN: u64 = 100;
 type Disk = disk_parts::Span<block::Client>;
 type Staging = disk_parts::Staging<block::Client>;
 
@@ -306,8 +309,9 @@ impl Beside for StagingClient {
 }
 
 /// Serves the file protocol to the shell and `users` on `clients` until
-/// either closes its channel, and the block protocol on the staging partition
-/// to `users` while that channel lasts. A message that cannot be read, or an
+/// either closes its channel, directories and files to the shell and to whoever
+/// got a channel from it, and the block protocol on the staging partition to
+/// `users` while that channel lasts. A message that cannot be read, or an
 /// answer its client has no room for, is dropped.
 fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<StagingClient>) -> u64 {
     let mut request = [0; MAX_MESSAGE];
@@ -315,37 +319,54 @@ fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<Staging
     let mut listed = Vec::new();
     let mut sessions = [protocol::Session::default(); 2];
     let mut keyed = protocol::Session::default();
-    let mut channels = Vec::from(clients);
-    channels.extend(staging.as_ref().map(|staging| staging.channel));
+    let mut lent = LentFiles::new(clients[0]);
+    let mut last = 0;
     loop {
-        let Ok(ready) = wait_any(&channels, FOREVER) else {
-            return 0;
+        let until = if lent.tell() {
+            FOREVER
+        } else {
+            clock().saturating_add(TELL_AGAIN)
         };
-        if ready == clients.len() {
-            if let Some(client) = &mut staging
-                && !client.answer(&mut request)
-            {
-                release(client.channel);
+        let known = clients.iter().copied();
+        let known = known.chain(staging.as_ref().map(|staging| staging.channel));
+        let mut channels: Vec<_> = known.chain(lent.others()).collect();
+        channels.sort_unstable_by_key(|channel| (*channel <= last, *channel));
+        let client = match wait_any(&channels, until).map(|ready| channels.get(ready)) {
+            Ok(Some(client)) => *client,
+            Err(adkos_user::Error::TimedOut) => continue,
+            _ => return 0,
+        };
+        last = client;
+        if let Some(served) = &mut staging
+            && client == served.channel
+        {
+            if !served.answer(&mut request) {
+                release(client);
                 staging = None;
-                channels.truncate(clients.len());
             }
             continue;
         }
-        if ready >= clients.len() {
-            return 0;
-        }
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "ready is below clients.len(), and there is a session per client"
-        )]
-        let (client, session) = (clients[ready], &mut sessions[ready]);
+        let known = clients.iter().zip(&mut sessions);
+        let known = known.into_iter().find(|(known, _)| **known == client);
         let (header, body, moved) = match protocol::receive_message(client, &mut request) {
             Ok(message) => message,
+            Err(adkos_user::Error::PeerClosed) if known.is_none() => {
+                lent.close(client);
+                continue;
+            }
             Err(adkos_user::Error::PeerClosed) => return 0,
             Err(_) => continue,
         };
         let owner = client == clients[1];
         let message = (&header, body, moved);
+        let is_first = !owner && header.protocol == directory::PROTOCOL;
+        let Some((_, session)) = known.filter(|_| !is_first) else {
+            let sent = lent.answer(&mut files, client, message);
+            if sent == Err(adkos_user::Error::PeerClosed) {
+                lent.close(client);
+            }
+            continue;
+        };
         let sent = if owner && header.protocol == sealed::PROTOCOL {
             reply_sealed(&mut files, (client, &mut keyed), message)
         } else {

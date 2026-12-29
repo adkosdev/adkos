@@ -108,6 +108,11 @@ impl Channels {
         self.add_directory(directory, account);
     }
 
+    /// The channels open.
+    pub fn ids(&self) -> impl Iterator<Item = u64> {
+        self.open.keys().copied()
+    }
+
     /// The directory that `channel` is for, if it is for one.
     #[must_use]
     pub fn directory(&self, channel: u64) -> Option<Directory> {
