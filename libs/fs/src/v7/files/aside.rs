@@ -6,7 +6,7 @@
 
 use super::super::BLOCK;
 use super::super::extents::Owner;
-use super::super::inode::{Inode, Kind};
+use super::super::inode::Kind;
 use super::super::volume::{Device, Error};
 use super::Files;
 use super::operations::{Place, new_inode};
@@ -58,7 +58,7 @@ impl<D: Device> Files<D> {
         if aside == owner {
             return Err(Error::BadName);
         }
-        self.give(aside, now, |_, _| Ok(owner)).map(drop)
+        self.give(aside, now, |_| Ok(owner)).map(drop)
     }
 
     /// Makes a file called `name` in a directory with the content of the file
@@ -78,8 +78,7 @@ impl<D: Device> Files<D> {
         name: &[u8],
         now: u64,
     ) -> Result<Owner, Error> {
-        self.give(aside, now, |files, new| {
-            files.check_key(directory, new)?;
+        self.give(aside, now, |files| {
             files.make_named(Place::In(directory, name), new_inode(Kind::File, now), None)
         })
     }
@@ -90,14 +89,14 @@ impl<D: Device> Files<D> {
         &mut self,
         aside: Owner,
         now: u64,
-        to: impl Fn(&mut Self, &Inode) -> Result<Owner, Error>,
+        to: impl Fn(&mut Self) -> Result<Owner, Error>,
     ) -> Result<Owner, Error> {
         let placed = self.operation(|files| {
             let new = files.open(aside)?;
             if !files.is_aside(aside.inode) {
                 return Err(Error::NotFound);
             }
-            let owner = to(files, &new)?;
+            let owner = to(files)?;
             files.swap_content(owner, aside, new, now)?;
             Ok(owner)
         });

@@ -94,15 +94,20 @@ fn expect(chars: &mut Peekable<Chars<'_>>, wanted: char) -> Option<()> {
 /// The fields of `record` that `pick` shows, each name once with its first
 /// value, in the order written.
 fn shown(record: &str, pick: Option<Words<'_>>) -> Vec<(String, String)> {
-    let all: Vec<(&str, &str)> = record.split(' ').filter_map(|pair| pair.split_once('=')).collect();
+    let all: Vec<(&str, &str)> = record
+        .split(' ')
+        .filter_map(|pair| pair.split_once('='))
+        .collect();
     let mut names: Vec<&str> = match pick {
         Some(words) => words.iter().collect(),
         None => all.iter().map(|&(name, _)| name).collect(),
     };
     let mut seen = Vec::new();
-    names.retain(|name| !seen.contains(name) && {
-        seen.push(*name);
-        true
+    names.retain(|name| {
+        !seen.contains(name) && {
+            seen.push(*name);
+            true
+        }
     });
     names
         .into_iter()
@@ -116,14 +121,22 @@ fn shown(record: &str, pick: Option<Words<'_>>) -> Vec<(String, String)> {
 /// Lists files of these names, and asserts that a name neither spreads over
 /// two columns nor looks the same as another that fits.
 fn names_stay_in_their_column(names: &[&str]) {
-    let row = |name: &&str| Row(vec![("name", (*name).to_owned()), ("kind", "file".to_owned())]);
+    let row = |name: &&str| {
+        Row(vec![
+            ("name", (*name).to_owned()),
+            ("kind", "file".to_owned()),
+        ])
+    };
     let mut rows: Vec<Row> = names.iter().map(row).collect();
     let view = records::apply(&mut rows, []).expect("no filters");
     let mut table = String::new();
     records::write_as(records::Form::Table, &rows, view, &mut table).expect("writing to a String");
     let mut seen = std::collections::HashMap::new();
     for (line, name) in table.lines().skip(1).zip(names) {
-        let cell = line.strip_suffix("file").expect("every row ends with its kind").trim_end();
+        let cell = line
+            .strip_suffix("file")
+            .expect("every row ends with its kind")
+            .trim_end();
         assert!(!cell.contains("  "), "{name:?} fakes a column: {line:?}");
         if !cell.ends_with('~') && !name.contains('\\') {
             assert_eq!(seen.insert(cell.to_owned(), name).unwrap_or(name), name);
@@ -146,15 +159,23 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     assert!(view.len <= given.len());
-    assert!(kept.iter().take(view.len).all(|record| given.contains(record)));
+    assert!(
+        kept.iter()
+            .take(view.len)
+            .all(|record| given.contains(record))
+    );
     let mut table = String::new();
     records::write_as(records::Form::Table, &kept, view, &mut table).expect("writing to a String");
     assert!(
         table.chars().all(|c| c == '\n' || !records::is_hidden(c)),
         "{table:?}"
     );
-    let widest = records::table::MAX_COLUMNS * (records::table::MAX_WIDTH + 2) + 2 * records::table::MAX_LAST;
-    assert!(table.lines().all(|row| row.chars().count() <= widest), "{table:?}");
+    let widest = records::table::MAX_COLUMNS * (records::table::MAX_WIDTH + 2)
+        + 2 * records::table::MAX_LAST;
+    assert!(
+        table.lines().all(|row| row.chars().count() <= widest),
+        "{table:?}"
+    );
     assert!(table.lines().all(|row| !row.ends_with(' ')), "{table:?}");
     if !view.count && !table.starts_with('(') && !table.is_empty() {
         let rows = table.lines().filter(|row| !row.starts_with("(more fields"));

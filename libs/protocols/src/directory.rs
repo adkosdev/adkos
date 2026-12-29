@@ -385,6 +385,7 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+/// A file, to `read`, `write` or both; other `rights` are a `bad_value`.
 ///
 /// Fails with [`Failure`].
 pub const OPEN: u32 = 1;
@@ -469,7 +470,8 @@ impl wire::Wire<'_> for OpenResponse {
 
 /// A channel to a directory below, or to this same one if the path is empty.
 /// `most` channels may come from it at once, set apart from those of this
-/// one; if absent, they count for this one.
+/// one; if absent, they count for this one, and the service lets only a
+/// part of what it has come from it.
 ///
 /// Fails with [`Failure`].
 pub const ENTER: u32 = 2;
@@ -555,7 +557,8 @@ impl wire::Wire<'_> for EnterResponse {
 /// What comes after a name that was told, there or not any more, or from the
 /// first if it is empty, and whether more follows. The order is the service's
 /// own and never changes, so what is there all the time is told once,
-/// whatever changes meanwhile.
+/// whatever changes meanwhile. What is damaged is told as an empty file that
+/// never changed, and a file that a user's own key protects as any other.
 ///
 /// Fails with [`Failure`].
 pub const LIST: u32 = 3;
@@ -795,7 +798,8 @@ pub struct RemoveResponse;
 wire::empty!(RemoveResponse);
 
 /// Moves a file or a directory below this one. A file takes the place of
-/// another if `replace`, which is then removed; else it tells `exists`.
+/// another if `replace`, which is then removed; else it tells `exists`. A
+/// directory into itself is a `bad_name`.
 ///
 /// Fails with [`Failure`].
 pub const MOVE_TO: u32 = 7;

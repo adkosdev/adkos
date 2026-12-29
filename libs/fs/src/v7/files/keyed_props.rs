@@ -245,6 +245,10 @@ fn a_file_without_a_key_enters_no_directory_with_one() {
         files.place_in(aside, directory, &[7; 64], 1),
         Err(Error::BadName)
     );
+    for kind in [Kind::File, Kind::Directory] {
+        let made = files.create_in(at, kind, 1);
+        assert_eq!(made, Err(Error::BadName));
+    }
     assert_eq!(files.list(directory, 0, 1), Ok(vec![]));
 }
 

@@ -122,6 +122,21 @@ impl<D: Device> Files<D> {
         self.create_empty(Place::Path(ROOT, path), new_inode(kind, now), None)
     }
 
+    /// Makes an empty file or directory called `name` in a directory without a
+    /// key, and gives its handle.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Files::create`].
+    pub fn create_in(
+        &mut self,
+        (directory, name): (Owner, &[u8]),
+        kind: Kind,
+        now: u64,
+    ) -> Result<Owner, Error> {
+        self.create_empty(Place::In(directory, name), new_inode(kind, now), None)
+    }
+
     /// The handle that the next file made will have, which its key is wrapped
     /// for.
     ///
@@ -182,6 +197,7 @@ impl<D: Device> Files<D> {
         promised: Option<Owner>,
     ) -> Result<Owner, Error> {
         let (parent, name) = self.parent(place)?;
+        self.check_key(parent, &inode)?;
         self.check_absent(parent, name)?;
         let owner = self.new_inode(inode)?;
         if promised.is_some_and(|promised| promised != owner) {
@@ -733,7 +749,7 @@ impl<D: Device> Files<D> {
 
     /// Refuses a file without a key in a directory with one, where it would
     /// pass for a file of the account.
-    pub(super) fn check_key(&mut self, directory: Owner, inode: &Inode) -> Result<(), Error> {
+    fn check_key(&mut self, directory: Owner, inode: &Inode) -> Result<(), Error> {
         if self.open_directory(directory)?.has_key() && !inode.has_key() {
             return Err(Error::BadName);
         }

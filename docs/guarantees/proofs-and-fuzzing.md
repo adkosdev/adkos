@@ -137,8 +137,8 @@ Part of the [guarantees](../guarantees.md).
   `libs/gpt/src/proofs.rs::a_kept_table_lies_outside_the_partitions`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz wire_hello`, `fuzz protocols`, `fuzz serve_block`,
-  `fuzz serve_file`, `fuzz serve_sealed`, `fuzz serve_socket`, `fuzz fs_v7_structures`,
-  `fuzz fs_v7_files`, `fuzz fs_v7_volume`, `fuzz net_frames`, `fuzz dns_answer`.
+  `fuzz serve_directory`, `fuzz serve_file`, `fuzz serve_sealed`, `fuzz serve_socket`,
+  `fuzz fs_v7_structures`, `fuzz fs_v7_files`, `fuzz fs_v7_volume`, `fuzz net_frames`, `fuzz dns_answer`.
 - A request whose bell does not ring is taken back from its ring, so the
   driver never does it later with the data of another, and a lane whose
   answer did not come takes no more calls:
