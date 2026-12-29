@@ -96,7 +96,7 @@ fn request<'a>(source: &mut Source<'a>) -> Request<'a> {
     let path = Text(PATHS[source.below(PATHS.len())]);
     let to = Text(PATHS[source.below(PATHS.len())]);
     match source.below(9) {
-        7 => Request::List(ListRequest::default().with_after(path)),
+        7 => Request::List(ListRequest::default().with_after(Text(path.0))),
         0 | 1 => Request::Open(
             OpenRequest::default()
                 .with_path(path)
