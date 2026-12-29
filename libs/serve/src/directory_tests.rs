@@ -445,6 +445,9 @@ fn programs_that_take_every_channel_leave_max_of_users_for_the_users_service() {
         for _ in 0..MAX_CHANNELS * 10 {
             assert_eq!(served.enter(channel, path, READ, None), full);
         }
+        for most in [0, 1, u32::MAX] {
+            assert_eq!(served.enter(channel, path, READ, Some(most)), full);
+        }
     }
 }
 
