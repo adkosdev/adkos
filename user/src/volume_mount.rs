@@ -94,6 +94,13 @@ pub struct Opened {
 #[derive(Debug)]
 pub struct Blocks<D>(D);
 
+impl<D> Blocks<D> {
+    /// The partition.
+    pub const fn part(&self) -> &D {
+        &self.0
+    }
+}
+
 /// The files of a volume on a partition.
 pub type Volume<D> = Files<Blocks<D>>;
 
@@ -179,7 +186,12 @@ fn mount_encrypted<D: Part>(
         }
     }
     if next.is_some() || in_force != recorded.header_generation {
-        record(&mut files, next.unwrap_or(epoch), in_force)?;
+        let recorded = record(&mut files, next.unwrap_or(epoch), in_force);
+        if next.is_some() {
+            recorded?;
+        } else if let Err(refusal) = recorded {
+            system.say(refusal);
+        }
     }
     if next.is_some() && users.advance(is_kept) != next {
         return Err(b"files cannot move the boot counter");
@@ -261,6 +273,61 @@ fn store_header(
         Stored::Failed => b"files cannot replace the volume header",
     });
     stored
+}
+
+/// The copies of the header that the disk of the mounted `files` holds.
+pub fn headers<D: Part>(files: &mut Volume<D>) -> Option<[Vec<u8>; 2]> {
+    match disk::find(&mut files.device().0)? {
+        Held::Header(copies) => Some(copies),
+        Held::Scratch | Held::Older | Held::Unknown => None,
+    }
+}
+
+/// Why [`replace_header`] did not store the header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotReplaced {
+    /// It is not the one that follows the disk's.
+    BadHeader,
+    /// The disk refused it, and may hold it all the same.
+    Device,
+}
+
+/// Stores `header`, which follows the newest one on the disk of the mounted
+/// `files`, over the older copy and then over the other, so a cut in between
+/// leaves one of the two whole. The volume then takes no older one; when it
+/// cannot record that, the next boot does.
+///
+/// # Errors
+///
+/// Why the header was not stored.
+pub fn replace_header<D: Part>(
+    files: &mut Volume<D>,
+    header: &[u8],
+    system: &impl System,
+) -> Result<(), NotReplaced> {
+    let partition = files.device().0.bytes();
+    let claimed = |copy: &[u8]| {
+        let copies = header::read([copy, &[]], partition).ok()?;
+        Some(copies.claims().generation())
+    };
+    let copies = headers(files).ok_or(NotReplaced::Device)?;
+    let [first, second] = copies.each_ref().map(|copy| claimed(copy));
+    let next = first.max(second).and_then(|newest| newest.checked_add(1));
+    let generation = claimed(header)
+        .filter(|generation| Some(*generation) == next)
+        .ok_or(NotReplaced::BadHeader)?;
+    let place = usize::from(first >= second);
+    if store_header(&mut files.device().0, place, header, system) == Stored::Failed {
+        return Err(NotReplaced::Device);
+    }
+    let epoch = files.superblock().map(|recorded| recorded.epoch);
+    if let Err(refusal) = epoch
+        .map_err(|_| RECORD_EPOCH)
+        .and_then(|epoch| record(files, epoch, generation))
+    {
+        system.say(refusal);
+    }
+    Ok(())
 }
 
 /// Asks `users` for a new volume and makes it: the disk asks for its setup

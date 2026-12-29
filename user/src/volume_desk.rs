@@ -21,7 +21,7 @@ use adkos_wire as wire;
 
 use crate::account_answers::Answer;
 use crate::account_desk::{Desk, Files, System, short_of_memory};
-use crate::chip::{Chip, MachineSecret, Pinned, SealedBlob};
+use crate::chip::{Chip, MachineSecret, Pinned, Sealable, SealedBlob};
 use crate::client::{Client, Message};
 use crate::own_key::Boot;
 use crate::{MAX_MESSAGE, account, refusal, seal as sealing, volume};
@@ -30,6 +30,7 @@ mod anchor;
 mod answers;
 mod lockout;
 mod release;
+mod renewing;
 mod revocation;
 mod secret;
 mod secure_boot;
@@ -79,6 +80,12 @@ pub trait Storage: Files + Client {
     fn lend(&self, headers: [&[u8]; 2]) -> Option<u64>;
     /// The headers of `lens` bytes that `memory` holds, which it closes.
     fn take(&self, memory: u64, lens: [u32; 2]) -> Option<[Vec<u8>; 2]>;
+    /// The copies of the header that the disk holds now, and the bytes of its
+    /// partition.
+    fn headers(&self) -> Result<([Vec<u8>; 2], u64), Failure>;
+    /// Stores `header`, which follows the disk's, over the older copy and then
+    /// over the other.
+    fn replace_header(&self, header: &[u8]) -> Result<(), Failure>;
 }
 
 /// The machine `users` runs on, besides its TPM; a clone is the same machine.
@@ -165,8 +172,8 @@ struct Seal {
     writer: Option<Writer>,
     /// The number of the revocation index the seal requires.
     revocation: u32,
-    /// The mode the boot that sealed measured, which the header records.
-    mode: Mode,
+    /// The boot it was sealed to, which the header records.
+    boot: Option<Sealable>,
 }
 
 /// A seal a reseal replaces, with the name of the Secure Boot key its
@@ -259,6 +266,9 @@ pub struct VolumeDesk<F, S, T> {
     /// machine secret is withheld (see [`NOT_RAISED`]).
     release_lags: bool,
     disk: Disk,
+    /// Whether the disk may hold another header than [`Self::disk`] does,
+    /// after one that was not stored for certain.
+    header_in_doubt: bool,
     /// None while no open volume is checked against the boot counter.
     anchor: Option<Anchor>,
     /// Wrong disk secrets since the last right one, and when the last came.
@@ -284,6 +294,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             raise: None,
             release_lags: false,
             disk: Disk::Failed,
+            header_in_doubt: false,
             anchor: None,
             disk_attempts: DiskAttempts::default(),
         }
@@ -554,17 +565,19 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let blob = &seal.sealed.blob;
         let profile = sealing::profile(blob, seal.revocation).and_then(|profile| profile.encode());
         let writer = seal.writer.as_ref();
-        let mode = (seal.mode != Mode::Strict).then(|| alloc::vec![seal.mode.value()]);
+        let boot = seal.boot.as_ref();
+        let mode = boot.map(|boot| boot.mode);
+        let mode = mode.filter(|mode| *mode != Mode::Strict);
         for (kind, body) in [
             (RecordKind::LockoutAuth, lockout),
             (RecordKind::TpmProfile, profile),
-            (RecordKind::Boot, self.boot_record(blob)?),
+            (RecordKind::Boot, boot.map(Sealable::record)),
             (RecordKind::Writer, writer.map(|writer| writer.name.clone())),
             (
                 RecordKind::WriterKey,
                 writer.map(|writer| writer.blob.clone()),
             ),
-            (RecordKind::Mode, mode),
+            (RecordKind::Mode, mode.map(|mode| alloc::vec![mode.value()])),
         ] {
             header.remove_record(kind);
             if body.is_some_and(|body| !header.set_record(kind, 0, body)) {
@@ -621,7 +634,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             }
         };
         let server = password.is_empty();
-        let opened = if !server && !strong_pin(password.as_bytes()) {
+        let opened = if !server && !is_password(password) {
             Err("weak password")
         } else {
             self.open_reseal(&locked.stored, code)
@@ -1046,6 +1059,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             Request::Confirm(confirm) => self.confirm(confirm.end.0),
             Request::Start(start) => self.start(start.secret.0),
             Request::Reseal(reseal) => self.reseal(reseal.code.0, reseal.password.0),
+            Request::RenewDisk(renew) => self.renew_disk(renew.proof.0, renew.password.0),
             _ => {
                 let machine = self.machine()?;
                 let system = self.desk.system.clone();
@@ -1108,7 +1122,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
 }
 
 /// Checks that `typed` is the disk password or the disk recovery code (see
-/// [`Header::proves_owner`]); a server's own secret is not enough. Wrong attempts
+/// [`Header::owner_key`]); a server's own secret is not enough. Wrong attempts
 /// are delayed as at the disk prompt.
 fn prove_owner(
     system: &impl System,
@@ -1120,11 +1134,28 @@ fn prove_owner(
     let Disk::Open(header) = disk else {
         return Err(NO_STORAGE);
     };
+    owner_key(system, header, attempts, typed, machine).map(drop)
+}
+
+/// Whether the disk takes `text` as a password: a [`strong_pin`], and not one
+/// with the shape of a recovery code, which the prompt would take it for.
+fn is_password(text: &str) -> bool {
+    strong_pin(text.as_bytes()) && parse_code(text.as_bytes()).is_none()
+}
+
+/// The key of the volume with `header`, once `typed` proves its owner.
+fn owner_key(
+    system: &impl System,
+    header: &Header,
+    attempts: &mut DiskAttempts,
+    typed: &str,
+    machine: &MachineSecret,
+) -> Result<Secret<Key>, Failure> {
     attempts.attempt(
         || system.clock(),
         || {
             header
-                .proves_owner(typed.as_bytes(), machine)
+                .owner_key(typed.as_bytes(), machine)
                 .map_err(|refused| match refused {
                     Refused::NoMemory => short_of_memory(system),
                     Refused::Wrong => WRONG,

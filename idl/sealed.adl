@@ -3,7 +3,8 @@
 /// whole encrypted blocks. Each is named by its number and generation, and
 /// every method that takes one refuses with `denied` what has no key, so no
 /// number reaches a file of another program. `users` also anchors the volume in
-/// the TPM through it, with `written` and `anchor`.
+/// the TPM through it, with `written` and `anchor`, and replaces the volume's
+/// header with `headers` and `replace_header`.
 ///
 /// Blocks go in shared memory that the caller makes, and so pays for, and
 /// lends with the write right and no time limit, also to `write`. `files`
@@ -47,6 +48,8 @@ protocol sealed = 41 @since(0) {
         bad_key = 15,
         /// The volume already records a later epoch.
         bad_epoch = 16,
+        /// The header is not the one that follows the disk's.
+        bad_header = 17,
     }
 
     struct File { inode: u64; generation: u64; }
@@ -97,4 +100,12 @@ protocol sealed = 41 @since(0) {
     /// copy of the disk that records an earlier one is then out of step with
     /// the counter. An `epoch` already recorded changes nothing.
     @11 anchor(epoch: u64) -> () ! Failure;
+    /// The copies of the volume's header as the disk holds them now: `first`
+    /// bytes and then `second` bytes of `copies`, either 0 for one it does not
+    /// hold, in a partition of `partition` bytes.
+    @12 headers() -> (copies: handle<memory>, first: u32, second: u32, partition: u64) ! Failure;
+    /// Stores the header of `length` bytes that `header` holds, the next one
+    /// after the disk's, over the older copy and then over the other. After a
+    /// failure the disk may hold either.
+    @13 replace_header(header: handle<memory>, length: u32) -> () ! Failure;
 }

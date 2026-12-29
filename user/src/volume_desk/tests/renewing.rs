@@ -1,0 +1,273 @@
+//! A new password for a disk that is open, and what the one before opens
+//! after it.
+
+use super::*;
+use crate::account::RenewDiskRequest;
+
+fn renew(desk: &mut Service<'_>, proof: &str, password: &str) -> Result<(), Failure> {
+    let request = RenewDiskRequest::default()
+        .with_proof(Text(proof))
+        .with_password(Text(password));
+    match desk.handle(&Request::RenewDisk(request))? {
+        Answer::Done => Ok(()),
+        _ => panic!("not what a new password answers"),
+    }
+}
+
+/// The disk of `world` opened with `password`, as a boot leaves it.
+fn open<'w>(world: &'w World, password: &str) -> Service<'w> {
+    let mut desk = world.boot();
+    start(&mut desk, password).unwrap();
+    desk
+}
+
+/// Asserts that only `password`, of the two, opens the disk, and that the
+/// `recovery` code still does.
+fn only_opens_with(world: &World, password: &str, recovery: &str) {
+    let other = if password == PASSWORD {
+        OTHER_PASSWORD
+    } else {
+        PASSWORD
+    };
+    assert_eq!(start(&mut world.boot(), other), Err(WRONG));
+    assert_eq!(start(&mut world.boot(), recovery), Ok(()));
+    assert_eq!(opens(world, password), Ok(()));
+    assert_eq!(revocations(world), [revocation(world).0]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_new_password_replaces_the_one_before_again_and_again() {
+    let (world, recovery) = ready();
+    let mut desk = open(&world, PASSWORD);
+    let first = revocation(&world);
+    assert_eq!(renew(&mut desk, PASSWORD, OTHER_PASSWORD), Ok(()));
+    let second = revocation(&world);
+    assert_eq!(revocations(&world), [second.0]);
+    assert_ne!((first.0, first.1), (second.0, second.1));
+    assert_eq!(renew(&mut desk, PASSWORD, WRONG_PASSWORD), Err(WRONG));
+    assert_eq!(unlock(&mut desk), Ok(()));
+    assert!(world.disk.holds_no_memory());
+    only_opens_with(&world, OTHER_PASSWORD, &recovery);
+
+    let mut desk = open(&world, OTHER_PASSWORD);
+    assert_eq!(renew(&mut desk, &recovery, WRONG_PASSWORD), Ok(()));
+    assert_eq!(renew(&mut desk, WRONG_PASSWORD, PASSWORD), Ok(()));
+    only_opens_with(&world, PASSWORD, &recovery);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn an_older_copy_of_the_disk_does_not_bring_the_old_password_back() {
+    let (world, recovery) = ready();
+    let mut desk = open(&world, PASSWORD);
+    let copied = (
+        world.disk.copies.borrow().clone(),
+        world.disk.lowest.get(),
+        world.disk.epoch.get(),
+    );
+    assert_eq!(renew(&mut desk, PASSWORD, OTHER_PASSWORD), Ok(()));
+    desk.anchor_if_due();
+    let anchored = world.disk.epoch.get();
+    assert_eq!(world.chip.borrow().counter, Some(anchored));
+    assert!(anchored > copied.2);
+    drop(desk);
+
+    let current = world.disk.copies.replace(copied.0);
+    let lowest = world.disk.lowest.replace(copied.1);
+    for epoch in [copied.2, anchored] {
+        world.disk.epoch.set(epoch);
+        assert_eq!(start(&mut world.boot(), PASSWORD), Err("reseal"));
+        assert_eq!(start(&mut world.boot(), OTHER_PASSWORD), Err("reseal"));
+    }
+
+    world.disk.copies.replace(current);
+    world.disk.lowest.set(lowest);
+    world.disk.epoch.set(copied.2);
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, OTHER_PASSWORD), Err("out of step"));
+    assert_eq!(start(&mut desk, &recovery), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_password_is_replaced_only_by_its_owner_and_only_by_a_strong_one() {
+    let (world, recovery) = ready();
+    let mut desk = world.boot();
+    assert!(renew(&mut desk, PASSWORD, OTHER_PASSWORD).is_err());
+    start(&mut desk, PASSWORD).unwrap();
+    let before = world.disk.copies.borrow().clone();
+    let another_disks = code_text(&[9; CODE]);
+    let another_disks = core::str::from_utf8(another_disks.expose()).unwrap();
+    let shouted = another_disks.to_uppercase();
+    for (proof, password, refusal) in [
+        (WRONG_PASSWORD, OTHER_PASSWORD, WRONG),
+        (another_disks, OTHER_PASSWORD, WRONG),
+        (PASSWORD, another_disks, "weak password"),
+        (PASSWORD, &shouted, "weak password"),
+        ("", OTHER_PASSWORD, WRONG),
+        (PASSWORD, "", "weak password"),
+        (PASSWORD, "short", "weak password"),
+    ] {
+        assert_eq!(renew(&mut desk, proof, password), Err(refusal));
+    }
+    assert_eq!(*world.disk.copies.borrow(), before);
+    drop(desk);
+    only_opens_with(&world, PASSWORD, &recovery);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_disk_opened_with_its_recovery_code_alone_is_sealed_again_first() {
+    let (world, recovery) = ready();
+    let mut desk = open(&world, &recovery);
+    assert!(renew(&mut desk, &recovery, OTHER_PASSWORD).is_err());
+    only_opens_with(&world, PASSWORD, &recovery);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn without_a_tpm_the_disk_itself_takes_only_the_new_password() {
+    let world = World::default();
+    let [recovery, ..] = setup(&mut world.boot_without_tpm(), "ana", PASSWORD).unwrap();
+    let mut desk = world.boot_without_tpm();
+    start(&mut desk, PASSWORD).unwrap();
+    assert_eq!(renew(&mut desk, PASSWORD, OTHER_PASSWORD), Ok(()));
+    let mut desk = world.boot_without_tpm();
+    assert_eq!(start(&mut desk, PASSWORD), Err(WRONG));
+    assert_eq!(start(&mut desk, OTHER_PASSWORD), Ok(()));
+    assert_eq!(unlock(&mut desk), Ok(()));
+    assert_eq!(start(&mut world.boot_without_tpm(), &recovery), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_tpm_that_fails_before_the_disk_changed_leaves_the_old_password() {
+    let (world, recovery) = ready();
+    let mut desk = open(&world, PASSWORD);
+    let before = world.disk.copies.borrow().clone();
+    for call in ["sealable", "define_revocation", "seal"] {
+        world.fail(call, "cut");
+        for _ in 0..3 {
+            assert_eq!(renew(&mut desk, PASSWORD, OTHER_PASSWORD), Err("cut"));
+        }
+        world.mend();
+        assert_eq!(*world.disk.copies.borrow(), before, "{call}");
+        assert!(revocations(&world).contains(&revocation(&world).0));
+        only_opens_with(&world, PASSWORD, &recovery);
+        desk = open(&world, PASSWORD);
+    }
+    assert_eq!(renew(&mut desk, PASSWORD, OTHER_PASSWORD), Ok(()));
+    only_opens_with(&world, OTHER_PASSWORD, &recovery);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_header_not_stored_for_certain_deletes_no_index_until_the_next_boot() {
+    let (world, recovery) = ready();
+    let mut desk = open(&world, PASSWORD);
+    world.disk.worn.set(true);
+    let refused = renew(&mut desk, PASSWORD, OTHER_PASSWORD);
+    assert_eq!(refused, Err("storage device"));
+    world.disk.worn.set(false);
+    assert_eq!(revocations(&world), HANDLES);
+    let refused = renew(&mut desk, PASSWORD, OTHER_PASSWORD);
+    assert_eq!(refused, Err("disk header in doubt"));
+    drop(desk);
+    only_opens_with(&world, PASSWORD, &recovery);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_header_the_disk_only_says_it_stored_deletes_no_index() {
+    let (world, recovery) = ready();
+    let mut desk = open(&world, PASSWORD);
+    world.disk.forgets.set(true);
+    let refused = renew(&mut desk, PASSWORD, OTHER_PASSWORD);
+    assert_eq!(refused, Err("disk header in doubt"));
+    assert_eq!(revocations(&world), HANDLES);
+    drop(desk);
+    only_opens_with(&world, PASSWORD, &recovery);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn wrong_proofs_wait_with_those_for_an_account() {
+    let (world, _) = ready();
+    let mut desk = open(&world, PASSWORD);
+    for _ in 0..attempts::FREE {
+        let refused = renew(&mut desk, WRONG_PASSWORD, OTHER_PASSWORD);
+        assert_eq!(refused, Err(WRONG));
+    }
+    let waits = renew(&mut desk, PASSWORD, OTHER_PASSWORD);
+    assert!(waits.is_err() && waits != Err(WRONG));
+    assert_eq!(create(&mut desk, "mia", PASSWORD), waits);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn power_lost_between_the_two_copies_leaves_the_new_password() {
+    let (world, recovery) = ready();
+    let mut desk = open(&world, PASSWORD);
+    world.disk.cut.set(true);
+    let refused = renew(&mut desk, PASSWORD, OTHER_PASSWORD);
+    assert_eq!(refused, Err(NO_STORAGE));
+    assert_eq!(revocations(&world), HANDLES);
+    drop(desk);
+    world.disk.cut.set(false);
+    only_opens_with(&world, OTHER_PASSWORD, &recovery);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn an_index_the_tpm_kept_is_deleted_on_the_next_boot() {
+    let (world, recovery) = ready();
+    let mut desk = open(&world, PASSWORD);
+    world.fail("remove_revocation", "gone");
+    assert_eq!(renew(&mut desk, PASSWORD, OTHER_PASSWORD), Ok(()));
+    assert!(world.told("users warning replaced seals may still open reason=gone"));
+    assert_eq!(revocations(&world), HANDLES);
+    world.mend();
+    drop(desk);
+    only_opens_with(&world, OTHER_PASSWORD, &recovery);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_secret_is_sealed_only_to_what_opened_it_on_this_boot() {
+    let (world, recovery) = ready();
+    let mut desk = open(&world, PASSWORD);
+    for (forged, mode) in [
+        (Some([4, 9, ROOT_KEY]), Mode::Strict),
+        (Some([5, 7, ROOT_KEY]), Mode::Strict),
+        (Some([4, 7, 13]), Mode::Strict),
+        (None, Mode::NoIommu),
+    ] {
+        world.chip.borrow_mut().forged = forged;
+        world.chip.borrow_mut().mode = Ok(mode);
+        let refused = renew(&mut desk, PASSWORD, OTHER_PASSWORD);
+        assert_eq!(refused, Err("tampered"));
+        assert_eq!(revocations(&world), [revocation(&world).0]);
+    }
+    world.chip.borrow_mut().mode = Ok(Mode::Strict);
+    index_at(&world, (4, 5));
+    assert!(renew(&mut desk, PASSWORD, OTHER_PASSWORD).is_err());
+    assert_eq!(revocations(&world), [revocation(&world).0]);
+    drop(desk);
+    index_at(&world, (3, 5));
+    only_opens_with(&world, PASSWORD, &recovery);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_header_swapped_on_the_disk_since_it_opened_is_not_replaced() {
+    let (world, _) = ready();
+    let mut desk = open(&world, PASSWORD);
+    let key = world.disk.key();
+    let mut other = world.disk.header();
+    other.key_generation = other.key_generation.checked_add(1).unwrap();
+    world.disk.put(&other, &key);
+    let refused = renew(&mut desk, PASSWORD, OTHER_PASSWORD);
+    assert_eq!(refused, Err("tampered"));
+    assert_eq!(world.disk.header().key_generation, other.key_generation);
+}

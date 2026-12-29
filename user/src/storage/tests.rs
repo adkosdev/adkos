@@ -3,7 +3,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use core::cell::{Cell, RefCell};
 
-use adkos_wire::{Header, Kind};
+use adkos_wire::{Handle, Header, Kind};
 
 use super::*;
 use crate::volume_desk::Storage as _;
@@ -76,10 +76,32 @@ impl super::Service for Service {
 
     fn ask<'b, T: Wire<'b>>(
         &self,
-        _: &sealed::Request<'_>,
-        _: (&'b mut [u8; MAX_MESSAGE], &'b mut u64),
+        request: &sealed::Request<'_>,
+        (buffer, slot): (&'b mut [u8; MAX_MESSAGE], &'b mut u64),
     ) -> Result<T, SealedFault> {
-        unreachable!()
+        self.works().map_err(|_| SealedFault::Status(1))?;
+        let slot = core::slice::from_mut(slot);
+        let encoded = match request {
+            sealed::Request::Headers(_) => {
+                let answer = sealed::HeadersResponse::default()
+                    .with_copies(Handle::new(HANDLE))
+                    .with_first(3)
+                    .with_second(5)
+                    .with_partition(77);
+                adkos_wire::answer(&HEADER, Ok(&answer), 0, buffer, slot)
+            }
+            sealed::Request::ReplaceHeader(request) => {
+                assert_eq!(request.header.raw(), HANDLE);
+                let len = usize::try_from(request.length).unwrap();
+                assert_eq!(len, self.given.borrow().len());
+                let answer = sealed::ReplaceHeaderResponse::default();
+                adkos_wire::answer(&HEADER, Ok(&answer), 0, buffer, slot)
+            }
+            _ => unreachable!(),
+        };
+        let (len, handles) = encoded.unwrap();
+        let (_, body) = Header::decode(&buffer[..len]).unwrap();
+        Ok(adkos_wire::decode(body, &slot[..handles], 0).unwrap())
     }
 
     fn lend_block<T>(
@@ -216,4 +238,19 @@ fn the_messages_and_the_headers_go_through_whole() {
     let gone = failing(Fault::Channel(Error::PeerClosed));
     assert_eq!(gone.wait(&mut buffer), Err("no storage"));
     assert_eq!(gone.answer(b"key", Some(HANDLE)), Err(Error::PeerClosed));
+}
+
+#[test]
+fn the_headers_go_both_ways_whole() {
+    let storage = storage();
+    let copies = [vec![1; 3], vec![1; 5]];
+    assert_eq!(storage.headers(), Ok((copies, 77)));
+    assert_eq!(storage.replace_header(b"header"), Ok(()));
+    assert_eq!(*storage.0.given.borrow(), b"header");
+    assert_eq!(storage.0.released.get(), 0, "files closes it");
+
+    let storage = failing(Fault::Status(1));
+    assert!(storage.headers().is_err());
+    assert_eq!(storage.replace_header(b"header"), Err("storage"));
+    assert_eq!(storage.0.released.get(), HANDLE);
 }

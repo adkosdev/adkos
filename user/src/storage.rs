@@ -169,6 +169,14 @@ impl<F: Service> volume_desk::Storage for Storage<F> {
         self.anchor(epoch)
     }
 
+    fn headers(&self) -> Result<([Vec<u8>; 2], u64), Failure> {
+        self.held_headers()
+    }
+
+    fn replace_header(&self, header: &[u8]) -> Result<(), Failure> {
+        self.store_header(header)
+    }
+
     fn lend(&self, headers: [&[u8]; 2]) -> Option<u64> {
         self.0.lend(headers)
     }

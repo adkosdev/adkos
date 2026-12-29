@@ -2,7 +2,6 @@
 //! kernel, which last from one boot to the next.
 
 use alloc::collections::{BTreeMap, VecDeque};
-use alloc::format;
 use alloc::string::ToString;
 use alloc::vec;
 use core::cell::{Cell, RefCell};
@@ -10,7 +9,7 @@ use core::cell::{Cell, RefCell};
 use adkos_secure_boot::SecureBootKey;
 use adkos_secure_boot::measured::StagedKeys;
 use adkos_tpm::revocation::{Bit, HANDLES, Index};
-use adkos_tpm::{Format, Hash, MODULUS, Profile, Requirement};
+use adkos_tpm::{Format, Hash, MODULUS, Profile, ReleasePolicy, Requirement};
 use adkos_vault::account::Store;
 use adkos_vault::account::manage::Homes;
 use adkos_vault::home::memory::Shelf;
@@ -61,6 +60,8 @@ pub(super) struct Disk {
     key: RefCell<Vec<u8>>,
     /// It cannot store a header it is given.
     pub(super) worn: Cell<bool>,
+    /// It says that it stored a header it did not.
+    pub(super) forgets: Cell<bool>,
     /// The headers it stored after the setup's.
     pub(super) stored: Cell<u32>,
     /// The power goes once it stored the first copy of a header.
@@ -181,17 +182,7 @@ impl Disk {
         if let Some((place, stored)) = header {
             kept = self.worn.get();
             if !kept {
-                let mut copies = self.copies.borrow_mut();
-                let [first, second] = copies.as_mut().unwrap();
-                let (to, other) = match place {
-                    0 => (first, second),
-                    _ => (second, first),
-                };
-                to.clone_from(&stored);
-                self.stored.set(self.stored.get().checked_add(1).unwrap());
-                if !self.cut.get() {
-                    *other = stored;
-                }
+                self.store(usize::from(place), stored);
             }
         }
         if epoch == 0 {
@@ -202,6 +193,18 @@ impl Disk {
         self.lowest.set(self.header().generation());
         let advance = volume::AdvanceRequest::default().with_kept(kept);
         self.ask(&volume::Request::Advance(advance));
+    }
+
+    /// Stores `header` in the copy at `place`, and in the other unless the
+    /// power goes.
+    fn store(&self, place: usize, header: Vec<u8>) {
+        let mut copies = self.copies.borrow_mut();
+        let copies = copies.as_mut().unwrap();
+        copies[place].clone_from(&header);
+        self.stored.set(self.stored.get().checked_add(1).unwrap());
+        if !self.cut.get() {
+            copies[usize::from(place == 0)] = header;
+        }
     }
 
     pub(super) fn key(&self) -> Key {
@@ -376,6 +379,27 @@ impl Storage for &Disk {
         Ok(())
     }
 
+    fn headers(&self) -> Result<([Vec<u8>; 2], u64), Failure> {
+        self.serving()?;
+        Ok((self.copies.borrow().clone().unwrap(), PARTITION))
+    }
+
+    fn replace_header(&self, header: &[u8]) -> Result<(), Failure> {
+        if self.worn.get() {
+            return Err("storage device");
+        }
+        if self.forgets.get() {
+            return Ok(());
+        }
+        self.store(0, header.to_vec());
+        self.written.set(true);
+        if self.cut.get() {
+            return Err(NO_STORAGE);
+        }
+        self.lowest.set(self.header().generation());
+        Ok(())
+    }
+
     fn lend(&self, headers: [&[u8]; 2]) -> Option<u64> {
         if self.full.get() {
             return None;
@@ -395,7 +419,7 @@ impl Storage for &Disk {
 struct Object {
     secret: [u8; SECRET],
     auth: Vec<u8>,
-    boot: [u8; 2],
+    measured: [Vec<u8>; 3],
     writer: Vec<u8>,
     values: Vec<(u64, u64)>,
     revocation: IndexKept,
@@ -419,6 +443,9 @@ pub(super) struct ChipState {
     /// PCR 4 and PCR 7, each a byte repeated.
     pub(super) boot: [u8; 2],
     pub(super) mode: Result<Mode, Failure>,
+    /// What a device on its bus answers before a seal for PCRs 4, 7 and 12,
+    /// each a byte repeated.
+    pub(super) forged: Option<[u8; 3]>,
     pub(super) capped: bool,
     objects: Vec<Object>,
     /// The auth value of each signing key, from number 1 on.
@@ -444,6 +471,7 @@ impl Default for ChipState {
             primary: 1,
             boot: [4, 7],
             mode: Ok(Mode::Strict),
+            forged: None,
             capped: false,
             objects: Vec::new(),
             keys: Vec::new(),
@@ -458,6 +486,8 @@ impl Default for ChipState {
     }
 }
 
+/// PCR 12 on every boot, a byte repeated.
+pub(super) const ROOT_KEY: u8 = 12;
 const PROFILE: Profile = Profile {
     hash: Hash::Sha256,
     aes: 256,
@@ -472,7 +502,7 @@ impl ChipState {
     /// PCRs 4, 7 and 12.
     fn measured(&self) -> [Vec<u8>; 3] {
         let [loader, secure] = self.boot;
-        [loader, secure, 12].map(|byte| vec![byte; 32])
+        [loader, secure, ROOT_KEY].map(|byte| vec![byte; 32])
     }
 
     /// The name of the primary, as a blob pins it.
@@ -516,11 +546,6 @@ impl ChipState {
         assert_eq!(pinned.name, self.name(), "another TPM's primary");
         self.counter.ok_or("counter replaced")
     }
-}
-
-/// The digest of a branch of a seal, by the `values` it opens to.
-fn branch((keys, floor): (u64, u64)) -> Vec<u8> {
-    adkos_crypto::sha256(format!("{keys} {floor}").as_bytes()).to_vec()
 }
 
 /// The bit that `sealed` needs clear.
@@ -589,7 +614,7 @@ impl Chip for &Chips {
         let clear = clear(sealed);
         let held = chip.revocations.get(&clear.handle) == Some(&object.revocation);
         let holds = opens && held && clear.number == object.bit;
-        if chip.capped || object.boot != chip.boot || !holds {
+        if chip.capped || object.measured != chip.measured() || !holds {
             return Err("locked");
         }
         if object.auth != auth {
@@ -605,12 +630,17 @@ impl Chip for &Chips {
         Ok(())
     }
 
-    fn sealable(&mut self) -> Result<Sealable, Failure> {
+    fn sealable(&mut self, bank: Option<Hash>, is_capped: bool) -> Result<Sealable, Failure> {
         let chip = self.borrow();
-        assert!(!chip.capped, "sealed after the cap");
+        chip.works("sealable")?;
+        assert_eq!(chip.capped, is_capped, "PCR 15");
+        assert!(bank.is_none_or(|bank| bank == Hash::Sha256));
         Ok(Sealable {
             hash: Hash::Sha256,
-            measured: chip.measured(),
+            measured: chip.forged.map_or_else(
+                || chip.measured(),
+                |forged| forged.map(|byte| vec![byte; 32]),
+            ),
             mode: chip.mode?,
         })
     }
@@ -627,31 +657,26 @@ impl Chip for &Chips {
         let mut chip = self.borrow_mut();
         chip.works("seal")?;
         assert_eq!(proved.name, chip.name());
-        assert_eq!(boot.measured, chip.measured());
         assert_eq!(Ok(boot.mode), chip.mode);
+        let options = adkos_tpm::options_pcr(boot.hash, boot.mode.mark());
+        let policy = ReleasePolicy::new(boot.hash, &boot.measured, &options, required, raised);
+        let policy = policy.unwrap();
         let number = u8::try_from(chip.objects.len()).unwrap();
         let values: Vec<_> = [required.values].into_iter().chain(raised).collect();
-        let branches: Vec<_> = values.iter().map(|values| branch(*values)).collect();
         let object = Object {
             secret: *secret.expose(),
             auth: auth.to_vec(),
-            boot: chip.boot,
+            measured: boot.measured.clone(),
             writer: required.revocation.writer.to_vec(),
             values,
             revocation: kept(&required.revocation),
             bit: required.bit,
         };
-        let clear = Bit {
-            handle: required.revocation.handle,
-            number: required.bit,
-        };
         chip.objects.push(object);
-        let format = match &branches[..] {
-            [held, raised] => Format::Either(clear, [held, raised]),
-            _ => Format::Release(clear),
-        };
-        let blob = chip.blob(&SEALED, number, format);
-        Ok(SealedBlob { blob, branches })
+        Ok(SealedBlob {
+            blob: chip.blob(&SEALED, number, policy.format()),
+            branches: policy.branches(),
+        })
     }
 
     fn proved_primary(&mut self, _: Hash, _: Mode) -> Result<Pinned, Failure> {

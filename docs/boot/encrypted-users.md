@@ -440,6 +440,9 @@ accepts either case and refuses a code whose groups do not check; the
 recovery slot wraps the 32 bytes, so the code opens it however it is typed.
 Users created later get no disk slot, and changing the first user's password
 does not change the disk password ([Known debt](../debt.md#known-debt)).
+`users` changes the disk's own with `renew_disk`, proved by the one it has or
+the recovery code ([revoking a slot](../volume.md#revoking-a-slot)); no command
+of the shell asks for it yet.
 
 With a TPM, a sealed volume is also checked against a boot counter, so a
 whole copy of the disk put back from an earlier boot opens only with the
@@ -468,7 +471,7 @@ does not open at the next one either. `users` reads the counter again, has
 moves the counter: `users anchored the disk`. A power loss or a TPM that fails
 in between leaves the volume one ahead, which opens, and `users` finishes that
 anchor at a later look, with one more if the disk was written in between. It
-anchors right after a password or a recovery key is replaced, a one-use code
+anchors right after a password, the disk's too, or a recovery key is replaced, a one-use code
 is spent or an account is removed, and otherwise looks every 10 minutes
 whether anything was written. The counter is in the TPM's NV memory, which
 wears, so there are at most 4 anchors in a row, the last 2 only for those
