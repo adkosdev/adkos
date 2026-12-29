@@ -221,7 +221,7 @@ impl wire::Wire<'_> for AboutResponse {
 }
 
 /// The bytes from `offset`, at most `most`: fewer only at the end of the
-/// file or of what fits in the answer.
+/// file or past the most that one call gives.
 ///
 /// Fails with [`Failure`].
 pub const READ: u32 = 2;
@@ -484,11 +484,11 @@ pub struct DateResponse;
 wire::empty!(DateResponse);
 
 /// Lends memory for `read_into` and `write_from`, which is named by the
-/// number returned. Refused for memory the client holds for a limited time.
-/// One held only to read serves only to write from. Only the channel that
-/// lent it can name it. The loan ends when `take_back` is answered or, once
-/// that channel closed, when no call uses the memory any more: a client that
-/// wants to use it again waits for `take_back`.
+/// number returned. Refused for memory that the client holds only to read
+/// or for a limited time. Only the channel that lent it can name it. The
+/// loan ends when `take_back` is answered or, once that channel closed,
+/// when no call uses the memory any more: a client that wants to use it
+/// again waits for `take_back`.
 ///
 /// Fails with [`Failure`].
 pub const LEND_MEMORY: u32 = 7;
@@ -592,7 +592,8 @@ pub struct TakeBackResponse;
 
 wire::empty!(TakeBackResponse);
 
-/// As `read`, to `at` of a region.
+/// As `read`, to `at` of a region, which has room for `most`. One
+/// call gives 1 MiB at most.
 ///
 /// Fails with [`Failure`].
 pub const READ_INTO: u32 = 9;
@@ -686,7 +687,8 @@ impl wire::Wire<'_> for ReadIntoResponse {
 }
 
 /// As `write`, `length` bytes from `at` of a region. The client does not
-/// change them until it is answered, or the file may hold any mix.
+/// change them until it is answered, or the file may hold any mix. More than
+/// 1 MiB is a `bad_value`.
 ///
 /// Fails with [`Failure`].
 pub const WRITE_FROM: u32 = 10;

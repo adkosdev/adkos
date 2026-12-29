@@ -6,6 +6,7 @@
 extern crate std;
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::format;
 use std::string::{String, ToString};
 use std::vec;
@@ -27,10 +28,11 @@ use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE, Text, Wire, reply, status};
 
 use crate::channels::{Channels, Directory, MAX_CHANGED, MAX_CHANNELS, MAX_FROM_ONE};
 use crate::directory::{Pairs, Service};
+use crate::open_file::Memories;
 use crate::tests::{mounted, new_files};
 
-const HOME: u64 = 1;
-const NOW: u64 = 77;
+pub(crate) const HOME: u64 = 1;
+pub(crate) const NOW: u64 = 77;
 const NONE: How = How(0);
 const READ: Rights = Rights::READ;
 const WRITE: Rights = Rights::WRITE;
@@ -38,10 +40,12 @@ const ARRANGE: Rights = Rights::ARRANGE;
 
 /// Channels by number: the end kept is even and the one given is the next.
 #[derive(Default)]
-struct Ends {
-    made: u64,
-    closed: Vec<u64>,
-    is_out: bool,
+pub(crate) struct Ends {
+    pub made: u64,
+    pub closed: Vec<u64>,
+    pub is_out: bool,
+    /// The memory lent, by its handle.
+    pub lent: BTreeMap<u64, Vec<u8>>,
 }
 
 impl Pairs for Ends {
@@ -55,18 +59,45 @@ impl Pairs for Ends {
     }
 }
 
-struct Served<'d> {
-    files: Files<&'d mut Memory>,
-    channels: Channels,
-    ends: Ends,
-    bytes: [u8; MAX_MESSAGE],
-    handles: [u64; MAX_HANDLES],
+impl Memories for Ends {
+    fn size(&mut self, memory: u64) -> Option<u64> {
+        self.lent.get(&memory).map(|lent| lent.len() as u64)
+    }
+
+    fn read(&mut self, memory: u64, at: u64, bytes: &mut [u8]) -> bool {
+        let at = usize::try_from(at).unwrap();
+        bytes.copy_from_slice(&self.lent[&memory][at..at + bytes.len()]);
+        true
+    }
+
+    /// Memory of an odd length takes nothing, as if it was cut meanwhile.
+    fn write(&mut self, memory: u64, at: u64, bytes: &[u8]) -> bool {
+        let at = usize::try_from(at).unwrap();
+        let lent = self.lent.get_mut(&memory).unwrap();
+        let is_writable = lent.len().is_multiple_of(2);
+        if is_writable {
+            lent[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        is_writable
+    }
+
+    fn end(&mut self, memory: u64) {
+        self.lent.remove(&memory);
+    }
+}
+
+pub(crate) struct Served<'d> {
+    pub files: Files<&'d mut Memory>,
+    pub channels: Channels,
+    pub ends: Ends,
+    pub bytes: [u8; MAX_MESSAGE],
+    pub handles: [u64; MAX_HANDLES],
 }
 
 impl<'d> Served<'d> {
     /// A volume whose directory `home` is lent as [`HOME`], beside a file and
     /// the tree of the users service.
-    fn new(disk: &'d mut Memory) -> Self {
+    pub fn new(disk: &'d mut Memory) -> Self {
         let mut files = new_files(disk);
         files.create("/users", Made::Directory, 0).unwrap();
         files.create_with("/beside", b"not lent", 0).unwrap();
@@ -97,7 +128,7 @@ impl<'d> Served<'d> {
     }
 
     /// The clients that are told that something changed.
-    fn due(&mut self) -> Vec<u64> {
+    pub fn due(&mut self) -> Vec<u64> {
         let mut due = Vec::new();
         assert!(self.channels.tell(|channel| {
             due.push(channel);
@@ -126,7 +157,7 @@ impl<'d> Served<'d> {
         reply(&head, body, &self.handles[..count], directory::SINCE).unwrap()
     }
 
-    fn open(&mut self, on: u64, path: &str, how: How, rights: Rights) -> Result<u64, Failure> {
+    pub fn open(&mut self, on: u64, path: &str, how: How, rights: Rights) -> Result<u64, Failure> {
         let open = OpenRequest::default()
             .with_path(Text(path))
             .with_how(how)
@@ -163,7 +194,7 @@ impl<'d> Served<'d> {
         answer.map(drop).map_err(failure)
     }
 
-    fn remove(&mut self, on: u64, path: &str, kind: Kind) -> Result<(), Failure> {
+    pub fn remove(&mut self, on: u64, path: &str, kind: Kind) -> Result<(), Failure> {
         let remove = RemoveRequest::default()
             .with_path(Text(path))
             .with_kind(kind);
@@ -171,7 +202,7 @@ impl<'d> Served<'d> {
         answer.map(drop).map_err(failure)
     }
 
-    fn move_to(&mut self, on: u64, path: &str, to: &str, replace: bool) -> Result<(), Failure> {
+    pub fn move_to(&mut self, on: u64, path: &str, to: &str, replace: bool) -> Result<(), Failure> {
         let moved = MoveToRequest::default()
             .with_path(Text(path))
             .with_to(Text(to))
@@ -180,13 +211,13 @@ impl<'d> Served<'d> {
         answer.map(drop).map_err(failure)
     }
 
-    fn watch(&mut self, on: u64, watch: bool) -> Result<(), Failure> {
+    pub fn watch(&mut self, on: u64, watch: bool) -> Result<(), Failure> {
         let watch = WatchRequest::default().with_on(watch);
         let answer: Result<WatchResponse, _> = self.ask(on, &Request::Watch(watch));
         answer.map(drop).map_err(failure)
     }
 
-    fn changes(&mut self, on: u64) -> Result<(Vec<String>, bool, bool), Failure> {
+    pub fn changes(&mut self, on: u64) -> Result<(Vec<String>, bool, bool), Failure> {
         let changes = Request::Changes(ChangesRequest::default());
         let answer: ChangesResponse<'_> = self.ask(on, &changes).map_err(failure)?;
         let names = answer.names.as_slice().iter();
@@ -195,7 +226,7 @@ impl<'d> Served<'d> {
     }
 
     /// Makes the file `path` with `data`, as if it was written through a channel.
-    fn put(&mut self, path: &str, data: &[u8]) {
+    pub fn put(&mut self, path: &str, data: &[u8]) {
         let made = self.open(HOME, path, How::MAKE, WRITE).unwrap();
         self.channels.close(made);
         let (file, _) = self.files.lookup(&format!("/home/{path}")).unwrap();
@@ -539,7 +570,7 @@ fn a_watch_tells_what_changed_there_and_not_below() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
     served.make(HOME, "d").unwrap();
-    served.open(HOME, "beside", How::MAKE, WRITE).unwrap();
+    served.open(HOME, "other", How::MAKE, WRITE).unwrap();
     served.watch(HOME, true).unwrap();
     assert!(served.due().is_empty());
     served.make(HOME, "d/below").unwrap();
@@ -726,7 +757,7 @@ fn a_call_that_fails_leaves_no_channel_and_no_file() {
         count += 1;
         let made = served.open(HOME, &format!("{count:0>250}"), How::MAKE, READ);
         match made {
-            Ok(made) => served.channels.close(made),
+            Ok(made) => drop(served.channels.close(made)),
             Err(failed) => break failed,
         }
     };

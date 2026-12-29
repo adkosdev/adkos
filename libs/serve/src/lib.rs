@@ -18,11 +18,14 @@ pub mod block;
 pub mod channels;
 pub mod directory;
 pub mod file;
+pub mod open_file;
 pub mod sealed;
 pub mod socket;
 
 #[cfg(test)]
 mod directory_tests;
+#[cfg(test)]
+mod open_file_tests;
 #[cfg(test)]
 mod sealed_tests;
 #[cfg(test)]

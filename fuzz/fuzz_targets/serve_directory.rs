@@ -1,8 +1,9 @@
-//! A run of directory requests built by the IDL's generated code and by hand,
-//! on channels to a directory and to those below it, answered by the code
-//! `files` runs over an `adkfs` volume in memory. Every answer must encode, no
-//! channel may get more than the one it came from, what is beside the directory
-//! must stay as it was, and the volume must mount again.
+//! A run of requests built by the IDL's generated code and by hand, on channels
+//! to a directory and to the directories and files below it, answered by the
+//! code `files` runs over an `adkfs` volume in memory. Every answer must encode,
+//! no channel may get more than the one it came from, a write must read back,
+//! what is beside the directory must stay as it was, and the volume must mount
+//! again.
 #![no_main]
 
 use adkos_crypto::{Secret, Xts};
@@ -15,10 +16,14 @@ use adkos_protocols::directory::{
     self, AboutRequest, EnterRequest, How, MakeRequest, MoveToRequest, OpenRequest, RemoveRequest,
     Request, Rights, SINCE,
 };
+use adkos_protocols::open_file::{
+    self, LendMemoryRequest, ReadIntoRequest, ReadRequest, WriteFromRequest, WriteRequest,
+};
 use adkos_serve::channels::{Channels, Directory};
 use adkos_serve::directory::{Pairs, Service};
+use adkos_serve::open_file::Memories;
 use adkos_wire::arbitrary::{Arbitrary, Source};
-use adkos_wire::{Header, Kind as Sort, MAX_HANDLES, MAX_MESSAGE, Text};
+use adkos_wire::{Bytes, Handle, Header, Kind as Sort, MAX_HANDLES, MAX_MESSAGE, Text};
 use libfuzzer_sys::fuzz_target;
 
 const BLOCKS: u64 = 1024;
@@ -67,6 +72,26 @@ impl Pairs for Ends {
     fn close(&mut self, _: u64) {}
 }
 
+/// Each memory lent has as many bytes as its handle says, up to a few blocks.
+impl Memories for Ends {
+    fn size(&mut self, memory: u64) -> Option<u64> {
+        (memory > 0).then_some(memory % 9000)
+    }
+
+    fn read(&mut self, memory: u64, at: u64, bytes: &mut [u8]) -> bool {
+        bytes.fill(memory as u8);
+        assert!(at + bytes.len() as u64 <= memory % 9000);
+        true
+    }
+
+    fn write(&mut self, memory: u64, at: u64, bytes: &[u8]) -> bool {
+        assert!(at + bytes.len() as u64 <= memory % 9000);
+        true
+    }
+
+    fn end(&mut self, _: u64) {}
+}
+
 fn request<'a>(source: &mut Source<'a>) -> Request<'a> {
     let path = Text(PATHS[source.below(PATHS.len())]);
     let to = Text(PATHS[source.below(PATHS.len())]);
@@ -100,6 +125,79 @@ fn request<'a>(source: &mut Source<'a>) -> Request<'a> {
     }
 }
 
+fn file_request<'a>(source: &mut Source<'a>) -> open_file::Request<'a> {
+    let offset = source.below(9000) as u64;
+    let (region, at) = (source.below(3) as u32, source.below(5000) as u64);
+    let length = source.below(9000) as u32;
+    match source.below(6) {
+        0 => open_file::Request::LendMemory(
+            LendMemoryRequest::default().with_memory(Handle::new(source.below(20_000) as u64)),
+        ),
+        1 => open_file::Request::ReadInto(
+            ReadIntoRequest::default()
+                .with_offset(offset)
+                .with_region(region)
+                .with_at(at)
+                .with_most(length),
+        ),
+        2 => open_file::Request::WriteFrom(
+            WriteFromRequest::default()
+                .with_offset((source.below(2) == 0).then_some(offset))
+                .with_region(region)
+                .with_at(at)
+                .with_length(length),
+        ),
+        3 => open_file::Request::Write(
+            WriteRequest::default()
+                .with_offset(Some(offset))
+                .with_data(Bytes(source.bytes(open_file::MAX_DATA))),
+        ),
+        _ => open_file::Request::arbitrary(source, open_file::SINCE),
+    }
+}
+
+/// Asks what a program may of the file of `on`; the end of a channel it got.
+fn ask_file(
+    service: &mut Service<'_, &mut Memory, Ends>,
+    on: u64,
+    request: &open_file::Request<'_>,
+) -> Option<u64> {
+    let ask = |service: &mut Service<'_, &mut Memory, Ends>,
+               request: &open_file::Request<'_>,
+               bytes: &mut [u8]| {
+        let header = Header {
+            kind: Sort::Request,
+            protocol: open_file::PROTOCOL,
+            method: request.method(),
+            transaction: 1,
+        };
+        let mut handles = [0; MAX_HANDLES];
+        let answered = service.answer_file((on, &header), request, (bytes, &mut handles));
+        let (len, count) = answered.expect("every answer fits");
+        let (header, _) = Header::decode(bytes).expect("the answer has a header");
+        let is_done = header.kind == Sort::Response;
+        (is_done, len, handles[..count].first().copied())
+    };
+    let rights = service.channels.file(on).expect("it is a file").rights;
+    let mut bytes = [0; MAX_MESSAGE];
+    let (is_done, _, given) = ask(service, request, &mut bytes);
+    if let (open_file::Request::Write(write), true) = (request, is_done)
+        && let Some(offset) = write.offset
+    {
+        assert!(rights.contains(open_file::Rights::WRITE));
+        let read = ReadRequest::default()
+            .with_offset(offset)
+            .with_most(write.data.0.len() as u32);
+        let (is_done, len, _) = ask(service, &open_file::Request::Read(read), &mut bytes);
+        assert_eq!(is_done, rights.contains(open_file::Rights::READ));
+        assert!(!is_done || bytes[..len].ends_with(write.data.0));
+    }
+    let kept = given? - 1;
+    let lent = service.channels.file(kept).expect("a file gives files");
+    assert!(rights.contains(lent.rights));
+    Some(kept)
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut source = Source::new(data);
     let mut memory = Memory::new(BLOCKS);
@@ -126,12 +224,23 @@ fuzz_target!(|data: &[u8]| {
     let mut open = vec![HOME];
     while !source.is_empty() {
         let on = source.below(open.len());
+        let mut service = Service {
+            files: &mut files,
+            channels: &mut channels,
+            pairs: &mut ends,
+            now: 1,
+        };
         if source.below(8) == 0 && on > 0 {
-            channels.close(open.swap_remove(on));
+            service.close(open.swap_remove(on));
             continue;
         }
-        let (on, request) = (open[on], request(&mut source));
-        let before = channels.directory(on);
+        let on = open[on];
+        if service.channels.file(on).is_some() {
+            open.extend(ask_file(&mut service, on, &file_request(&mut source)));
+            continue;
+        }
+        let request = request(&mut source);
+        let before = service.channels.directory(on);
         let header = Header {
             kind: Sort::Request,
             protocol: directory::PROTOCOL,
@@ -139,12 +248,6 @@ fuzz_target!(|data: &[u8]| {
             transaction: 1,
         };
         let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; MAX_HANDLES]);
-        let mut service = Service {
-            files: &mut files,
-            channels: &mut channels,
-            pairs: &mut ends,
-            now: 1,
-        };
         let answered = service.answer((on, &header), &request, (&mut bytes, &mut handles));
         let (len, count) = answered.expect("every answer fits");
         let (header, _) = Header::decode(&bytes[..len]).expect("the answer has a header");
@@ -164,7 +267,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(open.len() <= MOST as usize + 1);
     }
     for on in open {
-        channels.close(on);
+        let _ = channels.close(on);
     }
     assert!(!channels.has_room(HOME, None));
     drop(files);
