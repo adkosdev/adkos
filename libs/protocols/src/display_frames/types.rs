@@ -1591,7 +1591,7 @@ impl<'a> wire::Wire<'a> for Change<'a> {
 pub struct Shown {
     pub commit: u64,
     pub output: u32,
-    /// When its first line left, in nanoseconds of the monotonic clock,
+    /// When its first line left, in nanoseconds of the `boot` clock,
     /// and whether the device told it or the driver reckons.
     pub at: u64,
     pub exact: bool,

@@ -58,6 +58,7 @@ pub mod spi;
 pub mod tcp;
 pub mod tcp_listener;
 pub mod terminal;
+pub mod time;
 pub mod udp;
 pub mod usb_c;
 pub mod usb_device;
@@ -120,6 +121,7 @@ macro_rules! every_protocol {
                 tcp,
                 tcp_listener,
                 terminal,
+                time,
                 udp,
                 usb_c,
                 usb_device,
@@ -161,6 +163,7 @@ macro_rules! every_protocol {
                 tcp,
                 tcp_listener,
                 terminal,
+                time,
                 udp,
                 usb_c,
                 video,
@@ -210,6 +213,7 @@ macro_rules! every_protocol {
                 tcp,
                 tcp_listener,
                 terminal,
+                time,
                 udp,
                 usb_c,
                 usb_device,

@@ -179,8 +179,8 @@ Block 0, encrypted like any other:
   that a release does not know refuses the file, which is never read as one
   without a key, and no `compat` or `ro_compat` feature
   may use the bytes 144 to 231: a change there takes a new version.
-- Dates are `u64` nanoseconds since 1970 in UTC, the unit of the `clock`
-  protocol (`idl/clock.adl`), good until 2554.
+- Dates are `u64` nanoseconds since 1970 in UTC, as the `time`
+  protocol tells them (`idl/time.adl`), good until 2554.
 - **Shared with a virtual machine.** A guest needs two things adkos does not
   use: a file's executable bit and symbolic links. The bit means nothing to
   adkos. A guest link is opaque: its target, at most 4 KiB, is its content,

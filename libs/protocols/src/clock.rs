@@ -161,7 +161,7 @@ impl wire::Wire<'_> for Abilities {
 pub struct Reading {
     /// In the scale of the clock.
     pub nanoseconds: u64,
-    /// When it was read, in nanoseconds of the monotonic clock.
+    /// When it was read, in nanoseconds of the `boot` clock.
     pub at: u64,
     /// How far apart the two may be, for the time the reading took and
     /// the resolution of the clock. A driver may wait for the next step

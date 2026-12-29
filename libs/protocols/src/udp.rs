@@ -502,7 +502,7 @@ pub struct ConnectResponse;
 
 wire::empty!(ConnectResponse);
 
-/// Sends it, no sooner than the time `at` in nanoseconds of the monotonic
+/// Sends it, no sooner than the time `at` in nanoseconds of the `boot`
 /// clock, if there is one, which is at most a second ahead. Those without a
 /// time do not wait for those with one. It is answered once it is taken to
 /// be sent, which says nothing of whether it arrives. A burst has at most 64

@@ -259,7 +259,7 @@ impl<'a> wire::Wire<'a> for Info<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Sample {
-    /// When it was taken, in nanoseconds of the monotonic clock.
+    /// When it was taken, in nanoseconds of the `boot` clock.
     pub at: u64,
     /// As many as the quantity has, in its order. One that is not known,
     /// such as the height of a place, is not a number.

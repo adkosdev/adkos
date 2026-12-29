@@ -564,7 +564,7 @@ pub struct WatchResponse;
 wire::empty!(WatchResponse);
 
 /// Pins that triggered, and when the last did, in nanoseconds of the
-/// monotonic clock. A pin reported is not reported again until `rearm`,
+/// `boot` clock. A pin reported is not reported again until `rearm`,
 /// so a noisy one cannot fill the channel.
 pub const TRIGGERED: u32 = 6;
 
