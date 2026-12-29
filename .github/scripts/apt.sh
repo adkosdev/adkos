@@ -14,8 +14,8 @@ shift
 sudo timeout -k 10 "$seconds" apt-get "$@" && exit 0
 mirrors=/etc/apt/apt-mirrors.txt
 if [ -s "$mirrors" ]; then
-    rotated=$({ tail -n +2 "$mirrors"; head -n 1 "$mirrors"; } |
-        awk '{ printf "%s\tpriority:%d\n", $1, NR }')
+    rotated=$(awk '{ uri[NR] = $1 }
+        END { for (i = 1; i <= NR; i++) printf "%s\tpriority:%d\n", uri[i % NR + 1], i }' "$mirrors")
     echo "$rotated" | sudo tee "$mirrors"
 fi
 exit 1

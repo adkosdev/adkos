@@ -16,8 +16,8 @@ and its cache is keyed by that release alone, so a new Rust toolchain does not
 send every merge queue run back to the download. A server that answers
 slowly fails nothing, so the fetch of the QEMU packages, the largest from apt,
 is stopped after three minutes a try and `apt-get update` after two. Both run
-through `.github/scripts/apt.sh`, which after a failed try puts the mirror it
-asked last in the runner's list, so the next try resumes from another one:
+through `.github/scripts/apt.sh`, which after a failed try moves the mirror it
+asked to the end of the runner's list, so the next try resumes from another one:
 four tries at the same slow mirror once failed a job, and one took 25 of a
 job's 30 minutes. apt checks every mirror's packages against the same signed
 index.
