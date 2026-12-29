@@ -6,8 +6,14 @@
 //!
 //! To copy or drag, the program puts together what it is: the same thing in one
 //! or more forms, some files, or both. `begin` starts one, and `copy` or `drag`
-//! ends it. The base reads each form when it wants, at once or when it is asked
-//! for, so a program does not learn from it that somebody pasted.
+//! ends it. What was copied outlives this channel and the window.
+//!
+//! The base reads the forms at once, the best first, while all that it has is not
+//! more than 64 MiB, and any other when somebody asks for it: so of a large one a
+//! program may learn that it was pasted, though not where. The program serves each
+//! until the base closes it. One that was not read ends with the program.
+//!
+//! An act on a menu counts for its window here.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -38,7 +44,8 @@ pub struct Hints(pub u16);
 
 impl Hints {
     /// A password or the like: it is kept in no history, shown nowhere and
-    /// forgotten once pasted or after a minute.
+    /// forgotten once pasted or after a minute. All its forms are read at
+    /// once.
     pub const SECRET: Self = Self(1);
     /// Every bit the protocol defines.
     pub const ALL: Self = Self(1);
@@ -77,9 +84,10 @@ impl wire::Wire<'_> for Hints {
     }
 }
 
-/// What may be done with it. To `move` it, the one that had it removes it once
-/// it is told `taken`. With `link` it stays the same thing: of a file, that
-/// one itself and not another like it.
+/// What may be done with it. With `move_it` it stays with the program that has
+/// it until `ended`, and that one removes it then. It is for files and the
+/// like: a text that is cut is removed at once, and copied. With `link` of a
+/// file, the other one may change it too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Ways(pub u16);
 
@@ -245,7 +253,9 @@ impl wire::Wire<'_> for Place {
 }
 
 /// What goes with the pointer meanwhile: a picture of the surface that this is
-/// of, copied before the answer, and the pixel of it that is at the pointer.
+/// of, at most 256 units on a side and copied before the answer, and the pixel
+/// of it that is at the pointer. It is shown partly clear and with a mark of
+/// the base.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Image {
@@ -306,7 +316,7 @@ pub struct Over {
     pub kinds: u32,
     pub files: bool,
     pub ways: Ways,
-    /// The one that the person asks for, such as by holding a key.
+    /// The one that the person asks for by holding a key.
     pub asked: Option<Way>,
 }
 
@@ -386,7 +396,7 @@ pub enum Failure {
     Refused,
     /// There is nothing to paste.
     Empty,
-    /// Too many forms or files.
+    /// Too many forms, files or offers.
     Full,
     /// The profile of one of the two does not allow it.
     Unsupported,
@@ -428,7 +438,8 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-/// Starts to put something together, and forgets what was begun.
+/// Starts to put something together, and forgets what was begun. The number
+/// is another each time.
 pub const BEGIN: u32 = 1;
 
 /// The request of [`BEGIN`].
@@ -460,9 +471,40 @@ impl wire::Wire<'_> for BeginRequest {
     }
 }
 
+/// The response to [`BEGIN`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct BeginResponse {
+    pub number: u64,
+}
+
+impl BeginResponse {
+    /// Sets `number`.
+    #[must_use]
+    pub const fn with_number(mut self, number: u64) -> Self {
+        self.number = number;
+        self
+    }
+}
+
+impl wire::Wire<'_> for BeginResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.number, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            number: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 /// It in one form, the best first: its media type, in lower case, as
 /// `text/plain;charset=utf-8` or `image/png`, and its bytes, which the program
-/// serves or a pipe has. The base reads them once at most.
+/// serves itself, as closing it before the end tells that it failed. The base
+/// reads them once at most. Kinds are compared byte for byte, and one given
+/// twice is `refused`. `docs/surfaces.md` lists those that all should have.
 ///
 /// Fails with [`Failure`].
 pub const FORM: u32 = 2;
@@ -565,8 +607,10 @@ pub struct FileResponse;
 wire::empty!(FileResponse);
 
 /// It is what the person pastes from now on, in place of the last. Refused if
-/// they did not just act on the window. With `move_it` it was cut, and is
-/// pasted once.
+/// at `begin` they had not just acted on the window, or something else was
+/// copied since. If they did not ask to copy or cut with a command, the base
+/// shows them that it was replaced. With `move_it`, one at a time may paste it,
+/// until one is `done` with it.
 ///
 /// Fails with [`Failure`].
 pub const COPY: u32 = 4;
@@ -608,7 +652,8 @@ pub struct CopyResponse;
 wire::empty!(CopyResponse);
 
 /// The person drags it with the button or finger that is down on the window,
-/// which is told as up or undone. Refused if none is.
+/// which is told as up or undone. Refused if none is. After a refused one, as after a refused
+/// `copy`, what was put together is still there.
 ///
 /// Fails with [`Failure`].
 pub const DRAG: u32 = 5;
@@ -659,19 +704,27 @@ pub struct DragResponse;
 
 wire::empty!(DragResponse);
 
-/// What was last copied or dragged from here was moved, and the program removes
-/// it now; or, only of what was dragged, that ended in another way, or absent if
-/// nobody took it.
+/// What `begin` gave that number was moved, and the program removes it now; or,
+/// if it was dragged, it ended in another way, or absent if nobody took it; or,
+/// if it was cut, something else was copied and it stays, which is absent too.
 pub const ENDED: u32 = 6;
 
 /// The event of [`ENDED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct EndedEvent {
+    pub number: u64,
     pub way: Option<Way>,
 }
 
 impl EndedEvent {
+    /// Sets `number`.
+    #[must_use]
+    pub const fn with_number(mut self, number: u64) -> Self {
+        self.number = number;
+        self
+    }
+
     /// Sets `way`.
     #[must_use]
     pub const fn with_way(mut self, way: Option<Way>) -> Self {
@@ -682,21 +735,24 @@ impl EndedEvent {
 
 impl wire::Wire<'_> for EndedEvent {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.number, encoder)?;
         wire::Wire::encode(&self.way, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
+            number: wire::Wire::decode(decoder)?,
             way: wire::Wire::decode(decoder)?,
         })
     }
 }
 
-/// What the person pastes. Each `paste` that `window_input` told and the base
-/// saw the person do gives it once. Without one, as for a button of the program,
-/// the base itself asks them, and answers once they said yes or no; `refused` if
-/// they said no or did not just act on the window. No program is told what there
+/// What the person pastes. The last command `paste` that `window_input` told, whatever
+/// the person gave it with, gives once what there was at that moment, for ten
+/// seconds. Without one, as for a button of the program, the base itself asks
+/// them, and answers once they said yes or no; `refused` if they said no or did
+/// not just act on the window. No program is told what there
 /// is to paste, nor whether there is any, before that.
 ///
 /// Fails with [`Failure`].
@@ -793,8 +849,8 @@ pub struct AcceptResponse;
 
 wire::empty!(AcceptResponse);
 
-/// Something is over the window or moved there. The next is not sent until
-/// `answer`, and has the latest place.
+/// Something is over the window, or moved there, or another way is `asked`. The
+/// next is not sent until `answer`, and has the latest place.
 pub const OVER: u32 = 9;
 
 /// The event of [`OVER`].
@@ -826,8 +882,10 @@ impl wire::Wire<'_> for OverEvent {
     }
 }
 
-/// What dropping it there would do, or nothing if absent, with the number of
-/// the last `over`.
+/// What dropping it there would do, or nothing if absent or not one of its
+/// `ways`, with the number of the last `over`. Only the first for each counts.
+/// If the person did not ask for `link` and it would let the program change a
+/// file, the base asks them once it is dropped.
 pub const ANSWER: u32 = 10;
 
 /// The request of [`ANSWER`].
@@ -879,18 +937,41 @@ pub struct AwayEvent;
 
 wire::empty!(AwayEvent);
 
-/// The person dropped it at the place of the last `over`, for what `answer`
-/// told of that.
+/// The person dropped it at the place of that `over`, for what `answer` told of
+/// it. Before this there always is an `over` for where they let go, and if it is
+/// not answered in a second, `away` comes instead.
 pub const DROPPED: u32 = 12;
 
 /// The event of [`DROPPED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct DroppedEvent;
+pub struct DroppedEvent {
+    pub number: u64,
+}
 
-wire::empty!(DroppedEvent);
+impl DroppedEvent {
+    /// Sets `number`.
+    #[must_use]
+    pub const fn with_number(mut self, number: u64) -> Self {
+        self.number = number;
+        self
+    }
+}
 
-/// What was dropped, once for each.
+impl wire::Wire<'_> for DroppedEvent {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.number, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            number: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// What was dropped then, once.
 ///
 /// Fails with [`Failure`].
 pub const RECEIVE: u32 = 13;
@@ -898,9 +979,31 @@ pub const RECEIVE: u32 = 13;
 /// The request of [`RECEIVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct ReceiveRequest;
+pub struct ReceiveRequest {
+    pub number: u64,
+}
 
-wire::empty!(ReceiveRequest);
+impl ReceiveRequest {
+    /// Sets `number`.
+    #[must_use]
+    pub const fn with_number(mut self, number: u64) -> Self {
+        self.number = number;
+        self
+    }
+}
+
+impl wire::Wire<'_> for ReceiveRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.number, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            number: wire::Wire::decode(decoder)?,
+        })
+    }
+}
 
 /// The response to [`RECEIVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -1029,6 +1132,9 @@ pub fn reply_again(
     sent: &mut [u64],
 ) -> Option<Result<(usize, usize), wire::Error>> {
     match header.method {
+        BEGIN => {
+            wire::arbitrary::reply_again::<BeginResponse>(header, body, handles, level, bytes, sent)
+        }
         FORM => {
             wire::arbitrary::reply_again::<FormResponse>(header, body, handles, level, bytes, sent)
         }
@@ -1160,6 +1266,7 @@ mod tests {
             round_trip!(Failure::Full, level);
             round_trip!(Failure::Unsupported, level);
             round_trip!(BeginRequest::default(), level);
+            round_trip!(BeginResponse::default(), level);
             round_trip!(FormRequest::default(), level);
             round_trip!(FormResponse, level);
             round_trip!(FileRequest::default(), level);
@@ -1176,8 +1283,8 @@ mod tests {
             round_trip!(OverEvent::default(), level);
             round_trip!(AnswerRequest::default(), level);
             round_trip!(AwayEvent, level);
-            round_trip!(DroppedEvent, level);
-            round_trip!(ReceiveRequest, level);
+            round_trip!(DroppedEvent::default(), level);
+            round_trip!(ReceiveRequest::default(), level);
             round_trip!(ReceiveResponse::default(), level);
         }
     }
@@ -1227,7 +1334,7 @@ mod tests {
             Request::Paste(PasteRequest),
             Request::Accept(AcceptRequest::default()),
             Request::Answer(AnswerRequest::default()),
-            Request::Receive(ReceiveRequest),
+            Request::Receive(ReceiveRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1261,7 +1368,7 @@ mod tests {
             Event::Ended(EndedEvent::default()),
             Event::Over(OverEvent::default()),
             Event::Away(AwayEvent),
-            Event::Dropped(DroppedEvent),
+            Event::Dropped(DroppedEvent::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1320,6 +1427,10 @@ mod tests {
             BeginRequest::default()
         );
         assert_eq!(
+            BeginResponse::default().with_number(<u64>::default()),
+            BeginResponse::default()
+        );
+        assert_eq!(
             FormRequest::default()
                 .with_kind(<wire::Text<'_, MAX_KIND>>::default())
                 .with_bytes(<wire::Handle<crate::byte_stream::Endpoint>>::default()),
@@ -1335,18 +1446,20 @@ mod tests {
             CopyRequest::default().with_ways(<Ways>::default()),
             CopyRequest::default()
         );
+    }
+
+    #[test]
+    fn setters_build_values_1() {
         assert_eq!(
             DragRequest::default()
                 .with_ways(<Ways>::default())
                 .with_image(<Option<Image>>::default()),
             DragRequest::default()
         );
-    }
-
-    #[test]
-    fn setters_build_values_1() {
         assert_eq!(
-            EndedEvent::default().with_way(<Option<Way>>::default()),
+            EndedEvent::default()
+                .with_number(<u64>::default())
+                .with_way(<Option<Way>>::default()),
             EndedEvent::default()
         );
         assert_eq!(
@@ -1370,6 +1483,18 @@ mod tests {
             AnswerRequest::default()
         );
         assert_eq!(
+            DroppedEvent::default().with_number(<u64>::default()),
+            DroppedEvent::default()
+        );
+        assert_eq!(
+            ReceiveRequest::default().with_number(<u64>::default()),
+            ReceiveRequest::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_2() {
+        assert_eq!(
             ReceiveResponse::default()
                 .with_offer(<wire::Handle<crate::offer::Endpoint>>::default()),
             ReceiveResponse::default()
@@ -1385,6 +1510,12 @@ mod proofs {
     #[kani::unwind(34)]
     fn begin_request() {
         wire::decodes_back!(BeginRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn begin_response() {
+        wire::decodes_back!(BeginResponse, 32);
     }
 
     #[kani::proof]

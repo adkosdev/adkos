@@ -100,6 +100,14 @@ impl wire::arbitrary::Arbitrary<'_> for BeginRequest {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for BeginResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for FormRequest<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
@@ -162,6 +170,7 @@ impl wire::arbitrary::Arbitrary<'_> for DragResponse {
 impl wire::arbitrary::Arbitrary<'_> for EndedEvent {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
+            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
             way: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
@@ -220,14 +229,18 @@ impl wire::arbitrary::Arbitrary<'_> for AwayEvent {
 }
 
 impl wire::arbitrary::Arbitrary<'_> for DroppedEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
 impl wire::arbitrary::Arbitrary<'_> for ReceiveRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 

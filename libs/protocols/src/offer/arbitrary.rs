@@ -10,7 +10,7 @@
 
 use super::*;
 
-impl wire::arbitrary::Arbitrary<'_> for Ways {
+impl wire::arbitrary::Arbitrary<'_> for Hints {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self(
             <u16 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
@@ -50,24 +50,26 @@ impl wire::arbitrary::Arbitrary<'_> for File {
 
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
+        match source.pick(&[true, true, true, true]) {
             1 => Self::Failed,
             2 => Self::Full,
+            3 => Self::Incomplete,
             _ => Self::Refused,
         }
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for WaysRequest {
+impl wire::arbitrary::Arbitrary<'_> for AboutRequest {
     fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         Self
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for WaysResponse {
+impl wire::arbitrary::Arbitrary<'_> for AboutResponse {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
-            ways: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            way: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            hints: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -126,7 +128,6 @@ impl wire::arbitrary::Arbitrary<'_> for FileRequest {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             at: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            way: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -140,10 +141,8 @@ impl wire::arbitrary::Arbitrary<'_> for FileResponse {
 }
 
 impl wire::arbitrary::Arbitrary<'_> for DoneRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            way: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -161,7 +160,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             3 => Self::Files(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             4 => Self::File(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             5 => Self::Done(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Ways(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::About(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

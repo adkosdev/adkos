@@ -1,6 +1,6 @@
 /// What the person pasted or dropped on a window, for its program. `transfer`
-/// gives it. It stays as it was then, whatever is copied later, until the channel
-/// closes.
+/// gives it. Whatever is copied later, it goes on until the channel closes. Its
+/// files are those of the other program themselves, not as they were then.
 ///
 /// It comes from another program, so nothing in it is to be trusted: neither its
 /// names, nor that a form is of the kind that it says.
@@ -13,7 +13,7 @@ protocol offer = 62 @since(0) {
     const MAX_FILES = 8;
 
     /// As in `transfer`.
-    bits Ways : u16 { copy = 0x1, move_it = 0x2, link = 0x4 }
+    bits Hints : u16 { secret = 0x1 }
 
     /// As in `transfer`.
     enum Way : u8 { copy = 0, move_it = 1, link = 2 }
@@ -30,16 +30,20 @@ protocol offer = 62 @since(0) {
     }
 
     enum Failure : u32 {
-        /// There is no such form or file, or that way is not allowed.
+        /// There is no such form or file.
         refused = 1,
         /// The one that had it did not give it, or no longer has it.
         failed = 2,
         /// Too much of it is open.
         full = 3,
+        /// It is to be moved, and some file of it was not asked for yet.
+        incomplete = 4,
     }
 
-    /// What may be done with it.
-    @1 ways() -> (ways: Ways);
+    /// What the person does with it: of what was dropped, what was answered; of
+    /// what was pasted, `move_it` if it was cut, and else `copy`. One that is
+    /// `secret` is not to be kept anywhere that the person does not expect.
+    @1 about() -> (way: Way, hints: Hints);
     /// The forms that it has, the best first, from the one in the place `from` on,
     /// and whether more follow.
     @2 kinds(from: u32) -> (kinds: vec<string<MAX_KIND>, MAX_KINDS>, more: bool);
@@ -48,11 +52,12 @@ protocol offer = 62 @since(0) {
     @3 read(kind: string<MAX_KIND>) -> (bytes: handle<byte_stream>) ! Failure;
     /// The names of its files, in the same way.
     @4 files(from: u32) -> (files: vec<Name, MAX_FILES>, more: bool);
-    /// The one in that place: only to read or, for `link`, with the rights that the
-    /// other program gave. It may be kept after this channel closes.
-    @5 file(at: u32, way: Way) -> (file: File) ! Failure;
-    /// The program has all that it wants and, to move it, has it safe on the disk.
-    /// It is answered once the other one was told. A channel that closes without
-    /// this took nothing to move.
-    @6 done(way: Way) -> () ! Failure;
+    /// The one in that place: only to read or, with `link`, with the rights that
+    /// the other program gave. It may be kept after this channel closes.
+    @5 file(at: u32) -> (file: File) ! Failure;
+    /// The program has all of it, on the disk if that is where it goes, so what was
+    /// to be moved is removed by the one that had it. A channel that closes without
+    /// this took nothing: what was cut can be pasted again, and what was dragged
+    /// ended with nobody.
+    @6 done() -> () ! Failure;
 }

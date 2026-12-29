@@ -53,22 +53,33 @@ is told of a window is in [accessibility](accessibility.md).
 What is copied is kept by the base, and goes to another program only by an act of
 the person:
 
-- **To paste**, the person uses their keys for it, which the base sees, or says yes
-  to the base when a program asks, as after its own button. So no program reads
-  what was copied behind the back of the person, nor learns that there is any.
+- **To paste**, the person gives the command for it, by their keys, a menu of the
+  base, the voice or an aid, or says yes to the base when a program asks, as after
+  its own button. So no program reads what was copied behind the back of the person,
+  nor learns that there is any. The command is good for what there was then, and
+  not for what is copied later.
 - **To copy**, they act on the window first. A page in the background cannot put
-  something else in place of what they copied.
+  something else in place of what they copied, and if the one in front does so
+  without a command to copy, the base shows it.
 - **What is dragged over a window** is told to it only as the kinds that it said it
   takes. It gets the thing once dropped.
 - **Files go as files, not as paths**: who gets one may read that one and nothing
-  beside it. It may change it only if the person asked for a link, as when they
-  drop it on an editor.
+  beside it. It may change it only if the person asked for a link, by the key for
+  that or when the base asks them, as when they drop it on an editor.
 - **A password** is marked as `secret`: it stays in no history and is forgotten soon.
+- **What can be dragged can also be copied or cut, and where it can be dropped it
+  can be pasted.** That is up to each program, for who cannot drag.
 - **Neither side learns who the other is.** The one that had it is told only that it
   was moved, or how a drag ended.
 
 What comes from another program is not to be trusted: a form may hold anything,
-whatever kind it says that it is.
+whatever kind it says that it is. So that any two understand each other, text is
+always given also as `text/plain;charset=utf-8` with lines that end in LF, formatted
+text also as `text/html;charset=utf-8`, and a picture also as `image/png`.
+
+"Just acted" means here, and for a [menu](../idl/surface.adl), that in the last five
+seconds the person pressed a key or a button, lifted a finger or gave a command
+there. To move the pointer or to scroll is not enough.
 
 ## What the base keeps to itself
 
@@ -86,7 +97,7 @@ A window can look like anything, also like a question of the base. So:
   focus moves and the person did not choose where, as when a window closes, what
   is typed goes to nobody until they stop for a moment or choose. To the one that
   they chose it goes at once.
-- What is pressed or touched goes to nothing that was not seen at that place for a
+- What is pressed, touched or dropped goes to nothing that was not seen at that place for a
   moment, whether it is new or what was over it went away.
 - Some keys never reach a program: those for the base, for locking the screen and
   for letting go of a pointer that is held.
@@ -118,7 +129,8 @@ with tests when they are served.
 | Pixels on a side of a picture or a place | 16,384 | `unsupported` |
 | Forms of what is copied or dragged | 32 | `full` |
 | Files of it | 1,024 | `full` |
-| Bytes of a form | 1 GiB, or 1 MiB if `secret` | Reading tells `failed` |
+| Bytes of all its forms that the base keeps, with those still open in an `offer` | 64 MiB for each program that copies | The rest is read when it is asked for |
+| Bytes of all the forms if it is `secret` | 1 MiB | `refused` |
 | Channels of `offer` of a program | 16 | `full` |
 | What was done on a window and waits | 256 | Moves are joined, as without `every`; then the oldest are dropped, and `lost` tells it |
 
