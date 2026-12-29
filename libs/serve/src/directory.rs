@@ -3,8 +3,6 @@
 //!
 //! Attack: `fuzz serve_directory`
 
-use core::fmt;
-
 use adkos_fs::v7::extents::Owner;
 use adkos_fs::v7::files::{Files, ROOT};
 use adkos_fs::v7::inode::{self, Inode};
@@ -28,17 +26,15 @@ pub trait Pairs {
 }
 
 /// What answers a request: the volume, its open channels and the date `now`.
+#[expect(
+    missing_debug_implementations,
+    reason = "the volume it reaches holds keys"
+)]
 pub struct Service<'s, D: Device, P> {
     pub files: &'s mut Files<D>,
     pub channels: &'s mut Channels,
     pub pairs: &'s mut P,
     pub now: u64,
-}
-
-impl<D: Device, P> fmt::Debug for Service<'_, D, P> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Service").finish_non_exhaustive()
-    }
 }
 
 /// What a path leads to.
