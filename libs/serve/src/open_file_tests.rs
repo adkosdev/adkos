@@ -21,7 +21,7 @@ use adkos_protocols::open_file::{
 };
 use adkos_wire::{Bytes, Handle, Header, Wire, reply, status};
 
-use crate::channels::MAX_REGIONS;
+use crate::channels::{MAX_FROM_ONE, MAX_REGIONS};
 use crate::directory::Service;
 use crate::directory_tests::{HOME, NOW, Served};
 use crate::open_file::{self as service, MAX_MOVED};
@@ -224,6 +224,22 @@ fn each_call_needs_its_right() {
 }
 
 #[test]
+fn one_lent_file_never_takes_every_channel() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let file = served.file(READ);
+    let mut last = file;
+    for _ in 0..MAX_FROM_ONE {
+        last = served.lend_file(last, READ).unwrap();
+    }
+    for lender in [file, last] {
+        assert_eq!(served.lend_file(lender, READ), Err(Failure::Full));
+    }
+    let other = served.file(READ);
+    served.lend_file(other, READ).unwrap();
+}
+
+#[test]
 fn a_file_that_was_removed_is_gone_for_all() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
@@ -351,7 +367,7 @@ fn another_channel_to_a_file_has_at_most_its_rights_and_counts_as_one() {
     served.close(file);
     let busy = served.open(HOME, "a", How(0), Asked::READ);
     assert!(busy.is_err());
-    for _ in 2..=256 {
+    for _ in 0..MAX_FROM_ONE {
         served.lend_file(lent, READ).unwrap();
     }
     assert_eq!(served.lend_file(lent, READ), Err(Failure::Full));
