@@ -143,7 +143,7 @@ pub const USERS: [Step; 7] = [
 ];
 
 /// The steps on `disk`.
-pub const DISKS: [Step; 2] = [
+pub const DISKS: [Step; 3] = [
     step(
         "ls disk",
         "lists the disks: name size serial own model",
@@ -153,6 +153,11 @@ pub const DISKS: [Step; 2] = [
         "install disk <name> [mode=no-iommu|unproven-tpm] [--dry]",
         "installs adkos on it, from the install image",
         Level::Irreversible,
+    ),
+    step(
+        "set disk password",
+        "changes the password that opens this machine's disk; each user keeps theirs",
+        Level::Normal,
     ),
 ];
 

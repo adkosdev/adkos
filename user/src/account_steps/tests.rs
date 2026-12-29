@@ -630,6 +630,53 @@ fn a_changed_tpm_takes_the_recovery_code_and_a_new_password() {
     assert_eq!(users.calls.borrow()[6], (None, format!("{seals:?}")));
 }
 
+#[test]
+fn the_disk_password_is_changed_with_the_old_one_or_the_code() {
+    let asked = "to change the disk password, the one it has or the disk recovery code:\nnew disk password:\ntype it again:\n";
+    let renewed = || answer(accounts::RenewDiskResponse::default());
+    for (given, seen) in [
+        (
+            renewed(),
+            "disk password changed: the old one no longer opens this disk; no user's password changed\n",
+        ),
+        (failed(Failure::WrongPassword), "error: wrong password\n"),
+        (
+            failed(Failure::WeakPassword),
+            "error: weak password, use eight characters with letters and digits\n",
+        ),
+        (
+            failed(Failure::OpenedByCode),
+            "error: the disk was opened with its recovery code, so the tpm keeps its secret: restart and type the disk password\n",
+        ),
+        (
+            failed(Failure::StorageDevice),
+            "error: storage device\nif the disk was already being changed, the next boot takes the old password or the new one\n",
+        ),
+    ] {
+        let users = scripted([given]);
+        let mut person = Person::typing(&["old", "fresh", "fresh"]);
+        Unlocked::new(&users).disk_password(&mut person).unwrap();
+        assert_eq!(person.seen, format!("{asked}{seen}"));
+        assert_eq!(person.shown, [false; 3]);
+        let change = accounts::Request::RenewDisk(
+            accounts::RenewDiskRequest::default()
+                .with_proof(Text("old"))
+                .with_password(Text("fresh")),
+        );
+        assert_eq!(*users.calls.borrow(), [(None, format!("{change:?}"))]);
+    }
+    for (typed, seen) in [
+        (["old", "fresh", "frseh"], "error: passwords differ\n"),
+        (["old"; 3], "error: that is the password it has\n"),
+    ] {
+        let users = scripted([]);
+        let mut person = Person::typing(&typed);
+        Unlocked::new(&users).disk_password(&mut person).unwrap();
+        assert_eq!(person.seen, format!("{asked}{seen}"));
+        assert!(users.calls.borrow().is_empty());
+    }
+}
+
 fn answer_resealed() -> Answer {
     Box::new(|bytes, handles| encoded(&accounts::ResealResponse::default(), bytes, handles))
 }

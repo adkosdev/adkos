@@ -440,9 +440,13 @@ accepts either case and refuses a code whose groups do not check; the
 recovery slot wraps the 32 bytes, so the code opens it however it is typed.
 Users created later get no disk slot, and changing the first user's password
 does not change the disk password ([Known debt](../debt.md#known-debt)).
-`users` changes the disk's own with `renew_disk`, proved by the one it has or
-the recovery code ([revoking a slot](../volume.md#revoking-a-slot)); no command
-of the shell asks for it yet.
+`set disk password` changes the disk's own, proved by the one it has or the
+recovery code, and leaves every user's as it is
+([revoking a slot](../volume.md#revoking-a-slot)). `scenario
+survives_a_power_cut_changing_the_disk_password` cuts the power on both sides
+of the moment the disk has the new one, and puts a copy of the disk from
+before back: the old password is refused, and the recovery code opens it after
+the warning that it is an older copy.
 
 With a TPM, a sealed volume is also checked against a boot counter, so a
 whole copy of the disk put back from an earlier boot opens only with the
@@ -600,7 +604,7 @@ accepted` or `refused reason=...`. `rm user <name>` deletes the user's files, ke
 and counter and frees their blocks, which stay encrypted, and `rm ~/<file>` erases one
 file of the user unlocked; it asks first, and so does `set` before replacing one.
 
-Not done yet: disk slots for users created after the first, disk secrets
-that can be changed, a recovery
-key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
+Not done yet: disk slots for users created after the first, a server's disk
+secret that can be changed for another, a disk recovery code that can be
+replaced, a recovery key that can be printed, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
 is not restarted, so its accounts stay closed until a reboot.

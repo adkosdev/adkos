@@ -139,6 +139,9 @@ pub enum Failure {
     OutOfStep,
     /// `confirm` got something else than the end of the recovery code.
     WrongCode,
+    /// The recovery code opened the disk on this boot, so the TPM keeps the
+    /// secret that the accounts and a new disk password need.
+    OpenedByCode,
 }
 
 impl Failure {
@@ -170,6 +173,7 @@ impl Failure {
             Self::FirstUnlock => 23,
             Self::OutOfStep => 24,
             Self::WrongCode => 25,
+            Self::OpenedByCode => 26,
         }
     }
 
@@ -201,6 +205,7 @@ impl Failure {
             23 => Some(Self::FirstUnlock),
             24 => Some(Self::OutOfStep),
             25 => Some(Self::WrongCode),
+            26 => Some(Self::OpenedByCode),
             _ => None,
         }
     }
@@ -1680,6 +1685,7 @@ mod tests {
             round_trip!(Failure::FirstUnlock, level);
             round_trip!(Failure::OutOfStep, level);
             round_trip!(Failure::WrongCode, level);
+            round_trip!(Failure::OpenedByCode, level);
             round_trip!(CreateRequest::default(), level);
             round_trip!(CreateResponse::default(), level);
             round_trip!(UnlockRequest::default(), level);

@@ -374,6 +374,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         crate::flush_cuts::survives_a_power_cut_at_every_flush,
     ),
     (
+        "survives_a_power_cut_changing_the_disk_password",
+        crate::setup_cuts::survives_a_power_cut_changing_the_disk_password,
+    ),
+    (
         "survives_a_power_cut_in_the_first_setup_with_a_tpm",
         crate::setup_cuts::survives_a_power_cut_in_the_first_setup_with_a_tpm,
     ),

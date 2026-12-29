@@ -139,6 +139,15 @@ Before `shell ready`, the shell sets up or opens an encrypted disk: on a new
 one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code
 ([boot.md](../boot/encrypted-users.md#encrypted-users-and-the-tpm)).
+`set disk password` changes the password of the open disk: it asks for the
+one it has or the recovery code, then twice for the new one; the old one no
+longer opens the disk, and no user's password changes. A copy of the disk made
+before still opens with the old one on a machine without a TPM. A server's
+secret is changed only with the recovery code. On a machine with a TPM, a boot
+that the recovery code opened cannot change it: the TPM still keeps what the
+password releases, so a forgotten one stays until the TPM changes
+([Known debt](../debt.md#known-debt)). The line takes no other word, and the
+shell never shows, logs or repeats one typed after `disk password`.
 Accounts follow the grammar: `new user <name>` creates an encrypted user,
 `unlock user <name>` and `lock user <name>` open and close it, `set user
 <name> password` changes its password, `unlock user <name> recovery` opens

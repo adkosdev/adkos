@@ -60,6 +60,9 @@ pub const fn reason(failure: Failure) -> &'static str {
         Failure::FirstUnlock => "first unlock, set a password",
         Failure::OutOfStep => "the disk is not as this machine left it",
         Failure::WrongCode => "that is not the end of the code",
+        Failure::OpenedByCode => {
+            "the disk was opened with its recovery code, so the tpm keeps its secret: restart and type the disk password"
+        }
         _ => "unknown failure",
     }
 }
