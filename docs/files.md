@@ -1,7 +1,8 @@
 # The files that programs reach
 
-Two protocols that no program is given yet: `files` has the code that answers
-them, and does not offer them. Until it does, programs use
+Two protocols that no program is given yet: `files` answers them, on the channel
+of the shell, for the whole volume but what belongs to `users`, and on those that
+come from it. Until the shell lends them, programs use
 [`file`](../idl/file.adl), where a path names one lent file or, for the shell,
 anything of the volume ([writing programs](programs.md)).
 
@@ -78,7 +79,7 @@ file nobody else sees asks for one with `aside` and never places it.
 
 ## Left open
 
-Until these protocols are offered they may still change. The code that answers
+Until programs are given these protocols they may still change. The code that answers
 them does not know `list`, `date`, `aside`, `place` nor `stream` yet, and a
 directory moves only within the one it is in. What comes later adds
 calls: copies that share their blocks, older versions of a file, room set apart
