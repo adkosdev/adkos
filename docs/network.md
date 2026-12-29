@@ -38,6 +38,7 @@ when they are served.
 | Bytes read ahead, and written and not sent yet, for each connection | 64 KiB each way at the start; more as the connection needs it, up to what the profile gives | The peer waits; `write` takes fewer |
 | Messages that wait in a UDP socket | 256 KiB | The new ones are dropped, and counted |
 | Regions of memory lent by one channel of a socket | 8 | `full`, `too_many` |
+| Seconds that a port without channels waits for the next start | 60 | `refused` |
 | Groups that a UDP socket is in | 16 | `too_many` |
 | Channels lent and not closed, of all that come from one | 16 | `full`, `too_many` |
 | `resolve` and `ping` of one channel without an answer | 8 | `full` |
@@ -54,7 +55,7 @@ A socket that nobody reads costs its own program memory, and no other's.
 | `shutdown(Read)` | Nothing is told to the peer: `std` reads no more |
 | `set_nodelay`, `set_ttl`, and what tells them | `tune`, with `gather` the opposite and `hops`; `options` |
 | `try_clone` | `lend` |
-| `TcpListener::bind`, `accept` | `listen`; `accept`, waiting for `ready` when it tells `none` |
+| `TcpListener::bind`, `accept` | `listen`, with no `keep`; `accept`, waiting for `ready` when it tells `none` |
 | `UdpSocket` | `udp`. `recv_from` with less room than the message drops the rest, as elsewhere, after `receive_into` if it is longer than one of these messages holds |
 | `ToSocketAddrs` for a name | `resolve`, whose addresses may be connected to if the name may |
 | `take_error` | What `ends` tells |
@@ -80,11 +81,24 @@ its answers there without a system call.
 
 ## Starting a service again
 
-A service lends a second channel to its port with `lend`, and the next version
-takes connections from it while the old one finishes those it has. The port stays
-open in between, and the connections that come wait. How a service leaves
-that channel for its next version is still missing in `program`
-([starting programs](launch.md#left-open)).
+A service that opens its port with a `keep` can be started again, or replaced by
+its next version, without anybody finding the port closed:
+
+- If it fails, the port waits those seconds for its next start, which opens it as
+  the first time and finds the connections that came meanwhile. Those that it had
+  taken are lost.
+- For a new version, both run for a while. The new one opens the same port and
+  gets a channel of its own to it. Once it says that it is `ready`
+  ([`health`](../idl/health.adl)), the old one is told `stop`
+  ([starting programs](launch.md)), closes its channel and finishes the
+  connections it has. If the new one never is ready, the old one goes on.
+
+Nothing passes from one version to the next, so one that was broken into leaves
+nothing behind, and each start opens only what its profile allows then. A service
+should ask for `accept` only when it is ready, since the two share what comes.
+
+A UDP socket has no `keep`: the next one binds the port when the old one has
+closed it, and what comes in between is lost, as UDP may always lose it.
 
 ## Left open
 
