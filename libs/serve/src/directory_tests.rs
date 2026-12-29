@@ -19,10 +19,10 @@ use adkos_fs::v7::inode::{FILE_KEY, Kind as Made};
 use adkos_fs::v7::memory::Memory;
 use adkos_fs::v7::volume::Device;
 use adkos_protocols::directory::{
-    self, AboutRequest, AboutResponse, ChangesRequest, ChangesResponse, EnterRequest,
-    EnterResponse, Failure, How, Kind, ListRequest, MAX_ENTRIES, MakeRequest, MakeResponse,
-    MoveToRequest, MoveToResponse, OpenRequest, OpenResponse, RemoveRequest, RemoveResponse,
-    Request, Rights, SyncRequest, SyncResponse, WatchRequest, WatchResponse,
+    self, About, AboutRequest, AboutResponse, ChangesRequest, ChangesResponse, EnterRequest,
+    EnterResponse, Failure, How, Kind, ListRequest, ListResponse, MAX_ENTRIES, MakeRequest,
+    MakeResponse, MoveToRequest, MoveToResponse, OpenRequest, OpenResponse, RemoveRequest,
+    RemoveResponse, Request, Rights, SyncRequest, SyncResponse, WatchRequest, WatchResponse,
 };
 use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE, Text, Wire, reply, status};
 
@@ -166,7 +166,7 @@ impl<'d> Served<'d> {
         answer.map(|open| open.file.raw() - 1).map_err(failure)
     }
 
-    fn enter(
+    pub fn enter(
         &mut self,
         on: u64,
         path: &str,
@@ -188,7 +188,31 @@ impl<'d> Served<'d> {
         self.ask(on, &Request::About(about)).map_err(failure)
     }
 
-    fn make(&mut self, on: u64, path: &str) -> Result<(), Failure> {
+    /// The names that follow `after`, with what is told of each, and whether
+    /// more do.
+    fn list(&mut self, on: u64, after: &str) -> Result<(Vec<(String, About)>, bool), Failure> {
+        let list = Request::List(ListRequest::default().with_after(Text(after)));
+        let answer: ListResponse<'_> = self.ask(on, &list).map_err(failure)?;
+        let entries = answer.entries.as_slice().iter();
+        let entries = entries.map(|entry| (entry.name.0.to_string(), entry.about));
+        Ok((entries.collect(), answer.more))
+    }
+
+    /// Every name of a directory, asked for until no more follow.
+    fn names(&mut self, on: u64) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        loop {
+            let after = names.last().cloned().unwrap_or_default();
+            let (told, more) = self.list(on, &after).unwrap();
+            assert!(told.len() <= MAX_ENTRIES && (!more || !told.is_empty()));
+            names.extend(told.into_iter().map(|(name, _)| name));
+            if !more {
+                return names;
+            }
+        }
+    }
+
+    pub fn make(&mut self, on: u64, path: &str) -> Result<(), Failure> {
         let make = MakeRequest::default().with_path(Text(path));
         let answer: Result<MakeResponse, _> = self.ask(on, &Request::Make(make));
         answer.map(drop).map_err(failure)
@@ -348,6 +372,7 @@ fn nothing_is_done_without_its_right() {
         }
         let reads = if has.contains(READ) { Ok(()) } else { no };
         assert_eq!(served.about(on, "a").map(drop), reads);
+        assert_eq!(served.list(on, "").map(drop), reads);
         assert_eq!(served.watch(on, true), reads);
         assert_eq!(served.changes(on).map(drop), reads);
         let arranges = if has.contains(ARRANGE) { Ok(()) } else { no };
@@ -520,6 +545,73 @@ fn only_what_is_damaged_goes_whichever_kind_was_asked_for() {
 }
 
 #[test]
+fn a_list_tells_each_name_once_whatever_changes_meanwhile() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    assert_eq!(served.list(HOME, ""), Ok((Vec::new(), false)));
+    served.make(HOME, "d").unwrap();
+    served.put("f", b"123");
+    let (told, more) = served.list(HOME, "").unwrap();
+    assert!(!more);
+    for (name, about) in told {
+        assert_eq!(served.about(HOME, &name).unwrap().about, about);
+    }
+    for count in 2..=2 * MAX_ENTRIES + 1 {
+        let mut names = served.names(HOME);
+        assert_eq!(names.len(), count);
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count);
+        assert_eq!(served.list(HOME, "").unwrap().1, count > MAX_ENTRIES);
+        served.make(HOME, &format!("n{count}")).unwrap();
+    }
+
+    let (first, more) = served.list(HOME, "").unwrap();
+    assert!(more && first.len() == MAX_ENTRIES);
+    let last = &first.last().unwrap().0;
+    let rest = served.list(HOME, last).unwrap();
+    served.remove(HOME, last, Kind::Directory).unwrap();
+    assert_eq!(served.list(HOME, last), Ok(rest));
+}
+
+#[test]
+fn a_list_of_the_whole_volume_leaves_the_tree_of_the_users_service_out() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    served.lend(2, ROOT, 256);
+    for count in 2..=MAX_ENTRIES + 3 {
+        let names = served.names(2);
+        assert_eq!(names.len(), count);
+        assert!(!names.iter().any(|name| name == "users"));
+        served.make(2, &format!("n{count}")).unwrap();
+    }
+    served.make(HOME, "users").unwrap();
+    assert_eq!(served.names(HOME), ["users"]);
+}
+
+#[test]
+fn a_list_goes_on_past_a_page_that_the_tree_of_the_users_service_is_in() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    served.lend(2, ROOT, 256);
+    let mut made = 0;
+    for count in 0.. {
+        let name = format!("n{count}");
+        served.make(2, &name).unwrap();
+        let after = served.files.list_after(ROOT, b"users", 99).unwrap();
+        if !after.iter().any(|entry| entry.name == name.as_bytes()) {
+            served.remove(2, &name, Kind::Directory).unwrap();
+        } else if made == MAX_ENTRIES {
+            break;
+        } else {
+            made += 1;
+        }
+    }
+    let all = served.files.list_after(ROOT, b"", 99).unwrap();
+    assert_eq!(served.names(2).len(), all.len() - 1);
+}
+
+#[test]
 fn a_move_replaces_only_a_file_and_only_if_asked() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
@@ -541,7 +633,11 @@ fn a_move_replaces_only_a_file_and_only_if_asked() {
     assert_eq!(moved("a", "b", true), Ok(()));
     assert_eq!(moved("b", "d/b", false), Ok(()));
     assert_eq!(moved("d", "f", false), Ok(()));
-    assert_eq!(served.about(HOME, "f/b").unwrap().about.size, 1);
+    assert_eq!(moved("f", "e/g", false), Ok(()));
+    assert_eq!(moved("e", "e/g/h", false), Err(Failure::BadName));
+    assert_eq!(moved("no/a", "a", false), Err(Failure::NotFound));
+    assert_eq!(served.about(HOME, "e/g/b").unwrap().about.size, 1);
+    assert_eq!(served.names(HOME), ["e"]);
 }
 
 #[test]
@@ -772,8 +868,6 @@ fn what_is_not_served_yet_is_told_as_unknown() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
     let unknown = Err(status::UNKNOWN_METHOD);
-    let list = Request::List(ListRequest::default());
-    assert_eq!(served.ask::<SyncResponse>(HOME, &list), unknown);
     let aside = OpenRequest::default()
         .with_path(Text("a"))
         .with_how(How::ASIDE)

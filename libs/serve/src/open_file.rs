@@ -9,10 +9,10 @@ use adkos_fs::v7::BLOCK;
 use adkos_fs::v7::inode::Inode;
 use adkos_fs::v7::volume::{Device, Error};
 use adkos_protocols::open_file::{
-    self, AboutResponse, Failure, LendMemoryResponse, LendRequest, LendResponse, MAX_DATA,
-    ReadIntoRequest, ReadIntoResponse, ReadRequest, ReadResponse, Request, ResizeRequest,
-    ResizeResponse, Rights, SyncResponse, TakeBackRequest, TakeBackResponse, WriteFromRequest,
-    WriteFromResponse, WriteRequest, WriteResponse,
+    self, AboutResponse, DateRequest, DateResponse, Failure, LendMemoryResponse, LendRequest,
+    LendResponse, MAX_DATA, ReadIntoRequest, ReadIntoResponse, ReadRequest, ReadResponse, Request,
+    ResizeRequest, ResizeResponse, Rights, SyncResponse, TakeBackRequest, TakeBackResponse,
+    WriteFromRequest, WriteFromResponse, WriteRequest, WriteResponse,
 };
 use adkos_wire::{self as wire, Bytes, Handle, Header, Wire, status};
 
@@ -69,6 +69,7 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
             Request::Write(write) => reply(header, &self.write(file, &inode, write), answer),
             Request::Sync(_) => reply(header, &Ok(SyncResponse::default()), answer),
             Request::Resize(resize) => reply(header, &self.resize(file, *resize), answer),
+            Request::Date(date) => reply(header, &self.date(file, *date), answer),
             Request::LendMemory(lend) => {
                 reply(header, &self.lend_memory(file, lend.memory.raw()), answer)
             }
@@ -138,6 +139,14 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
         resized.map_err(failure)?;
         self.channels.written(file.owner);
         Ok(ResizeResponse::default())
+    }
+
+    fn date(&mut self, file: File, date: DateRequest) -> Result<DateResponse, Failure> {
+        allow(file, Rights::WRITE)?;
+        let dated = self.files.set_date(file.owner, date.modified, self.now);
+        dated.map_err(failure)?;
+        self.channels.written(file.owner);
+        Ok(DateResponse::default())
     }
 
     fn lend_memory(&mut self, file: File, memory: u64) -> Result<LendMemoryResponse, Failure> {
