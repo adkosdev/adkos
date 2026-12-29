@@ -1,8 +1,7 @@
 //! Calls to the files service over `directory` and `open_file`: a program
 //! opens what is below a directory that it was lent, by its path from there.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocol_bytes`
 
 use alloc::string::String;
 use alloc::vec::Vec;
