@@ -94,6 +94,7 @@ protocol directory = 53 @since(0) {
         bad_value = 14,
     }
 
+    /// A file, to `read`, `write` or both; other `rights` are a `bad_value`.
     @1 open(path: string<MAX_PATH>, how: How, rights: Rights) -> (file: handle<open_file>) ! Failure;
     /// A channel to a directory below, or to this same one if the path is empty.
     /// `most` channels may come from it at once, set apart from those of this
@@ -103,7 +104,8 @@ protocol directory = 53 @since(0) {
     /// What comes after a name that was told, there or not any more, or from the
     /// first if it is empty, and whether more follows. The order is the service's
     /// own and never changes, so what is there all the time is told once,
-    /// whatever changes meanwhile.
+    /// whatever changes meanwhile. What is damaged is told as an empty file that
+    /// never changed, and a file that a user's own key protects as any other.
     @3 list(after: string<MAX_NAME>) -> (entries: vec<Entry, MAX_ENTRIES>, more: bool) ! Failure;
     /// What is at a path, or this directory if it is empty.
     @4 about(path: string<MAX_PATH>) -> (about: About, rights: Rights) ! Failure;
@@ -113,7 +115,8 @@ protocol directory = 53 @since(0) {
     /// that has it open tells `gone` from now on.
     @6 remove(path: string<MAX_PATH>, kind: Kind) -> () ! Failure;
     /// Moves a file or a directory below this one. A file takes the place of
-    /// another if `replace`, which is then removed; else it tells `exists`.
+    /// another if `replace`, which is then removed; else it tells `exists`. A
+    /// directory into itself is a `bad_name`.
     @7 move_to(path: string<MAX_PATH>, to: string<MAX_PATH>, replace: bool) -> () ! Failure;
     /// Tells from now on, or no longer, what changes in this directory, but not
     /// further below: a name that comes, goes or leads to something else, and a

@@ -21,8 +21,9 @@ const FIXED: usize = 4;
 pub const MAX_CHANNELS: usize = SERVICE_MESSAGES / CHANNEL_DEPTH - FIXED;
 const _: () = assert!((MAX_CHANNELS + FIXED) * CHANNEL_DEPTH == SERVICE_MESSAGES);
 
-/// How many of them may come from one that was entered without saying how
-/// many, so that no program that got one takes them all.
+/// How many of them may come from one to a file, or to a directory that was
+/// entered without saying how many, so that no program that got one takes them
+/// all.
 pub const MAX_FROM_ONE: usize = MAX_CHANNELS / 2;
 
 /// How many changed names a directory that is watched keeps until they are
@@ -138,16 +139,7 @@ impl Channels {
         let Some(parent) = self.account(from) else {
             return;
         };
-        let taken = most.unwrap_or(0).saturating_add(1);
-        self.take(parent, taken);
-        let account = match most {
-            Some(most) => self.add_account(most, Some(Origin::Apart(parent, taken))),
-            None if self.shared(parent).is_some() => parent,
-            None => {
-                let most = u32::try_from(MAX_FROM_ONE).unwrap_or(0);
-                self.add_account(most, Some(Origin::Shared(parent)))
-            }
-        };
+        let account = self.add_below(parent, most);
         self.add_directory(directory, account);
     }
 
@@ -160,10 +152,10 @@ impl Channels {
         rights: Rights,
         alone: bool,
     ) {
-        let Some(account) = self.account(from) else {
+        let Some(parent) = self.account(from) else {
             return;
         };
-        self.take(account, 1);
+        let account = self.add_below(parent, None);
         let what = What::File {
             directory: place.0,
             name: place.1.into(),
@@ -315,6 +307,21 @@ impl Channels {
             what: What::Directory(None),
         };
         self.open.insert(directory.channel, opened);
+    }
+
+    /// Takes from `parent` a channel and `most` more, or none; gives the
+    /// account for those that come from that channel.
+    fn add_below(&mut self, parent: u64, most: Option<u32>) -> u64 {
+        let taken = most.unwrap_or(0).saturating_add(1);
+        self.take(parent, taken);
+        match most {
+            Some(most) => self.add_account(most, Some(Origin::Apart(parent, taken))),
+            None if self.shared(parent).is_some() => parent,
+            None => {
+                let most = u32::try_from(MAX_FROM_ONE).unwrap_or(0);
+                self.add_account(most, Some(Origin::Shared(parent)))
+            }
+        }
     }
 
     /// The account that each channel of this one is taken from too.
