@@ -11,7 +11,7 @@ use std::vec;
 use std::vec::Vec;
 
 use adkos_fs::v7::files::{Files, ROOT};
-use adkos_fs::v7::inode::Kind as Made;
+use adkos_fs::v7::inode::{FILE_KEY, Kind as Made};
 use adkos_fs::v7::memory::Memory;
 use adkos_protocols::directory::{
     self, AboutRequest, AboutResponse, ChangesRequest, ChangesResponse, EnterRequest,
@@ -265,6 +265,18 @@ fn nobody_reaches_the_tree_of_the_users_service() {
     assert_eq!(served.make(2, "users/ana"), no);
     assert_eq!(served.make(HOME, "users"), Ok(()));
     assert_eq!(served.make(2, "home/users/ana"), Ok(()));
+
+    let (home, _) = served.files.lookup("/home").unwrap();
+    let next = served.files.next_owner().unwrap();
+    let mut key = [0; FILE_KEY];
+    (key[0], key[1]) = (2, 1);
+    let locked = (home, &b"locked"[..]);
+    let made = served
+        .files
+        .create_with_key(locked, Made::File, (next, key), 0);
+    made.unwrap();
+    assert_eq!(served.about(HOME, "locked").map(drop), no);
+    assert_eq!(served.open(HOME, "locked", NONE, READ).map(drop), no);
 }
 
 #[test]
