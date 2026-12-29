@@ -34,6 +34,8 @@ struct Services {
     screen: Rc<RefCell<Vec<u8>>>,
     /// The messages the next program sends; one with no bytes is not received.
     sends: Rc<RefCell<VecDeque<Vec<u8>>>>,
+    /// Whether the shell was told of a message that it did not receive yet.
+    waits: Rc<Cell<bool>>,
     /// Whether Ctrl+C is typed while the next program runs.
     stops: Rc<Cell<bool>>,
     /// Whether the kernel kills a program when asked to.
@@ -292,6 +294,7 @@ impl Program for Services {
             return Ok(Next::Key(Some(STOP)));
         }
         let ended = self.sends.borrow().is_empty();
+        assert!(!self.waits.replace(!ended), "a message is never received");
         Ok(if ended { Next::End } else { Next::Request(21) })
     }
 
@@ -301,6 +304,7 @@ impl Program for Services {
         message: &mut [u8; MAX_MESSAGE],
     ) -> Result<(usize, Option<u64>), Error> {
         assert_eq!(channel, 21);
+        self.waits.set(false);
         let sent = self.sends.borrow_mut().pop_front().unwrap();
         if sent.is_empty() {
             return Err(Error::WouldBlock);
