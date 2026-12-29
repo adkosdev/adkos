@@ -2,7 +2,9 @@
 //! after it.
 
 use super::*;
-use crate::account::{RecoverRequest, RenewDiskRequest};
+use crate::account::{
+    ConfirmDiskCodeRequest, NewDiskCodeRequest, RecoverRequest, RenewDiskRequest,
+};
 
 fn renew(desk: &mut Service<'_>, proof: &str, password: &str) -> Result<(), Failure> {
     let request = RenewDiskRequest::default()
@@ -377,4 +379,90 @@ fn without_a_tpm_a_forgotten_password_is_replaced_once_the_code_opened_the_disk(
     assert_eq!(start(&mut desk, &recovery), Ok(()));
     assert_eq!(renew(&mut desk, &recovery, OTHER_PASSWORD), Ok(()));
     assert_eq!(start(&mut world.boot_without_tpm(), OTHER_PASSWORD), Ok(()));
+}
+
+fn new_code(desk: &mut Service<'_>, proof: &str) -> Result<String, Failure> {
+    let request = NewDiskCodeRequest::default().with_proof(Text(proof));
+    match desk.handle(&Request::NewDiskCode(request))? {
+        Answer::DiskCode(code) => Ok(code.expose().clone()),
+        _ => panic!("not what a new code answers"),
+    }
+}
+
+fn confirm_code(desk: &mut Service<'_>, proof: &str, end: &str) -> Result<(), Failure> {
+    let request = ConfirmDiskCodeRequest::default()
+        .with_proof(Text(proof))
+        .with_end(Text(end));
+    desk.handle(&Request::ConfirmDiskCode(request)).map(drop)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_new_recovery_code_replaces_the_old_one_only_once_its_end_is_typed() {
+    let (world, old) = ready();
+    let mut desk = open(&world, PASSWORD);
+    let before = world.disk.copies.borrow().clone();
+    assert_eq!(
+        confirm_code(&mut desk, PASSWORD, end_of(&old)),
+        Err("bad request")
+    );
+    assert_eq!(new_code(&mut desk, WRONG_PASSWORD), Err(WRONG));
+    let skipped = new_code(&mut desk, PASSWORD).unwrap();
+    let new = new_code(&mut desk, PASSWORD).unwrap();
+    assert_ne!(skipped, new);
+    for end in [end_of(&old), end_of(&skipped), &new] {
+        assert_eq!(confirm_code(&mut desk, PASSWORD, end), Err("wrong code"));
+    }
+    let refused = confirm_code(&mut desk, WRONG_PASSWORD, end_of(&new));
+    assert_eq!(refused, Err(WRONG));
+    assert_eq!(*world.disk.copies.borrow(), before);
+    assert_eq!(start(&mut world.boot(), &old), Ok(()));
+
+    assert_eq!(confirm_code(&mut desk, "", ""), Ok(()));
+    let forgotten = confirm_code(&mut desk, PASSWORD, end_of(&new));
+    assert_eq!(forgotten, Err("bad request"));
+    assert_eq!(*world.disk.copies.borrow(), before);
+    let new = new_code(&mut desk, PASSWORD).unwrap();
+    let counted = world.chip.borrow().counter;
+    assert_eq!(confirm_code(&mut desk, PASSWORD, end_of(&new)), Ok(()));
+    desk.anchor_if_due();
+    assert!(world.chip.borrow().counter > counted);
+    let again = confirm_code(&mut desk, PASSWORD, end_of(&new));
+    assert_eq!(again, Err("bad request"));
+    assert_eq!(create(&mut desk, "bob", &old), Err(WRONG));
+    assert_eq!(create(&mut desk, "bob", &new), Ok(()));
+    drop(desk);
+    assert_eq!(start(&mut world.boot(), &old), Err(WRONG));
+    assert_eq!(start(&mut world.boot(), &new), Ok(()));
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    assert!(world.disk.holds_no_memory());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_boot_the_code_opened_takes_the_code_alone_to_replace_it() {
+    let (world, old) = ready();
+    let mut desk = open(&world, &old);
+    let closed = new_code(&mut desk, PASSWORD);
+    assert_eq!(closed, Err("opened by recovery code"));
+    let new = new_code(&mut desk, &old).unwrap();
+    assert_eq!(confirm_code(&mut desk, &old, end_of(&new)), Ok(()));
+    assert_eq!(start(&mut world.boot(), &old), Err(WRONG));
+    assert_eq!(start(&mut world.boot(), &new), Ok(()));
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_new_password_and_a_new_code_keep_each_other() {
+    let (world, old) = ready();
+    let mut desk = open(&world, PASSWORD);
+    let new = new_code(&mut desk, PASSWORD).unwrap();
+    assert_eq!(renew(&mut desk, PASSWORD, OTHER_PASSWORD), Ok(()));
+    let end = end_of(&new);
+    assert_eq!(confirm_code(&mut desk, PASSWORD, end), Err(WRONG));
+    assert_eq!(confirm_code(&mut desk, OTHER_PASSWORD, end), Ok(()));
+    drop(desk);
+    only_opens_with(&world, OTHER_PASSWORD, &new);
+    assert_eq!(start(&mut world.boot(), &old), Err(WRONG));
 }

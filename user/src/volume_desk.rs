@@ -289,6 +289,8 @@ pub struct VolumeDesk<F, S, T> {
     /// Whether the disk may hold another header than [`Self::disk`] does,
     /// after one that was not stored for certain.
     header_in_doubt: bool,
+    /// A new recovery code, as shown, that the person has yet to type back.
+    new_code: Option<Secret<String>>,
     /// None while no open volume is checked against the boot counter.
     anchor: Option<Anchor>,
     /// Wrong disk secrets since the last right one, and when the last came.
@@ -315,6 +317,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             release_lags: false,
             disk: Disk::Failed,
             header_in_doubt: false,
+            new_code: None,
             anchor: None,
             disk_attempts: DiskAttempts::default(),
         }
@@ -519,11 +522,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let key = self.random_secret::<KEY>()?;
         let mut header = Header::new(Suite::AesXts, self.random()?, len);
         self.derive_keys(&header, key.expose());
-        let random = self.random::<SLOT_RANDOM>()?;
-        let recovery = Factor::random(code, salt_of(&random)?);
-        header
-            .wrap_slot(&NewSlot::Recovery, &recovery, key.expose(), &random)
-            .ok_or("too large")?;
+        self.add_recovery(&mut header, key.expose(), code)?;
         let secret = self.new_secret(pin)?;
         let auth = secret.factor.auth();
         let machine = self.new_machine_secret()?;
@@ -554,6 +553,22 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             auth,
             lockout,
         })
+    }
+
+    /// Adds the slot of the recovery `code` to `header`, of the volume with
+    /// `key`.
+    fn add_recovery(
+        &mut self,
+        header: &mut Header,
+        key: &Key,
+        code: &[u8; CODE],
+    ) -> Result<(), Failure> {
+        let random = self.random::<SLOT_RANDOM>()?;
+        let recovery = Factor::random(code, salt_of(&random)?);
+        header
+            .wrap_slot(&NewSlot::Recovery, &recovery, key, &random)
+            .map(drop)
+            .ok_or("too large")
     }
 
     /// The disk secret `pin` stretched for a new slot.
@@ -1097,6 +1112,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             Request::Start(start) => self.start(start.secret.0),
             Request::Reseal(reseal) => self.reseal(reseal.code.0, reseal.password.0),
             Request::RenewDisk(renew) => self.renew_disk(renew.proof.0, renew.password.0),
+            Request::NewDiskCode(new) => self.new_disk_code(new.proof.0),
+            Request::ConfirmDiskCode(typed) => self.confirm_disk_code(typed.proof.0, typed.end.0),
             _ => {
                 let machine = self.machine()?;
                 let system = self.desk.system.clone();

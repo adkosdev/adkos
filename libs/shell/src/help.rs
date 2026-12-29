@@ -143,7 +143,7 @@ pub const USERS: [Step; 7] = [
 ];
 
 /// The steps on `disk`.
-pub const DISKS: [Step; 3] = [
+pub const DISKS: [Step; 4] = [
     step(
         "ls disk",
         "lists the disks: name size serial own model",
@@ -157,6 +157,11 @@ pub const DISKS: [Step; 3] = [
     step(
         "set disk password",
         "changes the password that opens this machine's disk; each user keeps theirs",
+        Level::Normal,
+    ),
+    step(
+        "new disk recovery",
+        "shows a new recovery code for the disk; the old one stops working once its end is typed back",
         Level::Normal,
     ),
 ];

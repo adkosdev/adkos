@@ -349,7 +349,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   password, twice; the password is the disk secret (one secret, as FileVault does)
   and must pass `disk_secret::strong_pin` (eight characters with letters and
   digits). `setup` makes and seals the volume in memory and the shell prints
-  the disk recovery code, shown only then, and asks for its last nine
+  the disk recovery code, which nothing shows again, and asks for its last nine
   characters. `confirm` takes them: only then does `files` get the volume and
   write the disk, so a power loss while the code is on the screen leaves a new
   disk, never one in use whose code nobody has. It creates that first account
@@ -485,7 +485,7 @@ does not open at the next one either. `users` reads the counter again, has
 moves the counter: `users anchored the disk`. A power loss or a TPM that fails
 in between leaves the volume one ahead, which opens, and `users` finishes that
 anchor at a later look, with one more if the disk was written in between. It
-anchors right after a password, the disk's too, or a recovery key is replaced, a one-use code
+anchors right after a password or a recovery key, the disk's too, is replaced, a one-use code
 is spent or an account is removed, and otherwise looks every 10 minutes
 whether anything was written. The counter is in the TPM's NV memory, which
 wears, so there are at most 4 anchors in a row, the last 2 only for those
@@ -615,6 +615,5 @@ and counter and frees their blocks, which stay encrypted, and `rm ~/<file>` eras
 file of the user unlocked; it asks first, and so does `set` before replacing one.
 
 Not done yet: disk slots for users created after the first, a server's disk
-secret that can be changed for another, a disk recovery code that can be
-replaced, a recovery key that can be printed, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
+secret that can be changed for another, a recovery key that can be printed, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
 is not restarted, so its accounts stay closed until a reboot.

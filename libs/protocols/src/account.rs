@@ -1444,6 +1444,126 @@ pub struct RenewDiskResponse;
 
 wire::empty!(RenewDiskResponse);
 
+/// Makes a new recovery code for the open disk and answers it. `proof` is
+/// the disk's password or the code it has, which goes on opening it until
+/// `confirm_disk_code`. Asked again before that, it makes another.
+///
+/// Fails with [`Failure`].
+pub const NEW_DISK_CODE: u32 = 21;
+
+/// The request of [`NEW_DISK_CODE`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct NewDiskCodeRequest<'a> {
+    pub proof: wire::Text<'a, MAX_SECRET>,
+}
+
+impl<'a> NewDiskCodeRequest<'a> {
+    /// Sets `proof`.
+    #[must_use]
+    pub const fn with_proof(mut self, proof: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.proof = proof;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for NewDiskCodeRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.proof, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            proof: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`NEW_DISK_CODE`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct NewDiskCodeResponse<'a> {
+    pub recovery: wire::Text<'a, DISK_CODE>,
+}
+
+impl<'a> NewDiskCodeResponse<'a> {
+    /// Sets `recovery`.
+    #[must_use]
+    pub const fn with_recovery(mut self, recovery: wire::Text<'a, DISK_CODE>) -> Self {
+        self.recovery = recovery;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for NewDiskCodeResponse<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.recovery, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            recovery: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// Replaces the recovery code of the open disk with the one
+/// `new_disk_code` made, once `end` is its last group; any other is refused
+/// with `wrong_code` and may be typed again. An empty one forgets the new
+/// code. `proof` is as there. A copy of
+/// the disk's header from before still opens with the old code.
+///
+/// Fails with [`Failure`].
+pub const CONFIRM_DISK_CODE: u32 = 22;
+
+/// The request of [`CONFIRM_DISK_CODE`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ConfirmDiskCodeRequest<'a> {
+    pub proof: wire::Text<'a, MAX_SECRET>,
+    pub end: wire::Text<'a, CODE_GROUP>,
+}
+
+impl<'a> ConfirmDiskCodeRequest<'a> {
+    /// Sets `proof`.
+    #[must_use]
+    pub const fn with_proof(mut self, proof: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.proof = proof;
+        self
+    }
+
+    /// Sets `end`.
+    #[must_use]
+    pub const fn with_end(mut self, end: wire::Text<'a, CODE_GROUP>) -> Self {
+        self.end = end;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for ConfirmDiskCodeRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.proof, encoder)?;
+        wire::Wire::encode(&self.end, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            proof: wire::Wire::decode(decoder)?,
+            end: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`CONFIRM_DISK_CODE`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ConfirmDiskCodeResponse;
+
+wire::empty!(ConfirmDiskCodeResponse);
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1466,6 +1586,8 @@ pub enum Request<'a> {
     RenewRecovery(RenewRecoveryRequest<'a>),
     Confirm(ConfirmRequest<'a>),
     RenewDisk(RenewDiskRequest<'a>),
+    NewDiskCode(NewDiskCodeRequest<'a>),
+    ConfirmDiskCode(ConfirmDiskCodeRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -1491,6 +1613,8 @@ impl<'a> Request<'a> {
             Self::RenewRecovery(_) => RENEW_RECOVERY,
             Self::Confirm(_) => CONFIRM,
             Self::RenewDisk(_) => RENEW_DISK,
+            Self::NewDiskCode(_) => NEW_DISK_CODE,
+            Self::ConfirmDiskCode(_) => CONFIRM_DISK_CODE,
         }
     }
 
@@ -1523,6 +1647,8 @@ impl<'a> Request<'a> {
             RENEW_RECOVERY => wire::decode(body, handles, level).map(Self::RenewRecovery),
             CONFIRM => wire::decode(body, handles, level).map(Self::Confirm),
             RENEW_DISK => wire::decode(body, handles, level).map(Self::RenewDisk),
+            NEW_DISK_CODE => wire::decode(body, handles, level).map(Self::NewDiskCode),
+            CONFIRM_DISK_CODE => wire::decode(body, handles, level).map(Self::ConfirmDiskCode),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1560,6 +1686,8 @@ impl<'a> Request<'a> {
             Self::RenewRecovery(body) => wire::message(header, body, level, bytes, handles),
             Self::Confirm(body) => wire::message(header, body, level, bytes, handles),
             Self::RenewDisk(body) => wire::message(header, body, level, bytes, handles),
+            Self::NewDiskCode(body) => wire::message(header, body, level, bytes, handles),
+            Self::ConfirmDiskCode(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1630,6 +1758,12 @@ pub fn reply_again(
             header, body, handles, level, bytes, sent,
         ),
         RENEW_DISK => wire::arbitrary::reply_again::<RenewDiskResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        NEW_DISK_CODE => wire::arbitrary::reply_again::<NewDiskCodeResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        CONFIRM_DISK_CODE => wire::arbitrary::reply_again::<ConfirmDiskCodeResponse>(
             header, body, handles, level, bytes, sent,
         ),
         _ => None,
@@ -1724,6 +1858,10 @@ mod tests {
             round_trip!(ConfirmResponse::default(), level);
             round_trip!(RenewDiskRequest::default(), level);
             round_trip!(RenewDiskResponse, level);
+            round_trip!(NewDiskCodeRequest::default(), level);
+            round_trip!(NewDiskCodeResponse::default(), level);
+            round_trip!(ConfirmDiskCodeRequest::default(), level);
+            round_trip!(ConfirmDiskCodeResponse, level);
         }
     }
 
@@ -1762,6 +1900,8 @@ mod tests {
             Request::RenewRecovery(RenewRecoveryRequest::default()),
             Request::Confirm(ConfirmRequest::default()),
             Request::RenewDisk(RenewDiskRequest::default()),
+            Request::NewDiskCode(NewDiskCodeRequest::default()),
+            Request::ConfirmDiskCode(ConfirmDiskCodeRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1958,6 +2098,24 @@ mod tests {
                 .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
             RenewDiskRequest::default()
         );
+        assert_eq!(
+            NewDiskCodeRequest::default().with_proof(<wire::Text<'_, MAX_SECRET>>::default()),
+            NewDiskCodeRequest::default()
+        );
+        assert_eq!(
+            NewDiskCodeResponse::default().with_recovery(<wire::Text<'_, DISK_CODE>>::default()),
+            NewDiskCodeResponse::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_4() {
+        assert_eq!(
+            ConfirmDiskCodeRequest::default()
+                .with_proof(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_end(<wire::Text<'_, CODE_GROUP>>::default()),
+            ConfirmDiskCodeRequest::default()
+        );
     }
 }
 
@@ -2041,5 +2199,11 @@ mod proofs {
     #[kani::unwind(34)]
     fn renew_disk_response() {
         wire::decodes_back!(RenewDiskResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn confirm_disk_code_response() {
+        wire::decodes_back!(ConfirmDiskCodeResponse, 32);
     }
 }
