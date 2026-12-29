@@ -16,7 +16,7 @@ use adkos_shell::asked::{Asked, asked};
 use adkos_shell::disk;
 use adkos_shell::files::Place;
 use adkos_shell::run::Launch;
-use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, LARGEST, deliver, on_file};
+use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, deliver, on_file};
 use adkos_shell::system::Query;
 use zeroize::Zeroize;
 
@@ -27,7 +27,6 @@ use crate::net_steps::{self, Network};
 use crate::prompt;
 use crate::protocol::{self, patience};
 use crate::run_steps::{self, Program, Programs};
-use crate::storage::whole;
 use crate::terminal::{Device, Terminal};
 use crate::{Child, Error, MAX_MESSAGE, files, then_wiped};
 
@@ -238,27 +237,6 @@ pub fn remove_either(
         Err(fault) if fault == files::Fault::Failed(is_directory) => remove(files::Kind::Directory),
         removed => removed,
     }
-}
-
-/// How many times [`read`] tries to read a file that another program puts
-/// new bytes in the place of meanwhile.
-const TRIES: usize = 4;
-
-/// The whole of a file, up to [`LARGEST`] bytes, all of them of the same
-/// `version`. `get` appends what the file holds from an offset on.
-pub fn read(
-    version: impl Fn() -> Result<u64, files::Fault>,
-    get: impl Fn(u64, &mut Vec<u8>) -> Result<usize, files::Fault>,
-) -> Result<Vec<u8>, files::Fault> {
-    for _ in 0..TRIES {
-        let before = version()?;
-        let bytes = whole(LARGEST, &get)?;
-        if version()? == before {
-            return bytes.ok_or(files::Fault::Channel(Error::NoMemory));
-        }
-    }
-    let busy = files::Refusal::Directory(Failure::Busy);
-    Err(files::Fault::Failed(busy))
 }
 
 /// Why the kernel's namespace did not answer a query.

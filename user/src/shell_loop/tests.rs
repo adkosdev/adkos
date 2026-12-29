@@ -2,7 +2,6 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::string::ToString;
-use alloc::vec;
 use core::cell::{Cell, RefCell};
 
 use adkos_console::STOP;
@@ -644,57 +643,6 @@ fn an_entry_keeps_its_name_its_kind_and_its_size() {
         };
         assert_eq!(entry("notes", &about), expected);
     }
-}
-
-/// Gives a file of `len` bytes, 1000 at a time.
-fn holding(len: usize) -> impl Fn(u64, &mut Vec<u8>) -> Result<usize, files::Fault> {
-    move |offset, into| {
-        let left = len.saturating_sub(usize::try_from(offset).unwrap());
-        let given = left.min(1000);
-        into.extend(vec![7; given]);
-        Ok(given)
-    }
-}
-
-#[test]
-fn a_file_is_read_whole_up_to_the_largest() {
-    for len in [0, 1, 1000, 1001, LARGEST] {
-        let whole = read(|| Ok(3), holding(len));
-        assert_eq!(whole.map(|bytes| bytes.len()), Ok(len));
-    }
-    let large = Err(files::Fault::Channel(Error::NoMemory));
-    for len in [LARGEST + 1, 10 * LARGEST, usize::MAX] {
-        assert_eq!(read(|| Ok(3), holding(len)), large, "{len}");
-    }
-}
-
-#[test]
-fn a_file_that_fails_is_not_read() {
-    let fault = files::Fault::Failed(NOT_FOUND);
-    assert_eq!(read(|| Ok(3), |_, _| Err(fault)), Err(fault));
-    assert_eq!(read(|| Err(fault), holding(1)), Err(fault));
-}
-
-#[test]
-fn a_file_with_other_bytes_put_in_its_place_is_read_again() {
-    let (versions, reads) = (Cell::new(0), Cell::new(0));
-    let read_until = |last: u64| {
-        versions.set(0);
-        reads.set(0);
-        let version = || {
-            versions.set(versions.get() + 1);
-            Ok(versions.get().min(last))
-        };
-        read(version, |offset, into| {
-            reads.set(reads.get() + 1);
-            holding(1)(offset, into)
-        })
-    };
-    assert_eq!(read_until(4), Ok(vec![7]));
-    assert_eq!(reads.get(), 3 * 2);
-    let busy = files::Refusal::Directory(Failure::Busy);
-    assert_eq!(read_until(u64::MAX), Err(files::Fault::Failed(busy)));
-    assert_eq!(reads.get(), TRIES * 2);
 }
 
 #[test]

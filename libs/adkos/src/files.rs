@@ -229,6 +229,16 @@ impl File {
         Ok(read.data.0.len())
     }
 
+    /// All that it holds, up to `most` bytes, past which it fails with
+    /// [`Error::NoMemory`].
+    pub fn whole(&self, most: usize) -> Result<Vec<u8>, Fault> {
+        whole(
+            most,
+            || Ok(self.about()?.version),
+            |offset, out| self.read(offset, out),
+        )
+    }
+
     /// Writes `data` at `offset`, or at the end if `None`. One that fails
     /// leaves a part of it written.
     pub fn write_all(&self, mut offset: Option<u64>, data: &[u8]) -> Result<(), Fault> {
@@ -254,6 +264,32 @@ impl File {
         let place = open_file::PlaceRequest::default().with_durable(true);
         self.done(&open_file::Request::Place(place))
     }
+}
+
+/// How many times [`whole`] tries to read a file that another program puts new
+/// bytes in the place of meanwhile.
+const TRIES: usize = 4;
+
+/// Up to `most` bytes of a file, all of the same `version`. `read` appends what
+/// the file holds from an offset on, and nothing at its end.
+pub(super) fn whole(
+    most: usize,
+    version: impl Fn() -> Result<u64, Fault>,
+    read: impl Fn(u64, &mut Vec<u8>) -> Result<usize, Fault>,
+) -> Result<Vec<u8>, Fault> {
+    for _ in 0..TRIES {
+        let before = version()?;
+        let mut bytes = Vec::new();
+        while bytes.len() <= most && read(bytes.len() as u64, &mut bytes)? > 0 {}
+        if version()? == before {
+            let is_all = bytes.len() <= most;
+            return is_all
+                .then_some(bytes)
+                .ok_or(Fault::Channel(Error::NoMemory));
+        }
+    }
+    let busy = Refusal::Directory(directory::Failure::Busy);
+    Err(Fault::Failed(busy))
 }
 
 /// What `refusal` means to the person who typed the line, and what to type

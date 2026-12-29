@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos_protocols::install;
-use adkos_shell::steps::{Entry, Files, Kind};
+use adkos_shell::steps::{Entry, Files, Kind, LARGEST};
 use adkos_wire as wire;
 
 use adkos_user::account_steps::Users;
@@ -103,11 +103,7 @@ impl Files for Storage {
 pub fn read(path: &str, suffix: &[u8]) -> Result<Vec<u8>, Fault> {
     let name = [path.as_bytes(), suffix].concat();
     let name = core::str::from_utf8(&name).map_err(|_| Fault::Channel(Error::BadAddress))?;
-    let file = files::open(FILES, below(name), How::default(), Rights::READ)?;
-    shell_loop::read(
-        || Ok(file.about()?.version),
-        |offset, into| file.read(offset, into),
-    )
+    files::open(FILES, below(name), How::default(), Rights::READ)?.whole(LARGEST)
 }
 
 /// The install service, which takes the place of files in install mode.
