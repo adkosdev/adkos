@@ -35,6 +35,7 @@ pub mod i2c;
 pub mod input;
 pub mod input_device;
 pub mod install;
+pub mod internet;
 pub mod lane;
 pub mod launch;
 pub mod launch_program;
@@ -52,7 +53,10 @@ pub mod sensor;
 pub mod serial;
 pub mod socket;
 pub mod spi;
+pub mod tcp;
+pub mod tcp_listener;
 pub mod terminal;
+pub mod udp;
 pub mod usb_c;
 pub mod usb_device;
 pub mod usb_endpoint;
@@ -94,6 +98,7 @@ macro_rules! every_protocol {
                 i2c,
                 input_device,
                 install,
+                internet,
                 lane,
                 launch,
                 launch_program,
@@ -108,7 +113,10 @@ macro_rules! every_protocol {
                 serial,
                 socket,
                 spi,
+                tcp,
+                tcp_listener,
                 terminal,
+                udp,
                 usb_c,
                 usb_device,
                 usb_endpoint,
@@ -136,6 +144,7 @@ macro_rules! every_protocol {
                 health,
                 input,
                 input_device,
+                internet,
                 launch_program,
                 network,
                 output_aid,
@@ -144,7 +153,10 @@ macro_rules! every_protocol {
                 program,
                 sensor,
                 serial,
+                tcp,
+                tcp_listener,
                 terminal,
+                udp,
                 usb_c,
                 video,
                 video_session,
@@ -175,6 +187,7 @@ macro_rules! every_protocol {
                 i2c,
                 input_device,
                 install,
+                internet,
                 launch,
                 launch_program,
                 network,
@@ -187,7 +200,10 @@ macro_rules! every_protocol {
                 serial,
                 socket,
                 spi,
+                tcp,
+                tcp_listener,
                 terminal,
+                udp,
                 usb_c,
                 usb_device,
                 usb_endpoint,

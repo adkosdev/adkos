@@ -27,6 +27,7 @@
 2 input
 29 input_device
 18 install
+49 internet
 10 lane
 46 launch
 47 launch_program
@@ -42,7 +43,10 @@
 13 serial
 6 socket
 22 spi
+50 tcp
+51 tcp_listener
 44 terminal
+52 udp
 42 usb_c
 20 usb_device
 19 usb_endpoint

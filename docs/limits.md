@@ -335,6 +335,14 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of a language tag in the settings of a program | `libs/protocols/src/program.rs::MAX_TAG` | `libs/protocols/src/tests/launches.rs::the_tags_of_the_settings_are_bounded` |
 | Languages in the settings of a program | `libs/protocols/src/program.rs::MAX_LANGUAGES` | `libs/protocols/src/tests/launches.rs::the_languages_are_bounded` |
 | Bytes of the time zone in the settings of a program | `libs/protocols/src/program.rs::MAX_ZONE` | `libs/protocols/src/tests/launches.rs::the_time_zone_is_bounded` |
+| Bytes of the name of a machine asked for | `libs/protocols/src/internet.rs::MAX_NAME` | `libs/protocols/src/tests/internet.rs::the_name_of_a_machine_is_bounded` |
+| Addresses of a name told at once | `libs/protocols/src/internet.rs::MAX_ADDRESSES` | `libs/protocols/src/tests/internet.rs::the_addresses_of_a_name_are_bounded` |
+| Bytes of an address in `internet` | `libs/protocols/src/internet.rs::MAX_IP` | `libs/protocols/src/tests/internet.rs::the_bytes_of_an_address_are_bounded` |
+| Bytes of an address in `tcp` | `libs/protocols/src/tcp.rs::MAX_IP` | `libs/protocols/src/tests/internet.rs::the_bytes_of_an_address_are_bounded` |
+| Bytes of an address in `tcp_listener` | `libs/protocols/src/tcp_listener.rs::MAX_IP` | `libs/protocols/src/tests/internet.rs::the_bytes_of_an_address_are_bounded` |
+| Bytes of an address in `udp` | `libs/protocols/src/udp.rs::MAX_IP` | `libs/protocols/src/tests/internet.rs::the_bytes_of_an_address_are_bounded` |
+| Bytes of a connection in one message | `libs/protocols/src/tcp.rs::MAX_DATA` | `libs/protocols/src/tests/internet.rs::the_bytes_of_a_connection_in_a_message_are_bounded` |
+| Bytes of a datagram in one message | `libs/protocols/src/udp.rs::MAX_DATA` | `libs/protocols/src/tests/internet.rs::the_bytes_of_a_datagram_in_a_message_are_bounded` |
 
 ## Not limits
 
