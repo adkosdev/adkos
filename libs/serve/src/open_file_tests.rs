@@ -9,7 +9,7 @@ use std::vec;
 use std::vec::Vec;
 
 use adkos_fs::v7::memory::Memory;
-use adkos_fs::v7::{BLOCK, MAX_FILE};
+use adkos_fs::v7::{BLOCK, Error, MAX_FILE};
 use adkos_protocols::directory::{How, Kind, Rights as Asked};
 use adkos_protocols::open_file::{
     self, AboutRequest, AboutResponse, AsideRequest, DateRequest, Failure, LendMemoryRequest,
@@ -23,7 +23,7 @@ use adkos_wire::{Bytes, Handle, Header, Wire, reply, status};
 use crate::channels::MAX_REGIONS;
 use crate::directory::Service;
 use crate::directory_tests::{HOME, NOW, Served};
-use crate::open_file::MAX_MOVED;
+use crate::open_file::{MAX_MOVED, failure};
 
 const READ: Rights = Rights::READ;
 const WRITE: Rights = Rights::WRITE;
@@ -406,5 +406,19 @@ fn what_is_not_served_yet_is_told_as_unknown() {
     ] {
         let answer = served.ask_file::<SyncResponse>(file, &request);
         assert_eq!(answer, Err(status::UNKNOWN_METHOD));
+    }
+}
+
+#[test]
+fn a_file_says_why_the_file_system_refused() {
+    for (error, told) in [
+        (Error::NotFound, Failure::Gone),
+        (Error::Full, Failure::NoRoom),
+        (Error::ReadOnly, Failure::ReadOnly),
+        (Error::TooLarge, Failure::TooLarge),
+        (Error::WrongContent, Failure::Refused),
+        (Error::Device, Failure::Failed),
+    ] {
+        assert_eq!(failure(error), told);
     }
 }
