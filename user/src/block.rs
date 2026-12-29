@@ -218,10 +218,10 @@ impl Client {
         let buffer = self.buffer.as_ref();
         let (mut reply, mut slot) = ([0; MESSAGE], 0);
         if write {
-            let inline = match buffer {
-                Some(buffer) if buffer.write_bytes(0, data) == data.len() => &[][..],
-                Some(_) => return false,
-                None => data,
+            let inline = match (&self.lane, buffer) {
+                (_, None) => &*data,
+                (Some(lane), Some(buffer)) if lane.fill(buffer, data) => &[][..],
+                _ => return false,
             };
             let data = Bytes(inline);
             let request = Request::Write(
