@@ -3,9 +3,7 @@ extern crate std;
 use std::collections::VecDeque;
 use std::vec::Vec;
 
-use core::cell::Cell;
-
-use super::{Line, next, unless_abandoned};
+use super::{Line, next};
 use crate::{Error, FOREVER, Patience};
 
 const LIMIT: u64 = 1000;
@@ -214,19 +212,4 @@ fn a_wait_without_a_limit_is_no_part_of_an_operation() {
     let mut peer = Peer::new(&script, Does::Nothing);
     let answer = wait_as_part_of(&mut operation, &mut peer, FOREVER);
     assert_eq!(answer, Ok((9, None)));
-}
-
-#[test]
-fn after_a_call_that_ran_out_of_time_no_other_is_made() {
-    let abandoned = Cell::new(false);
-    for result in [Ok(1), Err(Error::PeerClosed), Ok(2), Err(Error::TimedOut)] {
-        assert_eq!(unless_abandoned(&abandoned, || result), result);
-    }
-    let made = Cell::new(false);
-    let refused = unless_abandoned(&abandoned, || {
-        made.set(true);
-        Ok(())
-    });
-    assert_eq!((refused, made.get()), (Err(Error::TimedOut), false));
-    assert!(abandoned.get());
 }

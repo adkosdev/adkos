@@ -1,5 +1,5 @@
-//! Any bytes as a run of pushes, pops, stalled producers and hostile writes
-//! on one ring. Until the first hostile write the ring must behave exactly
+//! Any bytes as a run of pushes, some taken back, pops, stalled producers and
+//! hostile writes on one ring. Until the first hostile write the ring must behave exactly
 //! like a queue, and a stalled producer must never hide a published message;
 //! after it, nothing may panic or overrun. A stalled producer is modelled as
 //! one that stopped halfway and wrote only to free words.
@@ -36,6 +36,13 @@ fuzz_target!(|data: &[u8]| {
                 let message = vec![sent; size];
                 let need = 1 + size.div_ceil(4);
                 let fits = !stalled && used + need <= SLOTS;
+                if op[2] % 4 == 3 {
+                    let taken_back = ring.push_and_tell(&message, || Err(()));
+                    if !hostile {
+                        assert_eq!(taken_back, if fits { Err(()) } else { Ok(false) });
+                    }
+                    continue;
+                }
                 let pushed = ring.push(&message);
                 if !hostile {
                     assert_eq!(pushed, fits);

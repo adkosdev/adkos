@@ -55,7 +55,8 @@ impl wire::Wire<'_> for OpenRequest {
     }
 }
 
-/// The sender pushed at least one message into its ring.
+/// The sender pushed one message into its ring; the receiver takes one
+/// for each `kick` and never looks without one.
 pub const KICK: u32 = 1;
 
 /// The request of [`KICK`].
