@@ -20,6 +20,7 @@ const FIXED: usize = 4;
 /// How many channels `files` lends at once, to every client. If none of them
 /// reads an answer, it still has messages left for the disk and the rest.
 pub const MAX_CHANNELS: usize = SERVICE_MESSAGES / CHANNEL_DEPTH - FIXED;
+const _: () = assert!((MAX_CHANNELS + FIXED) * CHANNEL_DEPTH <= SERVICE_MESSAGES);
 
 /// How many of them may come from one that was entered without saying how
 /// many, so that no program that got one takes them all.
