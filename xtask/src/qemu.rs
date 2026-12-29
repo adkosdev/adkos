@@ -38,7 +38,7 @@ pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
 pub const SECOND_ROOT: &str = "pxb-pcie,id=root2,bus=pcie.0,bus_nr=64";
 /// The password that opens the scratch disk's encrypted volume, and that
 /// the scenarios which set up a disk give its first user.
-pub const DISK_PASSWORD: &str = "hunter42";
+pub const DISK_PASSWORD: &str = "basalt42fen";
 /// The label `files` derives a volume's seal key under.
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
