@@ -36,6 +36,7 @@
 32 network_queue
 54 open_file
 43 output_aid
+59 pointer
 15 power_source
 7 process
 45 program
@@ -59,4 +60,5 @@
 39 video_session
 40 video_stream
 9 volume
+58 window_input
 33 wireless

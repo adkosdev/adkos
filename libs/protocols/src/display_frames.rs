@@ -1366,6 +1366,12 @@ mod tests {
             round_trip!(Encoding::Ycc422, level);
             round_trip!(Encoding::Ycc420, level);
             round_trip!(Signal::default(), level);
+        }
+    }
+
+    #[test]
+    fn every_value_of_part_1_round_trips_at_the_first_and_latest_level() {
+        for level in [SINCE, LATEST] {
             round_trip!(Property::Mode(<Mode>::default()), level);
             round_trip!(Property::On(<bool>::default()), level);
             round_trip!(Property::Signal(<Signal<'_>>::default()), level);

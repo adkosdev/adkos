@@ -353,6 +353,9 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of the title of a window | `libs/protocols/src/surface.rs::MAX_TITLE` | `libs/protocols/src/tests/surfaces.rs::the_title_of_a_window_is_bounded` |
 | Memory areas of a picture of a window | `libs/protocols/src/surface.rs::MAX_LAYERS` | `libs/protocols/src/tests/surfaces.rs::the_layers_of_a_picture_are_bounded` |
 | Rectangles that changed in a frame | `libs/protocols/src/surface.rs::MAX_DAMAGE` | `libs/protocols/src/tests/surfaces.rs::the_damage_of_a_frame_is_bounded` |
+| Bytes of typed text in one part | `libs/protocols/src/window_input.rs::MAX_TEXT` | `libs/protocols/src/tests/surfaces.rs::the_text_of_an_edit_is_bounded` |
+| Bytes of the text around the cursor | `libs/protocols/src/window_input.rs::MAX_AROUND` | `libs/protocols/src/tests/surfaces.rs::the_text_around_the_cursor_is_bounded` |
+| Acts of the person told at once | `libs/protocols/src/window_input.rs::MAX_ACTS` | `libs/protocols/src/tests/surfaces.rs::the_acts_told_at_once_are_bounded` |
 
 ## Not limits
 

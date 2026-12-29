@@ -807,7 +807,7 @@ pub struct Beside {
     pub width: u32,
     pub height: u32,
     /// It only tells something, such as what a button does: what the person
-    /// does goes through it to what is under.
+    /// does goes through it to this surface, and to no other.
     pub passive: bool,
 }
 
