@@ -13,8 +13,8 @@ use adkos_protocols::account::Request;
 use adkos_vault::account::{self as records, DiskAttempts, WRONG};
 use adkos_vault::disk_secret::{CODE, as_shown, parse_code, strong_pin};
 use adkos_vault::header::{
-    COST_FLOOR, Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password,
-    SECRET, SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
+    Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password, SECRET,
+    SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
 };
 use adkos_vault::{COST, KEY, Key, Refused};
 use adkos_wire as wire;
@@ -175,6 +175,7 @@ struct Built {
 /// A disk secret stretched for the slot whose salt and nonce are `random`.
 struct NewSecret {
     factor: Factor,
+    cost: Cost,
     random: [u8; SLOT_RANDOM],
 }
 
@@ -571,12 +572,18 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             .ok_or("too large")
     }
 
-    /// The disk secret `pin` stretched for a new slot.
+    /// The disk secret `pin` stretched for a new slot, at the cost this machine
+    /// bears.
     fn new_secret(&mut self, pin: &[u8]) -> Result<NewSecret, Failure> {
         let random = self.random::<SLOT_RANDOM>()?;
-        let factor = Factor::password(pin, salt_of(&random)?, COST_FLOOR)
-            .map_err(|_| short_of_memory(&self.desk.system))?;
-        Ok(NewSecret { factor, random })
+        let system = &self.desk.system;
+        let (factor, cost) = Factor::new_password(pin, salt_of(&random)?, || system.clock())
+            .map_err(|_| short_of_memory(system))?;
+        Ok(NewSecret {
+            factor,
+            cost,
+            random,
+        })
     }
 
     /// Makes `header`, of the volume with `key`, the one of a machine
@@ -622,7 +629,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let password = Password {
             hint: NO_ACCOUNT,
             policy: PASSWORD_RULE,
-            cost: COST_FLOOR,
+            cost: secret.cost,
         };
         let slot = if blob.is_empty() {
             NewSlot::Password { password }

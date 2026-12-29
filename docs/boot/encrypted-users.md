@@ -274,9 +274,9 @@ the TPM, a password on a machine without a TPM and the recovery code (which
 works without the TPM); the others the document fixes wait for the changes
 that use them. No kind opens the volume with the TPM alone, passwords
 follow the rule of `disk_secret::strong_pin` below, and each goes through
-Argon2id (64 MiB, three passes) outside the TPM, so a TPM whose attempt limit is
-bypassed still leaves an offline search. Setup does not raise that cost to
-the machine's speed yet ([Known debt](../debt.md#known-debt)). A reader
+Argon2id (64 MiB and three passes, or up to sixteen when they fit in about a
+second on the machine that sets the password) outside the TPM, so a TPM whose attempt limit is
+bypassed still leaves an offline search. A reader
 refuses a cost below that floor or above its ceiling, and an HMAC-SHA512 under
 a key derived from the volume key covers the whole header: a changed, added or
 removed slot opens nothing. An older header of the same volume still
