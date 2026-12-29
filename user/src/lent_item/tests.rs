@@ -375,3 +375,13 @@ fn the_bytes_of_an_item_never_move_when_they_grow() {
         (MAX_ITEM, at)
     );
 }
+
+#[test]
+fn what_an_item_holds_is_never_shown() {
+    let shell = with_item(b"words");
+    let item = &mut opened(&shell);
+    set_aside(&shell, item, FIRST).unwrap();
+    write(&shell, item, ASIDE.0, (None, b"secret")).unwrap();
+    let shown = format!("{:?}", item.ends);
+    assert_eq!(shown, "[End { channel: 80, .. }, End { channel: 82, .. }]");
+}

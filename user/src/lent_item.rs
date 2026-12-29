@@ -215,7 +215,7 @@ impl<'g> LentItem<'g> {
             lent.map(|given| file::AsideResponse::default().with_file(Handle::new(given)));
         let told = tell(reply, header, &response);
         if let (Err(_), Ok(given)) = (told, lent) {
-            reply.lender.release(given);
+            reply.release(given);
         }
         told
     }
