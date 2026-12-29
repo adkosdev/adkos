@@ -1,7 +1,7 @@
 # The files that programs reach
 
 Two protocols that no program is given yet: `files` has the code that answers
-the first, and does not offer it. Until it does, programs use
+them, and does not offer them. Until it does, programs use
 [`file`](../idl/file.adl), where a path names one lent file or, for the shell,
 anything of the volume ([writing programs](programs.md)).
 
@@ -36,12 +36,13 @@ told again, because what a later one says holds nothing for what was lost.
 ## How much a program may have open
 
 These are the least that a program may count on. They become
-[limits](limits.md) with tests as each is served.
+[limits](limits.md) with tests, and are so already where they are answered.
 
 | What | How much | Past it |
 | --- | --- | --- |
 | Channels open at once that come from one to a directory, unless `enter` said another number | 256 | `full` |
 | Regions of memory lent by one channel of a file | 8 | `full` |
+| Bytes that `read_into` or `write_from` moves in a call | 1 MiB | Fewer are read; `bad_value` to write |
 | Names that changed and nobody took yet, in a directory that is watched | 64 | `lost`: list it again |
 
 ## `std`
@@ -78,8 +79,8 @@ file nobody else sees asks for one with `aside` and never places it.
 ## Left open
 
 Until these protocols are offered they may still change. The code that answers
-`directory` does not know `list` nor `aside` yet, and a directory moves only
-within the one it is in. What comes later adds
+them does not know `list`, `date`, `aside`, `place` nor `stream` yet, and a
+directory moves only within the one it is in. What comes later adds
 calls: copies that share their blocks, older versions of a file, room set apart
 before it is written, holes, reading past the cache, and moving a file from one
 directory that was lent to another.

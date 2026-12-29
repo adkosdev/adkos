@@ -45,7 +45,7 @@ protocol open_file = 54 @since(0) {
     /// file in pieces finds there whether all are of the same.
     @1 about() -> (size: u64, modified: u64, rights: Rights, version: u64) ! Failure;
     /// The bytes from `offset`, at most `most`: fewer only at the end of the
-    /// file or of what fits in the answer.
+    /// file or past the most that one call gives.
     @2 read(offset: u64, most: u32) -> (data: bytes<MAX_DATA>) ! Failure;
     /// Writes all of the bytes at `offset`, or at the end of the file if absent,
     /// whoever else writes there, and tells where. What it skips past the end
@@ -69,10 +69,12 @@ protocol open_file = 54 @since(0) {
     @7 lend_memory(memory: handle<memory>) -> (region: u32) ! Failure;
     /// Refused while a call uses the region.
     @8 take_back(region: u32) -> () ! Failure;
-    /// As `read`, to `at` of a region.
+    /// As `read`, to `at` of a region, which has room for `most`. One
+    /// call gives 1 MiB at most.
     @9 read_into(offset: u64, region: u32, at: u64, most: u32) -> (read: u32) ! Failure;
     /// As `write`, `length` bytes from `at` of a region. The client does not
-    /// change them until it is answered, or the file may hold any mix.
+    /// change them until it is answered, or the file may hold any mix. More than
+    /// 1 MiB is a `bad_value`.
     @10 write_from(offset: u64?, durable: bool, region: u32, at: u64, length: u32) -> (offset: u64) ! Failure;
 
     /// A new empty file, with the rights of this channel, whose bytes take the

@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use adkos_fs::v7::extents::Owner;
 use adkos_protocols::directory::{MAX_ENTRIES, Rights};
+use adkos_protocols::open_file;
 
 /// How many channels may come at once from one that says no other number.
 pub const MAX_CHANNELS: u32 = 256;
@@ -18,12 +19,23 @@ pub const MAX_CHANNELS: u32 = 256;
 /// taken.
 pub const MAX_CHANGED: usize = 64;
 
+/// How many regions of memory a channel to a file may have lent at once.
+pub const MAX_REGIONS: usize = 8;
+
 /// What a channel to a directory is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Directory {
     pub channel: u64,
     pub owner: Owner,
     pub rights: Rights,
+}
+
+/// What a channel to a file is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct File {
+    pub channel: u64,
+    pub owner: Owner,
+    pub rights: open_file::Rights,
 }
 
 /// The name of a file and the directory it is in.
@@ -48,7 +60,15 @@ enum What {
         directory: Owner,
         name: String,
         alone: bool,
+        regions: Regions,
     },
+}
+
+/// The memory lent on a channel to a file, by the number of each region.
+#[derive(Debug, Default)]
+struct Regions {
+    lent: BTreeMap<u32, u64>,
+    next: u32,
 }
 
 /// What changed in a directory and its client did not take yet.
@@ -99,6 +119,17 @@ impl Channels {
         })
     }
 
+    /// The file that `channel` is for, if it is for one.
+    #[must_use]
+    pub fn file(&self, channel: u64) -> Option<File> {
+        let open = self.open.get(&channel)?;
+        matches!(open.what, What::File { .. }).then_some(File {
+            channel,
+            owner: open.owner,
+            rights: open_file::Rights(open.rights.0),
+        })
+    }
+
     /// Whether another channel may come from `channel`, with `most` set apart
     /// for those that come from it.
     #[must_use]
@@ -141,6 +172,7 @@ impl Channels {
             directory: place.0,
             name: place.1.into(),
             alone,
+            regions: Regions::default(),
         };
         let opened = Channel {
             owner,
@@ -151,10 +183,63 @@ impl Channels {
         self.open.insert(channel, opened);
     }
 
-    /// Forgets a channel that closed. What was set apart for those that came
-    /// from it is given back once the last of them closes.
-    pub fn close(&mut self, channel: u64) {
-        let mut closed = self.open.remove(&channel).map(|open| (open.account, 1));
+    /// Adds `channel`, which comes from `from`, which has room, to the same file.
+    pub fn lend_file(&mut self, from: u64, channel: u64, rights: open_file::Rights) {
+        let Some(open) = self.open.get(&from) else {
+            return;
+        };
+        if let What::File {
+            directory,
+            name,
+            alone,
+            ..
+        } = &open.what
+        {
+            let (owner, directory, alone) = (open.owner, *directory, *alone);
+            let name = name.clone();
+            let at = (owner, (directory, name.as_str()));
+            self.open((from, channel), at, Rights(rights.0), alone);
+        }
+    }
+
+    /// Numbers `memory`, lent on `channel`, unless it has too many.
+    pub fn lend_memory(&mut self, channel: u64, memory: u64) -> Option<u32> {
+        let regions = self.regions(channel)?;
+        if regions.lent.len() >= MAX_REGIONS {
+            return None;
+        }
+        let region = regions.next;
+        regions.next = region.checked_add(1)?;
+        regions.lent.insert(region, memory);
+        Some(region)
+    }
+
+    /// The memory of a region lent on `channel`.
+    pub fn memory(&mut self, channel: u64, region: u32) -> Option<u64> {
+        self.regions(channel)?.lent.get(&region).copied()
+    }
+
+    /// Forgets a region lent on `channel`, and gives its memory.
+    pub fn take_back(&mut self, channel: u64, region: u32) -> Option<u64> {
+        self.regions(channel)?.lent.remove(&region)
+    }
+
+    /// Forgets a channel that closed, and gives the memory that was lent on it.
+    /// What was set apart for those that came from it is given back once the
+    /// last of them closes.
+    pub fn close(&mut self, channel: u64) -> Vec<u64> {
+        let Some(open) = self.open.remove(&channel) else {
+            return Vec::new();
+        };
+        self.give_back(open.account);
+        match open.what {
+            What::File { regions, .. } => regions.lent.into_values().collect(),
+            What::Directory(_) => Vec::new(),
+        }
+    }
+
+    fn give_back(&mut self, account: u64) {
+        let mut closed = Some((account, 1));
         while let Some((id, given)) = closed {
             let Some(account) = self.accounts.get_mut(&id) else {
                 return;
@@ -252,6 +337,13 @@ impl Channels {
 
     fn what(&mut self, channel: u64) -> Option<&mut What> {
         self.open.get_mut(&channel).map(|open| &mut open.what)
+    }
+
+    fn regions(&mut self, channel: u64) -> Option<&mut Regions> {
+        match self.what(channel)? {
+            What::File { regions, .. } => Some(regions),
+            What::Directory(_) => None,
+        }
     }
 
     fn account(&self, channel: u64) -> Option<u64> {

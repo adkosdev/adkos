@@ -221,7 +221,7 @@ impl wire::Wire<'_> for AboutResponse {
 }
 
 /// The bytes from `offset`, at most `most`: fewer only at the end of the
-/// file or of what fits in the answer.
+/// file or past the most that one call gives.
 ///
 /// Fails with [`Failure`].
 pub const READ: u32 = 2;
@@ -592,7 +592,8 @@ pub struct TakeBackResponse;
 
 wire::empty!(TakeBackResponse);
 
-/// As `read`, to `at` of a region.
+/// As `read`, to `at` of a region, which has room for `most`. One
+/// call gives 1 MiB at most.
 ///
 /// Fails with [`Failure`].
 pub const READ_INTO: u32 = 9;
@@ -686,7 +687,8 @@ impl wire::Wire<'_> for ReadIntoResponse {
 }
 
 /// As `write`, `length` bytes from `at` of a region. The client does not
-/// change them until it is answered, or the file may hold any mix.
+/// change them until it is answered, or the file may hold any mix. More than
+/// 1 MiB is a `bad_value`.
 ///
 /// Fails with [`Failure`].
 pub const WRITE_FROM: u32 = 10;
