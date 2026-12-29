@@ -28,6 +28,7 @@ use adkos_vault::Key;
 use adkos_vault::header::{COPY, FILE_SYSTEM};
 
 use crate::Result;
+use crate::chaos::next;
 use crate::qemu::{self, DISK_PASSWORD, Machine};
 use crate::recorded_disk::{Cut, Landing, Record, RecordedDisk};
 use crate::scenarios;
@@ -42,6 +43,14 @@ const CHANGE_TIME: Duration = Duration::from_secs(4);
 const MOST_LIES: usize = 12;
 /// The most names a listing is asked for, more than the run makes.
 const MOST_NAMES: usize = 256;
+
+/// How many changes a drawn run makes, to how many names, and the most times
+/// one repeats its text.
+const DRAWN_CHANGES: usize = 24;
+const NAMES: u64 = 8;
+const MOST_TIMES: u64 = 9;
+/// How many cuts of a drawn run are checked, and half as many with lies.
+const DRAWN_CUTS: usize = 600;
 
 /// The path of a program the volume holds from the start, which takes blocks of
 /// its own.
@@ -134,6 +143,46 @@ fn changes() -> Vec<Change> {
         .collect()
 }
 
+/// What `draw` has the shell do: files made, written again, copied over new
+/// names and others, moved and removed, in any order.
+fn drawn_changes(draw: &mut u64) -> Vec<Change> {
+    let mut names = Vec::from([KEPT.to_owned()]);
+    let mut changes = Vec::from([Change::Set(KEPT.to_owned(), "kept".to_owned())]);
+    let program = Change::Copy(PROGRAM.to_owned(), "program".to_owned());
+    names.push("program".to_owned());
+    changes.push(program);
+    while changes.len() < DRAWN_CHANGES {
+        let number = next(draw);
+        let new = format!("cut-{}", 2 + number % NAMES);
+        let held =
+            names[1 + usize::try_from(number >> 32).unwrap_or(0) % (names.len() - 1)].clone();
+        let change = match next(draw) % 8 {
+            0 if names.len() > 2 => {
+                names.retain(|name| *name != held);
+                changes.push(Change::Remove(held));
+                continue;
+            }
+            1 if new != held => {
+                names.retain(|name| *name != held);
+                Change::Move(held, new.clone())
+            }
+            2 if new != held => Change::Copy(held, new.clone()),
+            _ => {
+                let times = 1 + usize::try_from(next(draw) % MOST_TIMES).unwrap_or(0);
+                Change::Set(
+                    new.clone(),
+                    format!("whole-{}-", changes.len()).repeat(times),
+                )
+            }
+        };
+        if !names.contains(&new) {
+            names.push(new);
+        }
+        changes.push(change);
+    }
+    changes
+}
+
 /// How a volume that passes its check ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
@@ -155,7 +204,7 @@ struct Run {
 
 /// Boots `machine`, changes the files one command at a time and records its
 /// disk.
-fn run(machine: Machine) -> Result<Run> {
+fn run(machine: Machine, changes: Vec<Change>) -> Result<Run> {
     let esp = machine.esp().to_path_buf();
     let first = fs::read(qemu::scratch_disk(&esp, false)?)?;
     let key = volume_key(&first)?;
@@ -164,7 +213,6 @@ fn run(machine: Machine) -> Result<Run> {
     let mut session = machine.served_disk(disk.socket()).boot()?;
     scenarios::opens_the_scratch_disk(&mut session)?;
     session.sees(&format!("{}shell ready", scenarios::SHELL_SAYS))?;
-    let changes = changes();
     session.allow(CHANGE_TIME * u32::try_from(changes.len())?);
     let mut trees = vec![before];
     let mut answered = Vec::new();
@@ -466,8 +514,7 @@ fn inside_a_block_commit(run: &Run) -> Option<usize> {
 }
 
 /// The system itself boots from the disk that a cut while a block commit went
-/// to its places left, with those writes torn, finishes that commit, and
-/// holds a file the shell had made.
+/// to its places left, with those writes torn, and finishes that commit.
 fn boots_after_a_cut(esp: &Path, run: &Run) -> Result {
     let after = inside_a_block_commit(run).ok_or("the run made no block commit")?;
     let cut = Cut {
@@ -475,7 +522,13 @@ fn boots_after_a_cut(esp: &Path, run: &Run) -> Result {
         lies: 0,
         landing: Landing::Drawn(1),
     };
-    let machine = Machine::new(esp.to_path_buf()).kept_disk();
+    boots_from(&Machine::new(esp.to_path_buf()), run, cut)
+}
+
+/// `machine` boots from the disk that `cut` leaves and, once the shell had
+/// answered the first change, holds a file it had made.
+fn boots_from(machine: &Machine, run: &Run, cut: Cut) -> Result {
+    let machine = machine.clone().kept_disk();
     fs::write(machine.disk(), run.record.after(cut))?;
     let mut session = machine.boot()?;
     scenarios::opens_the_scratch_disk(&mut session)?;
@@ -483,11 +536,13 @@ fn boots_after_a_cut(esp: &Path, run: &Run) -> Result {
     if !mounted.ends_with(" formatted=no") {
         return Err(format!("the cut cost the volume: {mounted:?}").into());
     }
-    let tree = &run.trees[run.answered_by(after)];
-    let held = tree.get(KEPT).and_then(Option::as_deref);
-    let text = str::from_utf8(held.ok_or("the run keeps no such file")?)?;
-    session.type_serial(&format!("get /{KEPT}\r"))?;
-    session.expect(&format!("{}{text}", scenarios::SHELL_SAYS))?;
+    session.sees(scenarios::SHELL_READY)?;
+    let tree = &run.trees[run.answered_by(cut.after)];
+    if let Some(held) = tree.get(KEPT).and_then(Option::as_deref) {
+        let text = str::from_utf8(held)?;
+        session.type_serial(&format!("get /{KEPT}\r"))?;
+        session.expect(&format!("{}{text}", scenarios::SHELL_SAYS))?;
+    }
     session.reject("panic")?;
     session.reject("exception")
 }
@@ -500,12 +555,32 @@ pub fn survives_a_power_cut_at_every_flush(esp: &Path) -> Result {
         ("sata", machine().sata()),
         ("virtio", machine().modern_virtio().virtio_disk()),
     ] {
-        let run = run(machine)?;
+        let run = run(machine, changes())?;
         check_all(name, &run, &honest_cuts(&run))?;
     }
-    let run = run(machine())?;
+    let run = run(machine(), changes())?;
     check_all("nvme", &run, &honest_cuts(&run))?;
     check_all("nvme that lies", &run, &lying_cuts(&run))?;
     a_lie_is_seen(&run)?;
     boots_after_a_cut(esp, &run)
+}
+
+/// Cuts the power of `machine` at drawn places of a run of drawn changes, on a
+/// disk that flushes and on one that lies, and boots it from one of them.
+pub fn survives_drawn_cuts(machine: &Machine, mut draw: u64) -> Result {
+    let changes = drawn_changes(&mut draw);
+    let run = run(machine.clone().kept_disk(), changes)?;
+    let places = run.cuts();
+    let mut cut = |lies: usize| Cut {
+        after: places[usize::try_from(next(&mut draw)).unwrap_or(0) % places.len()],
+        lies,
+        landing: Landing::Drawn(next(&mut draw)),
+    };
+    let honest: Vec<_> = (0..DRAWN_CUTS).map(|_| cut(0)).collect();
+    let lying: Vec<_> = (0..DRAWN_CUTS / 2)
+        .map(|number| cut(1 + number % MOST_LIES))
+        .collect();
+    check_all("a drawn run", &run, &honest)?;
+    check_all("a drawn run that lies", &run, &lying)?;
+    boots_from(machine, &run, cut(0))
 }
