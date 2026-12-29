@@ -576,3 +576,67 @@ fn patience_ignores_a_clock_that_runs_backwards_and_ends_a_zero_limit() {
     assert!(patience.ran_out_at(510));
     assert!(Patience::starting(0, 7).ran_out_at(7));
 }
+
+/// What copying makes of a file whose size and whose bytes read are these, the
+/// last of them again and again, and the pages it asked for.
+fn copy_of(
+    sizes: &[u64],
+    reads: &[u64],
+) -> (Result<usize, crate::files::Fault>, std::vec::Vec<u64>) {
+    use core::cell::RefCell;
+    let endless = |values: &[u64]| {
+        let last = *values.last().unwrap();
+        let values: std::vec::Vec<u64> = values.into();
+        RefCell::new(values.into_iter().chain(core::iter::repeat(last)))
+    };
+    let (sizes, reads) = (endless(sizes), endless(reads));
+    let pages = RefCell::new(std::vec::Vec::new());
+    let size = || Ok(sizes.borrow_mut().next().unwrap());
+    let fill = |most: u64| {
+        pages.borrow_mut().push(most);
+        let read = reads.borrow_mut().next().unwrap();
+        Ok(((), read.min(most.saturating_mul(4096))))
+    };
+    let copied = crate::files::copied(size, fill).map(|((), read)| read);
+    (copied, pages.into_inner())
+}
+
+#[test]
+fn a_file_is_copied_whole_with_room_to_see_that_it_grew() {
+    for (size, pages) in [
+        (0, 1),
+        (4095, 1),
+        (4096, 2),
+        (4097, 2),
+        ((1 << 20) - 1, 256),
+    ] {
+        let read = usize::try_from(size).unwrap();
+        assert_eq!(copy_of(&[size], &[size]), (Ok(read), std::vec![pages]));
+    }
+    assert_eq!(
+        copy_of(&[10, 5000], &[4096, 5000]),
+        (Ok(5000), std::vec![1, 2])
+    );
+    assert_eq!(copy_of(&[5000], &[10]), (Ok(10), std::vec![2]));
+}
+
+#[test]
+fn a_copy_holds_at_most_max_copied_pages() {
+    use crate::files::Fault;
+    let most = 1 << 20;
+    let all = usize::try_from(most).unwrap();
+    assert_eq!(copy_of(&[most], &[most]), (Ok(all), std::vec![256]));
+    for size in [most + 1, most * 10, u64::MAX] {
+        let too_large = Err(Fault::Channel(Error::NoMemory));
+        assert_eq!(copy_of(&[size], &[size]), (too_large, std::vec![256]));
+    }
+}
+
+#[test]
+fn a_file_that_grows_on_every_try_is_told_as_busy() {
+    use crate::files::{Fault, Refusal};
+    let busy = Refusal::Directory(adkos_protocols::directory::Failure::Busy);
+    let (copied, pages) = copy_of(&[10], &[u64::MAX]);
+    assert_eq!(copied, Err(Fault::Failed(busy)));
+    assert_eq!(pages, [1; 4]);
+}

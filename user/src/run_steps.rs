@@ -9,7 +9,7 @@ use core::fmt::{self, Write};
 
 use adkos_console::{Ahead, STOP};
 use adkos_crypto::Secret;
-use adkos_shell::run::{self, Launch};
+use adkos_shell::run::{self, Grant, Launch};
 use zeroize::Zeroize;
 
 use crate::lending::{Lender, Lent};
@@ -25,10 +25,33 @@ pub trait Programs {
     fn release(&self, handle: u64);
     /// The whole file at `path` with `suffix` after it.
     fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, files::Fault>;
+    /// A channel to the file at `path`, to read and write it.
+    fn open(&self, path: &str) -> Result<u64, files::Fault>;
     /// Starts the program `name` of the boot archive.
     fn spawn(&self, name: &str, options: &Options<'_>) -> Result<Child, Error>;
     /// Starts `image`, a program followed by its signature.
     fn load(&self, image: &[u8], options: &Options<'_>) -> Result<Child, Error>;
+}
+
+/// Opens the file that a line lends the program, if it lends one, or says why
+/// not.
+pub fn open_lent(
+    programs: &impl Programs,
+    grant: Option<&Grant<'_>>,
+) -> Result<Option<u64>, &'static str> {
+    let Some(Grant::File(place)) = grant else {
+        return Ok(None);
+    };
+    let opened = programs.open(place.as_str()).map(Some);
+    opened.map_err(|fault| explain(fault, "the files service did not open the file to lend"))
+}
+
+/// What a `fault` of the files service means to the person, or `otherwise`.
+const fn explain(fault: files::Fault, otherwise: &'static str) -> &'static str {
+    match fault {
+        files::Fault::Failed(failure) => files::explain(failure),
+        _ => otherwise,
+    }
 }
 
 /// Starts the program a line asks for, or says why not.
@@ -71,10 +94,7 @@ fn launched(
             image.extend(programs.read(path, b".sig")?);
             Ok(image)
         })
-        .map_err(|fault| match fault {
-            files::Fault::Failed(failure) => files::explain(failure),
-            _ => "the files service did not hand over the program",
-        })?;
+        .map_err(|fault| explain(fault, "the files service did not hand over the program"))?;
     programs.load(&image, options).map_err(unstarted)
 }
 
@@ -85,27 +105,29 @@ pub enum Next {
     End,
     /// A key, or `None` once there are no more.
     Key(Option<u8>),
-    /// A request on the program's channel.
-    Request,
+    /// A request on a channel that the program holds.
+    Request(u64),
 }
 
 impl Next {
     /// The handles to wait on for what comes next, the first of them that is
     /// ready first: the end of `child` comes before a key of `input`, and a
     /// key before a request, so a program that never stops asking can be
-    /// stopped.
+    /// stopped. The channels of what it was lent, `others`, come last.
     #[must_use]
-    pub const fn awaited(child: &Child, input: u64) -> [u64; 3] {
-        [child.process, input, child.channel]
+    pub fn awaited(child: &Child, input: u64, others: &[u64]) -> Vec<u64> {
+        [&[child.process, input, child.channel], others].concat()
     }
 
-    /// What came when the handle at `ready` among [`Self::awaited`] is.
-    pub fn of(ready: usize, key: impl FnOnce() -> Option<u8>) -> Self {
-        match ready {
+    /// What came when the handle at `ready` among those `awaited` is, if there
+    /// is one.
+    pub fn of(ready: usize, awaited: &[u64], key: impl FnOnce() -> Option<u8>) -> Option<Self> {
+        let handle = *awaited.get(ready)?;
+        Some(match ready {
             0 => Self::End,
             1 => Self::Key(key()),
-            _ => Self::Request,
-        }
+            _ => Self::Request(handle),
+        })
     }
 }
 
@@ -113,8 +135,8 @@ impl Next {
 pub trait Running {
     /// Waits for what comes next, as [`Next::awaited`] orders it.
     fn next(&mut self) -> Result<Next, Error>;
-    /// Answers the request that waits on the program's channel.
-    fn serve(&mut self, reply: &mut [u8; MAX_MESSAGE]);
+    /// Answers the request that waits on `channel`.
+    fn serve(&mut self, channel: u64, reply: &mut [u8; MAX_MESSAGE]);
     /// Kills the program, and says whether it still ran.
     fn kill(&mut self) -> bool;
     /// How the program ended.
@@ -123,11 +145,17 @@ pub trait Running {
 
 /// A program the shell started, and the services it reaches for it.
 pub trait Program: Lender {
+    /// Its channel to the shell.
+    fn own(&self) -> u64;
     /// Waits for what comes next, as [`Next::awaited`] orders it.
-    fn next(&self) -> Result<Next, Error>;
-    /// The length of the next message on the program's channel, written over
-    /// `message`, and the handle that came with it.
-    fn receive(&self, message: &mut [u8; MAX_MESSAGE]) -> Result<(usize, Option<u64>), Error>;
+    fn next(&self, others: &[u64]) -> Result<Next, Error>;
+    /// The length of the next message on `channel`, written over `message`,
+    /// and the handle that came with it.
+    fn receive(
+        &self,
+        channel: u64,
+        message: &mut [u8; MAX_MESSAGE],
+    ) -> Result<(usize, Option<u64>), Error>;
     /// Waits a moment.
     fn pause(&self);
     fn kill(&self) -> Result<u64, Error>;
@@ -139,19 +167,29 @@ pub trait Program: Lender {
 
 impl<P: Program> Running for Lent<'_, P> {
     fn next(&mut self) -> Result<Next, Error> {
-        self.lender().next()
+        self.lender().next(&self.others())
     }
 
-    /// Answers it within what the program was lent. A channel that gives no
-    /// message, such as that of a program about to end, is left a moment.
-    fn serve(&mut self, reply: &mut [u8; MAX_MESSAGE]) {
-        let Ok((len, moved)) = self.lender().receive(reply) else {
-            self.lender().pause();
+    /// Answers it within what the program was lent. If its own channel gives no
+    /// message, such as when it is about to end, that is left a moment, and any
+    /// other is closed.
+    fn serve(&mut self, channel: u64, reply: &mut [u8; MAX_MESSAGE]) {
+        let is_own = channel == self.lender().own();
+        let Ok((len, moved)) = self.lender().receive(channel, reply) else {
+            if is_own {
+                self.lender().pause();
+            } else {
+                self.close_other(channel);
+            }
             return;
         };
         let message = Secret::new(Vec::from(reply.get(..len).unwrap_or_default()));
         reply.zeroize();
-        Lent::serve(self, message.expose(), moved);
+        if is_own {
+            Lent::serve(self, message.expose(), moved);
+        } else {
+            self.serve_other(channel, message.expose(), moved);
+        }
     }
 
     fn kill(&mut self) -> bool {
@@ -186,7 +224,7 @@ pub fn follow<'r>(
                 let stops = ahead.stops(key.unwrap_or(STOP));
                 stopped = (stops && program.kill()) || stopped;
             }
-            Ok(Next::Request) => program.serve(reply),
+            Ok(Next::Request(channel)) => program.serve(channel, reply),
             Err(error) => break Err(error),
         }
     };

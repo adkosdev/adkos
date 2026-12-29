@@ -12,6 +12,7 @@ use super::*;
 use crate::Killed;
 
 const OUTPUT: u64 = 30;
+const FILE: u64 = 31;
 const CHILD: Child = Child {
     process: 20,
     channel: 21,
@@ -62,6 +63,11 @@ impl Programs for Shelf {
             (self.files[0], "image")
         };
         fault.map_or_else(|| Ok(Vec::from(bytes)), Err)
+    }
+
+    fn open(&self, path: &str) -> Result<u64, files::Fault> {
+        self.asked.borrow_mut().push(format!("open {path}"));
+        self.files[0].map_or(Ok(FILE), Err)
     }
 
     fn spawn(&self, name: &str, options: &Options<'_>) -> Result<Child, Error> {
@@ -152,7 +158,8 @@ impl Running for Played {
         self.events.pop_front().expect("followed past its end")
     }
 
-    fn serve(&mut self, _reply: &mut [u8; MAX_MESSAGE]) {
+    fn serve(&mut self, channel: u64, _reply: &mut [u8; MAX_MESSAGE]) {
+        assert_eq!(channel, CHILD.channel);
         self.served = self.served.checked_add(1).unwrap();
     }
 
@@ -192,9 +199,9 @@ fn followed(
 #[test]
 fn a_program_is_served_until_it_ends_and_keeps_the_keys_for_the_next_line() {
     let events = vec![
-        Ok(Next::Request),
+        Ok(Next::Request(CHILD.channel)),
         Ok(Next::Key(Some(b'l'))),
-        Ok(Next::Request),
+        Ok(Next::Request(CHILD.channel)),
         Ok(Next::Key(Some(b's'))),
         Ok(Next::End),
     ];
@@ -236,7 +243,7 @@ fn only_a_program_ctrl_c_killed_counts_as_stopped() {
 
 #[test]
 fn a_program_that_cannot_be_followed_says_why() {
-    let events = vec![Ok(Next::Request), Err(Error::NoMemory)];
+    let events = vec![Ok(Next::Request(CHILD.channel)), Err(Error::NoMemory)];
     let said = followed(events, Ended::Exited(0), true, &mut Ahead::new());
     let expected = "error: the program could not be followed: NoMemory\n";
     assert_eq!(said, (String::from(expected), 0, 1));
@@ -252,13 +259,41 @@ fn a_program_is_killed_when_the_keys_are_lost() {
 #[test]
 fn a_program_that_never_stops_asking_leaves_its_end_and_the_keys_first() {
     const INPUT: u64 = 5;
-    let awaited = Next::awaited(&CHILD, INPUT);
+    const OTHER: u64 = 6;
+    let awaited = Next::awaited(&CHILD, INPUT, &[OTHER]);
     let first = |ready: &[u64]| {
         let at = awaited.iter().position(|handle| ready.contains(handle));
-        Next::of(at.unwrap(), || Some(STOP))
+        Next::of(at.unwrap(), &awaited, || Some(STOP)).unwrap()
     };
     let (process, channel) = (CHILD.process, CHILD.channel);
-    assert_eq!(first(&[channel, INPUT, process]), Next::End);
-    assert_eq!(first(&[channel, INPUT]), Next::Key(Some(STOP)));
-    assert_eq!(first(&[channel]), Next::Request);
+    assert_eq!(first(&[OTHER, channel, INPUT, process]), Next::End);
+    assert_eq!(first(&[OTHER, channel, INPUT]), Next::Key(Some(STOP)));
+    assert_eq!(first(&[OTHER, channel]), Next::Request(channel));
+    assert_eq!(first(&[OTHER]), Next::Request(OTHER));
+    assert_eq!(Next::of(awaited.len(), &awaited, || None), None);
+}
+
+#[test]
+fn only_a_file_is_opened_to_be_lent_and_a_refusal_is_explained() {
+    let file = Grant::File(Place::root().join("/docs/a").unwrap());
+    let shelf = Shelf::default();
+    for grant in [None, Some(&Grant::Network), Some(&Grant::Item("a"))] {
+        assert_eq!(open_lent(&shelf, grant), Ok(None));
+    }
+    assert!(shelf.asked.borrow().is_empty());
+    assert_eq!(open_lent(&shelf, Some(&file)), Ok(Some(FILE)));
+    assert_eq!(*shelf.asked.borrow(), ["open /docs/a"]);
+
+    let missing = files::Refusal::Directory(Failure::NotFound);
+    let lost = files::Fault::Channel(Error::PeerClosed);
+    for (fault, why) in [
+        (files::Fault::Failed(missing), files::explain(missing)),
+        (lost, "the files service did not open the file to lend"),
+    ] {
+        let shelf = Shelf {
+            files: [Some(fault), None],
+            ..Shelf::default()
+        };
+        assert_eq!(open_lent(&shelf, Some(&file)), Err(why));
+    }
 }

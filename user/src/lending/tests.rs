@@ -1,52 +1,80 @@
-use alloc::format;
-use alloc::string::String;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use adkos_shell::files::Place;
 use adkos_wire::control::{HELLO, Hello, Welcome};
+use adkos_wire::{Bytes, Text};
 
 use super::*;
 
 /// The transaction of the program's requests.
-const ASKED: u32 = 9;
+pub(crate) const ASKED: u32 = 9;
 /// A handle the program moves with its request.
 const MOVED: u64 = 40;
-/// The handle the files service answers with, when it does.
-const GIVEN: u64 = 50;
 /// The channel to the network service.
 const NETWORK: u64 = 60;
-const SESSION: u64 = 7;
+/// The channel to the open file the line lends.
+const FILE: u64 = 70;
+/// The shell's end of the first channel it makes; the program's is the next
+/// number, and so on.
+pub(crate) const FIRST: u64 = 80;
+pub(crate) const SESSION: u64 = 7;
 
-const fn denied() -> u32 {
-    file::Failure::Denied.value()
-}
+/// A message the program got: its channel, or `None` for its own, its header,
+/// its body and its handle.
+type Told = (Option<u64>, Header, Vec<u8>, Option<u64>);
 
-/// A shell whose services do as told, and what it sent, asked and closed.
+/// A shell whose services do as told, and what it sent and closed.
 #[derive(Default)]
-struct Shell {
+pub(crate) struct Shell {
     /// The program ended: nothing reaches it.
-    gone: bool,
-    files: bool,
-    /// The handle the files service gives with its answers.
-    gives: Option<u64>,
-    /// The files service answers with an error.
-    fails: bool,
-    /// The bytes of the item, while the users service answers.
-    item: Option<&'static [u8]>,
+    pub gone: Cell<bool>,
+    /// The bytes of the item `notes`.
+    pub item: RefCell<Vec<u8>>,
+    /// Why the users service does not give it.
+    pub hides: Cell<Option<accounts::Failure>>,
+    /// Why the users service does not set it.
+    pub fails: Cell<Option<accounts::Failure>>,
     /// The channel the network service gives.
     network: Option<u64>,
-    sent: RefCell<Vec<(Vec<u8>, Option<u64>)>>,
-    asked: RefCell<Vec<String>>,
-    released: RefCell<Vec<u64>>,
+    /// How many channels it made.
+    pub made: Cell<u64>,
+    /// It has no handle left for a channel.
+    pub full: Cell<bool>,
+    pub sent: RefCell<Vec<Told>>,
+    pub released: RefCell<Vec<u64>>,
+}
+
+impl Shell {
+    fn send(&self, channel: Option<u64>, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
+        if self.gone.get() {
+            return Err(Error::PeerClosed);
+        }
+        let (header, body) = Header::decode(message).unwrap();
+        let told = (channel, header, Vec::from(body), handle);
+        self.sent.borrow_mut().push(told);
+        Ok(())
+    }
+
+    /// The one answer that the program got since the last, on `channel`.
+    pub fn answer(&self, channel: Option<u64>) -> (Header, Vec<u8>, Option<u64>) {
+        let mut sent = self.sent.borrow_mut();
+        assert_eq!(sent.len(), 1, "one answer: {sent:?}");
+        let (on, header, body, handle) = sent.pop().unwrap();
+        assert_eq!((on, header.transaction), (channel, ASKED));
+        (header, body, handle)
+    }
+
+    /// The error code of that answer.
+    fn error(&self) -> u32 {
+        let (header, body, handle) = self.answer(None);
+        assert_eq!((header.kind, handle), (Kind::Error, None));
+        wire::decode(&body, &[], 0).unwrap()
+    }
 }
 
 impl Client for &Shell {
     fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
-        if self.gone {
-            return Err(Error::PeerClosed);
-        }
-        self.sent.borrow_mut().push((Vec::from(message), handle));
-        Ok(())
+        self.send(None, message, handle)
     }
 
     fn release(&self, handle: u64) {
@@ -62,37 +90,40 @@ impl Lender for &Shell {
         reply: &'b mut [u8; MAX_MESSAGE],
         _slot: &'b mut u64,
     ) -> Result<T, accounts::Fault> {
-        self.asked
-            .borrow_mut()
-            .push(format!("{session} {request:?}"));
-        let item = self
-            .item
-            .ok_or(accounts::Fault::Failed(accounts::Failure::Locked))?;
-        let (len, _) = if matches!(request, accounts::Request::Get(_)) {
-            let got = accounts::GetResponse::default().with_data(Bytes(item));
-            wire::encode(&got, 0, reply, &mut [])
-        } else {
-            wire::encode(&accounts::SetResponse::default(), 0, reply, &mut [])
+        assert_eq!(session, SESSION);
+        let (len, _) = match request {
+            accounts::Request::Get(get) => {
+                assert_eq!(get.item.0, "notes");
+                let item = self.item.borrow();
+                if let Some(why) = self.hides.get() {
+                    return Err(accounts::Fault::Failed(why));
+                }
+                let got = accounts::GetResponse::default().with_data(Bytes(&item));
+                wire::encode(&got, 0, reply, &mut [])
+            }
+            accounts::Request::Set(set) => {
+                assert_eq!(set.item.0, "notes");
+                if let Some(why) = self.fails.get() {
+                    return Err(accounts::Fault::Failed(why));
+                }
+                *self.item.borrow_mut() = Vec::from(set.text.0.as_bytes());
+                wire::encode(&accounts::SetResponse::default(), 0, reply, &mut [])
+            }
+            other => panic!("asked for {other:?}"),
         }
         .unwrap();
         Ok(wire::decode(&reply[..len], &[], 0).unwrap())
     }
 
-    fn files<'b>(
-        &self,
-        request: &file::Request<'_>,
-        reply: &'b mut [u8; MAX_MESSAGE],
-    ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
-        self.asked.borrow_mut().push(format!("{request:?}"));
-        if !self.files {
-            return Err(Error::PeerClosed);
-        }
-        reply[..5].copy_from_slice(b"bytes");
-        let header = Header {
-            transaction: 1,
-            ..answered(self.files_kind(), file::PROTOCOL, 3)
-        };
-        Ok((header, &reply[..5], self.gives))
+    fn channel(&self) -> Option<(u64, u64)> {
+        let made = self.made.get();
+        self.made.set(made.wrapping_add(1));
+        let end = FIRST.wrapping_add(made.wrapping_mul(2));
+        (!self.full.get()).then_some((end, end.wrapping_add(1)))
+    }
+
+    fn answer_on(&self, channel: u64, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
+        self.send(Some(channel), message, handle)
     }
 
     fn network(&self) -> Option<u64> {
@@ -100,49 +131,225 @@ impl Lender for &Shell {
     }
 }
 
-impl Shell {
-    const fn files_kind(&self) -> Kind {
-        if self.fails {
-            Kind::Error
-        } else {
-            Kind::Response
-        }
-    }
+pub(crate) fn with_item(item: &[u8]) -> Shell {
+    let shell = Shell::default();
+    *shell.item.borrow_mut() = Vec::from(item);
+    shell
+}
 
-    /// The one answer the program got.
-    fn only(&self) -> (Header, Vec<u8>, Option<u64>) {
-        let sent = self.sent.borrow();
-        assert_eq!(sent.len(), 1, "one answer: {sent:?}");
-        let (message, handle) = &sent[0];
-        let (header, body) = Header::decode(message).unwrap();
-        (header, Vec::from(body), *handle)
-    }
+const ITEM: Option<&Grant<'static>> = Some(&Grant::Item("notes"));
 
-    /// The error code of the one answer the program got.
-    fn error(&self) -> u32 {
-        let (header, body, handle) = self.only();
-        assert_eq!((header.kind, header.transaction), (Kind::Error, ASKED));
-        assert_eq!(handle, None);
-        wire::decode(&body, &[], 0).unwrap()
+/// The file at `/docs/a`, lent.
+fn lent_file() -> Grant<'static> {
+    Grant::File(Place::root().join("/docs/a").unwrap())
+}
+
+/// The message of a program's `request`.
+fn asks(request: &program::Request<'_>, transaction: u32) -> Vec<u8> {
+    let mut bytes = [0; MAX_MESSAGE];
+    let (len, _) = request
+        .encode(transaction, program::SINCE, &mut bytes, &mut [0])
+        .unwrap();
+    Vec::from(&bytes[..len])
+}
+
+fn lent(name: &str) -> program::Request<'_> {
+    program::Request::Lent(program::LentRequest::default().with_name(Text(name)))
+}
+
+/// The handle that a program lent `loan` gets when it asks for it.
+fn given(shell: &Shell, loan: &mut Lent<'_, &Shell>) -> Result<u64, u32> {
+    loan.serve(&asks(&lent(LENT), ASKED), None);
+    if shell.sent.borrow()[0].1.kind == Kind::Error {
+        return Err(shell.error());
+    }
+    let (_, body, handle) = shell.answer(None);
+    let handles = [handle.unwrap()];
+    let given: program::LentResponse = wire::decode(&body, &handles, 0).unwrap();
+    Ok(given.object.raw())
+}
+
+const ABSENT: u32 = program::Failure::Absent.value();
+const TAKEN: u32 = program::Failure::Taken.value();
+
+#[test]
+fn a_program_gets_the_open_file_once() {
+    let shell = Shell::default();
+    let mut loan = Lent::new(&shell, Some(&lent_file()), Some(FILE), None);
+    assert_eq!(given(&shell, &mut loan), Ok(FILE));
+    assert_eq!(given(&shell, &mut loan), Err(TAKEN));
+    assert!(loan.others().is_empty());
+    loan.close();
+    assert!(shell.released.borrow().is_empty());
+}
+
+#[test]
+fn a_file_that_the_program_did_not_take_is_closed() {
+    let shell = Shell::default();
+    let mut loan = Lent::new(&shell, Some(&lent_file()), Some(FILE), None);
+    loan.close();
+    loan.close();
+    assert_eq!(*shell.released.borrow(), [FILE]);
+}
+
+#[test]
+fn a_file_that_does_not_reach_the_program_is_closed() {
+    for (gone, transaction) in [(true, ASKED), (false, 0)] {
+        let shell = Shell::default();
+        shell.gone.set(gone);
+        let mut loan = Lent::new(&shell, Some(&lent_file()), Some(FILE), None);
+        loan.serve(&asks(&lent(LENT), transaction), None);
+        assert!(shell.sent.borrow().is_empty());
+        assert_eq!(*shell.released.borrow(), [FILE]);
     }
 }
 
-/// With the files service, which gives no handle.
-fn with_files() -> Shell {
+#[test]
+fn a_program_lent_nothing_or_something_else_gets_none() {
+    for (grant, user) in [
+        (None, Some(SESSION)),
+        (Some(&Grant::Network), None),
+        (ITEM, None),
+    ] {
+        let shell = with_item(b"words");
+        let mut loan = Lent::new(&shell, grant, None, user);
+        assert_eq!(given(&shell, &mut loan), Err(ABSENT), "{grant:?}");
+        assert_eq!(shell.made.get(), 0);
+    }
+}
+
+#[test]
+fn a_program_gets_only_what_it_asks_for_by_its_name() {
+    let shell = Shell::default();
+    let mut loan = Lent::new(&shell, Some(&lent_file()), Some(FILE), None);
+    for name in ["", "/docs/a", "adkos.launch", "adkos.file/"] {
+        loan.serve(&asks(&lent(name), ASKED), None);
+        assert_eq!(shell.error(), ABSENT, "{name}");
+    }
+    for (request, told) in [
+        (program::Request::Directory(<_>::default()), ABSENT),
+        (program::Request::Stream(<_>::default()), ABSENT),
+        (program::Request::Time(<_>::default()), ABSENT),
+        (
+            program::Request::Arguments(<_>::default()),
+            status::UNKNOWN_METHOD,
+        ),
+        (
+            program::Request::Settings(<_>::default()),
+            status::UNKNOWN_METHOD,
+        ),
+    ] {
+        loan.serve(&asks(&request, ASKED), None);
+        assert_eq!(shell.error(), told, "{request:?}");
+    }
+    assert_eq!(given(&shell, &mut loan), Ok(FILE));
+}
+
+#[test]
+fn a_program_gets_a_channel_to_an_item_once() {
+    let shell = with_item(b"words");
+    let mut loan = Lent::new(&shell, ITEM, None, Some(SESSION));
+    assert_eq!(given(&shell, &mut loan), Ok(FIRST + 1));
+    assert_eq!(loan.others(), [FIRST]);
+    assert_eq!(given(&shell, &mut loan), Err(TAKEN));
+    loan.close_other(FIRST);
+    assert!(loan.others().is_empty());
+    assert_eq!(given(&shell, &mut loan), Err(TAKEN));
+    assert_eq!(*shell.released.borrow(), [FIRST]);
+}
+
+#[test]
+fn an_item_that_is_missing_or_has_no_channel_can_be_asked_for_again() {
+    let shell = Shell::default();
+    shell.hides.set(Some(accounts::Failure::NotFound));
+    let mut loan = Lent::new(&shell, ITEM, None, Some(SESSION));
+    assert_eq!(given(&shell, &mut loan), Err(ABSENT));
+    assert_eq!(shell.made.get(), 0);
+    shell.hides.set(None);
+    shell.full.set(true);
+    assert_eq!(given(&shell, &mut loan), Err(ABSENT));
+    shell.full.set(false);
+    assert!(given(&shell, &mut loan).is_ok());
+}
+
+#[test]
+fn the_channels_of_an_item_close_with_the_program() {
+    let shell = with_item(b"words");
+    let mut loan = Lent::new(&shell, ITEM, None, Some(SESSION));
+    given(&shell, &mut loan).unwrap();
+    loan.close();
+    assert_eq!(*shell.released.borrow(), [FIRST]);
+    assert!(loan.others().is_empty());
+}
+
+#[test]
+fn a_handle_that_comes_with_a_message_is_closed() {
+    let shell = with_item(b"words");
+    let mut loan = Lent::new(&shell, ITEM, None, Some(SESSION));
+    loan.serve(b"", Some(MOVED));
+    loan.serve(&asks(&lent(LENT), ASKED), Some(MOVED));
+    loan.serve_other(FIRST, b"", Some(MOVED));
+    assert_eq!(*shell.released.borrow(), [MOVED; 3]);
+}
+
+/// A `socket` request for the network, answered to a program lent `grant`.
+fn network_request(shell: &Shell, grant: Option<&Grant<'static>>, transaction: u32) {
+    let request = socket::Request::Network(socket::NetworkRequest::default());
+    let mut bytes = [0; MAX_MESSAGE];
+    let (len, _) = request
+        .encode(transaction, socket::SINCE, &mut bytes, &mut [0])
+        .unwrap();
+    Lent::new(shell, grant, None, None).serve(&bytes[..len], None);
+}
+
+fn with_network(network: Option<u64>) -> Shell {
     Shell {
-        files: true,
+        network,
         ..Shell::default()
     }
 }
 
-fn with_item(item: &'static [u8]) -> Shell {
-    Shell {
-        item: Some(item),
-        ..Shell::default()
+#[test]
+fn a_program_lent_the_network_gets_a_channel_of_its_own() {
+    let shell = with_network(Some(NETWORK));
+    network_request(&shell, Some(&Grant::Network), ASKED);
+    let (header, body, handle) = shell.answer(None);
+    assert_eq!((header.kind, handle), (Kind::Response, Some(NETWORK)));
+    let given: socket::NetworkResponse = wire::decode(&body, &[NETWORK], 0).unwrap();
+    assert_eq!(given.channel.raw(), NETWORK);
+    assert!(shell.released.borrow().is_empty());
+
+    for (gone, transaction) in [(true, ASKED), (false, 0)] {
+        let shell = with_network(Some(NETWORK));
+        shell.gone.set(gone);
+        network_request(&shell, Some(&Grant::Network), transaction);
+        assert!(shell.sent.borrow().is_empty());
+        assert_eq!(*shell.released.borrow(), [NETWORK]);
     }
 }
 
-const fn answered(kind: Kind, protocol: u32, method: u32) -> Header {
+#[test]
+fn a_program_lent_something_else_gets_no_network() {
+    let refused = socket::Failure::Refused.value();
+    for grant in [None, Some(&lent_file()), ITEM] {
+        let shell = with_network(Some(NETWORK));
+        network_request(&shell, grant, ASKED);
+        assert_eq!(shell.error(), refused, "{grant:?}");
+    }
+    let shell = with_network(None);
+    network_request(&shell, Some(&Grant::Network), ASKED);
+    assert_eq!(shell.error(), refused);
+    let shell = with_network(Some(NETWORK));
+    let request = socket::Request::Close(socket::CloseRequest::default());
+    let mut bytes = [0; MAX_MESSAGE];
+    let (len, _) = request
+        .encode(ASKED, socket::SINCE, &mut bytes, &mut [0])
+        .unwrap();
+    Lent::new(&shell, Some(&Grant::Network), None, None).serve(&bytes[..len], None);
+    assert_eq!(shell.error(), refused);
+}
+
+const fn head(kind: Kind, protocol: u32, method: u32) -> Header {
     Header {
         kind,
         protocol,
@@ -151,379 +358,55 @@ const fn answered(kind: Kind, protocol: u32, method: u32) -> Header {
     }
 }
 
-/// The message of a file request, as a program sends it.
-fn asks(request: &file::Request<'_>, transaction: u32) -> (Vec<u8>, Option<u64>) {
-    let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; 1]);
-    let (len, count) = request
-        .encode(transaction, file::SINCE, &mut bytes, &mut handles)
-        .unwrap();
-    (Vec::from(&bytes[..len]), (count == 1).then_some(handles[0]))
-}
-
-/// Serves one file `request` of a program lent `grant` with ana unlocked.
-fn file_request(shell: &Shell, grant: Option<&Grant<'_>>, request: &file::Request<'_>) {
-    let (message, moved) = asks(request, ASKED);
-    Lent::new(shell, grant.copied(), Some(SESSION)).serve(&message, moved);
-}
-
-fn get(offset: u64) -> file::Request<'static> {
-    file::Request::Get(file::GetRequest::default().with_offset(offset))
-}
-
-fn set(data: &[u8]) -> file::Request<'_> {
-    file::Request::Set(file::SetRequest::default().with_data(Bytes(data)))
-}
-
-fn write(data: &[u8]) -> file::Request<'_> {
-    file::Request::Write(
-        file::WriteRequest::default()
-            .with_offset(4)
-            .with_data(Bytes(data)),
-    )
-}
-
-fn map() -> file::Request<'static> {
-    file::Request::Map(file::MapRequest::default().with_into(Handle::new(MOVED)))
-}
-
-const ITEM: Option<Grant<'static>> = Some(Grant::Item("notes"));
-
-/// The file at `/docs/a`, lent.
-fn lent_file() -> Grant<'static> {
-    Grant::File(Place::root().join("/docs/a").unwrap())
-}
-
 #[test]
-fn a_program_lent_nothing_or_something_else_reaches_no_file() {
-    for grant in [None, Some(Grant::Network)] {
-        let shell = Shell {
-            files: true,
-            item: Some(b"words"),
-            ..Shell::default()
-        };
-        file_request(&shell, grant.as_ref(), &get(0));
-        assert_eq!(shell.error(), denied(), "{grant:?}");
-        assert!(shell.asked.borrow().is_empty(), "{grant:?}");
-    }
-}
-
-#[test]
-fn a_program_names_no_file_of_its_own() {
-    for grant in [Some(lent_file()), ITEM] {
-        let shell = Shell {
-            files: true,
-            item: Some(b"words"),
-            ..Shell::default()
-        };
-        let other = file::GetRequest::default().with_path(Text("/docs/b"));
-        file_request(&shell, grant.as_ref(), &file::Request::Get(other));
-        assert_eq!(shell.error(), denied());
-        assert!(shell.asked.borrow().is_empty());
-    }
-}
-
-#[test]
-fn requests_on_a_lent_file_go_to_the_files_service_with_its_path() {
-    let requests = [get(3), set(b"new"), write(b"more"), map()];
-    for (request, fails) in requests.iter().flat_map(|r| [(r, false), (r, true)]) {
-        let shell = Shell {
-            fails,
-            ..with_files()
-        };
-        file_request(&shell, Some(&lent_file()), request);
-        let expected = format!("{request:?}").replacen("Text(\"\")", "Text(\"/docs/a\")", 1);
-        assert_eq!(*shell.asked.borrow(), [expected]);
-        let (header, body, handle) = shell.only();
-        assert_eq!(header, answered(shell.files_kind(), file::PROTOCOL, 3));
-        assert_eq!((body.as_slice(), handle), (&b"bytes"[..], None));
-    }
-}
-
-#[test]
-fn only_reading_writing_and_mapping_a_lent_file_are_allowed() {
-    for grant in [Some(lent_file()), ITEM] {
-        for request in [
-            file::Request::List(file::ListRequest::default()),
-            file::Request::New(file::NewRequest::default()),
-            file::Request::NewDirectory(file::NewDirectoryRequest::default()),
-            file::Request::Remove(file::RemoveRequest::default()),
-            file::Request::Rename(file::RenameRequest::default()),
-        ] {
-            let shell = Shell {
-                files: true,
-                item: Some(b"words"),
-                ..Shell::default()
-            };
-            file_request(&shell, grant.as_ref(), &request);
-            assert_eq!(shell.error(), denied(), "{request:?}");
-            assert!(shell.asked.borrow().is_empty(), "{request:?}");
-        }
-    }
-}
-
-#[test]
-fn a_handle_goes_on_only_with_a_map_the_files_service_took() {
-    let shell = with_files();
-    file_request(&shell, Some(&lent_file()), &map());
-    assert!(shell.released.borrow().is_empty());
-
-    let shell = with_files();
-    let (message, moved) = asks(&map(), 0);
-    Lent::new(&shell, Some(lent_file()), None).serve(&message, moved);
-    assert_eq!(shell.asked.borrow().len(), 1);
-    assert!(shell.released.borrow().is_empty());
-
-    for (shell, grant, code) in [
-        (
-            Shell::default(),
-            Some(lent_file()),
-            file::Failure::Device.value(),
-        ),
-        (with_files(), None, denied()),
-        (with_item(b"words"), ITEM, denied()),
+fn each_protocol_agrees_on_its_level() {
+    for (protocol, since) in [
+        (program::PROTOCOL, program::SINCE),
+        (socket::PROTOCOL, socket::SINCE),
     ] {
-        file_request(&shell, grant.as_ref(), &map());
-        assert_eq!(shell.error(), code);
-        assert_eq!(*shell.released.borrow(), [MOVED]);
-    }
-
-    let shell = with_files();
-    let (message, _) = asks(&get(0), ASKED);
-    Lent::new(&shell, Some(lent_file()), None).serve(&message, Some(MOVED));
-    assert_eq!(shell.error(), status::BAD_MESSAGE);
-    assert_eq!(*shell.released.borrow(), [MOVED]);
-}
-
-#[test]
-fn a_handle_the_files_service_gives_reaches_the_program_or_is_closed() {
-    let gives = |gone| Shell {
-        gone,
-        files: true,
-        gives: Some(GIVEN),
-        ..Shell::default()
-    };
-    let shell = gives(false);
-    file_request(&shell, Some(&lent_file()), &get(0));
-    assert_eq!(shell.only().2, Some(GIVEN));
-    assert!(shell.released.borrow().is_empty());
-
-    let shell = gives(true);
-    file_request(&shell, Some(&lent_file()), &get(0));
-    assert_eq!(*shell.released.borrow(), [GIVEN]);
-
-    let shell = gives(false);
-    let (message, moved) = asks(&get(0), 0);
-    Lent::new(&shell, Some(lent_file()), None).serve(&message, moved);
-    assert!(shell.sent.borrow().is_empty());
-    assert_eq!(*shell.released.borrow(), [GIVEN]);
-}
-
-#[test]
-fn a_lent_item_is_read_from_the_offset_through_its_accounts_session() {
-    for (offset, rest) in [(0, &b"words"[..]), (2, b"rds"), (5, b"")] {
-        let shell = with_item(b"words");
-        file_request(&shell, ITEM.as_ref(), &get(offset));
-        let call = accounts::Request::Get(GetRequest::default().with_item(Text("notes")));
-        assert_eq!(*shell.asked.borrow(), [format!("{SESSION} {call:?}")]);
-        let (header, body, _) = shell.only();
-        assert_eq!((header.kind, header.transaction), (Kind::Response, ASKED));
-        let got: file::GetResponse<'_> = wire::decode(&body, &[], 0).unwrap();
-        assert_eq!(got.data.0, rest);
-    }
-    for offset in [6, u64::MAX] {
-        let shell = with_item(b"words");
-        file_request(&shell, ITEM.as_ref(), &get(offset));
-        assert_eq!(shell.error(), file::Failure::TooLarge.value());
-    }
-}
-
-#[test]
-fn a_lent_item_is_set_and_written_through_its_accounts_session() {
-    let item = Text("notes");
-    let sets = SetRequest::default().with_item(item).with_text(Text("new"));
-    let writes = WriteRequest::default()
-        .with_item(item)
-        .with_offset(4)
-        .with_text(Text("new"));
-    for (request, call) in [
-        (set(b"new"), accounts::Request::Set(sets)),
-        (write(b"new"), accounts::Request::Write(writes)),
-    ] {
-        let shell = with_item(b"words");
-        file_request(&shell, ITEM.as_ref(), &request);
-        assert_eq!(*shell.asked.borrow(), [format!("{SESSION} {call:?}")]);
-        let (header, body, _) = shell.only();
-        assert_eq!((header.kind, header.transaction), (Kind::Response, ASKED));
-        assert!(body.is_empty());
-    }
-}
-
-#[test]
-fn an_item_takes_only_text() {
-    for data in [&b"\xff"[..], b"a\0b"] {
-        for request in [set(data), write(data)] {
-            let shell = with_item(b"words");
-            file_request(&shell, ITEM.as_ref(), &request);
-            assert_eq!(shell.error(), denied());
-            assert!(shell.asked.borrow().is_empty());
-        }
-    }
-}
-
-#[test]
-fn an_item_is_denied_while_its_account_is_locked_or_the_service_refuses() {
-    for request in [get(0), set(b"new"), write(b"new")] {
-        let shell = with_item(b"words");
-        let (message, moved) = asks(&request, ASKED);
-        Lent::new(&shell, ITEM, None).serve(&message, moved);
-        assert_eq!(shell.error(), denied());
-        assert!(shell.asked.borrow().is_empty());
-
         let shell = Shell::default();
-        file_request(&shell, ITEM.as_ref(), &request);
-        assert_eq!(shell.error(), denied());
-        assert_eq!(shell.asked.borrow().len(), 1);
+        let mut bytes = [0; 64];
+        let hello = Hello::default();
+        let (len, _) = wire::encode(&hello, 0, &mut bytes, &mut []).unwrap();
+        let header = head(Kind::Request, protocol, HELLO);
+        let message = [&header.encode()[..], &bytes[..len]].concat();
+        Lent::new(&shell, None, None, None).serve(&message, None);
+        let (header, body, _) = shell.answer(None);
+        assert_eq!(header.kind, Kind::Response);
+        let welcome: Welcome = wire::decode(&body, &[], 0).unwrap();
+        assert_eq!(welcome.level, since);
     }
 }
 
 #[test]
-fn a_request_that_wants_no_answer_is_done_without_one() {
-    for (grant, asked) in [(Some(lent_file()), 1), (ITEM, 1), (None, 0)] {
-        for request in [get(0), set(b"new")] {
-            let shell = Shell {
-                files: true,
-                item: Some(b"words"),
-                ..Shell::default()
-            };
-            let (message, moved) = asks(&request, 0);
-            Lent::new(&shell, grant, Some(SESSION)).serve(&message, moved);
-            assert_eq!(shell.asked.borrow().len(), asked);
-            assert!(shell.sent.borrow().is_empty());
-        }
-    }
-}
-
-/// Asks for the network with `transaction` from a program lent `grant`.
-fn network_request(shell: &Shell, grant: Option<&Grant<'_>>, transaction: u32) {
-    let request = socket::Request::Network(socket::NetworkRequest::default());
-    let mut bytes = [0; MAX_MESSAGE];
-    let (len, _) = request
-        .encode(transaction, socket::SINCE, &mut bytes, &mut [])
-        .unwrap();
-    Lent::new(shell, grant.copied(), None).serve(&bytes[..len], None);
-}
-
-#[test]
-fn the_network_is_lent_only_with_its_grant() {
-    let refused = socket::Failure::Refused.value();
-    let networked = || Shell {
-        network: Some(NETWORK),
-        ..Shell::default()
-    };
-    let shell = networked();
-    network_request(&shell, Some(&Grant::Network), ASKED);
-    let (header, body, handle) = shell.only();
-    assert_eq!((header.kind, header.transaction), (Kind::Response, ASKED));
-    assert_eq!(handle, Some(NETWORK));
-    let handles = [NETWORK];
-    let lent: socket::NetworkResponse = wire::decode(&body, &handles, 0).unwrap();
-    assert_eq!(lent.channel.raw(), NETWORK);
-    assert!(shell.released.borrow().is_empty());
-
-    for (shell, grant) in [
-        (networked(), None),
-        (networked(), Some(lent_file())),
-        (Shell::default(), Some(Grant::Network)),
+fn what_is_no_request_gets_no_answer() {
+    let shell = Shell::default();
+    let mut loan = Lent::new(&shell, Some(&lent_file()), Some(FILE), None);
+    let method = asks(&lent(LENT), ASKED);
+    let (header, body) = Header::decode(&method).unwrap();
+    for header in [
+        Header {
+            kind: Kind::Response,
+            ..header
+        },
+        Header {
+            protocol: accounts::PROTOCOL,
+            ..header
+        },
     ] {
-        network_request(&shell, grant.as_ref(), ASKED);
-        assert_eq!(shell.error(), refused);
+        loan.serve(&[&header.encode()[..], body].concat(), None);
     }
-
-    let shell = networked();
-    network_request(&shell, None, 0);
     assert!(shell.sent.borrow().is_empty());
 }
 
 #[test]
-fn a_network_channel_that_reaches_no_program_is_closed() {
-    for (gone, transaction) in [(true, ASKED), (false, 0)] {
-        let shell = Shell {
-            gone,
-            network: Some(NETWORK),
-            ..Shell::default()
-        };
-        network_request(&shell, Some(&Grant::Network), transaction);
-        assert!(shell.sent.borrow().is_empty());
-        assert_eq!(*shell.released.borrow(), [NETWORK]);
-    }
-}
-
-#[test]
-fn only_the_network_is_asked_of_the_shell_through_sockets() {
-    let shell = Shell {
-        network: Some(NETWORK),
-        ..Shell::default()
-    };
-    let request = socket::Request::Listen(socket::ListenRequest::default());
-    let mut bytes = [0; MAX_MESSAGE];
-    let (len, _) = request
-        .encode(ASKED, socket::SINCE, &mut bytes, &mut [])
-        .unwrap();
-    Lent::new(&shell, Some(Grant::Network), None).serve(&bytes[..len], None);
-    assert_eq!(shell.error(), socket::Failure::Refused.value());
-}
-
-/// A message with `header` and `body`.
-fn message(header: Header, body: &[u8]) -> Vec<u8> {
-    let mut message = Vec::from(header.encode());
-    message.extend_from_slice(body);
-    message
-}
-
-#[test]
-fn a_request_that_does_not_decode_gets_its_reason() {
-    for protocol in [file::PROTOCOL, socket::PROTOCOL] {
-        for (method, code) in [(999, status::UNKNOWN_METHOD), (1, status::BAD_MESSAGE)] {
+fn a_request_that_does_not_decode_is_told_so() {
+    for protocol in [program::PROTOCOL, socket::PROTOCOL] {
+        for (method, told) in [(99, status::UNKNOWN_METHOD), (1, status::BAD_MESSAGE)] {
             let shell = Shell::default();
-            let garbage = message(answered(Kind::Request, protocol, method), &[0xff; 3]);
-            Lent::new(&shell, None, None).serve(&garbage, None);
-            assert_eq!(shell.error(), code, "{protocol} {method}");
+            let message = [&head(Kind::Request, protocol, method).encode()[..], &[7]].concat();
+            Lent::new(&shell, None, None, None).serve(&message, None);
+            assert_eq!(shell.error(), told, "{protocol} {method}");
         }
-    }
-}
-
-#[test]
-fn a_message_that_is_no_request_to_a_lent_service_goes_unanswered() {
-    let request = asks(&get(0), ASKED).0;
-    let mut response = request.clone();
-    response[..16].copy_from_slice(&answered(Kind::Response, file::PROTOCOL, 2).encode());
-    let other = message(answered(Kind::Request, accounts::PROTOCOL, 1), &[]);
-    for ignored in [&request[..15], &response, &other, &[]] {
-        let shell = with_files();
-        Lent::new(&shell, Some(lent_file()), None).serve(ignored, Some(MOVED));
-        assert!(shell.sent.borrow().is_empty());
-        assert!(shell.asked.borrow().is_empty());
-        assert_eq!(*shell.released.borrow(), [MOVED]);
-    }
-}
-
-#[test]
-fn each_service_agrees_its_own_level_once() {
-    let shell = Shell::default();
-    let mut lent = Lent::new(&shell, None, None);
-    let mut body = [0; 32];
-    let (len, _) = wire::encode(&Hello::default(), 0, &mut body, &mut []).unwrap();
-    for protocol in [file::PROTOCOL, socket::PROTOCOL] {
-        let hello = message(answered(Kind::Request, protocol, HELLO), &body[..len]);
-        lent.serve(&hello, Some(MOVED));
-        let (header, answer, _) = shell.only();
-        assert_eq!(header, answered(Kind::Response, protocol, HELLO));
-        assert_eq!(wire::decode(&answer, &[], 0), Ok(Welcome { level: 0 }));
-        assert_eq!(shell.released.take(), [MOVED]);
-        shell.sent.borrow_mut().clear();
-
-        lent.serve(&hello, None);
-        assert_eq!(shell.error(), status::LATE_HELLO);
-        shell.sent.borrow_mut().clear();
     }
 }

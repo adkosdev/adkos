@@ -145,7 +145,7 @@ impl Running for Busy {
         Ok(key.map_or(Next::End, |key| Next::Key(Some(key))))
     }
 
-    fn serve(&mut self, _: &mut [u8; MAX_MESSAGE]) {
+    fn serve(&mut self, _: u64, _: &mut [u8; MAX_MESSAGE]) {
         panic!("it asks for nothing")
     }
 

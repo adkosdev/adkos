@@ -80,6 +80,36 @@ pub(crate) fn whole(
     Err(Fault::Failed(busy))
 }
 
+/// The bytes of a page of memory.
+pub(crate) const PAGE: u64 = 4096;
+
+/// The most pages of a file that one call copies.
+const MAX_COPIED: u64 = 256;
+
+/// What `fill` copies of a file in as many pages as it is told, and how many
+/// bytes: with room for one more than the file has, so that a copy that fills
+/// it all is known to lack some, but for a file of the most pages.
+pub(crate) fn copied<M>(
+    size: impl Fn() -> Result<u64, Fault>,
+    fill: impl Fn(u64) -> Result<(M, u64), Fault>,
+) -> Result<(M, usize), Fault> {
+    let too_large = Fault::Channel(Error::NoMemory);
+    for _ in 0..TRIES {
+        let pages = (size()? / PAGE).saturating_add(1).min(MAX_COPIED);
+        let room = pages.saturating_mul(PAGE);
+        let (memory, read) = fill(pages)?;
+        if read < room || (pages == MAX_COPIED && size()? <= room) {
+            let read = usize::try_from(read).map_err(|_| too_large)?;
+            return Ok((memory, read));
+        }
+        if pages == MAX_COPIED {
+            return Err(too_large);
+        }
+    }
+    let busy = Refusal::Directory(directory::Failure::Busy);
+    Err(Fault::Failed(busy))
+}
+
 /// What `refusal` means to the person who typed the line, and what to type
 /// instead.
 #[must_use]
