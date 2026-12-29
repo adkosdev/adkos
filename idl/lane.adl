@@ -8,6 +8,7 @@
 protocol lane = 10 @since(0) {
     /// Lends the memory that holds both rings, the client's first; sent once.
     @0 open(memory: handle<memory>);
-    /// The sender pushed at least one message into its ring.
+    /// The sender pushed one message into its ring; the receiver takes one
+    /// for each `kick` and never looks without one.
     @1 kick();
 }
