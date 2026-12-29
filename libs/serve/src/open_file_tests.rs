@@ -449,7 +449,7 @@ fn what_goes_over_all_of_a_small_file_is_written_on_a_full_disk() {
     let full = Err(Failure::NoRoom);
     let aside = served.open(HOME, "counter", How::ASIDE, Asked::WRITE);
     assert_eq!(aside, Err(Refusal::NoRoom));
-    for (offset, data) in [(1, &b"002"[..]), (0, b"000"), (4, b"x")] {
+    for (offset, data) in [(1, &b"0024"[..]), (0, b"000"), (4, b"x")] {
         assert_eq!(served.write(counter, Some(offset), data), full);
     }
     assert_eq!(served.read(counter, 0, 9), Ok(b"0001".to_vec()));
