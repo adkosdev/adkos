@@ -539,6 +539,7 @@ fn a_watch_tells_what_changed_there_and_not_below() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
     served.make(HOME, "d").unwrap();
+    served.open(HOME, "beside", How::MAKE, WRITE).unwrap();
     served.watch(HOME, true).unwrap();
     assert!(served.due().is_empty());
     served.make(HOME, "d/below").unwrap();
