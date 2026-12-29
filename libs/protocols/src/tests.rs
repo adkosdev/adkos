@@ -8,6 +8,7 @@ mod buses;
 mod classes;
 mod devices;
 mod displays;
+mod files;
 mod internet;
 mod launches;
 mod limits;

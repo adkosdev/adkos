@@ -86,8 +86,6 @@ on a date is in the zone data of the system, not here.
 
 Until these protocols are served they may still change. They lack:
 
-- In `file`, a channel of its own to a file or a directory inside one, and a
-  `byte_stream` of a file, without which a program cannot lend what it has.
 - How a program gets what its profile lets it reach, such as the network. `lent`
   never is that.
 - How a service leaves its port for its next version, so that nobody finds it
