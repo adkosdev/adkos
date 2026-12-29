@@ -1,5 +1,5 @@
 //! Boots the system on machines drawn from a seed, to find the failures
-//! that show up only once in many boots. Each boot draws one of thirteen kinds:
+//! that show up only once in many boots. Each boot draws one kind:
 //!
 //! - none: the checks of an ordinary boot scenario, with the `stress`
 //!   option;
@@ -123,7 +123,7 @@ const ROTTEN_BITS_POWERS: u64 = 12;
 /// opens the disk.
 const LOW_MEMORY_MIB: [u32; 4] = [64, 80, 112, 160];
 /// The stages of sealing a disk that a cut comes in, as a line names them.
-const STAGES: [(&str, Stage); 3] = [
+const STAGES: &[(&str, Stage)] = &[
     ("setup", Stage::Setup),
     ("boot", Stage::Boot),
     ("seal", Stage::Seal),
@@ -178,7 +178,7 @@ enum Interruption {
 }
 
 impl Interruption {
-    /// One boot of thirteen has each kind, and one has none. The moment is
+    /// Every kind is as likely as none. The moment is
     /// drawn first, so that the draws after it do not depend on the kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
@@ -219,7 +219,7 @@ impl Interruption {
             ))),
             9 => Some(Self::LowMemory(pick(&LOW_MEMORY_MIB, state))),
             10 => Some(Self::FlushCuts(moment)),
-            11 => Some(Self::SealCut(pick(&STAGES, state).1, moment)),
+            11 => Some(Self::SealCut(pick(STAGES, state).1, moment)),
             _ => Some(Self::CutWhileRecovering(
                 file,
                 Duration::from_millis(moment % LATEST_CUT_MS),
