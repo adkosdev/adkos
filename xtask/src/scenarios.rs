@@ -370,6 +370,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         stops_on_a_pci_segment_other_than_0,
     ),
     (
+        "survives_a_power_cut_at_every_flush",
+        crate::flush_cuts::survives_a_power_cut_at_every_flush,
+    ),
+    (
         "throttles_passwords_on_a_full_volume",
         throttles_passwords_on_a_full_volume,
     ),
@@ -1536,9 +1540,9 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
 /// How many files [`survives_a_power_cut`] and [`writes_through`] write.
 pub const CUT_FILES: usize = 24;
 /// The line with which the `files` service says it mounted the volume.
-const MOUNTED: &str = "adkos: process 14 says files ok disk=";
+pub const MOUNTED: &str = "adkos: process 14 says files ok disk=";
 /// What starts every line the shell writes.
-const SHELL_SAYS: &str = "adkos: process 9 says ";
+pub const SHELL_SAYS: &str = "adkos: process 9 says ";
 /// What the shell may take to read one file back on a slow emulated CPU.
 const READ_TIME: Duration = Duration::from_secs(4);
 
@@ -5149,7 +5153,7 @@ fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
 
 /// Types [`DISK_PASSWORD`] at the boot prompt of the encrypted scratch disk
 /// `cargo xtask` writes, which may already have shown.
-fn opens_the_scratch_disk(session: &mut Session) -> Result {
+pub fn opens_the_scratch_disk(session: &mut Session) -> Result {
     session.sees(LOCKED_PROMPT)?;
     session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
     Ok(())
