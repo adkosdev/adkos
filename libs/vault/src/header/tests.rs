@@ -220,6 +220,20 @@ fn a_repair_leaves_the_genuine_header_in_both_copies() {
 }
 
 #[test]
+fn headers_say_the_same_at_any_generation_and_nothing_else() {
+    let old = header();
+    let bytes = stored(&newer(&old));
+    let copies = read([&bytes, &[]], PARTITION).unwrap();
+    assert_eq!(copies.claims().generation(), old.generation() + 1);
+    let next = copies.prove(&KEY).unwrap().header().clone();
+    assert_ne!(next, old);
+    assert!(next.says_the_same(&old) && old.says_the_same(&next));
+    let mut changed = next.clone();
+    assert!(changed.remove_slot(1));
+    assert!(!changed.says_the_same(&next) && !next.says_the_same(&changed));
+}
+
+#[test]
 fn a_first_header_is_at_generation_one() {
     let first = header().encode_first(&KEY).unwrap();
     let expected = Header {

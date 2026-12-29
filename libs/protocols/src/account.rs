@@ -1382,6 +1382,61 @@ impl<'a> wire::Wire<'a> for ConfirmResponse<'a> {
     }
 }
 
+/// Replaces the password of the open disk with `password`. `proof` is the
+/// one it has or the disk recovery code. The TPM no longer opens the disk,
+/// nor an older copy of it, with the one before; if it fails to forget it,
+/// the console says so and the next boot tries again. No account's password
+/// changes. After a failure to store it, `unavailable` until the next boot.
+///
+/// Fails with [`Failure`].
+pub const RENEW_DISK: u32 = 20;
+
+/// The request of [`RENEW_DISK`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct RenewDiskRequest<'a> {
+    pub proof: wire::Text<'a, MAX_SECRET>,
+    pub password: wire::Text<'a, MAX_SECRET>,
+}
+
+impl<'a> RenewDiskRequest<'a> {
+    /// Sets `proof`.
+    #[must_use]
+    pub const fn with_proof(mut self, proof: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.proof = proof;
+        self
+    }
+
+    /// Sets `password`.
+    #[must_use]
+    pub const fn with_password(mut self, password: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.password = password;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for RenewDiskRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.proof, encoder)?;
+        wire::Wire::encode(&self.password, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            proof: wire::Wire::decode(decoder)?,
+            password: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`RENEW_DISK`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct RenewDiskResponse;
+
+wire::empty!(RenewDiskResponse);
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1403,6 +1458,7 @@ pub enum Request<'a> {
     Claim(ClaimRequest<'a>),
     RenewRecovery(RenewRecoveryRequest<'a>),
     Confirm(ConfirmRequest<'a>),
+    RenewDisk(RenewDiskRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -1427,6 +1483,7 @@ impl<'a> Request<'a> {
             Self::Claim(_) => CLAIM,
             Self::RenewRecovery(_) => RENEW_RECOVERY,
             Self::Confirm(_) => CONFIRM,
+            Self::RenewDisk(_) => RENEW_DISK,
         }
     }
 
@@ -1458,6 +1515,7 @@ impl<'a> Request<'a> {
             CLAIM => wire::decode(body, handles, level).map(Self::Claim),
             RENEW_RECOVERY => wire::decode(body, handles, level).map(Self::RenewRecovery),
             CONFIRM => wire::decode(body, handles, level).map(Self::Confirm),
+            RENEW_DISK => wire::decode(body, handles, level).map(Self::RenewDisk),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1494,6 +1552,7 @@ impl<'a> Request<'a> {
             Self::Claim(body) => wire::message(header, body, level, bytes, handles),
             Self::RenewRecovery(body) => wire::message(header, body, level, bytes, handles),
             Self::Confirm(body) => wire::message(header, body, level, bytes, handles),
+            Self::RenewDisk(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1561,6 +1620,9 @@ pub fn reply_again(
             header, body, handles, level, bytes, sent,
         ),
         CONFIRM => wire::arbitrary::reply_again::<ConfirmResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        RENEW_DISK => wire::arbitrary::reply_again::<RenewDiskResponse>(
             header, body, handles, level, bytes, sent,
         ),
         _ => None,
@@ -1652,6 +1714,8 @@ mod tests {
             round_trip!(RenewRecoveryResponse::default(), level);
             round_trip!(ConfirmRequest::default(), level);
             round_trip!(ConfirmResponse::default(), level);
+            round_trip!(RenewDiskRequest::default(), level);
+            round_trip!(RenewDiskResponse, level);
         }
     }
 
@@ -1689,6 +1753,7 @@ mod tests {
             Request::Claim(ClaimRequest::default()),
             Request::RenewRecovery(RenewRecoveryRequest::default()),
             Request::Confirm(ConfirmRequest::default()),
+            Request::RenewDisk(RenewDiskRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1879,6 +1944,12 @@ mod tests {
             ConfirmResponse::default().with_account(<wire::Text<'_, MAX_CODE>>::default()),
             ConfirmResponse::default()
         );
+        assert_eq!(
+            RenewDiskRequest::default()
+                .with_proof(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+            RenewDiskRequest::default()
+        );
     }
 }
 
@@ -1956,5 +2027,11 @@ mod proofs {
     #[kani::unwind(34)]
     fn start_response() {
         wire::decodes_back!(StartResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn renew_disk_response() {
+        wire::decodes_back!(RenewDiskResponse, 32);
     }
 }

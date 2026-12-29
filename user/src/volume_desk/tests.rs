@@ -1,4 +1,5 @@
 mod anchor;
+mod renewing;
 mod serving;
 mod world;
 
@@ -17,7 +18,7 @@ use crate::account::{
     StartRequest, UnlockRequest,
 };
 use crate::tests::machine::Kernel;
-use world::{PARTITION, World};
+use world::{PARTITION, ROOT_KEY, World};
 
 const PASSWORD: &str = "correct horse 1";
 const OTHER_PASSWORD: &str = "battery staple 2";
@@ -210,6 +211,9 @@ fn a_setup_that_is_refused_can_be_tried_again() {
     let mut desk = world.boot();
     assert_eq!(setup(&mut desk, "../ana", PASSWORD), Err(records::BAD_NAME));
     assert_eq!(setup(&mut desk, "ana", "short"), Err("weak password"));
+    let code = code_text(&[9; CODE]);
+    let code = core::str::from_utf8(code.expose()).unwrap();
+    assert_eq!(setup(&mut desk, "ana", code), Err("weak password"));
     assert_eq!(world.disk.refused.get(), 0);
     assert!(setup(&mut desk, "ana", PASSWORD).is_ok());
 }
@@ -326,7 +330,9 @@ fn a_new_tpm_takes_the_recovery_code_and_a_new_password() {
     let mut desk = world.boot();
     assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
     assert_eq!(start(&mut desk, &recovery), Err("reseal"));
-    assert_eq!(reseal(&mut desk, &recovery, "short"), Err("weak password"));
+    for weak in ["short", &recovery] {
+        assert_eq!(reseal(&mut desk, &recovery, weak), Err("weak password"));
+    }
     let resealed = reseal(&mut desk, &recovery, OTHER_PASSWORD);
     assert_eq!(resealed, Ok(String::new()));
     assert_eq!(unlock(&mut desk), Err("tpm changed"));
@@ -432,6 +438,20 @@ fn a_raise_that_fails_withholds_the_accounts_until_it_is_done() {
         assert!(!world.told("release index lags"), "{call}");
         assert_eq!(values(&world), (3, 6));
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_raise_seals_only_to_the_boot_the_header_records() {
+    let (world, _) = ready();
+    world.kernel.enforced.set(Some((4, 5)));
+    world.chip.borrow_mut().forged = Some([5, 7, ROOT_KEY]);
+    assert_eq!(opens(&world, PASSWORD), Err(NOT_RAISED));
+    assert_eq!((values(&world), branches(&world)), ((3, 5), 1));
+    assert!(world.told("users release kept reason=tampered"));
+    world.chip.borrow_mut().forged = None;
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    assert_eq!(values(&world), (4, 5));
 }
 
 #[test]

@@ -49,6 +49,14 @@ Part of the [guarantees](../guarantees.md).
   someone who knows its password:
   `user/src/volume_desk/tests.rs::a_reseal_revokes_every_older_copy_of_the_header`,
   `user/src/tpm_chip/tests.rs::every_story_ends_as_it_did_on_a_tpm`.
+- With a TPM, a new disk password ends the one before, also on an older copy
+  of the disk, and a power loss while it changes leaves one of the two and the
+  recovery code (the console says when the TPM fails to forget the old one, and
+  a device on a TPM's bus is a row of [Known debt](../debt.md#known-debt)):
+  `user/src/volume_desk/tests/renewing.rs::an_older_copy_of_the_disk_does_not_bring_the_old_password_back`,
+  `user/src/volume_desk/tests/renewing.rs::power_lost_between_the_two_copies_leaves_the_new_password`,
+  `user/src/volume_desk/tests/renewing.rs::a_secret_is_sealed_only_to_what_opened_it_on_this_boot`,
+  `user/src/volume_mount/tests.rs::power_lost_at_any_write_of_a_new_header_leaves_one_that_opens`.
 - Each file has its own key, and a changed or moved file fails to open:
   `libs/vault/src/home/tests.rs::a_changed_file_or_another_in_its_place_opens_nothing`.
 - A password can change, and the old one stops opening the account:

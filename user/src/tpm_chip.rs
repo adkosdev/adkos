@@ -303,8 +303,8 @@ impl<D: Device, S: Machine> Chip for TpmChip<D, S> {
         Self::cap(self, sealed, auth)
     }
 
-    fn sealable(&mut self) -> Result<Sealable, Failure> {
-        Self::sealable(self)
+    fn sealable(&mut self, bank: Option<Hash>, is_capped: bool) -> Result<Sealable, Failure> {
+        Self::sealable(self, bank, is_capped)
     }
 
     fn seal(
