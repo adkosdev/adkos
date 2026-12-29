@@ -548,6 +548,54 @@ fn a_file_aside_is_gone_once_the_last_of_its_channels_closes() {
 }
 
 #[test]
+fn a_disk_that_fails_while_a_file_is_placed_leaves_nobody_untold() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let file = served.file(READ.union(WRITE));
+    let aside = served.aside(file).unwrap();
+    let how = How::ASIDE.union(How::MAKE);
+    let new = served.open(HOME, "new", how, Asked(3)).unwrap();
+    let before = served.told(file).unwrap().version;
+    served.watch(HOME, true).unwrap();
+    for (channel, name) in [(aside, "a"), (new, "new")] {
+        served.fails.set(true);
+        assert_eq!(served.place(channel), Err(Failure::Failed));
+        served.fails.set(false);
+        assert_eq!(served.changes(HOME).unwrap().0, [name]);
+        assert_eq!(served.told(channel).map(drop), Err(Failure::Gone));
+    }
+    assert_ne!(served.told(file).unwrap().version, before);
+}
+
+#[test]
+fn all_channels_to_a_file_tell_the_same_version() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let file = served.file(READ.union(WRITE));
+    let mut versions = Vec::new();
+    for _ in 0..3 {
+        let lent = served.lend_file(file, READ).unwrap();
+        let other = served.file(READ);
+        let version = served.told(file).unwrap().version;
+        for channel in [lent, other] {
+            assert_eq!(served.told(channel).unwrap().version, version);
+            served.close(channel);
+        }
+        assert!(!versions.contains(&version));
+        versions.push(version);
+        let aside = served.aside(file).unwrap();
+        served.place(aside).unwrap();
+        served.close(aside);
+    }
+    let aside = served.aside(file).unwrap();
+    served.close(file);
+    served.place(aside).unwrap();
+    served.close(aside);
+    let file = served.file(READ);
+    assert!(!versions.contains(&served.told(file).unwrap().version));
+}
+
+#[test]
 fn a_file_aside_follows_the_one_whose_place_it_takes() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);

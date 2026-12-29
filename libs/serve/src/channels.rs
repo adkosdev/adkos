@@ -49,7 +49,7 @@ pub struct File {
     pub owner: Owner,
     pub rights: open_file::Rights,
     pub aside: Option<Aside>,
-    /// How many times another file took its place since it was opened.
+    /// Another number each time that a file takes its place.
     pub version: u64,
 }
 
@@ -153,6 +153,8 @@ pub struct Channels {
     open: BTreeMap<u64, Channel>,
     accounts: BTreeMap<u64, Account>,
     next_account: u64,
+    /// How many files were put in the place of another.
+    placed: u64,
 }
 
 impl Channels {
@@ -233,7 +235,7 @@ impl Channels {
             name: file.place.1.into(),
             alone: file.alone,
             aside: file.aside,
-            version: 0,
+            version: self.version(file.owner),
             regions: Regions::default(),
         };
         let opened = Channel {
@@ -296,6 +298,16 @@ impl Channels {
         }
     }
 
+    /// The version that channels to a file tell, which is a new one if none is
+    /// open.
+    fn version(&self, file: Owner) -> u64 {
+        let mut versions = self.open.values().filter_map(|open| match open.what {
+            What::File { version, .. } if open.owner == file => Some(version),
+            _ => None,
+        });
+        versions.next().unwrap_or(self.placed)
+    }
+
     /// Notes that the file made aside of `channel` took the place of `owner`,
     /// which the channel is for from now on.
     pub fn placed(&mut self, channel: u64, owner: Owner) {
@@ -305,12 +317,25 @@ impl Channels {
                 *aside = None;
             }
         }
-        for open in self.open.values_mut().filter(|open| open.owner == owner) {
-            if let What::File { version, .. } = &mut open.what {
-                *version = version.wrapping_add(1);
+        self.replaced(channel, Some(owner));
+    }
+
+    /// Notes that the file made aside of `channel` took the place of `file`, or
+    /// of none, or that it may have.
+    pub fn replaced(&mut self, channel: u64, file: Option<Owner>) {
+        self.placed = self.placed.saturating_add(1);
+        let placed = self.placed;
+        for open in self.open.values_mut() {
+            if let What::File { version, .. } = &mut open.what
+                && Some(open.owner) == file
+            {
+                *version = placed;
             }
         }
-        self.written(owner);
+        let place = self.place(channel);
+        if let Some((directory, name)) = place.map(|(at, name)| (at, String::from(name))) {
+            self.changed((directory, &name));
+        }
     }
 
     /// Numbers `memory`, lent on `channel`, unless it has too many.
@@ -335,8 +360,9 @@ impl Channels {
         self.regions(channel)?.lent.remove(&region)
     }
 
-    /// Forgets a channel that closed, and gives what it leaves. What was set apart for those that came from it is given back once the
-    /// last of them closes.
+    /// Forgets a channel that closed, and gives what it leaves. What was set
+    /// apart for those that came from it is given back once the last of them
+    /// closes.
     pub fn close(&mut self, channel: u64) -> Closed {
         let Some(open) = self.open.remove(&channel) else {
             return Closed::default();

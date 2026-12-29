@@ -303,8 +303,12 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
             let name = name.as_bytes();
             self.files.place_in(file.owner, directory, name, self.now)
         };
-        let owner = placed.map_err(failure)?;
-        self.channels.placed(file.channel, owner);
+        match placed {
+            Ok(owner) => self.channels.placed(file.channel, owner),
+            Err(Error::Device) => self.channels.replaced(file.channel, target),
+            Err(_) => {}
+        }
+        placed.map_err(failure)?;
         Ok(PlaceResponse::default())
     }
 }

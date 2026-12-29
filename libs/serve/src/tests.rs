@@ -191,7 +191,7 @@ const fn identity(len: u64) -> Identity {
     }
 }
 
-fn files_on<D: Device>(device: D, len: u64) -> Files<D> {
+pub(crate) fn files_on<D: Device>(device: D, len: u64) -> Files<D> {
     let new = New {
         name_key: [3; 16],
         epoch: 0,
