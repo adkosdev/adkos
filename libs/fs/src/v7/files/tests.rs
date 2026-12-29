@@ -412,6 +412,11 @@ fn it_says_whether_it_was_written_since_an_epoch_was_recorded() {
     assert!(!files.is_written());
     files.commit_blocks().unwrap();
     assert!(files.is_written(), "in a block commit");
+    files.record_boot(9, 5).unwrap();
+    files.record_boot(9, 6).unwrap();
+    assert!(files.is_written(), "a new header");
+    files.record_boot(10, 7).unwrap();
+    assert!(!files.is_written(), "a new header in a new epoch");
 }
 
 #[test]

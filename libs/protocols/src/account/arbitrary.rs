@@ -336,11 +336,26 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ConfirmResponse<'a> {
     }
 }
 
+impl<'a> wire::arbitrary::Arbitrary<'a> for RenewDiskRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            proof: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            password: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for RenewDiskResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true,
+            true, true, true, true,
         ]) {
             1 => Self::Unlock(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Get(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -358,6 +373,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             14 => Self::Claim(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             15 => Self::RenewRecovery(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             16 => Self::Confirm(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            17 => Self::RenewDisk(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Create(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

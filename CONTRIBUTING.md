@@ -62,8 +62,11 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   no crate already used does it, and link its repository. The project checks
   that it is the real crate and not a look-alike name, how long it has been
   published, who maintains it and its audits, and adds it itself.
-  Inside the project, a new external crate or version needs an audit
-  (`cargo vet certify`); host tooling may instead get an exemption in its workspace's `supply-chain/config.toml`.
+  Inside the project, a new external crate or version needs an imported audit, a
+  trusted publisher, an audit of ours of what changed since an audited version
+  (`cargo vet certify`), or an exemption with its reason in its workspace's
+  `supply-chain/config.toml`; one compiled into an image gets an exemption only
+  by step 2 of [audited code](docs/dependencies.md).
   The audits imported from other organizations are kept, without their
   authors' email addresses, in `supply-chain/imports.lock`, so `cargo xtask vet`
   needs no network; `cargo xtask vet --update` fetches them again, which a

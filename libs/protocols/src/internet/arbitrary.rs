@@ -100,6 +100,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ListenRequest<'a> {
         Self {
             at: wire::arbitrary::Arbitrary::arbitrary(source, level),
             connections: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            keep: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }

@@ -9,10 +9,11 @@ use adkos_fs::v7::Block;
 use adkos_fs::v7::extents::Owner;
 use adkos_fs::v7::inode::FILE_KEY;
 use adkos_protocols::sealed::{
-    AnchorRequest, CreateRequest, Failure as Refusal, File, FindRequest, FindResponse, ListRequest,
-    ListResponse, MakeRequest, NextRequest, NextResponse, OpenRequest, OpenResponse, ReadRequest,
-    ReadResponse, RemoveRequest, RemoveResponse, RenameRequest, Request, WriteRequest,
-    WrittenRequest, WrittenResponse,
+    AnchorRequest, CreateRequest, Failure as Refusal, File, FindRequest, FindResponse,
+    HeadersRequest, HeadersResponse, ListRequest, ListResponse, MakeRequest, NextRequest,
+    NextResponse, OpenRequest, OpenResponse, ReadRequest, ReadResponse, RemoveRequest,
+    RemoveResponse, RenameRequest, ReplaceHeaderRequest, Request, WriteRequest, WrittenRequest,
+    WrittenResponse,
 };
 use adkos_vault::account::NO_MEMORY;
 use adkos_vault::home::{Keyed, MOVED_ON, Store};
@@ -90,6 +91,33 @@ impl<F: Service> Storage<F> {
     pub(super) fn anchor(&self, epoch: u64) -> Result<(), Failure> {
         let anchor = AnchorRequest::default().with_epoch(epoch);
         self.done(&Request::Anchor(anchor)).map_err(reason)
+    }
+
+    /// The copies of the volume's header on the disk, and the bytes of its
+    /// partition.
+    pub(super) fn held_headers(&self) -> Result<([Vec<u8>; 2], u64), Failure> {
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let request = Request::Headers(HeadersRequest::default());
+        let answer = self.0.ask(&request, (&mut buffer, &mut slot));
+        let answer: HeadersResponse = answer.map_err(reason)?;
+        let copies = self
+            .0
+            .take(answer.copies.raw(), [answer.first, answer.second])
+            .ok_or(NO_MEMORY)?;
+        Ok((copies, answer.partition))
+    }
+
+    /// Has `files` put `header` in place of the volume's, first over the copy
+    /// at `place`.
+    pub(super) fn store_header(&self, place: u8, header: &[u8]) -> Result<(), Failure> {
+        let length = u32::try_from(header.len()).map_err(|_| "too large")?;
+        let lent = self.0.lend([header, &[]]).ok_or(NO_MEMORY)?;
+        let request = ReplaceHeaderRequest::default()
+            .with_header(Handle::new(lent))
+            .with_length(length)
+            .with_place(place);
+        let done = self.done(&Request::ReplaceHeader(request)).map_err(reason);
+        done.inspect_err(|_| self.0.release(lent))
     }
 
     /// Removes every file in the directory with a key at `path`, which may be

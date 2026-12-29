@@ -206,8 +206,9 @@ and kind 9 the key itself, to load it when the TPM keeps no copy: the hash of
 its primary (a TPM algorithm id, 2 bytes) and that primary's AES key length in
 bits (2 bytes), the `TPM2B_PRIVATE` and `TPM2B_PUBLIC` of the key, and the TPM
 name of the primary behind its length (2 bytes), all big-endian as the TPM
-writes them. It names its own primary, and not that of kind 12, because the
-key stays when a reseal takes another bank.
+writes them. It names its own primary, so it is read without kind 12. A reseal
+that keeps the key also keeps the primary and its bank, even when the firmware
+has turned on a better one since.
 
 ### The body of a slot
 
@@ -370,7 +371,8 @@ slots of a header have the same bit; a header where they do is refused.
   added to the bits of record 12, flushes, and then sets the bit in the TPM.
   Every open sets the bits of record 12 that the TPM does not have yet, once
   the volume is accepted, so a power loss between the two is made good.
-  *Not built yet:* no slot is removed or replaced on its own so far.
+  *Not built yet:* no slot is removed on its own so far, and the only
+  password slot of a disk is replaced with a new index instead, as below.
 - The index is written only through `PolicySecret` with the machine's Secure
   Boot key, as the release index is ([TPM hardening](tpm.md)). `users` writes
   it once when it defines it, with no bit set, since `PolicyNV` fails on an
@@ -391,6 +393,23 @@ slots of a header have the same bit; a header where they do is refused.
   removed once the volume is accepted, so a power loss between the two is made
   good. An index holds 64 bits; when they run out, the remaining slots go to a
   new index in the same way, with bits from 0.
+- A new password for an open disk (`renew_disk` of `idl/account.adl`, which no
+  command of the shell asks for yet) takes a new index in the same way. The
+  password before or the recovery code gives the volume key. `users` reads
+  the PCRs again and goes on only when the policy they make is the one of the
+  seal that opened on this boot, so a device on the TPM's bus cannot have it
+  seal to anything else. It seals `M` for the new password, has `files` store
+  the header with it, first over the older copy and then over the other, and
+  reads the disk back to prove that it is the newest there. A raise of the release index
+  checks the policy in the same way.
+  Only then does it delete the old index, and it anchors the volume
+  ([an older disk](#an-older-disk)). The recovery slot stays as it was, so a
+  power loss at any point leaves the old or the new password and always the
+  recovery code. When the disk fails, the header it holds is not known: `users`
+  deletes nothing and changes it no more until the next boot, which goes on
+  with the one it finds. Without a TPM a copy of the header from before still
+  opens with the password it had. No password may have the shape of a recovery
+  code, which the prompt would take it for.
 - When the other handle is taken and the header's own is free, the new index
   goes to the header's own: that header is an older copy, or its index was
   deleted, and the index at the other handle may be the one the current header
@@ -538,7 +557,10 @@ every user sees at login that it exists. Removing it needs a new volume key.
   flushes (`scenario survives_a_power_cut_at_every_flush`), a firmware update that changes the measured boot, a cleared TPM, a
   TPM whose state is put back, a power loss at
   each step of an A/B update, of a slot's removal and of a new revocation
-  index, and a power loss at each step of the first setup
+  index
+  (`user/src/volume_mount/tests.rs::power_lost_at_any_write_of_a_new_header_leaves_one_that_opens`,
+  `user/src/volume_desk/tests/renewing.rs::a_tpm_that_fails_before_the_disk_changed_leaves_the_old_password`,
+  `user/src/volume_desk/tests/renewing.rs::an_index_the_tpm_kept_is_deleted_on_the_next_boot`), and a power loss at each step of the first setup
   (`scenario survives_a_power_cut_in_the_first_setup_with_a_tpm`,
   `scenario survives_a_power_cut_sealing_to_a_new_tpm`).
 - Fuzzers read the header, the slots, the superblock and

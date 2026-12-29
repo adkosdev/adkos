@@ -430,6 +430,22 @@ impl wire::Wire<'_> for ConnectNameResponse {
 /// open at once. They are set apart from the share of the client, and stay
 /// with the port for as long as it is open.
 ///
+/// With a `keep` a service can be started again without anybody finding its
+/// port closed. The port stays open for that many seconds, 60 at most, after
+/// its last channel closes, and the connections that come wait. It closes at
+/// once if the capsule is turned off or its profile no longer allows it.
+///
+/// Meanwhile, and while the port is open, the same capsule gets a channel to
+/// it by asking for the same `at`, if both starts are for the same person or
+/// both for nobody. To all others the port is `in_use`, also to a channel of
+/// `internet` that came from `lend`. While several have it, the larger of
+/// their `connections` and of their `keep` hold, and the port counts once in
+/// the share of the capsule, also when none has it.
+///
+/// A `keep` is `refused` with port 0 and on a channel that came from `lend`.
+/// With one, what is lent from the listener closes with it, so that nothing
+/// of a start outlives it.
+///
 /// Fails with [`Failure`].
 pub const LISTEN: u32 = 3;
 
@@ -439,6 +455,7 @@ pub const LISTEN: u32 = 3;
 pub struct ListenRequest<'a> {
     pub at: Place<'a>,
     pub connections: u32,
+    pub keep: u32,
 }
 
 impl<'a> ListenRequest<'a> {
@@ -455,12 +472,20 @@ impl<'a> ListenRequest<'a> {
         self.connections = connections;
         self
     }
+
+    /// Sets `keep`.
+    #[must_use]
+    pub const fn with_keep(mut self, keep: u32) -> Self {
+        self.keep = keep;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ListenRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.at, encoder)?;
         wire::Wire::encode(&self.connections, encoder)?;
+        wire::Wire::encode(&self.keep, encoder)?;
         Ok(())
     }
 
@@ -468,6 +493,7 @@ impl<'a> wire::Wire<'a> for ListenRequest<'a> {
         Ok(Self {
             at: wire::Wire::decode(decoder)?,
             connections: wire::Wire::decode(decoder)?,
+            keep: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1201,7 +1227,8 @@ mod tests {
         assert_eq!(
             ListenRequest::default()
                 .with_at(<Place<'_>>::default())
-                .with_connections(<u32>::default()),
+                .with_connections(<u32>::default())
+                .with_keep(<u32>::default()),
             ListenRequest::default()
         );
         assert_eq!(
