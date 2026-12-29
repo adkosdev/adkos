@@ -5,8 +5,6 @@
 //! `libs/ring/src/proofs.rs::hostile_shared_words_never_break_the_ring`,
 //! `loom/src/tests.rs::racing_producers_lose_nothing_and_never_tear_a_message`
 
-use core::convert::Infallible;
-
 use adkos_bytes::le;
 
 use super::{AtomicU32, Ordering};
@@ -62,7 +60,7 @@ impl<'a> Ring<'a> {
     /// holds the lock; it never waits.
     #[must_use]
     pub fn push(&self, message: &[u8]) -> bool {
-        self.push_and_tell(message, || Ok::<(), Infallible>(())) == Ok(true)
+        self.push_and_tell(message, || Ok::<_, ()>(())) == Ok(true)
     }
 
     /// Pushes `message`, false when [`Ring::push`] would fail, and then calls

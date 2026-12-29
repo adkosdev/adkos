@@ -7,7 +7,7 @@ use core::mem::ManuallyDrop;
 use core::sync::atomic::AtomicU32;
 
 use super::{
-    Bell, Bells, HALF, KickRequest, Lane, Line, MESSAGE, OpenRequest, PAGES, RING, Request, SINCE,
+    Bell, Bells, HALF, KickRequest, Lane, Line, MESSAGE, OpenRequest, PAGES, Request, SINCE,
 };
 use crate::{Error, Shared};
 use adkos_wire::{Handle, Header, Kind};
@@ -109,6 +109,7 @@ impl Line for Driver<'_> {
     fn wait(&mut self, until: u64) -> Result<(), Error> {
         if self.bells.is_empty() {
             self.now = until;
+            assert!(self.now < 2 * LIMIT, "the wait has no end");
             return Err(Error::TimedOut);
         }
         Ok(())
@@ -174,8 +175,9 @@ fn bells_that_fail_for_long_never_fill_the_ring() {
     let [client, server] = ends(&memory);
     let mut driver = Driver::new(&server, &buffer);
     driver.goes = Goes::Full;
-    for _ in 0..RING {
-        let refused = client.push_on(&mut driver, &[1, WRITE, 0]);
+    let long = [0; MESSAGE / 4];
+    for _ in 0..40 {
+        let refused = client.push_on(&mut driver, &long);
         assert_eq!(refused, Err(Error::WouldBlock));
     }
     driver.goes = Goes::Well;
