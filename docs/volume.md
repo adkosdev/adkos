@@ -561,7 +561,8 @@ every user sees at login that it exists. Removing it needs a new volume key.
 ## Before the freeze
 
 - Tests cover a block torn at a 512-byte sector and a disk that lies about
-  flushes (`scenario survives_a_power_cut_at_every_flush`), a firmware update that changes the measured boot, a cleared TPM, a
+  flushes (`scenario survives_a_power_cut_at_every_flush`), a firmware update that changes the measured boot
+  (`scenario opens_the_disk_after_a_firmware_update`), a cleared TPM, a
   TPM whose state is put back, a power loss at
   each step of an A/B update, of a slot's removal and of a new revocation
   index
