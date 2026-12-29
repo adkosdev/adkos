@@ -11,7 +11,7 @@ use adkos_crypto::{Secret, Xts};
 use adkos_fs::v7::crypt::Keys;
 use adkos_fs::v7::directory::Entry as Name;
 use adkos_fs::v7::extents::Owner;
-use adkos_fs::v7::files::{Files, ROOT};
+use adkos_fs::v7::files::{Files, Listed, ROOT};
 use adkos_fs::v7::groups::GROUP;
 use adkos_fs::v7::inode::{Extent, FILE_KEY, Kind};
 use adkos_fs::v7::log::Entry;
@@ -407,6 +407,7 @@ fn check(files: &mut Files<&mut Disk>, model: &Model, is_forged: bool) {
         if inode.kind == Kind::Directory {
             let listed = files.list(owner, 0, usize::MAX);
             assert!(is_forged || listed.is_ok());
+            check_pages(files, owner, listed, is_forged);
             continue;
         }
         let size = (inode.size as usize).min(1 << 22);
@@ -424,6 +425,33 @@ fn check(files: &mut Files<&mut Disk>, model: &Model, is_forged: bool) {
     }
     let listed = files.list(ROOT, 0, usize::MAX);
     assert!(is_forged || listed.is_ok());
+    check_pages(files, ROOT, listed, is_forged);
+}
+
+/// Checks that pages that go on from a name give each name of a list once.
+fn check_pages(
+    files: &mut Files<&mut Disk>,
+    owner: Owner,
+    listed: Result<Vec<Listed>, Error>,
+    is_forged: bool,
+) {
+    let mut paged: Vec<Listed> = Vec::new();
+    loop {
+        let after = paged.last().map(|one| one.name.clone()).unwrap_or_default();
+        READS.store(0, Relaxed);
+        match files.list_after(owner, &after, 50) {
+            Ok(page) if page.is_empty() => break,
+            Ok(page) => paged.extend(page),
+            Err(_) => return assert!(is_forged),
+        }
+    }
+    if !is_forged {
+        let sorted = |mut names: Vec<Listed>| {
+            names.sort_by(|one, other| one.name.cmp(&other.name));
+            names
+        };
+        assert_eq!(listed.map(sorted), Ok(sorted(paged)));
+    }
 }
 
 /// Changes metadata by hand, as a release that was taken over would.
