@@ -43,12 +43,8 @@ impl<D: Device> Files<D> {
 
     /// Whether the first file of the list waits to be freed.
     pub(super) fn is_unfinished(&mut self) -> Result<bool, Error> {
-        Ok(self.first_waiting()?.is_some())
-    }
-
-    fn first_waiting(&mut self) -> Result<Option<NonZeroU64>, Error> {
-        let first = NonZeroU64::new(self.volume.superblock()?.first_unfinished);
-        Ok(first.filter(|first| !self.is_aside(first.get())))
+        let first = self.volume.superblock()?.first_unfinished;
+        Ok(first != 0 && !self.is_aside(first))
     }
 
     /// Frees what the files of the list have left besides those still aside, in
@@ -68,11 +64,18 @@ impl<D: Device> Files<D> {
 
     /// Frees the files at the start of the list, up to one still aside.
     fn finish_waiting(&mut self) -> Result<(), Error> {
-        while let Some(first) = self.first_waiting()? {
+        while let Some(first) = NonZeroU64::new(self.volume.superblock()?.first_unfinished) {
             let first = first.get();
+            if self.is_aside(first) {
+                break;
+            }
             let step = self.transaction(|files| files.finish_first().map(|_| ()));
             if step == Err(CORRUPT) {
-                self.transaction(|files| files.give_up(first))?;
+                self.transaction(|files| {
+                    let given_up = files.give_up(first)?;
+                    files.volume.superblock_mut()?.first_unfinished = given_up.next;
+                    Ok(())
+                })?;
             } else {
                 step?;
             }
@@ -80,23 +83,22 @@ impl<D: Device> Files<D> {
         Ok(())
     }
 
-    /// Takes the file `first` out of the list with the blocks it has. The list
-    /// ends there when its inode cannot be read or is of a kind that is never in
-    /// it.
-    fn give_up(&mut self, first: u64) -> Result<(), Error> {
+    /// Ends the wait of the file `first`, which keeps the blocks it has, and gives
+    /// its inode as it was: an empty one, with nothing after it in the list, when
+    /// it cannot be read or is of a kind that is never there.
+    fn give_up(&mut self, first: u64) -> Result<Inode, Error> {
         self.lost.insert(first);
-        let next = match self.load(first) {
-            Ok(inode) if matches!(inode.kind, Kind::Free | Kind::Directory) => 0,
-            Ok(mut alone) => {
-                let next = core::mem::take(&mut alone.next);
+        match self.load(first) {
+            Ok(inode) if matches!(inode.kind, Kind::Free | Kind::Directory) => Ok(Inode::default()),
+            Ok(given_up) => {
+                let mut alone = given_up;
+                alone.next = 0;
                 self.store(first, &alone)?;
-                next
+                Ok(given_up)
             }
-            Err(Error::Refused(_)) => 0,
-            Err(error) => return Err(error),
-        };
-        self.volume.superblock_mut()?.first_unfinished = next;
-        Ok(())
+            Err(Error::Refused(_)) => Ok(Inode::default()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Frees what fits in this commit of the first file of the list, and takes
