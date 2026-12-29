@@ -831,6 +831,48 @@ pub struct CloseEvent;
 
 wire::empty!(CloseEvent);
 
+/// What the person does on this window or menu. It is given once, and
+/// `refused` after that and for a part.
+///
+/// Fails with [`Failure`].
+pub const INPUT: u32 = 20;
+
+/// The request of [`INPUT`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct InputRequest;
+
+wire::empty!(InputRequest);
+
+/// The response to [`INPUT`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct InputResponse {
+    pub input: wire::Handle<crate::window_input::Endpoint>,
+}
+
+impl InputResponse {
+    /// Sets `input`.
+    #[must_use]
+    pub const fn with_input(mut self, input: wire::Handle<crate::window_input::Endpoint>) -> Self {
+        self.input = input;
+        self
+    }
+}
+
+impl wire::Wire<'_> for InputResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.input, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            input: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 pub const LANE: [u32; 2] = [COMMIT, PACE];
 
 /// Whether calls with this ordinal may travel on the lane.
@@ -857,6 +899,7 @@ pub enum Request<'a> {
     Title(TitleRequest<'a>),
     Sizes(SizesRequest),
     Fill(FillRequest),
+    Input(InputRequest),
 }
 
 impl<'a> Request<'a> {
@@ -878,6 +921,7 @@ impl<'a> Request<'a> {
             Self::Title(_) => TITLE,
             Self::Sizes(_) => SIZES,
             Self::Fill(_) => FILL,
+            Self::Input(_) => INPUT,
         }
     }
 
@@ -906,6 +950,7 @@ impl<'a> Request<'a> {
             TITLE => wire::decode(body, handles, level).map(Self::Title),
             SIZES => wire::decode(body, handles, level).map(Self::Sizes),
             FILL => wire::decode(body, handles, level).map(Self::Fill),
+            INPUT => wire::decode(body, handles, level).map(Self::Input),
             _ => Err(wire::Error::Method),
         }
     }
@@ -939,6 +984,7 @@ impl<'a> Request<'a> {
             Self::Title(body) => wire::message(header, body, level, bytes, handles),
             Self::Sizes(body) => wire::message(header, body, level, bytes, handles),
             Self::Fill(body) => wire::message(header, body, level, bytes, handles),
+            Self::Input(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -998,6 +1044,9 @@ pub fn reply_again(
         }
         FILL => {
             wire::arbitrary::reply_again::<FillResponse>(header, body, handles, level, bytes, sent)
+        }
+        INPUT => {
+            wire::arbitrary::reply_again::<InputResponse>(header, body, handles, level, bytes, sent)
         }
         _ => None,
     }
@@ -1165,6 +1214,8 @@ mod tests {
             round_trip!(FillRequest::default(), level);
             round_trip!(FillResponse, level);
             round_trip!(CloseEvent, level);
+            round_trip!(InputRequest, level);
+            round_trip!(InputResponse::default(), level);
         }
     }
 
@@ -1249,6 +1300,7 @@ mod tests {
             Request::Title(TitleRequest::default()),
             Request::Sizes(SizesRequest::default()),
             Request::Fill(FillRequest::default()),
+            Request::Input(InputRequest),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1563,6 +1615,11 @@ mod tests {
             FillRequest::default().with_whole(<bool>::default()),
             FillRequest::default()
         );
+        assert_eq!(
+            InputResponse::default()
+                .with_input(<wire::Handle<crate::window_input::Endpoint>>::default()),
+            InputResponse::default()
+        );
     }
 }
 
@@ -1748,5 +1805,17 @@ mod proofs {
     #[kani::unwind(34)]
     fn close_event() {
         wire::decodes_back!(CloseEvent, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn input_request() {
+        wire::decodes_back!(InputRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn input_response() {
+        wire::decodes_back!(InputResponse, 32);
     }
 }

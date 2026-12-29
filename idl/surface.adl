@@ -349,6 +349,9 @@ protocol surface = 57 @since(0) {
     /// The person wants it closed. The program asks what it must and closes the
     /// channel. A menu is gone already.
     @19 event close();
+    /// What the person does on this window or menu. It is given once, and
+    /// `refused` after that and for a part.
+    @20 input() -> (input: handle<window_input>) ! Failure;
 
     lane { commit, pace }
 }

@@ -69,6 +69,7 @@ pub mod video;
 pub mod video_session;
 pub mod video_stream;
 pub mod volume;
+pub mod window_input;
 pub mod wireless;
 
 /// Calls the macro `$run` with `$given` and three lists: the modules with
@@ -134,6 +135,7 @@ macro_rules! every_protocol {
                 video_session,
                 video_stream,
                 volume,
+                window_input,
                 wireless,
             ],
             [
@@ -175,6 +177,7 @@ macro_rules! every_protocol {
                 video,
                 video_session,
                 video_stream,
+                window_input,
                 wireless,
             ],
             [
@@ -230,6 +233,7 @@ macro_rules! every_protocol {
                 video_session,
                 video_stream,
                 volume,
+                window_input,
                 wireless,
             ]
         )
