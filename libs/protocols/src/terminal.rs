@@ -1641,6 +1641,12 @@ mod tests {
             round_trip!(Move::WheelRight, level);
             round_trip!(Pointer::default(), level);
             round_trip!(Nothing, level);
+        }
+    }
+
+    #[test]
+    fn every_value_of_part_1_round_trips_at_the_first_and_latest_level() {
+        for level in [SINCE, LATEST] {
             round_trip!(What::Key(<Key>::default()), level);
             round_trip!(What::Text(<Text<'_>>::default()), level);
             round_trip!(What::Paste(<Text<'_>>::default()), level);

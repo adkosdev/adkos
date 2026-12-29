@@ -882,17 +882,38 @@ impl Writer<'_> {
 /// About how many lines the test that round-trips every value of `protocol`
 /// takes.
 fn round_trips(protocol: &Protocol) -> usize {
-    protocol
-        .decls
-        .iter()
-        .map(|decl| match decl {
-            Decl::Enum { members, .. } => members.len(),
-            Decl::Union { variants, .. } => variants.len(),
-            Decl::Struct { .. } => 1,
-            Decl::Method(_) => 2,
-            Decl::Const { .. } | Decl::Lane { .. } => 0,
-        })
-        .sum()
+    protocol.decls.iter().map(round_trips_of).sum()
+}
+
+/// About how many of them are for `decl`.
+fn round_trips_of(decl: &Decl) -> usize {
+    match decl {
+        Decl::Enum { members, .. } => members.len(),
+        Decl::Union { variants, .. } => variants.len(),
+        Decl::Struct { .. } => 1,
+        Decl::Method(_) => 2,
+        Decl::Const { .. } | Decl::Lane { .. } => 0,
+    }
+}
+
+/// `decls` in groups that each fit in a test.
+fn per_test<'a>(decls: &[&'a Decl]) -> Vec<Vec<&'a Decl>> {
+    let mut groups: Vec<Vec<&Decl>> = Vec::new();
+    let mut lines = 0;
+    for decl in decls {
+        let more = round_trips_of(decl);
+        match groups.last_mut() {
+            Some(group) if lines + more <= ROUND_TRIPS_PER_TEST => {
+                group.push(decl);
+                lines += more;
+            }
+            _ => {
+                groups.push(vec![decl]);
+                lines = more;
+            }
+        }
+    }
+    groups
 }
 
 /// Tests generated with each protocol: every type, value and message
@@ -957,7 +978,17 @@ impl Writer<'_> {
             .decls
             .iter()
             .partition(|decl| apart && matches!(decl, Decl::Method(_)));
-        for (tested, decls) in [("value", types), ("message", messages)] {
+        let mut tested = vec![("message".to_owned(), messages)];
+        let types = per_test(&types);
+        for (index, group) in types.iter().enumerate().rev() {
+            let part = if index == 0 {
+                String::new()
+            } else {
+                format!("_of_part_{index}")
+            };
+            tested.insert(0, (format!("value{part}"), group.clone()));
+        }
+        for (tested, decls) in tested {
             if decls.is_empty() {
                 continue;
             }

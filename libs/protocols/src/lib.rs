@@ -44,6 +44,7 @@ pub mod network;
 pub mod network_queue;
 pub mod open_file;
 pub mod output_aid;
+pub mod pointer;
 pub mod power_source;
 pub mod process;
 pub mod program;
@@ -113,6 +114,7 @@ macro_rules! every_protocol {
                 network_queue,
                 open_file,
                 output_aid,
+                pointer,
                 power_source,
                 program,
                 screen,
@@ -212,6 +214,7 @@ macro_rules! every_protocol {
                 network_queue,
                 open_file,
                 output_aid,
+                pointer,
                 power_source,
                 program,
                 sealed,

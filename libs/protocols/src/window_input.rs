@@ -4,14 +4,17 @@
 //! commands. `surface` gives it for a window or a menu; what is done on a part
 //! comes to the window. `docs/surfaces.md` says who gets what.
 //!
-//! Only what is done on this window comes, and keys only while it has the focus.
-//! The keys of the base never do. When the focus goes, the window closes or
-//! something is `lost`, all that was down counts as up and all that touched as
-//! `undone`.
+//! Only what is done on this window comes, and keys and text only while it has
+//! the focus. The keys of the base never do. When the focus goes, its keys count
+//! as up and a key that stays down tells nothing to the next window. Buttons,
+//! fingers and pens go on until they are up, or `undone`.
 //!
 //! Places are in pixels of the window, from its top left, with 8 bits after the
 //! point, and may lie outside while a button or a finger that came down inside
 //! is still down.
+//!
+//! A client that opened a lane sends every call the lane takes there and none on
+//! the channel.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -91,8 +94,15 @@ pub struct ReadyEvent;
 wire::empty!(ReadyEvent);
 
 /// The oldest that wait, without waiting for more, and whether others do.
-/// With `lost`, some before these were dropped because nobody took them, a
-/// text always whole.
+/// With `lost`, some before these were dropped because nobody took them: all
+/// that was down counts as up and all that touched as `undone`, and nothing
+/// is told of it until it comes down again. If something typed was among
+/// them, all of it that waited was, the draft is over, and with a field no
+/// more comes until the next `field`.
+///
+/// With a field, what is typed after a press, a touch, a command or a key that
+/// is not `told` waits for the next `take`, as the program may go to another
+/// field with it.
 pub const TAKE: u32 = 3;
 
 /// The request of [`TAKE`].
@@ -151,11 +161,12 @@ impl<'a> wire::Wire<'a> for TakeResponse<'a> {
     }
 }
 
-/// Where the person types now, or absent if nowhere, as at first. It is sent
-/// again when the text or the cursor changed other than by an `edit`, and
-/// may be after one. With a field, what types text comes as `edit` and
-/// `draft`, and the other keys as keys; on a screen that is touched a
-/// keyboard is shown.
+/// Where the person types now, or absent if nowhere, as at first. It counts
+/// after all that was taken, so the program sends it before the next `take` if
+/// the text, the cursor or its place changed, but by an `edit` alone. With a
+/// field, what types text comes as `edit` and `draft`. On a screen that is
+/// touched a keyboard is shown, and if the person hid it only once they touch
+/// the window again.
 ///
 /// Fails with [`Failure`].
 pub const FIELD: u32 = 4;
@@ -196,139 +207,54 @@ pub struct FieldResponse;
 
 wire::empty!(FieldResponse);
 
-/// How the pointer looks on this window.
+/// How the pointer looks and is held. It is given once, and `refused` after
+/// that.
 ///
 /// Fails with [`Failure`].
-pub const LOOK: u32 = 5;
+pub const POINTER: u32 = 5;
 
-/// The request of [`LOOK`].
+/// The request of [`POINTER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct LookRequest {
-    pub look: Look,
+pub struct PointerRequest;
+
+wire::empty!(PointerRequest);
+
+/// The response to [`POINTER`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct PointerResponse {
+    pub pointer: wire::Handle<crate::pointer::Endpoint>,
 }
 
-impl LookRequest {
-    /// Sets `look`.
+impl PointerResponse {
+    /// Sets `pointer`.
     #[must_use]
-    pub const fn with_look(mut self, look: Look) -> Self {
-        self.look = look;
+    pub const fn with_pointer(mut self, pointer: wire::Handle<crate::pointer::Endpoint>) -> Self {
+        self.pointer = pointer;
         self
     }
 }
 
-impl wire::Wire<'_> for LookRequest {
+impl wire::Wire<'_> for PointerResponse {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.look, encoder)?;
+        wire::Wire::encode(&self.pointer, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
-            look: wire::Wire::decode(decoder)?,
+            pointer: wire::Wire::decode(decoder)?,
         })
     }
 }
 
-/// The response to [`LOOK`].
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct LookResponse;
-
-wire::empty!(LookResponse);
-
-/// Holds the pointer where it is, for a game or a view that turns, and tells
-/// `pushed` in place of `moved`; or lets it go. Refused if the person did not
-/// just press on the window. The base says how to end it, and the person
-/// always can.
-///
-/// Fails with [`Failure`].
-pub const HOLD: u32 = 6;
-
-/// The request of [`HOLD`].
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct HoldRequest {
-    pub hold: bool,
-}
-
-impl HoldRequest {
-    /// Sets `hold`.
-    #[must_use]
-    pub const fn with_hold(mut self, hold: bool) -> Self {
-        self.hold = hold;
-        self
-    }
-}
-
-impl wire::Wire<'_> for HoldRequest {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.hold, encoder)?;
-        Ok(())
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self {
-            hold: wire::Wire::decode(decoder)?,
-        })
-    }
-}
-
-/// The response to [`HOLD`].
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct HoldResponse;
-
-wire::empty!(HoldResponse);
-
-/// The person moves or sizes the window with the button or finger that is
-/// down on it, which is told as undone or up. Refused if none is.
-///
-/// Fails with [`Failure`].
-pub const DRAG: u32 = 7;
-
-/// The request of [`DRAG`].
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct DragRequest {
-    pub drag: Drag,
-}
-
-impl DragRequest {
-    /// Sets `drag`.
-    #[must_use]
-    pub const fn with_drag(mut self, drag: Drag) -> Self {
-        self.drag = drag;
-        self
-    }
-}
-
-impl wire::Wire<'_> for DragRequest {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.drag, encoder)?;
-        Ok(())
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self {
-            drag: wire::Wire::decode(decoder)?,
-        })
-    }
-}
-
-/// The response to [`DRAG`].
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct DragResponse;
-
-wire::empty!(DragResponse);
-
-pub const LANE: [u32; 1] = [TAKE];
+pub const LANE: [u32; 2] = [TAKE, FIELD];
 
 /// Whether calls with this ordinal may travel on the lane.
 #[must_use]
 pub const fn on_lane(method: u32) -> bool {
-    matches!(method, TAKE)
+    matches!(method, TAKE | FIELD)
 }
 
 /// Every request of this protocol.
@@ -338,9 +264,7 @@ pub enum Request<'a> {
     Want(WantRequest),
     Take(TakeRequest),
     Field(FieldRequest<'a>),
-    Look(LookRequest),
-    Hold(HoldRequest),
-    Drag(DragRequest),
+    Pointer(PointerRequest),
 }
 
 impl<'a> Request<'a> {
@@ -351,9 +275,7 @@ impl<'a> Request<'a> {
             Self::Want(_) => WANT,
             Self::Take(_) => TAKE,
             Self::Field(_) => FIELD,
-            Self::Look(_) => LOOK,
-            Self::Hold(_) => HOLD,
-            Self::Drag(_) => DRAG,
+            Self::Pointer(_) => POINTER,
         }
     }
 
@@ -371,9 +293,7 @@ impl<'a> Request<'a> {
             WANT => wire::decode(body, handles, level).map(Self::Want),
             TAKE => wire::decode(body, handles, level).map(Self::Take),
             FIELD => wire::decode(body, handles, level).map(Self::Field),
-            LOOK => wire::decode(body, handles, level).map(Self::Look),
-            HOLD => wire::decode(body, handles, level).map(Self::Hold),
-            DRAG => wire::decode(body, handles, level).map(Self::Drag),
+            POINTER => wire::decode(body, handles, level).map(Self::Pointer),
             _ => Err(wire::Error::Method),
         }
     }
@@ -396,9 +316,7 @@ impl<'a> Request<'a> {
             Self::Want(body) => wire::message(header, body, level, bytes, handles),
             Self::Take(body) => wire::message(header, body, level, bytes, handles),
             Self::Field(body) => wire::message(header, body, level, bytes, handles),
-            Self::Look(body) => wire::message(header, body, level, bytes, handles),
-            Self::Hold(body) => wire::message(header, body, level, bytes, handles),
-            Self::Drag(body) => wire::message(header, body, level, bytes, handles),
+            Self::Pointer(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -426,15 +344,9 @@ pub fn reply_again(
         FIELD => {
             wire::arbitrary::reply_again::<FieldResponse>(header, body, handles, level, bytes, sent)
         }
-        LOOK => {
-            wire::arbitrary::reply_again::<LookResponse>(header, body, handles, level, bytes, sent)
-        }
-        HOLD => {
-            wire::arbitrary::reply_again::<HoldResponse>(header, body, handles, level, bytes, sent)
-        }
-        DRAG => {
-            wire::arbitrary::reply_again::<DragResponse>(header, body, handles, level, bytes, sent)
-        }
+        POINTER => wire::arbitrary::reply_again::<PointerResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -594,6 +506,12 @@ mod tests {
             round_trip!(Contact::Near, level);
             round_trip!(Contact::Away, level);
             round_trip!(Touch::default(), level);
+        }
+    }
+
+    #[test]
+    fn every_value_of_part_1_round_trips_at_the_first_and_latest_level() {
+        for level in [SINCE, LATEST] {
             round_trip!(Command::Undo, level);
             round_trip!(Command::Redo, level);
             round_trip!(Command::Cut, level);
@@ -643,45 +561,8 @@ mod tests {
             round_trip!(Hints(Hints::ALL.0 & !Hints::later(level).0), level);
             round_trip!(Rectangle::default(), level);
             round_trip!(Field::default(), level);
-            round_trip!(Shape::Arrow, level);
-            round_trip!(Shape::Hand, level);
-            round_trip!(Shape::Text, level);
-            round_trip!(Shape::VerticalText, level);
-            round_trip!(Shape::Wait, level);
-            round_trip!(Shape::Busy, level);
-            round_trip!(Shape::Help, level);
-            round_trip!(Shape::Cross, level);
-            round_trip!(Shape::Cell, level);
-            round_trip!(Shape::AllWays, level);
-            round_trip!(Shape::Grab, level);
-            round_trip!(Shape::Grabbing, level);
-            round_trip!(Shape::No, level);
-            round_trip!(Shape::Copy, level);
-            round_trip!(Shape::Link, level);
-            round_trip!(Shape::Menu, level);
-            round_trip!(Shape::ZoomIn, level);
-            round_trip!(Shape::ZoomOut, level);
-            round_trip!(Shape::Across, level);
-            round_trip!(Shape::Down, level);
-            round_trip!(Shape::Falling, level);
-            round_trip!(Shape::Rising, level);
-            round_trip!(Shape::Column, level);
-            round_trip!(Shape::Row, level);
-            round_trip!(Image::default(), level);
-            round_trip!(Look::Shape(<Shape>::default()), level);
-            round_trip!(Look::Image(<Image>::default()), level);
-            round_trip!(Look::None(<bool>::default()), level);
-            round_trip!(Drag::Place, level);
-            round_trip!(Drag::Left, level);
-            round_trip!(Drag::Right, level);
-            round_trip!(Drag::Top, level);
-            round_trip!(Drag::Bottom, level);
-            round_trip!(Drag::TopLeft, level);
-            round_trip!(Drag::TopRight, level);
-            round_trip!(Drag::BottomLeft, level);
-            round_trip!(Drag::BottomRight, level);
             round_trip!(Failure::Refused, level);
-            round_trip!(Failure::Unsupported, level);
+            round_trip!(Failure::Menu, level);
         }
     }
 
@@ -695,12 +576,8 @@ mod tests {
             round_trip!(TakeResponse::default(), level);
             round_trip!(FieldRequest::default(), level);
             round_trip!(FieldResponse, level);
-            round_trip!(LookRequest::default(), level);
-            round_trip!(LookResponse, level);
-            round_trip!(HoldRequest::default(), level);
-            round_trip!(HoldResponse, level);
-            round_trip!(DragRequest::default(), level);
-            round_trip!(DragResponse, level);
+            round_trip!(PointerRequest, level);
+            round_trip!(PointerResponse::default(), level);
         }
     }
 
@@ -774,20 +651,6 @@ mod tests {
             wire::encode(&Hints(8), LATEST, &mut [0; 8], &mut []),
             Err(wire::Error::Enum)
         );
-        assert_eq!(Shape::from_value(24), None);
-        assert_eq!(
-            wire::decode::<Shape>(&24_u8.to_le_bytes(), &[], LATEST),
-            Err(wire::Error::Enum)
-        );
-        assert_eq!(
-            wire::decode::<Look>(&u32::MAX.to_le_bytes(), &[], LATEST),
-            Err(wire::Error::Tag)
-        );
-        assert_eq!(Drag::from_value(9), None);
-        assert_eq!(
-            wire::decode::<Drag>(&9_u8.to_le_bytes(), &[], LATEST),
-            Err(wire::Error::Enum)
-        );
         assert_eq!(Failure::from_value(0), None);
         assert_eq!(
             wire::decode::<Failure>(&0_u32.to_le_bytes(), &[], LATEST),
@@ -801,9 +664,7 @@ mod tests {
             Request::Want(WantRequest::default()),
             Request::Take(TakeRequest),
             Request::Field(FieldRequest::default()),
-            Request::Look(LookRequest::default()),
-            Request::Hold(HoldRequest::default()),
-            Request::Drag(DragRequest::default()),
+            Request::Pointer(PointerRequest),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -876,8 +737,9 @@ mod tests {
                 .with_usage(<u32>::default())
                 .with_name(<Name>::default())
                 .with_character(<u32>::default())
-                .with_modifiers(<Modifiers>::default())
-                .with_keypad(<bool>::default()),
+                .with_plain(<u32>::default())
+                .with_keypad(<bool>::default())
+                .with_told(<bool>::default()),
             Key::default()
         );
         assert_eq!(
@@ -897,8 +759,7 @@ mod tests {
                 .with_button(<Button>::default())
                 .with_down(<bool>::default())
                 .with_at(<Place>::default())
-                .with_times(<u8>::default())
-                .with_modifiers(<Modifiers>::default()),
+                .with_times(<u8>::default()),
             Press::default()
         );
         assert_eq!(
@@ -908,8 +769,7 @@ mod tests {
                 .with_notches_y(<i32>::default())
                 .with_x(<i32>::default())
                 .with_y(<i32>::default())
-                .with_phase(<Phase>::default())
-                .with_modifiers(<Modifiers>::default()),
+                .with_phase(<Phase>::default()),
             Scroll::default()
         );
         assert_eq!(
@@ -935,7 +795,6 @@ mod tests {
         );
         assert_eq!(
             Edit::default()
-                .with_field(<u32>::default())
                 .with_before(<u16>::default())
                 .with_after(<u16>::default())
                 .with_text(<Text<'_>>::default()),
@@ -955,6 +814,7 @@ mod tests {
         assert_eq!(
             Act::default()
                 .with_at(<u64>::default())
+                .with_modifiers(<Modifiers>::default())
                 .with_what(<What<'_>>::default()),
             Act::default()
         );
@@ -968,7 +828,6 @@ mod tests {
         );
         assert_eq!(
             Field::default()
-                .with_number(<u32>::default())
                 .with_kind(<Kind>::default())
                 .with_hints(<Hints>::default())
                 .with_around(<wire::Text<'_, MAX_AROUND>>::default())
@@ -976,13 +835,6 @@ mod tests {
                 .with_anchor(<u16>::default())
                 .with_place(<Rectangle>::default()),
             Field::default()
-        );
-        assert_eq!(
-            Image::default()
-                .with_picture(<u32>::default())
-                .with_x(<u16>::default())
-                .with_y(<u16>::default()),
-            Image::default()
         );
         assert_eq!(
             WantRequest::default().with_wants(<Wants>::default()),
@@ -999,21 +851,10 @@ mod tests {
             FieldRequest::default().with_field(<Option<Field<'_>>>::default()),
             FieldRequest::default()
         );
-    }
-
-    #[test]
-    fn setters_build_values_2() {
         assert_eq!(
-            LookRequest::default().with_look(<Look>::default()),
-            LookRequest::default()
-        );
-        assert_eq!(
-            HoldRequest::default().with_hold(<bool>::default()),
-            HoldRequest::default()
-        );
-        assert_eq!(
-            DragRequest::default().with_drag(<Drag>::default()),
-            DragRequest::default()
+            PointerResponse::default()
+                .with_pointer(<wire::Handle<crate::pointer::Endpoint>>::default()),
+            PointerResponse::default()
         );
     }
 }
@@ -1054,37 +895,13 @@ mod proofs {
 
     #[kani::proof]
     #[kani::unwind(34)]
-    fn look_request() {
-        wire::decodes_back!(LookRequest, 32);
+    fn pointer_request() {
+        wire::decodes_back!(PointerRequest, 32);
     }
 
     #[kani::proof]
     #[kani::unwind(34)]
-    fn look_response() {
-        wire::decodes_back!(LookResponse, 32);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(34)]
-    fn hold_request() {
-        wire::decodes_back!(HoldRequest, 32);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(34)]
-    fn hold_response() {
-        wire::decodes_back!(HoldResponse, 32);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(34)]
-    fn drag_request() {
-        wire::decodes_back!(DragRequest, 32);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(34)]
-    fn drag_response() {
-        wire::decodes_back!(DragResponse, 32);
+    fn pointer_response() {
+        wire::decodes_back!(PointerResponse, 32);
     }
 }

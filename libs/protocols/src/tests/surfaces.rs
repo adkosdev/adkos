@@ -70,7 +70,7 @@ fn the_text_of_an_edit_is_bounded() {
 fn the_text_around_the_cursor_is_bounded() {
     let told: Decode = |body| decode_as::<window_input::Field<'_>>(body);
     let bytes = Field {
-        before: 7,
+        before: 3,
         item: 1,
         after: 20,
     };
@@ -80,7 +80,7 @@ fn the_text_around_the_cursor_is_bounded() {
 #[test]
 fn the_acts_told_at_once_are_bounded() {
     let acts = |count: u32, items: usize| {
-        let mut left = Vec::from([0; 8]);
+        let mut left = Vec::from([0; 10]);
         left.extend(4_u32.to_le_bytes());
         left.push(1);
         let mut body = Vec::from(count.to_le_bytes());

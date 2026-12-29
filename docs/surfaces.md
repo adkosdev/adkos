@@ -1,12 +1,13 @@
 # Windows and what they show
 
-Three protocols, defined and not served yet. Until they are, a program shows text
+Four protocols, defined and not served yet. Until they are, a program shows text
 ([the terminal](terminal.md)).
 
 - [`surfaces`](../idl/surfaces.adl): where a program opens windows, and how the
   person likes to see things.
 - [`surface`](../idl/surface.adl): one window, or a part or a menu of one.
 - [`window_input`](../idl/window_input.adl): what the person does on it.
+- [`pointer`](../idl/pointer.adl): how the pointer looks on it, and holding it.
 
 The compositor of the base serves them ([capsules](capsules.md#compositor-and-input)).
 A program draws by itself or with a graphics card, in memory that it lends, and
@@ -29,10 +30,11 @@ then the compositor scales what there is.
 
 ## What the person does
 
-- **Keys** come with the key that it is and with what it means on that keyboard.
-  Games and tools with shortcuts use them.
+- **Keys** come with the key that it is, for a game, with what it means on that
+  keyboard, and with what it is without modifiers, for shortcuts.
 - **Commands** such as copy or undo come by name. The person chooses their keys
-  in one place, and a menu, the voice or an aid sends the same.
+  in one place, and a menu, the voice or an aid sends the same. The keys come
+  too, marked, for a program that takes only keys, such as a virtual machine.
 - **Text** needs a `field`: the program tells where the person types and what is
   around, and gets edits, also from an input method, which shows a draft first.
   Enter, the arrows and the like still come as keys.
@@ -40,7 +42,8 @@ then the compositor scales what there is.
   nothing of the device.
 
 An input method and an aid are programs too, which the person allowed. They get
-nothing of a field that is `secret`, but that there is one.
+nothing of a field that is `secret`, but that there is one, unless the person
+allowed that one for secrets, such as who types with the voice alone.
 
 ## What the base keeps to itself
 
@@ -49,15 +52,23 @@ A window can look like anything, also like a question of the base. So:
 - What the base asks is behind a key that no program gets
   ([the trusted path](capsules.md#compositor-and-input)), and nothing is drawn over
   it.
-- A window with the whole screen lies over black, however clear its picture, and
-  the base says for a moment whose it is.
-- A new window takes no focus from one in which something is being typed, and gets
-  nothing the person does until it was seen for a moment.
+- Nothing of another program is seen clearly through a window or a menu: under
+  what is clear in its picture the base puts a ground of its own. So nobody types
+  a password in a window that they do not see.
+- A window with the whole screen lies over black, and the base says for a moment
+  whose it is.
+- A new window takes no focus from one in which something is being typed.
+- What the person does goes to nothing that was not seen at that place for a
+  moment, whether it is new or what was over it went away.
 - Some keys never reach a program: those for the base, for locking the screen and
   for letting go of a pointer that is held.
 - What the person does goes to one window: the one with the focus for keys, and
   the topmost at that place for the rest. A program cannot let it through to the
   one below, but for its own passive menus.
+- A menu never has the focus. What is typed goes to its window, and does not close
+  it. While a button or a finger that came down on a window or its menu is down,
+  the one of them that it is over is told, also when it goes up. The act that
+  closes a menu is told to no one else than its own program.
 - No program sees what is done on others, nor makes up a key or a press.
 - The edge of a menu, which can lie over another program, is marked by the base.
 - Titles are shown without control characters or marks that turn the text around.
@@ -76,7 +87,7 @@ with tests when they are served.
 | Frames of a surface that wait to be shown | 8 | `full` |
 | Channels of `surfaces` lent and not closed, of all that come from one | 16 | `full` |
 | Pixels on a side of a picture or a place | 16,384 | `unsupported` |
-| What was done on a window and waits | 256, and moves with no button down as one | The oldest are dropped, and `lost` tells it |
+| What was done on a window and waits | 256 | Moves are joined, as without `every`; then the oldest are dropped, and `lost` tells it |
 
 Pictures are in the memory of the program, so the compositor keeps none for it.
 
@@ -100,11 +111,11 @@ and what the screen cannot show is brought within what it can:
 | `Occluded`, `Focused`, `ThemeChanged` | `visible`, `focused`; `dark` of `looks` |
 | `set_min_inner_size`, `set_fullscreen`, `set_title` | `sizes`, `fill`, `title` |
 | `CloseRequested` | `close` |
-| `KeyboardInput` | `key`: `physical_key` is `usage`, `logical_key` is `name` and `character` |
+| `KeyboardInput` | `key`: `physical_key` is `usage`, `logical_key` is `name` and `character`, `key_without_modifiers` is `plain` |
 | `Ime` | `edit` as `Commit`, `draft` as `Preedit`, once there is a `field` |
 | `CursorMoved`, `CursorLeft`, `MouseInput`, `MouseWheel` | `moved`, `left`, `press`, `scroll` |
 | `Touch`, `PinchGesture`, `RotationGesture` | `touch`, `pinch` |
-| `DeviceEvent::MouseMotion`, `set_cursor_grab` | `pushed`, `hold` |
+| `DeviceEvent::MouseMotion`, `set_cursor_grab(Locked)` | `pushed`, `hold` |
 | `set_cursor`, `drag_window`, `drag_resize_window` | `look`, `drag` |
 | `outer_position`, `available_monitors`, `set_outer_position` | Not supported, as the program does not know |
 
@@ -120,8 +131,8 @@ and what the screen cannot show is brought within what it can:
 A bridge for the windows of a virtual machine finds here what Wayland has in
 `subsurface`, `viewporter`, `fractional-scale`, `linux-dmabuf`,
 `linux-drm-syncobj`, `presentation-time`, `commit-timing`, `fifo`,
-`tearing-control`, `relative-pointer`, `pointer-constraints` and `text-input`, and
-most of `xdg-shell` and `color-management`.
+`tearing-control`, `relative-pointer`, the lock of `pointer-constraints` and `text-input`,
+and most of `xdg-shell` and `color-management`.
 
 ## Left open
 
@@ -129,6 +140,8 @@ Until these protocols are served they may still change. They lack:
 
 - Game controllers. Copying, pasting and dragging between programs. What a
   program tells an aid of its window, such as a reader for one who does not see.
+- Keeping the pointer inside a window without holding it still, and what each key
+  of the keyboard types, before it is pressed.
 - What an input method and a keyboard on the screen get from the base.
 - Who draws the frame and the shadow of a window, and how it is made small or
   large. A window that belongs to another, such as a question.

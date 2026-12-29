@@ -18,7 +18,8 @@ impl Wants {
     /// Moves of the pointer with no button down.
     pub const MOVES: Self = Self(1);
     /// Each move as the device told it. Else there is one for each frame of
-    /// the screen, with the latest place.
+    /// the screen, with the latest place and the sum of what was `pushed`,
+    /// scrolled and pinched.
     pub const EVERY: Self = Self(2);
     /// Every bit the protocol defines.
     pub const ALL: Self = Self(3);
@@ -349,11 +350,18 @@ pub struct Key {
     /// Which key it is, wherever its sign is on this keyboard: a usage of
     /// the HID tables, its page in the upper 16 bits.
     pub usage: u32,
-    /// What it means on this keyboard, as in `terminal`.
+    /// What it means on this keyboard with the modifiers, as in `terminal`.
+    /// A key that waits for the next one, such as an accent, has none.
     pub name: Name,
     pub character: u32,
-    pub modifiers: Modifiers,
+    /// The character with no modifiers or, if that is not a Latin one, that
+    /// of the Latin keyboard of the person. For shortcuts.
+    pub plain: u32,
     pub keypad: bool,
+    /// What it types or asks for comes as an act of its own too: `text`,
+    /// `edit`, `draft` or `command`. A program that takes those skips this
+    /// key; a game or a virtual machine takes the keys and skips those.
+    pub told: bool,
 }
 
 impl Key {
@@ -385,10 +393,10 @@ impl Key {
         self
     }
 
-    /// Sets `modifiers`.
+    /// Sets `plain`.
     #[must_use]
-    pub const fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
-        self.modifiers = modifiers;
+    pub const fn with_plain(mut self, plain: u32) -> Self {
+        self.plain = plain;
         self
     }
 
@@ -396,6 +404,13 @@ impl Key {
     #[must_use]
     pub const fn with_keypad(mut self, keypad: bool) -> Self {
         self.keypad = keypad;
+        self
+    }
+
+    /// Sets `told`.
+    #[must_use]
+    pub const fn with_told(mut self, told: bool) -> Self {
+        self.told = told;
         self
     }
 }
@@ -406,8 +421,9 @@ impl wire::Wire<'_> for Key {
         wire::Wire::encode(&self.usage, encoder)?;
         wire::Wire::encode(&self.name, encoder)?;
         wire::Wire::encode(&self.character, encoder)?;
-        wire::Wire::encode(&self.modifiers, encoder)?;
+        wire::Wire::encode(&self.plain, encoder)?;
         wire::Wire::encode(&self.keypad, encoder)?;
+        wire::Wire::encode(&self.told, encoder)?;
         Ok(())
     }
 
@@ -417,8 +433,9 @@ impl wire::Wire<'_> for Key {
             usage: wire::Wire::decode(decoder)?,
             name: wire::Wire::decode(decoder)?,
             character: wire::Wire::decode(decoder)?,
-            modifiers: wire::Wire::decode(decoder)?,
+            plain: wire::Wire::decode(decoder)?,
             keypad: wire::Wire::decode(decoder)?,
+            told: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -502,6 +519,7 @@ impl wire::Wire<'_> for Place {
     }
 }
 
+/// Any other comes as a key, by its usage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Button {
@@ -560,7 +578,6 @@ pub struct Press {
     /// How many times in a row it was pressed there, as fast as the person
     /// does it: 2 is a double click.
     pub times: u8,
-    pub modifiers: Modifiers,
 }
 
 impl Press {
@@ -591,13 +608,6 @@ impl Press {
         self.times = times;
         self
     }
-
-    /// Sets `modifiers`.
-    #[must_use]
-    pub const fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
-        self.modifiers = modifiers;
-        self
-    }
 }
 
 impl wire::Wire<'_> for Press {
@@ -606,7 +616,6 @@ impl wire::Wire<'_> for Press {
         wire::Wire::encode(&self.down, encoder)?;
         wire::Wire::encode(&self.at, encoder)?;
         wire::Wire::encode(&self.times, encoder)?;
-        wire::Wire::encode(&self.modifiers, encoder)?;
         Ok(())
     }
 
@@ -616,7 +625,6 @@ impl wire::Wire<'_> for Press {
             down: wire::Wire::decode(decoder)?,
             at: wire::Wire::decode(decoder)?,
             times: wire::Wire::decode(decoder)?,
-            modifiers: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -680,7 +688,6 @@ pub struct Scroll {
     /// For a wheel always `goes_on`. After `ends` the program may let it run
     /// out by itself.
     pub phase: Phase,
-    pub modifiers: Modifiers,
 }
 
 impl Scroll {
@@ -725,13 +732,6 @@ impl Scroll {
         self.phase = phase;
         self
     }
-
-    /// Sets `modifiers`.
-    #[must_use]
-    pub const fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
-        self.modifiers = modifiers;
-        self
-    }
 }
 
 impl wire::Wire<'_> for Scroll {
@@ -742,7 +742,6 @@ impl wire::Wire<'_> for Scroll {
         wire::Wire::encode(&self.x, encoder)?;
         wire::Wire::encode(&self.y, encoder)?;
         wire::Wire::encode(&self.phase, encoder)?;
-        wire::Wire::encode(&self.modifiers, encoder)?;
         Ok(())
     }
 
@@ -754,7 +753,6 @@ impl wire::Wire<'_> for Scroll {
             x: wire::Wire::decode(decoder)?,
             y: wire::Wire::decode(decoder)?,
             phase: wire::Wire::decode(decoder)?,
-            modifiers: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -869,6 +867,7 @@ pub enum Contact {
     #[default]
     Touches,
     Moves,
+    /// It is over for a finger; a pen is still near.
     Lifts,
     /// It was no touch, or the base took it for itself: what it did is
     /// undone.
@@ -918,15 +917,16 @@ impl wire::Wire<'_> for Contact {
     }
 }
 
+/// These tell nothing of the pointer besides.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Touch {
-    /// Which one, until it lifts or goes away.
+    /// Which one: a finger until it lifts, a pen until it is away.
     pub contact: u32,
     pub tool: Tool,
     pub what: Contact,
     pub at: Place,
-    /// From 0 to 65,535, or 0 if the device does not tell.
+    /// Up to 65,535. While it touches, 0 is a device that does not tell.
     pub pressure: u16,
     /// Of a pen: hundredths of a degree from upright, to the right and to the
     /// person, and around its own length.
@@ -1032,8 +1032,7 @@ impl wire::Wire<'_> for Touch {
 }
 
 /// What the person asks for, by the keys that they chose for it, a menu, the
-/// voice or an aid. The keys are not told too. More will be added, and a
-/// program ignores what it does not know.
+/// voice or an aid. More will be added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Command {
@@ -1136,27 +1135,17 @@ impl wire::Wire<'_> for Command {
 
 /// A change of the text in the field: what is selected goes, with so many
 /// bytes before and after it, and `text` comes in its place, with the cursor
-/// after it.
+/// after it. Of a text in several, only the first takes anything away. The
+/// base sees to it that they are whole characters of what `around` told.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Edit<'a> {
-    /// The number of the `Field` it was made for. If the program itself
-    /// changed the text or the cursor since, `before` and `after` are 0 for
-    /// it.
-    pub field: u32,
     pub before: u16,
     pub after: u16,
     pub text: Text<'a>,
 }
 
 impl<'a> Edit<'a> {
-    /// Sets `field`.
-    #[must_use]
-    pub const fn with_field(mut self, field: u32) -> Self {
-        self.field = field;
-        self
-    }
-
     /// Sets `before`.
     #[must_use]
     pub const fn with_before(mut self, before: u16) -> Self {
@@ -1181,7 +1170,6 @@ impl<'a> Edit<'a> {
 
 impl<'a> wire::Wire<'a> for Edit<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.field, encoder)?;
         wire::Wire::encode(&self.before, encoder)?;
         wire::Wire::encode(&self.after, encoder)?;
         wire::Wire::encode(&self.text, encoder)?;
@@ -1190,7 +1178,6 @@ impl<'a> wire::Wire<'a> for Edit<'a> {
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
-            field: wire::Wire::decode(decoder)?,
             before: wire::Wire::decode(decoder)?,
             after: wire::Wire::decode(decoder)?,
             text: wire::Wire::decode(decoder)?,
@@ -1199,13 +1186,14 @@ impl<'a> wire::Wire<'a> for Edit<'a> {
 }
 
 /// Text that is not decided yet, to show at the cursor in place of the last
-/// draft. It is no part of the text, and an `edit` or an empty one ends it.
+/// draft. It is no part of the text. An `edit`, an empty one or another field
+/// ends it, and before the focus goes or something is pressed the base does.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Draft<'a> {
     pub text: Text<'a>,
-    /// What part of it is being chosen, in bytes, or the cursor if both are
-    /// the same.
+    /// What part of it is being chosen, in bytes of the whole, or the cursor
+    /// if both are the same. Of a text in several, the last one tells it.
     pub from: u16,
     pub to: u16,
 }
@@ -1267,11 +1255,12 @@ pub enum What<'a> {
     Command(Command),
     Edit(Edit<'a>),
     Draft(Draft<'a>),
-    /// How far the pointer would have moved, while it is held, as the device
-    /// told it and with no acceleration.
+    /// How far the pointer was pushed while it is held, with no acceleration:
+    /// in steps of the device, with 8 bits after the point.
     Pushed(Place),
-    /// Whether the pointer is held, since `hold` or because the person ended
-    /// it.
+    /// Whether the pointer is held: since `hold` of `pointer`, or no longer
+    /// because the person ended it, the focus went or the base asks
+    /// something.
     Held(bool),
 }
 
@@ -1364,6 +1353,9 @@ impl<'a> wire::Wire<'a> for What<'a> {
 pub struct Act<'a> {
     /// When it was done, in nanoseconds of the `boot` clock.
     pub at: u64,
+    /// Those that are down. Without the focus, only for a press, a touch, a
+    /// scroll or a pinch, and else none.
+    pub modifiers: Modifiers,
     pub what: What<'a>,
 }
 
@@ -1372,6 +1364,13 @@ impl<'a> Act<'a> {
     #[must_use]
     pub const fn with_at(mut self, at: u64) -> Self {
         self.at = at;
+        self
+    }
+
+    /// Sets `modifiers`.
+    #[must_use]
+    pub const fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
         self
     }
 
@@ -1386,6 +1385,7 @@ impl<'a> Act<'a> {
 impl<'a> wire::Wire<'a> for Act<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.at, encoder)?;
+        wire::Wire::encode(&self.modifiers, encoder)?;
         wire::Wire::encode(&self.what, encoder)?;
         Ok(())
     }
@@ -1393,6 +1393,7 @@ impl<'a> wire::Wire<'a> for Act<'a> {
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             at: wire::Wire::decode(decoder)?,
+            modifiers: wire::Wire::decode(decoder)?,
             what: wire::Wire::decode(decoder)?,
         })
     }
@@ -1461,8 +1462,9 @@ impl wire::Wire<'_> for Kind {
 pub struct Hints(pub u16);
 
 impl Hints {
-    /// A password or the like. What is typed comes from the keyboard alone:
-    /// no input method, dictation or aid gets it, nor is it kept.
+    /// A password or the like. What is typed comes from a keyboard or that
+    /// of the base on the screen: no input method, dictation or aid gets it,
+    /// but one that the person allowed for this, nor is it kept.
     pub const SECRET: Self = Self(1);
     /// It may have several lines.
     pub const LINES: Self = Self(2);
@@ -1567,13 +1569,12 @@ impl wire::Wire<'_> for Rectangle {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Field<'a> {
-    /// The client's own, larger each time.
-    pub number: u32,
     pub kind: Kind,
     pub hints: Hints,
     /// The text around the cursor, without the draft, and in it the cursor
-    /// and the other end of what is selected, in bytes. Empty if the program
-    /// does not tell or it is secret.
+    /// and the other end of what is selected, in bytes; one that is outside
+    /// is told as the end of it. Empty if the program does not tell or it is
+    /// secret.
     pub around: wire::Text<'a, MAX_AROUND>,
     pub cursor: u16,
     pub anchor: u16,
@@ -1582,13 +1583,6 @@ pub struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
-    /// Sets `number`.
-    #[must_use]
-    pub const fn with_number(mut self, number: u32) -> Self {
-        self.number = number;
-        self
-    }
-
     /// Sets `kind`.
     #[must_use]
     pub const fn with_kind(mut self, kind: Kind) -> Self {
@@ -1634,7 +1628,6 @@ impl<'a> Field<'a> {
 
 impl<'a> wire::Wire<'a> for Field<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.number, encoder)?;
         wire::Wire::encode(&self.kind, encoder)?;
         wire::Wire::encode(&self.hints, encoder)?;
         wire::Wire::encode(&self.around, encoder)?;
@@ -1646,7 +1639,6 @@ impl<'a> wire::Wire<'a> for Field<'a> {
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
-            number: wire::Wire::decode(decoder)?,
             kind: wire::Wire::decode(decoder)?,
             hints: wire::Wire::decode(decoder)?,
             around: wire::Wire::decode(decoder)?,
@@ -1659,273 +1651,12 @@ impl<'a> wire::Wire<'a> for Field<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
-pub enum Shape {
-    #[default]
-    Arrow,
-    Hand,
-    Text,
-    VerticalText,
-    Wait,
-    Busy,
-    Help,
-    Cross,
-    Cell,
-    AllWays,
-    Grab,
-    Grabbing,
-    No,
-    Copy,
-    Link,
-    Menu,
-    ZoomIn,
-    ZoomOut,
-    Across,
-    Down,
-    /// From the top left to the bottom right, and the other way.
-    Falling,
-    Rising,
-    Column,
-    Row,
-}
-
-impl Shape {
-    /// The value on the wire.
-    #[must_use]
-    pub const fn value(self) -> u8 {
-        match self {
-            Self::Arrow => 0,
-            Self::Hand => 1,
-            Self::Text => 2,
-            Self::VerticalText => 3,
-            Self::Wait => 4,
-            Self::Busy => 5,
-            Self::Help => 6,
-            Self::Cross => 7,
-            Self::Cell => 8,
-            Self::AllWays => 9,
-            Self::Grab => 10,
-            Self::Grabbing => 11,
-            Self::No => 12,
-            Self::Copy => 13,
-            Self::Link => 14,
-            Self::Menu => 15,
-            Self::ZoomIn => 16,
-            Self::ZoomOut => 17,
-            Self::Across => 18,
-            Self::Down => 19,
-            Self::Falling => 20,
-            Self::Rising => 21,
-            Self::Column => 22,
-            Self::Row => 23,
-        }
-    }
-
-    /// The member with this value, at any level.
-    #[must_use]
-    pub const fn from_value(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Arrow),
-            1 => Some(Self::Hand),
-            2 => Some(Self::Text),
-            3 => Some(Self::VerticalText),
-            4 => Some(Self::Wait),
-            5 => Some(Self::Busy),
-            6 => Some(Self::Help),
-            7 => Some(Self::Cross),
-            8 => Some(Self::Cell),
-            9 => Some(Self::AllWays),
-            10 => Some(Self::Grab),
-            11 => Some(Self::Grabbing),
-            12 => Some(Self::No),
-            13 => Some(Self::Copy),
-            14 => Some(Self::Link),
-            15 => Some(Self::Menu),
-            16 => Some(Self::ZoomIn),
-            17 => Some(Self::ZoomOut),
-            18 => Some(Self::Across),
-            19 => Some(Self::Down),
-            20 => Some(Self::Falling),
-            21 => Some(Self::Rising),
-            22 => Some(Self::Column),
-            23 => Some(Self::Row),
-            _ => None,
-        }
-    }
-}
-
-impl wire::Wire<'_> for Shape {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.value(), encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
-        Ok(value)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct Image {
-    /// A picture of the surface that gave this, at most 128 units on a side.
-    pub picture: u32,
-    /// The pixel that points.
-    pub x: u16,
-    pub y: u16,
-}
-
-impl Image {
-    /// Sets `picture`.
-    #[must_use]
-    pub const fn with_picture(mut self, picture: u32) -> Self {
-        self.picture = picture;
-        self
-    }
-
-    /// Sets `x`.
-    #[must_use]
-    pub const fn with_x(mut self, x: u16) -> Self {
-        self.x = x;
-        self
-    }
-
-    /// Sets `y`.
-    #[must_use]
-    pub const fn with_y(mut self, y: u16) -> Self {
-        self.y = y;
-        self
-    }
-}
-
-impl wire::Wire<'_> for Image {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.picture, encoder)?;
-        wire::Wire::encode(&self.x, encoder)?;
-        wire::Wire::encode(&self.y, encoder)?;
-        Ok(())
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self {
-            picture: wire::Wire::decode(decoder)?,
-            x: wire::Wire::decode(decoder)?,
-            y: wire::Wire::decode(decoder)?,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
-pub enum Look {
-    Shape(Shape),
-    Image(Image),
-    None(bool),
-}
-
-impl Default for Look {
-    fn default() -> Self {
-        Self::Shape(<Shape>::default())
-    }
-}
-
-impl wire::Wire<'_> for Look {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        match self {
-            Self::Shape(value) => {
-                encoder.u32(1)?;
-                wire::Wire::encode(value, encoder)
-            }
-            Self::Image(value) => {
-                encoder.u32(2)?;
-                wire::Wire::encode(value, encoder)
-            }
-            Self::None(value) => {
-                encoder.u32(3)?;
-                wire::Wire::encode(value, encoder)
-            }
-        }
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        match decoder.u32()? {
-            1 => wire::Wire::decode(decoder).map(Self::Shape),
-            2 => wire::Wire::decode(decoder).map(Self::Image),
-            3 => wire::Wire::decode(decoder).map(Self::None),
-            _ => Err(wire::Error::Tag),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Drag {
-    #[default]
-    Place,
-    Left,
-    Right,
-    Top,
-    Bottom,
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-}
-
-impl Drag {
-    /// The value on the wire.
-    #[must_use]
-    pub const fn value(self) -> u8 {
-        match self {
-            Self::Place => 0,
-            Self::Left => 1,
-            Self::Right => 2,
-            Self::Top => 3,
-            Self::Bottom => 4,
-            Self::TopLeft => 5,
-            Self::TopRight => 6,
-            Self::BottomLeft => 7,
-            Self::BottomRight => 8,
-        }
-    }
-
-    /// The member with this value, at any level.
-    #[must_use]
-    pub const fn from_value(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Place),
-            1 => Some(Self::Left),
-            2 => Some(Self::Right),
-            3 => Some(Self::Top),
-            4 => Some(Self::Bottom),
-            5 => Some(Self::TopLeft),
-            6 => Some(Self::TopRight),
-            7 => Some(Self::BottomLeft),
-            8 => Some(Self::BottomRight),
-            _ => None,
-        }
-    }
-}
-
-impl wire::Wire<'_> for Drag {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.value(), encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
-        Ok(value)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
 pub enum Failure {
-    /// A value out of range, a menu, or the person is not doing what it
-    /// needs.
+    /// A value out of range.
     #[default]
     Refused,
-    /// The base or the profile does not allow it.
-    Unsupported,
+    /// This is a menu: what is typed stays with its window.
+    Menu,
 }
 
 impl Failure {
@@ -1934,7 +1665,7 @@ impl Failure {
     pub const fn value(self) -> u32 {
         match self {
             Self::Refused => 1,
-            Self::Unsupported => 2,
+            Self::Menu => 2,
         }
     }
 
@@ -1943,7 +1674,7 @@ impl Failure {
     pub const fn from_value(value: u32) -> Option<Self> {
         match value {
             1 => Some(Self::Refused),
-            2 => Some(Self::Unsupported),
+            2 => Some(Self::Menu),
             _ => None,
         }
     }

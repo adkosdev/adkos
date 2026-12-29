@@ -3,14 +3,17 @@
 /// commands. `surface` gives it for a window or a menu; what is done on a part
 /// comes to the window. `docs/surfaces.md` says who gets what.
 ///
-/// Only what is done on this window comes, and keys only while it has the focus.
-/// The keys of the base never do. When the focus goes, the window closes or
-/// something is `lost`, all that was down counts as up and all that touched as
-/// `undone`.
+/// Only what is done on this window comes, and keys and text only while it has
+/// the focus. The keys of the base never do. When the focus goes, its keys count
+/// as up and a key that stays down tells nothing to the next window. Buttons,
+/// fingers and pens go on until they are up, or `undone`.
 ///
 /// Places are in pixels of the window, from its top left, with 8 bits after the
 /// point, and may lie outside while a button or a finger that came down inside
 /// is still down.
+///
+/// A client that opened a lane sends every call the lane takes there and none on
+/// the channel.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol window_input = 58 @since(0) {
@@ -23,7 +26,8 @@ protocol window_input = 58 @since(0) {
         /// Moves of the pointer with no button down.
         moves = 0x1,
         /// Each move as the device told it. Else there is one for each frame of
-        /// the screen, with the latest place.
+        /// the screen, with the latest place and the sum of what was `pushed`,
+        /// scrolled and pinched.
         every = 0x2,
     }
 
@@ -107,11 +111,18 @@ protocol window_input = 58 @since(0) {
         /// Which key it is, wherever its sign is on this keyboard: a usage of
         /// the HID tables, its page in the upper 16 bits.
         usage: u32;
-        /// What it means on this keyboard, as in `terminal`.
+        /// What it means on this keyboard with the modifiers, as in `terminal`.
+        /// A key that waits for the next one, such as an accent, has none.
         name: Name;
         character: u32;
-        modifiers: Modifiers;
+        /// The character with no modifiers or, if that is not a Latin one, that
+        /// of the Latin keyboard of the person. For shortcuts.
+        plain: u32;
         keypad: bool;
+        /// What it types or asks for comes as an act of its own too: `text`,
+        /// `edit`, `draft` or `command`. A program that takes those skips this
+        /// key; a game or a virtual machine takes the keys and skips those.
+        told: bool;
     }
 
     /// Text that may take several, one after the other, with nothing between
@@ -127,6 +138,7 @@ protocol window_input = 58 @since(0) {
         y: i32;
     }
 
+    /// Any other comes as a key, by its usage.
     enum Button : u8 { left = 0, right = 1, middle = 2, back = 3, forward = 4 }
 
     struct Press {
@@ -136,7 +148,6 @@ protocol window_input = 58 @since(0) {
         /// How many times in a row it was pressed there, as fast as the person
         /// does it: 2 is a double click.
         times: u8;
-        modifiers: Modifiers;
     }
 
     /// Where something that takes a while is.
@@ -155,7 +166,6 @@ protocol window_input = 58 @since(0) {
         /// For a wheel always `goes_on`. After `ends` the program may let it run
         /// out by itself.
         phase: Phase;
-        modifiers: Modifiers;
     }
 
     /// Two or more fingers on a pad.
@@ -173,6 +183,7 @@ protocol window_input = 58 @since(0) {
     enum Contact : u8 {
         touches = 0,
         moves = 1,
+        /// It is over for a finger; a pen is still near.
         lifts = 2,
         /// It was no touch, or the base took it for itself: what it did is
         /// undone.
@@ -182,13 +193,14 @@ protocol window_input = 58 @since(0) {
         away = 5,
     }
 
+    /// These tell nothing of the pointer besides.
     struct Touch {
-        /// Which one, until it lifts or goes away.
+        /// Which one: a finger until it lifts, a pen until it is away.
         contact: u32;
         tool: Tool;
         what: Contact;
         at: Place;
-        /// From 0 to 65,535, or 0 if the device does not tell.
+        /// Up to 65,535. While it touches, 0 is a device that does not tell.
         pressure: u16;
         /// Of a pen: hundredths of a degree from upright, to the right and to the
         /// person, and around its own length.
@@ -200,8 +212,7 @@ protocol window_input = 58 @since(0) {
     }
 
     /// What the person asks for, by the keys that they chose for it, a menu, the
-    /// voice or an aid. The keys are not told too. More will be added, and a
-    /// program ignores what it does not know.
+    /// voice or an aid. More will be added.
     enum Command : u16 {
         undo = 0,
         redo = 1,
@@ -229,23 +240,21 @@ protocol window_input = 58 @since(0) {
 
     /// A change of the text in the field: what is selected goes, with so many
     /// bytes before and after it, and `text` comes in its place, with the cursor
-    /// after it.
+    /// after it. Of a text in several, only the first takes anything away. The
+    /// base sees to it that they are whole characters of what `around` told.
     struct Edit {
-        /// The number of the `Field` it was made for. If the program itself
-        /// changed the text or the cursor since, `before` and `after` are 0 for
-        /// it.
-        field: u32;
         before: u16;
         after: u16;
         text: Text;
     }
 
     /// Text that is not decided yet, to show at the cursor in place of the last
-    /// draft. It is no part of the text, and an `edit` or an empty one ends it.
+    /// draft. It is no part of the text. An `edit`, an empty one or another field
+    /// ends it, and before the focus goes or something is pressed the base does.
     struct Draft {
         text: Text;
-        /// What part of it is being chosen, in bytes, or the cursor if both are
-        /// the same.
+        /// What part of it is being chosen, in bytes of the whole, or the cursor
+        /// if both are the same. Of a text in several, the last one tells it.
         from: u16;
         to: u16;
     }
@@ -265,17 +274,21 @@ protocol window_input = 58 @since(0) {
         @9 command: Command;
         @10 edit: Edit;
         @11 draft: Draft;
-        /// How far the pointer would have moved, while it is held, as the device
-        /// told it and with no acceleration.
+        /// How far the pointer was pushed while it is held, with no acceleration:
+        /// in steps of the device, with 8 bits after the point.
         @12 pushed: Place;
-        /// Whether the pointer is held, since `hold` or because the person ended
-        /// it.
+        /// Whether the pointer is held: since `hold` of `pointer`, or no longer
+        /// because the person ended it, the focus went or the base asks
+        /// something.
         @13 held: bool;
     }
 
     struct Act {
         /// When it was done, in nanoseconds of the `boot` clock.
         at: u64;
+        /// Those that are down. Without the focus, only for a press, a touch, a
+        /// scroll or a pinch, and else none.
+        modifiers: Modifiers;
         what: What;
     }
 
@@ -292,8 +305,9 @@ protocol window_input = 58 @since(0) {
     }
 
     bits Hints : u16 {
-        /// A password or the like. What is typed comes from the keyboard alone:
-        /// no input method, dictation or aid gets it, nor is it kept.
+        /// A password or the like. What is typed comes from a keyboard or that
+        /// of the base on the screen: no input method, dictation or aid gets it,
+        /// but one that the person allowed for this, nor is it kept.
         secret = 0x1,
         /// It may have several lines.
         lines = 0x2,
@@ -310,13 +324,12 @@ protocol window_input = 58 @since(0) {
 
     /// Where the person types text.
     struct Field {
-        /// The client's own, larger each time.
-        number: u32;
         kind: Kind;
         hints: Hints;
         /// The text around the cursor, without the draft, and in it the cursor
-        /// and the other end of what is selected, in bytes. Empty if the program
-        /// does not tell or it is secret.
+        /// and the other end of what is selected, in bytes; one that is outside
+        /// is told as the end of it. Empty if the program does not tell or it is
+        /// secret.
         around: string<MAX_AROUND>;
         cursor: u16;
         anchor: u16;
@@ -324,66 +337,11 @@ protocol window_input = 58 @since(0) {
         place: Rectangle;
     }
 
-    enum Shape : u8 {
-        arrow = 0,
-        hand = 1,
-        text = 2,
-        vertical_text = 3,
-        wait = 4,
-        busy = 5,
-        help = 6,
-        cross = 7,
-        cell = 8,
-        all_ways = 9,
-        grab = 10,
-        grabbing = 11,
-        no = 12,
-        copy = 13,
-        link = 14,
-        menu = 15,
-        zoom_in = 16,
-        zoom_out = 17,
-        across = 18,
-        down = 19,
-        /// From the top left to the bottom right, and the other way.
-        falling = 20,
-        rising = 21,
-        column = 22,
-        row = 23,
-    }
-
-    struct Image {
-        /// A picture of the surface that gave this, at most 128 units on a side.
-        picture: u32;
-        /// The pixel that points.
-        x: u16;
-        y: u16;
-    }
-
-    union Look {
-        @1 shape: Shape;
-        @2 image: Image;
-        @3 none: bool;
-    }
-
-    enum Drag : u8 {
-        place = 0,
-        left = 1,
-        right = 2,
-        top = 3,
-        bottom = 4,
-        top_left = 5,
-        top_right = 6,
-        bottom_left = 7,
-        bottom_right = 8,
-    }
-
     enum Failure : u32 {
-        /// A value out of range, a menu, or the person is not doing what it
-        /// needs.
+        /// A value out of range.
         refused = 1,
-        /// The base or the profile does not allow it.
-        unsupported = 2,
+        /// This is a menu: what is typed stays with its window.
+        menu = 2,
     }
 
     @1 want(wants: Wants) -> ();
@@ -391,25 +349,26 @@ protocol window_input = 58 @since(0) {
     /// again if that one left some.
     @2 event ready();
     /// The oldest that wait, without waiting for more, and whether others do.
-    /// With `lost`, some before these were dropped because nobody took them, a
-    /// text always whole.
+    /// With `lost`, some before these were dropped because nobody took them: all
+    /// that was down counts as up and all that touched as `undone`, and nothing
+    /// is told of it until it comes down again. If something typed was among
+    /// them, all of it that waited was, the draft is over, and with a field no
+    /// more comes until the next `field`.
+    ///
+    /// With a field, what is typed after a press, a touch, a command or a key that
+    /// is not `told` waits for the next `take`, as the program may go to another
+    /// field with it.
     @3 take() -> (acts: vec<Act, MAX_ACTS>, more: bool, lost: bool);
-    /// Where the person types now, or absent if nowhere, as at first. It is sent
-    /// again when the text or the cursor changed other than by an `edit`, and
-    /// may be after one. With a field, what types text comes as `edit` and
-    /// `draft`, and the other keys as keys; on a screen that is touched a
-    /// keyboard is shown.
+    /// Where the person types now, or absent if nowhere, as at first. It counts
+    /// after all that was taken, so the program sends it before the next `take` if
+    /// the text, the cursor or its place changed, but by an `edit` alone. With a
+    /// field, what types text comes as `edit` and `draft`. On a screen that is
+    /// touched a keyboard is shown, and if the person hid it only once they touch
+    /// the window again.
     @4 field(field: Field?) -> () ! Failure;
-    /// How the pointer looks on this window.
-    @5 look(look: Look) -> () ! Failure;
-    /// Holds the pointer where it is, for a game or a view that turns, and tells
-    /// `pushed` in place of `moved`; or lets it go. Refused if the person did not
-    /// just press on the window. The base says how to end it, and the person
-    /// always can.
-    @6 hold(hold: bool) -> () ! Failure;
-    /// The person moves or sizes the window with the button or finger that is
-    /// down on it, which is told as undone or up. Refused if none is.
-    @7 drag(drag: Drag) -> () ! Failure;
+    /// How the pointer looks and is held. It is given once, and `refused` after
+    /// that.
+    @5 pointer() -> (pointer: handle<pointer>) ! Failure;
 
-    lane { take }
+    lane { take, field }
 }

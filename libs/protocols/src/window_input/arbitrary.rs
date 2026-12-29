@@ -109,8 +109,9 @@ impl wire::arbitrary::Arbitrary<'_> for Key {
             usage: wire::arbitrary::Arbitrary::arbitrary(source, level),
             name: wire::arbitrary::Arbitrary::arbitrary(source, level),
             character: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            modifiers: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            plain: wire::arbitrary::Arbitrary::arbitrary(source, level),
             keypad: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            told: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -152,7 +153,6 @@ impl wire::arbitrary::Arbitrary<'_> for Press {
             down: wire::arbitrary::Arbitrary::arbitrary(source, level),
             at: wire::arbitrary::Arbitrary::arbitrary(source, level),
             times: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            modifiers: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -176,7 +176,6 @@ impl wire::arbitrary::Arbitrary<'_> for Scroll {
             x: wire::arbitrary::Arbitrary::arbitrary(source, level),
             y: wire::arbitrary::Arbitrary::arbitrary(source, level),
             phase: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            modifiers: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -266,7 +265,6 @@ impl wire::arbitrary::Arbitrary<'_> for Command {
 impl<'a> wire::arbitrary::Arbitrary<'a> for Edit<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
-            field: wire::arbitrary::Arbitrary::arbitrary(source, level),
             before: wire::arbitrary::Arbitrary::arbitrary(source, level),
             after: wire::arbitrary::Arbitrary::arbitrary(source, level),
             text: wire::arbitrary::Arbitrary::arbitrary(source, level),
@@ -310,6 +308,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Act<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             at: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            modifiers: wire::arbitrary::Arbitrary::arbitrary(source, level),
             what: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
@@ -354,7 +353,6 @@ impl wire::arbitrary::Arbitrary<'_> for Rectangle {
 impl<'a> wire::arbitrary::Arbitrary<'a> for Field<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
-            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
             kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
             hints: wire::arbitrary::Arbitrary::arbitrary(source, level),
             around: wire::arbitrary::Arbitrary::arbitrary(source, level),
@@ -365,80 +363,10 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Field<'a> {
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for Shape {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true, true, true,
-        ]) {
-            1 => Self::Hand,
-            2 => Self::Text,
-            3 => Self::VerticalText,
-            4 => Self::Wait,
-            5 => Self::Busy,
-            6 => Self::Help,
-            7 => Self::Cross,
-            8 => Self::Cell,
-            9 => Self::AllWays,
-            10 => Self::Grab,
-            11 => Self::Grabbing,
-            12 => Self::No,
-            13 => Self::Copy,
-            14 => Self::Link,
-            15 => Self::Menu,
-            16 => Self::ZoomIn,
-            17 => Self::ZoomOut,
-            18 => Self::Across,
-            19 => Self::Down,
-            20 => Self::Falling,
-            21 => Self::Rising,
-            22 => Self::Column,
-            23 => Self::Row,
-            _ => Self::Arrow,
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for Image {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            picture: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            x: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            y: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for Look {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Image(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::None(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Shape(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for Drag {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true, true, true]) {
-            1 => Self::Left,
-            2 => Self::Right,
-            3 => Self::Top,
-            4 => Self::Bottom,
-            5 => Self::TopLeft,
-            6 => Self::TopRight,
-            7 => Self::BottomLeft,
-            8 => Self::BottomRight,
-            _ => Self::Place,
-        }
-    }
-}
-
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[true, true]) {
-            1 => Self::Unsupported,
+            1 => Self::Menu,
             _ => Self::Refused,
         }
     }
@@ -494,56 +422,26 @@ impl wire::arbitrary::Arbitrary<'_> for FieldResponse {
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for LookRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            look: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for LookResponse {
+impl wire::arbitrary::Arbitrary<'_> for PointerRequest {
     fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         Self
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for HoldRequest {
+impl wire::arbitrary::Arbitrary<'_> for PointerResponse {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
-            hold: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            pointer: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for HoldResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for DragRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            drag: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for DragResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
     }
 }
 
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true]) {
             1 => Self::Take(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Field(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Look(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Hold(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Drag(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::Pointer(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Want(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
