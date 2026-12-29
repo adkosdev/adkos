@@ -117,4 +117,8 @@ protocol program = 45 @since(0) {
     /// version takes its place, when the machine turns off and when the person
     /// ends it, but nobody promises it: a program may end at any moment.
     @8 event stop(within: u64);
+    /// The time of day, unless the profile keeps it from the program. It comes
+    /// from the base and never from the client of `launch`, who could tell a
+    /// false one. It may be asked again, as when that channel closed.
+    @9 time() -> (time: handle<time>) ! Failure;
 }

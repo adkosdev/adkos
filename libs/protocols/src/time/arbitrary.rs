@@ -24,8 +24,8 @@ impl wire::arbitrary::Arbitrary<'_> for Reading {
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[true, true]) {
-            1 => Self::NoZones,
-            _ => Self::Full,
+            1 => Self::Full,
+            _ => Self::NoZones,
         }
     }
 }
@@ -71,25 +71,10 @@ impl wire::arbitrary::Arbitrary<'_> for NewZonesEvent {
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for LendRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for LendResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            time: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 impl wire::arbitrary::Arbitrary<'_> for Request {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
+        match source.pick(&[true, true]) {
             1 => Self::Zones(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Now(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

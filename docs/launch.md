@@ -59,8 +59,7 @@ starts. A secret is lent as an object, by name.
 | `Command::exec`, `pre_exec`, signals, user and group | Do not exist |
 
 `std` finds the channel to `launch` among the objects lent, under the name
-`adkos.launch`; without it, `Command` fails. The [time of day](time.md) is under
-`adkos.time`. Names that begin with `adkos.` are kept
+`adkos.launch`; without it, `Command` fails. Names that begin with `adkos.` are kept
 for this document, and `Command` never takes one for a program.
 
 ### Exit codes

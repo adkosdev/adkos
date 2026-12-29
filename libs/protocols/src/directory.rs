@@ -135,7 +135,7 @@ pub struct About {
     /// Of a file, its bytes; of a directory, 0.
     pub size: u64,
     /// When what it holds changed last, in nanoseconds since 1970-01-01, as
-    /// `utc` of `clock`.
+    /// `time` tells them.
     pub modified: u64,
 }
 

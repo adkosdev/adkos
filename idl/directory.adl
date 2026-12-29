@@ -38,7 +38,7 @@ protocol directory = 53 @since(0) {
         /// Of a file, its bytes; of a directory, 0.
         size: u64;
         /// When what it holds changed last, in nanoseconds since 1970-01-01, as
-        /// `utc` of `clock`.
+        /// `time` tells them.
         modified: u64;
     }
 

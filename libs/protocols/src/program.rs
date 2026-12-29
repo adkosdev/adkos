@@ -845,6 +845,49 @@ impl wire::Wire<'_> for StopEvent {
     }
 }
 
+/// The time of day, unless the profile keeps it from the program. It comes
+/// from the base and never from the client of `launch`, who could tell a
+/// false one. It may be asked again, as when that channel closed.
+///
+/// Fails with [`Failure`].
+pub const TIME: u32 = 9;
+
+/// The request of [`TIME`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct TimeRequest;
+
+wire::empty!(TimeRequest);
+
+/// The response to [`TIME`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct TimeResponse {
+    pub time: wire::Handle<crate::time::Endpoint>,
+}
+
+impl TimeResponse {
+    /// Sets `time`.
+    #[must_use]
+    pub const fn with_time(mut self, time: wire::Handle<crate::time::Endpoint>) -> Self {
+        self.time = time;
+        self
+    }
+}
+
+impl wire::Wire<'_> for TimeResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.time, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            time: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -855,6 +898,7 @@ pub enum Request<'a> {
     Stream(StreamRequest),
     Lent(LentRequest<'a>),
     Settings(SettingsRequest),
+    Time(TimeRequest),
 }
 
 impl<'a> Request<'a> {
@@ -868,6 +912,7 @@ impl<'a> Request<'a> {
             Self::Stream(_) => STREAM,
             Self::Lent(_) => LENT,
             Self::Settings(_) => SETTINGS,
+            Self::Time(_) => TIME,
         }
     }
 
@@ -888,6 +933,7 @@ impl<'a> Request<'a> {
             STREAM => wire::decode(body, handles, level).map(Self::Stream),
             LENT => wire::decode(body, handles, level).map(Self::Lent),
             SETTINGS => wire::decode(body, handles, level).map(Self::Settings),
+            TIME => wire::decode(body, handles, level).map(Self::Time),
             _ => Err(wire::Error::Method),
         }
     }
@@ -913,6 +959,7 @@ impl<'a> Request<'a> {
             Self::Stream(body) => wire::message(header, body, level, bytes, handles),
             Self::Lent(body) => wire::message(header, body, level, bytes, handles),
             Self::Settings(body) => wire::message(header, body, level, bytes, handles),
+            Self::Time(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -949,6 +996,9 @@ pub fn reply_again(
         SETTINGS => wire::arbitrary::reply_again::<SettingsResponse>(
             header, body, handles, level, bytes, sent,
         ),
+        TIME => {
+            wire::arbitrary::reply_again::<TimeResponse>(header, body, handles, level, bytes, sent)
+        }
         _ => None,
     }
 }
@@ -1066,6 +1116,8 @@ mod tests {
             round_trip!(SettingsResponse::default(), level);
             round_trip!(ChangedEvent, level);
             round_trip!(StopEvent::default(), level);
+            round_trip!(TimeRequest, level);
+            round_trip!(TimeResponse::default(), level);
         }
     }
 
@@ -1106,6 +1158,7 @@ mod tests {
             Request::Stream(StreamRequest::default()),
             Request::Lent(LentRequest::default()),
             Request::Settings(SettingsRequest),
+            Request::Time(TimeRequest),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1243,6 +1296,10 @@ mod tests {
             StopEvent::default().with_within(<u64>::default()),
             StopEvent::default()
         );
+        assert_eq!(
+            TimeResponse::default().with_time(<wire::Handle<crate::time::Endpoint>>::default()),
+            TimeResponse::default()
+        );
     }
 }
 
@@ -1308,5 +1365,17 @@ mod proofs {
     #[kani::unwind(34)]
     fn stop_event() {
         wire::decodes_back!(StopEvent, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn time_request() {
+        wire::decodes_back!(TimeRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn time_response() {
+        wire::decodes_back!(TimeResponse, 32);
     }
 }
