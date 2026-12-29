@@ -419,7 +419,7 @@ impl wire::Wire<'_> for Character {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Position {
-    /// A `text_run`, or a node with a `value` and no runs.
+    /// A `text_run`.
     pub node: u64,
     /// The `Character` it is before, or how many there are at the end.
     pub character: u32,
@@ -534,19 +534,19 @@ impl<'a> wire::Wire<'a> for Own<'a> {
     }
 }
 
-/// The first is for all that is on the window, and `node` begins one, which
-/// takes the place of the one with its number. All until the next is of it.
+/// `node` begins a node, which takes the place of the one with its number. What
+/// follows is of it, also in the next calls, until another `node` or `done`.
+/// `root` and `focus` are of none and stay until told again.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Change<'a> {
     Node(Node),
-    /// More of those in it, in the order to read them. Each node but the first
-    /// of all is in one other. Those that are in none any more are gone, with
-    /// all that is in them.
+    /// More of those in it, in the order to read them, whether they were told
+    /// already or come before `done`.
     Children(wire::List<u64, MAX_CHILDREN>),
-    /// Where it is, from the top left of the one it is in, and in that from
-    /// where it is scrolled to; the first of all, from that of the window. So
-    /// what is scrolled moves with one change.
+    /// Where it is seen now, from the top left of the one it is in; the root,
+    /// from that of the window. If all that scrolls is in one node, only that
+    /// one moves.
     Place(Rectangle),
     Says(Says<'a>),
     Linked(Linked),
@@ -558,9 +558,10 @@ pub enum Change<'a> {
     /// Of a node that holds text.
     Selected(Selected),
     Own(Own<'a>),
-    /// The first of all, and the node with the focus while the window has it.
-    /// These are of no node.
     Root(u64),
+    /// The one with the focus while the window has it, or the `root`. In a
+    /// menu, the one that the keys act on: while it is open it counts before
+    /// that of its window.
     Focus(u64),
 }
 

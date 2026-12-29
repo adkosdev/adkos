@@ -19,14 +19,13 @@ switch.
   program. While one has it, the base shows so.
 - **No program gets the words of another.** On other systems any program on the
   same bus can read all windows.
-- **Secret fields are never told.** Of a node that is `secret` or a
-  `password_input`, the base drops the value and all that is in it, whatever the
-  program told, and keeps how many characters there are.
+- **Secret fields are told only as how many characters they have**, whatever the
+  program told of them, but to an aid that the person allowed for secrets. A
+  program that shows a password and does not say that it is one does tell it.
 - **What a program says is not the word of the base.** An aid tells which program
   it comes from, and what the base itself asks is marked as such, which no
   program can.
-- **An aid cannot say yes to the base.** What the base asks takes no act from it:
-  the person answers with a key or a button.
+- **An aid cannot say yes to the base.** What the base asks takes no act from it.
 - **A program learns that somebody reads it**, by `wanted`, though not who or with
   what. Without it every program would keep a tree that nobody reads. The base
   asks for it for other ends too, such as finding a button by its name.
@@ -41,10 +40,11 @@ switch.
 | `Action`, `ActionRequest` | `Acts`, `Ask` |
 | `ActivationHandler`, `DeactivationHandler` | `wanted` |
 | Flags, and the properties that are one of a few | `States`, `Trait` |
-| Text, numbers, other nodes | `says`, `counted`, `linked` |
+| Text, numbers, other nodes | `says`, `counted`, `linked`. `level` is from 1 here and from 0 there |
+| `scroll_x_min` and the like | None: scrolling begins at 0 here, also from right to left |
 | `bounds`, `transform` | `place`: the rectangle around it, from the one it is in |
 | `character_lengths`, `character_positions`, `character_widths`, `word_starts` | `characters` |
-| `inner_html`, `class_name`, `html_tag`, colors and styles of the lines under a text | Not told |
+| `marquee`, `ruby`, `canvas` and a few more roles, `inner_html`, `class_name`, `html_tag`, colors and styles of the lines under a text | Not told, or the nearest role |
 | `tree_id` | Not yet |
 
 ## How much it may be
@@ -54,10 +54,11 @@ tests when it is served.
 
 | What | How much | Past it |
 | --- | --- | --- |
-| Nodes of a window | 65,536 | `full` |
-| What the base keeps of a window, as it came | 16 MiB | `full` |
-| One in another | 256 deep | `refused` |
-| Asks that wait | 64 | The oldest are dropped, and `lost` tells it |
+| Nodes of a program, in all its windows and with what waits for `done` | 65,536 | `large` |
+| What the base keeps of them, as it came | 16 MiB | `large` |
+| One in another | 256 deep | `large` |
+| Asks that wait on a window, a text as one | 64 | All that wait are dropped, and `lost` tells it |
+| Bytes of a text that is asked for | 1 MiB | The aid is told so |
 
 ## Left open
 
@@ -65,4 +66,6 @@ Until it is served it may still change. It lacks:
 
 - What an aid gets from the base, and the reader that the base has for its own
   screens, from the first one on.
+- How a person who uses no key and no button answers what the base asks, without
+  any aid being able to answer for them.
 - The tree of a surface of another program inside this one.

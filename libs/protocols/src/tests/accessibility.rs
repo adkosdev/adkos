@@ -21,8 +21,8 @@ fn list(count: u32, item: &[u8], items: usize, after: &[u8]) -> Vec<u8> {
 fn check_list(most: u32, item: &[u8], decode: impl Fn(u32, &[u8], usize) -> Result<(), Error>) {
     assert_eq!(decode(0, item, 0), Ok(()));
     assert_eq!(decode(most, item, most as usize), Ok(()));
-    for count in [most + 1, 10 * most, 1_000_000, u32::MAX] {
-        assert_eq!(decode(count, item, 10 * most as usize), Err(Error::Long));
+    for count in [most.saturating_add(1), 1_000, 1_000_000, u32::MAX] {
+        assert_eq!(decode(count, item, 300), Err(Error::Long));
     }
 }
 
@@ -46,7 +46,9 @@ fn the_changes_told_at_once_are_bounded() {
     let mut focus = Vec::from(13_u32.to_le_bytes());
     focus.extend([0; 8]);
     check_list(16, &focus, |count, item, items| {
-        decode_as::<TellRequest<'_>>(&list(count, item, items, &[0]))
+        let mut body = Vec::from([0; 8]);
+        body.extend(list(count, item, items, &[0]));
+        decode_as::<TellRequest<'_>>(&body)
     });
 }
 
@@ -77,6 +79,6 @@ fn the_acts_asked_at_once_are_bounded() {
     click.extend(1_u32.to_le_bytes());
     click.push(0);
     check_list(8, &click, |count, item, items| {
-        decode_as::<TakeResponse<'_>>(&list(count, item, items, &[0; 3]))
+        decode_as::<TakeResponse<'_>>(&list(count, item, items, &[0; 10]))
     });
 }

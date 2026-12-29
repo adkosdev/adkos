@@ -4,8 +4,8 @@
 /// is told with the window. `docs/accessibility.md` says who gets it.
 ///
 /// It is the tree of AccessKit: nodes with a role and some traits, one inside the
-/// other. The base keeps the last one that was whole and gives it to the aids
-/// that the person allowed. It trusts nothing in it, and shows it as what the
+/// other. A menu has one of its own. The base keeps the last one that was whole
+/// and gives it to the aids that the person allowed. It trusts nothing in it, and shows it as what the
 /// program says and never as its own word.
 ///
 /// A client that opened a lane sends every call the lane takes there and none on
@@ -28,116 +28,100 @@ protocol accessibility = 60 @since(0) {
         paragraph = 3,
         heading = 4,
         text_run = 5,
-        line_break = 6,
-        link = 7,
-        image = 8,
-        figure = 9,
-        caption = 10,
-        button = 11,
-        check_box = 12,
-        radio_button = 13,
-        switch_button = 14,
-        slider = 15,
-        spin_button = 16,
-        color_well = 17,
-        text_input = 18,
-        text_area = 19,
-        search_input = 20,
-        password_input = 21,
-        number_input = 22,
-        phone_input = 23,
-        address_input = 24,
-        mail_input = 25,
-        date_input = 26,
-        time_input = 27,
-        date_time_input = 28,
-        week_input = 29,
-        month_input = 30,
-        combo_box = 31,
-        editable_combo_box = 32,
-        list = 33,
-        list_item = 34,
-        list_marker = 35,
-        list_box = 36,
-        list_option = 37,
-        radio_group = 38,
-        menu = 39,
-        menu_bar = 40,
-        menu_item = 41,
-        menu_check_item = 42,
-        menu_radio_item = 43,
-        tree = 44,
-        tree_item = 45,
-        tree_grid = 46,
-        table = 47,
-        row_group = 48,
-        row = 49,
-        cell = 50,
-        row_header = 51,
-        column_header = 52,
-        grid = 53,
-        grid_cell = 54,
-        tab_list = 55,
-        tab = 56,
-        tab_panel = 57,
-        tool_bar = 58,
-        title_bar = 59,
-        scroll_bar = 60,
-        scroll_view = 61,
-        splitter = 62,
-        progress = 63,
-        meter = 64,
-        tool_tip = 65,
-        status = 66,
-        alert = 67,
-        alert_dialog = 68,
-        dialog = 69,
-        window = 70,
-        pane = 71,
-        region = 72,
-        main = 73,
-        navigation = 74,
-        search = 75,
-        banner = 76,
-        complementary = 77,
-        footer = 78,
-        header = 79,
-        section = 80,
-        article = 81,
-        feed = 82,
-        form = 83,
-        legend = 84,
-        document = 85,
-        page = 86,
-        terminal = 87,
-        code = 88,
-        quote = 89,
-        emphasis = 90,
-        strong = 91,
-        mark = 92,
-        insertion = 93,
-        deletion = 94,
-        suggestion = 95,
-        comment = 96,
-        note = 97,
-        definition = 98,
-        term = 99,
-        time = 100,
-        timer = 101,
-        log = 102,
-        marquee = 103,
-        math = 104,
-        ruby = 105,
-        ruby_text = 106,
-        audio = 107,
-        video = 108,
-        canvas = 109,
-        drawing = 110,
-        symbol = 111,
-        disclosure = 112,
-        details = 113,
-        keyboard = 114,
-        embedded = 115,
+        link = 6,
+        image = 7,
+        figure = 8,
+        caption = 9,
+        button = 10,
+        check_box = 11,
+        radio_button = 12,
+        switch_button = 13,
+        slider = 14,
+        spin_button = 15,
+        color_well = 16,
+        text_input = 17,
+        text_area = 18,
+        search_input = 19,
+        password_input = 20,
+        number_input = 21,
+        phone_input = 22,
+        address_input = 23,
+        mail_input = 24,
+        date_input = 25,
+        time_input = 26,
+        date_time_input = 27,
+        combo_box = 28,
+        editable_combo_box = 29,
+        list = 30,
+        list_item = 31,
+        list_box = 32,
+        list_option = 33,
+        radio_group = 34,
+        menu = 35,
+        menu_bar = 36,
+        menu_item = 37,
+        menu_check_item = 38,
+        menu_radio_item = 39,
+        tree = 40,
+        tree_item = 41,
+        tree_grid = 42,
+        table = 43,
+        row_group = 44,
+        row = 45,
+        cell = 46,
+        row_header = 47,
+        column_header = 48,
+        grid = 49,
+        grid_cell = 50,
+        tab_list = 51,
+        tab = 52,
+        tab_panel = 53,
+        tool_bar = 54,
+        title_bar = 55,
+        scroll_bar = 56,
+        scroll_view = 57,
+        splitter = 58,
+        progress = 59,
+        meter = 60,
+        tool_tip = 61,
+        status = 62,
+        alert = 63,
+        alert_dialog = 64,
+        dialog = 65,
+        window = 66,
+        pane = 67,
+        region = 68,
+        main = 69,
+        navigation = 70,
+        search = 71,
+        banner = 72,
+        complementary = 73,
+        footer = 74,
+        header = 75,
+        section = 76,
+        article = 77,
+        feed = 78,
+        form = 79,
+        legend = 80,
+        document = 81,
+        page = 82,
+        terminal = 83,
+        code = 84,
+        quote = 85,
+        insertion = 86,
+        deletion = 87,
+        comment = 88,
+        note = 89,
+        definition = 90,
+        term = 91,
+        time = 92,
+        timer = 93,
+        log = 94,
+        math = 95,
+        audio = 96,
+        video = 97,
+        disclosure = 98,
+        details = 99,
     }
 
     /// What can be asked of a node.
@@ -177,9 +161,12 @@ protocol accessibility = 60 @since(0) {
         whole = 0x100,
         /// What is in it is not seen past its edge.
         clips = 0x200,
-        /// What is typed in it is not for others to know, as with `secret` of
-        /// `window_input`. Its `value` and what is in it are never told, only
-        /// its `length`.
+        /// What is typed in it is not for others to know. A `password_input` is
+        /// so without saying it, and so is the node with the focus while the
+        /// `field` of `window_input` is `secret`. Its `value`, `characters`,
+        /// `selected` and what is in it go to no aid but one that the person
+        /// allowed for secrets; the rest get its `length`, which the base counts
+        /// if it was not told.
         secret = 0x400,
         breaks_line = 0x800,
         breaks_page = 0x1000,
@@ -205,7 +192,8 @@ protocol accessibility = 60 @since(0) {
     }
 
     enum Words : u8 {
-        /// What it is called, and more about it.
+        /// What it is called, and more about it. Of a node that is only text,
+        /// the text is its `value`.
         label = 0,
         description = 1,
         /// What it holds. For a text, the runs in it have it.
@@ -219,7 +207,8 @@ protocol accessibility = 60 @since(0) {
         shortcut = 7,
         /// The letter that acts on it in an open menu.
         letter = 8,
-        /// As in BCP 47.
+        /// As in BCP 47. This and `font` are also of all that is in it, until
+        /// another is told there.
         language = 9,
         /// Of a link.
         address = 10,
@@ -273,6 +262,8 @@ protocol accessibility = 60 @since(0) {
         /// How far `increase` goes, and a larger step.
         step = 3,
         jump = 4,
+        /// How far it is scrolled of how far it can be, from 0 at the start of
+        /// what is read, in pixels.
         scroll_x = 5,
         most_x = 6,
         scroll_y = 7,
@@ -313,50 +304,51 @@ protocol accessibility = 60 @since(0) {
         wrong_value = 7,
         wrong_grammar = 8,
         wrong_spelling = 9,
-        told_politely = 10,
-        told_at_once = 11,
-        current_yes = 12,
-        current_page = 13,
-        current_step = 14,
-        current_place = 15,
-        current_date = 16,
-        current_time = 17,
-        sorted_up = 18,
-        sorted_down = 19,
-        sorted_else = 20,
-        completes_inline = 21,
-        completes_list = 22,
-        completes_both = 23,
-        opens_menu = 24,
-        opens_list = 25,
-        opens_tree = 26,
-        opens_grid = 27,
-        opens_dialog = 28,
-        lies_across = 29,
-        lies_down = 30,
-        runs_right = 31,
-        runs_left = 32,
-        runs_down = 33,
-        runs_up = 34,
-        aligned_left = 35,
-        aligned_right = 36,
-        aligned_center = 37,
-        aligned_both = 38,
-        raised_no = 39,
-        raised_up = 40,
-        raised_down = 41,
-        marked_circle = 42,
-        marked_disc = 43,
-        marked_square = 44,
-        marked_number = 45,
-        marked_image = 46,
-        marked_else = 47,
-        slanted_no = 48,
-        slanted_yes = 49,
-        underlined_no = 50,
-        underlined_yes = 51,
-        struck_no = 52,
-        struck_yes = 53,
+        told_no = 10,
+        told_politely = 11,
+        told_at_once = 12,
+        current_yes = 13,
+        current_page = 14,
+        current_step = 15,
+        current_place = 16,
+        current_date = 17,
+        current_time = 18,
+        sorted_up = 19,
+        sorted_down = 20,
+        sorted_else = 21,
+        completes_inline = 22,
+        completes_list = 23,
+        completes_both = 24,
+        opens_menu = 25,
+        opens_list = 26,
+        opens_tree = 27,
+        opens_grid = 28,
+        opens_dialog = 29,
+        lies_across = 30,
+        lies_down = 31,
+        runs_right = 32,
+        runs_left = 33,
+        runs_down = 34,
+        runs_up = 35,
+        aligned_left = 36,
+        aligned_right = 37,
+        aligned_center = 38,
+        aligned_both = 39,
+        raised_no = 40,
+        raised_up = 41,
+        raised_down = 42,
+        marked_circle = 43,
+        marked_disc = 44,
+        marked_square = 45,
+        marked_number = 46,
+        marked_image = 47,
+        marked_else = 48,
+        slanted_no = 49,
+        slanted_yes = 50,
+        underlined_no = 51,
+        underlined_yes = 52,
+        struck_no = 53,
+        struck_yes = 54,
     }
 
     enum Painted : u8 { text = 0, ground = 1, value = 2 }
@@ -390,7 +382,7 @@ protocol accessibility = 60 @since(0) {
     }
 
     struct Position {
-        /// A `text_run`, or a node with a `value` and no runs.
+        /// A `text_run`.
         node: u64;
         /// The `Character` it is before, or how many there are at the end.
         character: u32;
@@ -408,17 +400,17 @@ protocol accessibility = 60 @since(0) {
         name: Text;
     }
 
-    /// The first is for all that is on the window, and `node` begins one, which
-    /// takes the place of the one with its number. All until the next is of it.
+    /// `node` begins a node, which takes the place of the one with its number. What
+    /// follows is of it, also in the next calls, until another `node` or `done`.
+    /// `root` and `focus` are of none and stay until told again.
     union Change {
         @1 node: Node;
-        /// More of those in it, in the order to read them. Each node but the first
-        /// of all is in one other. Those that are in none any more are gone, with
-        /// all that is in them.
+        /// More of those in it, in the order to read them, whether they were told
+        /// already or come before `done`.
         @2 children: vec<u64, MAX_CHILDREN>;
-        /// Where it is, from the top left of the one it is in, and in that from
-        /// where it is scrolled to; the first of all, from that of the window. So
-        /// what is scrolled moves with one change.
+        /// Where it is seen now, from the top left of the one it is in; the root,
+        /// from that of the window. If all that scrolls is in one node, only that
+        /// one moves.
         @3 place: Rectangle;
         @4 says: Says;
         @5 linked: Linked;
@@ -430,9 +422,10 @@ protocol accessibility = 60 @since(0) {
         /// Of a node that holds text.
         @10 selected: Selected;
         @11 own: Own;
-        /// The first of all, and the node with the focus while the window has it.
-        /// These are of no node.
         @12 root: u64;
+        /// The one with the focus while the window has it, or the `root`. In a
+        /// menu, the one that the keys act on: while it is open it counts before
+        /// that of its window.
         @13 focus: u64;
     }
 
@@ -494,29 +487,37 @@ protocol accessibility = 60 @since(0) {
     }
 
     enum Failure : u32 {
-        /// A node in two others or in itself, a number that names nothing, or a
-        /// value out of range. What was told since the last `done` is forgotten,
-        /// and the base keeps the tree it had.
+        /// A value out of range or, with `done`, a node in two others or in
+        /// itself, or a child, a root or a focus that is not there.
         refused = 1,
-        /// It is more than the base keeps. It has none of this window now, and
-        /// tells `wanted` again once there is room.
+        /// The base has no room now.
         full = 2,
+        /// It is more than a program may have, or too deep. It is to tell less,
+        /// such as what is seen and what is near.
+        large = 3,
     }
 
     /// Something waits to be taken, or `wanted` changed. It is sent once until the
     /// next `take`, and again if that one left some.
     @1 event ready();
     /// What the person asks for, the oldest first, without waiting for more, and
-    /// whether others do. With `lost`, some before these were dropped because
-    /// nobody took them, a text always whole. It counts as an act of the person on
-    /// the window, as for opening a menu.
+    /// whether others do. With `lost`, all that waited before these was dropped,
+    /// also the rest of a text that had begun, because nobody took it.
     ///
-    /// Until `wanted` nobody is told anything, and `tell` is answered and
-    /// forgotten. Each time that it becomes so, the program tells all there is.
-    @2 take() -> (asks: vec<Ask, MAX_ASKS>, more: bool, lost: bool, wanted: bool);
-    /// Changes the tree, all at once with the last of them, which says `done`. The
-    /// first one tells the `root`.
-    @3 tell(changes: vec<Change, MAX_CHANGES>, done: bool) -> () ! Failure;
+    /// `click`, `expand`, `show_menu` and an `Own` count as an act of the person on
+    /// the window, as for opening a menu, and `show_tip` as pointing at the node.
+    /// The rest do not, nor do they close a menu.
+    ///
+    /// `wanted` is 0 while nobody reads. Each time that it is another number, the
+    /// program tells all there is, from nothing. So it is after `tell` failed, for
+    /// `full` once there is room.
+    @2 take() -> (asks: vec<Ask, MAX_ASKS>, more: bool, lost: bool, wanted: u64);
+    /// Changes the tree, all at once with the last call, which says `done`. What
+    /// the root does not lead to then is gone. A link or a selection to what is not
+    /// there counts as not told until it is. With a `wanted` other than the last
+    /// one, or after a failure for the same one, it is answered and forgotten. The
+    /// answer may wait, so that one program does not take the time of the others.
+    @3 tell(wanted: u64, changes: vec<Change, MAX_CHANGES>, done: bool) -> () ! Failure;
 
     lane { take, tell }
 }

@@ -5,8 +5,8 @@
 //! is told with the window. `docs/accessibility.md` says who gets it.
 //!
 //! It is the tree of AccessKit: nodes with a role and some traits, one inside the
-//! other. The base keeps the last one that was whole and gives it to the aids
-//! that the person allowed. It trusts nothing in it, and shows it as what the
+//! other. A menu has one of its own. The base keeps the last one that was whole
+//! and gives it to the aids that the person allowed. It trusts nothing in it, and shows it as what the
 //! program says and never as its own word.
 //!
 //! A client that opened a lane sends every call the lane takes there and none on
@@ -60,12 +60,16 @@ pub struct ReadyEvent;
 wire::empty!(ReadyEvent);
 
 /// What the person asks for, the oldest first, without waiting for more, and
-/// whether others do. With `lost`, some before these were dropped because
-/// nobody took them, a text always whole. It counts as an act of the person on
-/// the window, as for opening a menu.
+/// whether others do. With `lost`, all that waited before these was dropped,
+/// also the rest of a text that had begun, because nobody took it.
 ///
-/// Until `wanted` nobody is told anything, and `tell` is answered and
-/// forgotten. Each time that it becomes so, the program tells all there is.
+/// `click`, `expand`, `show_menu` and an `Own` count as an act of the person on
+/// the window, as for opening a menu, and `show_tip` as pointing at the node.
+/// The rest do not, nor do they close a menu.
+///
+/// `wanted` is 0 while nobody reads. Each time that it is another number, the
+/// program tells all there is, from nothing. So it is after `tell` failed, for
+/// `full` once there is room.
 pub const TAKE: u32 = 2;
 
 /// The request of [`TAKE`].
@@ -82,7 +86,7 @@ pub struct TakeResponse<'a> {
     pub asks: wire::List<Ask<'a>, MAX_ASKS>,
     pub more: bool,
     pub lost: bool,
-    pub wanted: bool,
+    pub wanted: u64,
 }
 
 impl<'a> TakeResponse<'a> {
@@ -109,7 +113,7 @@ impl<'a> TakeResponse<'a> {
 
     /// Sets `wanted`.
     #[must_use]
-    pub const fn with_wanted(mut self, wanted: bool) -> Self {
+    pub const fn with_wanted(mut self, wanted: u64) -> Self {
         self.wanted = wanted;
         self
     }
@@ -134,8 +138,11 @@ impl<'a> wire::Wire<'a> for TakeResponse<'a> {
     }
 }
 
-/// Changes the tree, all at once with the last of them, which says `done`. The
-/// first one tells the `root`.
+/// Changes the tree, all at once with the last call, which says `done`. What
+/// the root does not lead to then is gone. A link or a selection to what is not
+/// there counts as not told until it is. With a `wanted` other than the last
+/// one, or after a failure for the same one, it is answered and forgotten. The
+/// answer may wait, so that one program does not take the time of the others.
 ///
 /// Fails with [`Failure`].
 pub const TELL: u32 = 3;
@@ -144,11 +151,19 @@ pub const TELL: u32 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct TellRequest<'a> {
+    pub wanted: u64,
     pub changes: wire::List<Change<'a>, MAX_CHANGES>,
     pub done: bool,
 }
 
 impl<'a> TellRequest<'a> {
+    /// Sets `wanted`.
+    #[must_use]
+    pub const fn with_wanted(mut self, wanted: u64) -> Self {
+        self.wanted = wanted;
+        self
+    }
+
     /// Sets `changes`.
     #[must_use]
     pub const fn with_changes(mut self, changes: wire::List<Change<'a>, MAX_CHANGES>) -> Self {
@@ -166,6 +181,7 @@ impl<'a> TellRequest<'a> {
 
 impl<'a> wire::Wire<'a> for TellRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.wanted, encoder)?;
         wire::Wire::encode(&self.changes, encoder)?;
         wire::Wire::encode(&self.done, encoder)?;
         Ok(())
@@ -173,6 +189,7 @@ impl<'a> wire::Wire<'a> for TellRequest<'a> {
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
+            wanted: wire::Wire::decode(decoder)?,
             changes: wire::Wire::decode(decoder)?,
             done: wire::Wire::decode(decoder)?,
         })
@@ -345,12 +362,8 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "it has a line for each value")]
     fn every_value_round_trips_at_the_first_and_latest_level() {
-        for level in [SINCE, LATEST] {}
-    }
-
-    #[test]
-    fn every_value_of_part_1_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
             round_trip!(Role::Unknown, level);
             round_trip!(Role::Group, level);
@@ -358,7 +371,6 @@ mod tests {
             round_trip!(Role::Paragraph, level);
             round_trip!(Role::Heading, level);
             round_trip!(Role::TextRun, level);
-            round_trip!(Role::LineBreak, level);
             round_trip!(Role::Link, level);
             round_trip!(Role::Image, level);
             round_trip!(Role::Figure, level);
@@ -381,13 +393,10 @@ mod tests {
             round_trip!(Role::DateInput, level);
             round_trip!(Role::TimeInput, level);
             round_trip!(Role::DateTimeInput, level);
-            round_trip!(Role::WeekInput, level);
-            round_trip!(Role::MonthInput, level);
             round_trip!(Role::ComboBox, level);
             round_trip!(Role::EditableComboBox, level);
             round_trip!(Role::List, level);
             round_trip!(Role::ListItem, level);
-            round_trip!(Role::ListMarker, level);
             round_trip!(Role::ListBox, level);
             round_trip!(Role::ListOption, level);
             round_trip!(Role::RadioGroup, level);
@@ -442,12 +451,8 @@ mod tests {
             round_trip!(Role::Terminal, level);
             round_trip!(Role::Code, level);
             round_trip!(Role::Quote, level);
-            round_trip!(Role::Emphasis, level);
-            round_trip!(Role::Strong, level);
-            round_trip!(Role::Mark, level);
             round_trip!(Role::Insertion, level);
             round_trip!(Role::Deletion, level);
-            round_trip!(Role::Suggestion, level);
             round_trip!(Role::Comment, level);
             round_trip!(Role::Note, level);
             round_trip!(Role::Definition, level);
@@ -455,24 +460,16 @@ mod tests {
             round_trip!(Role::Time, level);
             round_trip!(Role::Timer, level);
             round_trip!(Role::Log, level);
-            round_trip!(Role::Marquee, level);
             round_trip!(Role::Math, level);
-            round_trip!(Role::Ruby, level);
-            round_trip!(Role::RubyText, level);
             round_trip!(Role::Audio, level);
             round_trip!(Role::Video, level);
-            round_trip!(Role::Canvas, level);
-            round_trip!(Role::Drawing, level);
-            round_trip!(Role::Symbol, level);
             round_trip!(Role::Disclosure, level);
             round_trip!(Role::Details, level);
-            round_trip!(Role::Keyboard, level);
-            round_trip!(Role::Embedded, level);
         }
     }
 
     #[test]
-    fn every_value_of_part_2_round_trips_at_the_first_and_latest_level() {
+    fn every_value_of_part_1_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
             round_trip!(Acts(Acts::ALL.0 & !Acts::later(level).0), level);
             round_trip!(States(States::ALL.0 & !States::later(level).0), level);
@@ -537,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn every_value_of_part_3_round_trips_at_the_first_and_latest_level() {
+    fn every_value_of_part_2_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
             round_trip!(Trait::OnNo, level);
             round_trip!(Trait::OnYes, level);
@@ -549,6 +546,7 @@ mod tests {
             round_trip!(Trait::WrongValue, level);
             round_trip!(Trait::WrongGrammar, level);
             round_trip!(Trait::WrongSpelling, level);
+            round_trip!(Trait::ToldNo, level);
             round_trip!(Trait::ToldPolitely, level);
             round_trip!(Trait::ToldAtOnce, level);
             round_trip!(Trait::CurrentYes, level);
@@ -638,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn every_value_of_part_4_round_trips_at_the_first_and_latest_level() {
+    fn every_value_of_part_3_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
             round_trip!(Simple::Click, level);
             round_trip!(Simple::Focus, level);
@@ -664,6 +662,7 @@ mod tests {
             round_trip!(Ask::default(), level);
             round_trip!(Failure::Refused, level);
             round_trip!(Failure::Full, level);
+            round_trip!(Failure::Large, level);
         }
     }
 
@@ -680,9 +679,9 @@ mod tests {
 
     #[test]
     fn what_a_level_lacks_is_refused_there() {
-        assert_eq!(Role::from_value(116), None);
+        assert_eq!(Role::from_value(100), None);
         assert_eq!(
-            wire::decode::<Role>(&116_u16.to_le_bytes(), &[], LATEST),
+            wire::decode::<Role>(&100_u16.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
         assert_eq!(Acts::default().union(Acts::ALL), Acts::ALL);
@@ -716,9 +715,9 @@ mod tests {
             wire::decode::<Amount>(&21_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
-        assert_eq!(Trait::from_value(54), None);
+        assert_eq!(Trait::from_value(55), None);
         assert_eq!(
-            wire::decode::<Trait>(&54_u16.to_le_bytes(), &[], LATEST),
+            wire::decode::<Trait>(&55_u16.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
         assert_eq!(Painted::from_value(3), None);
@@ -923,11 +922,12 @@ mod tests {
                 .with_asks(<wire::List<Ask<'_>, MAX_ASKS>>::default())
                 .with_more(<bool>::default())
                 .with_lost(<bool>::default())
-                .with_wanted(<bool>::default()),
+                .with_wanted(<u64>::default()),
             TakeResponse::default()
         );
         assert_eq!(
             TellRequest::default()
+                .with_wanted(<u64>::default())
                 .with_changes(<wire::List<Change<'_>, MAX_CHANGES>>::default())
                 .with_done(<bool>::default()),
             TellRequest::default()
