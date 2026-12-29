@@ -2,7 +2,7 @@
 //! Starts programs, for a client that may: a launcher, a shell, or a program
 //! that runs others. The session serves it. What a client may start, and what
 //! that gets at most, is up to the profile, and a client never gets a handle of
-//! what it started but the one that tells how it ends.
+//! what it started: it is told how that ends.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -88,6 +88,10 @@ impl wire::Wire<'_> for Limits {
 /// A signed program in a file. It runs as part of the capsule of the
 /// client: it spends from what that one has and ends with it, but reaches
 /// only what the client lends it.
+///
+/// The session does not trust the file: it copies it once to memory that the
+/// client pays for, checks and starts that copy, and serves others
+/// meanwhile.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct FromFile<'a> {
@@ -185,8 +189,8 @@ pub enum Failure {
     NotFound,
     /// `limits` asks for more than the client may use.
     Refused,
-    /// Too many drafts of this client wait to start, or too many channels
-    /// are lent.
+    /// Too many programs of this client wait to start, or too many
+    /// channels are lent.
     Full,
     /// The profile has two of that identifier, by different publishers.
     Ambiguous,
@@ -230,18 +234,19 @@ impl wire::Wire<'_> for Failure {
 
 /// A program to start, to say what it is given. It starts with nothing: not
 /// even what the client has itself, unless the client says so.
+/// If this fails, a handle sent with it is closed.
 ///
 /// Fails with [`Failure`].
-pub const DRAFT: u32 = 1;
+pub const PREPARE: u32 = 1;
 
-/// The request of [`DRAFT`].
+/// The request of [`PREPARE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct DraftRequest<'a> {
+pub struct PrepareRequest<'a> {
     pub program: Program<'a>,
 }
 
-impl<'a> DraftRequest<'a> {
+impl<'a> PrepareRequest<'a> {
     /// Sets `program`.
     #[must_use]
     pub const fn with_program(mut self, program: Program<'a>) -> Self {
@@ -250,7 +255,7 @@ impl<'a> DraftRequest<'a> {
     }
 }
 
-impl<'a> wire::Wire<'a> for DraftRequest<'a> {
+impl<'a> wire::Wire<'a> for PrepareRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.program, encoder)?;
         Ok(())
@@ -263,31 +268,34 @@ impl<'a> wire::Wire<'a> for DraftRequest<'a> {
     }
 }
 
-/// The response to [`DRAFT`].
+/// The response to [`PREPARE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct DraftResponse {
-    pub draft: wire::Handle<crate::launch_draft::Endpoint>,
+pub struct PrepareResponse {
+    pub prepared: wire::Handle<crate::launch_program::Endpoint>,
 }
 
-impl DraftResponse {
-    /// Sets `draft`.
+impl PrepareResponse {
+    /// Sets `prepared`.
     #[must_use]
-    pub const fn with_draft(mut self, draft: wire::Handle<crate::launch_draft::Endpoint>) -> Self {
-        self.draft = draft;
+    pub const fn with_prepared(
+        mut self,
+        prepared: wire::Handle<crate::launch_program::Endpoint>,
+    ) -> Self {
+        self.prepared = prepared;
         self
     }
 }
 
-impl wire::Wire<'_> for DraftResponse {
+impl wire::Wire<'_> for PrepareResponse {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.draft, encoder)?;
+        wire::Wire::encode(&self.prepared, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
-            draft: wire::Wire::decode(decoder)?,
+            prepared: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -338,7 +346,7 @@ impl wire::Wire<'_> for LendResponse {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Request<'a> {
-    Draft(DraftRequest<'a>),
+    Prepare(PrepareRequest<'a>),
     Lend(LendRequest),
 }
 
@@ -347,7 +355,7 @@ impl<'a> Request<'a> {
     #[must_use]
     pub const fn method(&self) -> u32 {
         match self {
-            Self::Draft(_) => DRAFT,
+            Self::Prepare(_) => PREPARE,
             Self::Lend(_) => LEND,
         }
     }
@@ -363,7 +371,7 @@ impl<'a> Request<'a> {
             return Err(wire::Error::Header);
         }
         match header.method {
-            DRAFT => wire::decode(body, handles, level).map(Self::Draft),
+            PREPARE => wire::decode(body, handles, level).map(Self::Prepare),
             LEND => wire::decode(body, handles, level).map(Self::Lend),
             _ => Err(wire::Error::Method),
         }
@@ -384,7 +392,7 @@ impl<'a> Request<'a> {
             transaction,
         };
         match self {
-            Self::Draft(body) => wire::message(header, body, level, bytes, handles),
+            Self::Prepare(body) => wire::message(header, body, level, bytes, handles),
             Self::Lend(body) => wire::message(header, body, level, bytes, handles),
         }
     }
@@ -404,9 +412,9 @@ pub fn reply_again(
     sent: &mut [u64],
 ) -> Option<Result<(usize, usize), wire::Error>> {
     match header.method {
-        DRAFT => {
-            wire::arbitrary::reply_again::<DraftResponse>(header, body, handles, level, bytes, sent)
-        }
+        PREPARE => wire::arbitrary::reply_again::<PrepareResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         LEND => {
             wire::arbitrary::reply_again::<LendResponse>(header, body, handles, level, bytes, sent)
         }
@@ -447,8 +455,8 @@ mod tests {
             round_trip!(Failure::Refused, level);
             round_trip!(Failure::Full, level);
             round_trip!(Failure::Ambiguous, level);
-            round_trip!(DraftRequest::default(), level);
-            round_trip!(DraftResponse::default(), level);
+            round_trip!(PrepareRequest::default(), level);
+            round_trip!(PrepareResponse::default(), level);
             round_trip!(LendRequest, level);
             round_trip!(LendResponse::default(), level);
         }
@@ -470,7 +478,7 @@ mod tests {
     #[test]
     fn every_request_decodes_by_its_ordinal() {
         let messages = [
-            Request::Draft(DraftRequest::default()),
+            Request::Prepare(PrepareRequest::default()),
             Request::Lend(LendRequest),
         ];
         for message in messages {
@@ -518,13 +526,13 @@ mod tests {
             FromFile::default()
         );
         assert_eq!(
-            DraftRequest::default().with_program(<Program<'_>>::default()),
-            DraftRequest::default()
+            PrepareRequest::default().with_program(<Program<'_>>::default()),
+            PrepareRequest::default()
         );
         assert_eq!(
-            DraftResponse::default()
-                .with_draft(<wire::Handle<crate::launch_draft::Endpoint>>::default()),
-            DraftResponse::default()
+            PrepareResponse::default()
+                .with_prepared(<wire::Handle<crate::launch_program::Endpoint>>::default()),
+            PrepareResponse::default()
         );
         assert_eq!(
             LendResponse::default().with_launch(<wire::Handle<Endpoint>>::default()),
@@ -539,8 +547,8 @@ mod proofs {
 
     #[kani::proof]
     #[kani::unwind(34)]
-    fn draft_response() {
-        wire::decodes_back!(DraftResponse, 32);
+    fn prepare_response() {
+        wire::decodes_back!(PrepareResponse, 32);
     }
 
     #[kani::proof]

@@ -1,7 +1,7 @@
 //! The limits of what a program is given when it starts.
 
 use super::limits::{Decode, Field, check, decode_as};
-use crate::{byte_stream, launch, launch_draft, program};
+use crate::{byte_stream, launch, launch_program, program};
 
 fn bytes(before: usize, after: usize) -> Field {
     Field {
@@ -14,9 +14,9 @@ fn bytes(before: usize, after: usize) -> Field {
 #[test]
 fn the_text_of_an_argument_is_bounded() {
     let told: Decode = |body| decode_as::<program::Argument<'_>>(body);
-    let given: Decode = |body| decode_as::<launch_draft::Argument<'_>>(body);
+    let given: Decode = |body| decode_as::<launch_program::Argument<'_>>(body);
     check(told, program::MAX_ARGUMENT, 480, bytes(0, 1));
-    check(given, launch_draft::MAX_ARGUMENT, 480, bytes(0, 1));
+    check(given, launch_program::MAX_ARGUMENT, 480, bytes(0, 1));
 }
 
 #[test]
@@ -27,17 +27,17 @@ fn the_arguments_in_a_message_are_bounded() {
         after,
     };
     let told: Decode = |body| decode_as::<program::ArgumentsResponse<'_>>(body);
-    let given: Decode = |body| decode_as::<launch_draft::ArgumentsRequest<'_>>(body);
+    let given: Decode = |body| decode_as::<launch_program::ArgumentsRequest<'_>>(body);
     check(told, program::MAX_ARGUMENTS, 8, empty(1));
-    check(given, launch_draft::MAX_ARGUMENTS, 8, empty(0));
+    check(given, launch_program::MAX_ARGUMENTS, 8, empty(0));
 }
 
 #[test]
 fn the_value_of_a_variable_is_bounded() {
     let told: Decode = |body| decode_as::<program::Variable<'_>>(body);
-    let given: Decode = |body| decode_as::<launch_draft::Variable<'_>>(body);
+    let given: Decode = |body| decode_as::<launch_program::Variable<'_>>(body);
     check(told, program::MAX_VALUE, 360, bytes(4, 1));
-    check(given, launch_draft::MAX_VALUE, 360, bytes(4, 1));
+    check(given, launch_program::MAX_VALUE, 360, bytes(4, 1));
 }
 
 #[test]
@@ -48,21 +48,21 @@ fn the_variables_in_a_message_are_bounded() {
         after,
     };
     let told: Decode = |body| decode_as::<program::VariablesResponse<'_>>(body);
-    let given: Decode = |body| decode_as::<launch_draft::VariablesRequest<'_>>(body);
+    let given: Decode = |body| decode_as::<launch_program::VariablesRequest<'_>>(body);
     check(told, program::MAX_VARIABLES, 8, empty(1));
-    check(given, launch_draft::MAX_VARIABLES, 8, empty(0));
+    check(given, launch_program::MAX_VARIABLES, 8, empty(0));
 }
 
 #[test]
 fn the_names_are_bounded() {
     let told: Decode = |body| decode_as::<program::LentRequest<'_>>(body);
-    let given: Decode = |body| decode_as::<launch_draft::Variable<'_>>(body);
+    let given: Decode = |body| decode_as::<launch_program::Variable<'_>>(body);
     let started: Decode = |body| {
         let capsule = [&1_u32.to_le_bytes(), body].concat();
-        decode_as::<launch::DraftRequest<'_>>(&capsule)
+        decode_as::<launch::PrepareRequest<'_>>(&capsule)
     };
     check(told, program::MAX_NAME, 128, bytes(0, 0));
-    check(given, launch_draft::MAX_NAME, 128, bytes(0, 5));
+    check(given, launch_program::MAX_NAME, 128, bytes(0, 5));
     check(started, launch::MAX_NAME, 128, bytes(0, 0));
 }
 

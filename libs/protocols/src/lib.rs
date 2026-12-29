@@ -37,7 +37,7 @@ pub mod input_device;
 pub mod install;
 pub mod lane;
 pub mod launch;
-pub mod launch_draft;
+pub mod launch_program;
 pub mod network;
 pub mod network_queue;
 pub mod output_aid;
@@ -96,7 +96,7 @@ macro_rules! every_protocol {
                 install,
                 lane,
                 launch,
-                launch_draft,
+                launch_program,
                 network,
                 network_queue,
                 output_aid,
@@ -136,7 +136,7 @@ macro_rules! every_protocol {
                 health,
                 input,
                 input_device,
-                launch_draft,
+                launch_program,
                 network,
                 output_aid,
                 power_source,
@@ -176,7 +176,7 @@ macro_rules! every_protocol {
                 input_device,
                 install,
                 launch,
-                launch_draft,
+                launch_program,
                 network,
                 network_queue,
                 output_aid,

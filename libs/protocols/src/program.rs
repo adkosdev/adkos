@@ -188,8 +188,8 @@ pub enum Stream {
     Terminal(wire::Handle<crate::terminal::Endpoint>),
     /// A file or the end of a pipe.
     Bytes(wire::Handle<crate::byte_stream::Endpoint>),
-    /// The same as another, on its channel: a terminal obeys what changes
-    /// the whole screen only from the one that reads.
+    /// The same as another, which has a channel of its own: a terminal
+    /// obeys what changes the whole screen only from the one that reads.
     Same(Which),
 }
 

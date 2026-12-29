@@ -1,7 +1,7 @@
 /// Starts programs, for a client that may: a launcher, a shell, or a program
 /// that runs others. The session serves it. What a client may start, and what
 /// that gets at most, is up to the profile, and a client never gets a handle of
-/// what it started but the one that tells how it ends.
+/// what it started: it is told how that ends.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol launch = 46 @since(0) {
@@ -20,6 +20,10 @@ protocol launch = 46 @since(0) {
     /// A signed program in a file. It runs as part of the capsule of the
     /// client: it spends from what that one has and ends with it, but reaches
     /// only what the client lends it.
+    ///
+    /// The session does not trust the file: it copies it once to memory that the
+    /// client pays for, checks and starts that copy, and serves others
+    /// meanwhile.
     struct FromFile {
         file: handle<file>;
         /// Its first argument. Nobody else takes it for what the program is.
@@ -41,8 +45,8 @@ protocol launch = 46 @since(0) {
         not_found = 1,
         /// `limits` asks for more than the client may use.
         refused = 2,
-        /// Too many drafts of this client wait to start, or too many channels
-        /// are lent.
+        /// Too many programs of this client wait to start, or too many
+        /// channels are lent.
         full = 3,
         /// The profile has two of that identifier, by different publishers.
         ambiguous = 4,
@@ -50,7 +54,8 @@ protocol launch = 46 @since(0) {
 
     /// A program to start, to say what it is given. It starts with nothing: not
     /// even what the client has itself, unless the client says so.
-    @1 draft(program: Program) -> (draft: handle<launch_draft>) ! Failure;
+    /// If this fails, a handle sent with it is closed.
+    @1 prepare(program: Program) -> (prepared: handle<launch_program>) ! Failure;
     /// Another channel as this one, to lend to a program that starts others.
     /// What starts through it counts as started by this client.
     @2 lend() -> (launch: handle<launch>) ! Failure;

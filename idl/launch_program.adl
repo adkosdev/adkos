@@ -1,14 +1,17 @@
-/// A program that `launch` is about to start, and what it is given, which it
-/// asks for through `program`. A call that fails changes nothing. Closing the
-/// channel before the program started starts nothing, and closes what was lent.
+/// A program that a client of `launch` starts: before, what it is given, which
+/// it asks for through `program`; after, how it ends. A call that fails changes
+/// nothing here, but a handle sent with it is closed. Closing the channel
+/// before the session started the program starts nothing, and after that does
+/// nothing to the program.
 ///
 /// A program that is a capsule has rights of its own, which its client must
-/// not steer. So it takes no variables, takes arguments only if its manifest
-/// says so, and takes an object only if the manifest asks for one like it and
-/// the person confirms it to the base, unless the profile allows it before.
+/// not steer. So it takes no variables, and takes arguments only if its
+/// manifest says so. It takes a directory, a stream, a pipe or an object only
+/// if the manifest asks for one like it and the person confirms it to the base;
+/// else it is `refused`.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
-protocol launch_draft = 47 @since(0) {
+protocol launch_program = 47 @since(0) {
     const MAX_NAME = 128;
     const MAX_ARGUMENT = 480;
     const MAX_ARGUMENTS = 8;
@@ -46,7 +49,8 @@ protocol launch_draft = 47 @since(0) {
         too_large = 2,
         /// A text with a NUL, a name that is empty or holds `=`, a part of a
         /// variable that does not go on with the one before, or a stream that
-        /// is the same as none or as itself.
+        /// is the same as one without a channel of its own, which `start`
+        /// tells.
         bad_text = 3,
         /// An argument or a variable lacks its last part.
         unfinished = 4,
@@ -56,8 +60,26 @@ protocol launch_draft = 47 @since(0) {
         unsigned = 6,
         /// Too little memory is left, or too few handles or programs.
         no_memory = 7,
-        /// The program is starting or started, or for `stop` is not yet.
+        /// The program is starting or started, or for `stop` and `kill` did
+        /// not start yet.
         not_now = 8,
+    }
+
+    /// What the kernel ended a program for, as in `process`.
+    enum Cause : u32 {
+        other = 0,
+        not_started = 1,
+        stopped = 2,
+        memory = 3,
+        instruction = 4,
+        arithmetic = 5,
+        control_flow = 6,
+    }
+
+    union End {
+        /// It ended by itself, with this code.
+        @1 exited: u64;
+        @2 killed: Cause;
     }
 
     /// Adds arguments after those it has. The first, its name, is there
@@ -70,17 +92,22 @@ protocol launch_draft = 47 @since(0) {
     /// Lends an object under a name, in place of the one of that name.
     @5 lend(name: string<MAX_NAME>, object: handle) -> () ! Failure;
     /// The other end of a new pipe, whose first is that stream of the program.
+    /// If the program ends without taking a stream, its end closes.
     @6 pipe(which: Which) -> (end: handle<byte_stream>) ! Failure;
     /// Starts it, and answers at once. Then comes `started` or `failed`, which
     /// may take as long as the person does to confirm.
     @7 start() -> () ! Failure;
-    /// It runs. The handle tells how it ends and can end it, and closing it does
-    /// neither. Of a capsule it tells no addresses. If nobody is there to get
-    /// this, the program is ended.
-    @8 event started(process: handle<process>);
-    /// It did not start, and the draft is as it was.
+    /// It runs.
+    @8 event started();
+    /// It did not start, and all is as before `start`.
     @9 event failed(why: Failure);
-    /// Asks the program, once it started, to end within this time, as `stop` of
-    /// `program` tells it. The session may give it less.
+    /// Asks the program to end within this time, as `stop` of `program` tells
+    /// it, which is at least 5 s and at most what the session allows. Asked
+    /// again it may only get shorter, and after the program ended it does
+    /// nothing.
     @10 stop(within: u64) -> () ! Failure;
+    /// Ends it now, if it did not end before.
+    @11 kill() -> () ! Failure;
+    /// It ended, and what it did not take of what it was given is closed.
+    @12 event ended(end: End);
 }

@@ -46,8 +46,8 @@ protocol program = 45 @since(0) {
         @1 terminal: handle<terminal>;
         /// A file or the end of a pipe.
         @2 bytes: handle<byte_stream>;
-        /// The same as another, on its channel: a terminal obeys what changes
-        /// the whole screen only from the one that reads.
+        /// The same as another, which has a channel of its own: a terminal
+        /// obeys what changes the whole screen only from the one that reads.
         @3 same: Which;
     }
 

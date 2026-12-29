@@ -7,7 +7,8 @@ itself with a system call and gives them one text
 - [`launch`](../idl/launch.adl): a launcher, a shell or a program that runs
   others asks for one to be started. The session serves it
   ([capsules](capsules.md#session-and-launcher)).
-- [`launch_draft`](../idl/launch_draft.adl): that program while it is prepared.
+- [`launch_program`](../idl/launch_program.adl): that program: what
+  it is given before it starts, and how it ends.
 - [`program`](../idl/program.adl): what the program itself asks for once it runs.
   It asks the session, on the channel that every program has to the one who
   started it, so the kernel knows nothing of arguments, variables or settings.
@@ -32,10 +33,10 @@ They become [limits](limits.md) with tests when they are served.
 | --- | --- | --- |
 | Arguments and variables, names included | 256 KiB of text in 4096 pieces | `too_large` |
 | Objects lent by name | 16 | `too_large` |
-| Drafts of one client that did not start | 4 | `full` |
+| Programs of one client that did not start | 4 | `full` |
 | Channels lent and not closed, of all that come from one | 16 | `full` |
 | Bytes that a pipe holds | 64 KiB | Less, or nothing, is written |
-| Time from `stop` until the program is ended | at least 5 s | it is ended |
+| Time from `stop` until the program is ended | 5 s | It is ended |
 
 Variables are no place for secrets: a program often hands its own to all those it
 starts. A secret is lent as an object, by name.
@@ -53,9 +54,13 @@ starts. A secret is lent as an object, by name.
 | `process::Command` | `launch`, with a file. A name with a `/` is a path from the directory; one without is looked up only among the objects lent, never in the directory, where anyone may have left a file of that name |
 | What a `Command` inherits | `std` gives the program's own variables, directory and streams, as everywhere, unless told otherwise |
 | `Stdio::piped`, `null`, a `ChildStdout` as input | `pipe`; no stream; the `byte_stream` as it is |
-| `Child::wait`, `kill` | The events of the `process` handle; ending the process with it |
+| `Child::wait`, `kill` | `ended` and `kill` of `launch_program` |
 | `process::id`, `Child::id` | A number drawn at random when it starts, which nothing takes |
 | `Command::exec`, `pre_exec`, signals, user and group | Do not exist |
+
+`std` finds the channel to `launch` among the objects lent, under the name
+`adkos.launch`; without it, `Command` fails. Names that begin with `adkos.` are kept
+for this document, and `Command` never takes one for a program.
 
 ### Exit codes
 

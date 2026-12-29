@@ -26,7 +26,7 @@ pub const MAX_DATA: usize = 4064;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
-    /// It goes the other way.
+    /// It goes the other way, or `most` is 0.
     #[default]
     Refused,
     /// Nobody reads the pipe any more.
@@ -74,7 +74,7 @@ impl wire::Wire<'_> for Failure {
 }
 
 /// The next bytes, without waiting for more, and whether it has ended:
-/// after them no more come.
+/// after them no more come. `most` is at least 1.
 ///
 /// Fails with [`Failure`].
 pub const READ: u32 = 1;
@@ -210,8 +210,11 @@ impl wire::Wire<'_> for WriteResponse {
     }
 }
 
-/// A `read` that gave nothing, or a `write` that took only some, may be
-/// tried again. It is sent once after each of those.
+/// After a `read` that gave nothing and did not say `ended`, or a `write`
+/// that took only some, it is worth trying again: there are bytes or room,
+/// or the other end closed. It is sent once for all such calls before it. It
+/// may come before their answers, if these travel on a lane, so a client
+/// remembers it.
 pub const READY: u32 = 3;
 
 /// The event of [`READY`].
