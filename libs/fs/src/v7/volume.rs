@@ -60,6 +60,8 @@ pub enum Error {
     /// blocks if it has a key of its own, and in clear otherwise.
     WrongContent,
     BadName,
+    /// As many files are aside as may be.
+    TooManyAside,
 }
 
 impl From<Refused> for Error {

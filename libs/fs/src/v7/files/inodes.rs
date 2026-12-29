@@ -46,9 +46,14 @@ impl<D: Device> Files<D> {
 
     /// Records the size and the dates of `inode`; its extents have entries of
     /// their own. An orphan has none: what is left of it goes in this commit, or
-    /// that is a block commit. No operation changes when a file was made.
+    /// that is a block commit, as is any that changes a file made aside. No
+    /// operation changes when a file was made, and a file that has another after
+    /// it in the unfinished list waits there, so no log takes its commit.
     fn record_set(&mut self, number: u64, old: &Inode, inode: &Inode) {
         if inode.kind == Kind::Orphan {
+            if self.aside.contains_key(&number) {
+                self.record.refuse();
+            }
             return;
         }
         let entry = Entry::Set {
@@ -73,6 +78,7 @@ impl<D: Device> Files<D> {
             extents: inode.extents,
             extent_tree: inode.extent_tree,
             tree_owner: inode.tree_owner,
+            next: inode.next,
             ..*old
         };
         if recorded != *inode {
