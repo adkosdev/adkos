@@ -35,11 +35,14 @@ pub mod input;
 pub mod input_device;
 pub mod install;
 pub mod lane;
+pub mod launch;
+pub mod launch_draft;
 pub mod network;
 pub mod network_queue;
 pub mod output_aid;
 pub mod power_source;
 pub mod process;
+pub mod program;
 #[cfg(test)]
 pub mod sample;
 pub mod screen;
@@ -90,10 +93,13 @@ macro_rules! every_protocol {
                 input_device,
                 install,
                 lane,
+                launch,
+                launch_draft,
                 network,
                 network_queue,
                 output_aid,
                 power_source,
+                program,
                 screen,
                 sealed,
                 sensor,
@@ -131,6 +137,7 @@ macro_rules! every_protocol {
                 output_aid,
                 power_source,
                 process,
+                program,
                 sensor,
                 serial,
                 terminal,
@@ -163,10 +170,13 @@ macro_rules! every_protocol {
                 i2c,
                 input_device,
                 install,
+                launch,
+                launch_draft,
                 network,
                 network_queue,
                 output_aid,
                 power_source,
+                program,
                 sealed,
                 sensor,
                 serial,

@@ -320,6 +320,20 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes written to a terminal in one message | `libs/protocols/src/terminal.rs::MAX_WRITE` | `libs/protocols/src/tests/terminals.rs::the_bytes_written_at_once_are_bounded` |
 | Bytes of typed or pasted text in one input of a terminal; a longer text comes in several | `libs/protocols/src/terminal.rs::MAX_TEXT` | `libs/protocols/src/tests/terminals.rs::the_text_of_an_input_is_bounded` |
 | Inputs of a terminal taken at once | `libs/protocols/src/terminal.rs::MAX_INPUTS` | `libs/protocols/src/tests/terminals.rs::the_inputs_taken_at_once_are_bounded` |
+| Bytes of an argument in one piece; a longer one takes several, as a program is told it | `libs/protocols/src/program.rs::MAX_ARGUMENT` | `libs/protocols/src/tests/launches.rs::the_text_of_an_argument_is_bounded` |
+| Arguments, or pieces of them, in one message, as a program is told them | `libs/protocols/src/program.rs::MAX_ARGUMENTS` | `libs/protocols/src/tests/launches.rs::the_arguments_in_a_message_are_bounded` |
+| Bytes of the value of a variable in one piece; a longer one takes several, as a program is told it | `libs/protocols/src/program.rs::MAX_VALUE` | `libs/protocols/src/tests/launches.rs::the_value_of_a_variable_is_bounded` |
+| Variables, or pieces of them, in one message, as a program is told them | `libs/protocols/src/program.rs::MAX_VARIABLES` | `libs/protocols/src/tests/launches.rs::the_variables_in_a_message_are_bounded` |
+| Bytes of the name of a variable or an object, as a program is told it | `libs/protocols/src/program.rs::MAX_NAME` | `libs/protocols/src/tests/launches.rs::the_names_are_bounded` |
+| Bytes of an argument in one piece; a longer one takes several, as a program to start is given it | `libs/protocols/src/launch_draft.rs::MAX_ARGUMENT` | `libs/protocols/src/tests/launches.rs::the_text_of_an_argument_is_bounded` |
+| Arguments, or pieces of them, in one message, as a program to start is given them | `libs/protocols/src/launch_draft.rs::MAX_ARGUMENTS` | `libs/protocols/src/tests/launches.rs::the_arguments_in_a_message_are_bounded` |
+| Bytes of the value of a variable in one piece; a longer one takes several, as a program to start is given it | `libs/protocols/src/launch_draft.rs::MAX_VALUE` | `libs/protocols/src/tests/launches.rs::the_value_of_a_variable_is_bounded` |
+| Variables, or pieces of them, in one message, as a program to start is given them | `libs/protocols/src/launch_draft.rs::MAX_VARIABLES` | `libs/protocols/src/tests/launches.rs::the_variables_in_a_message_are_bounded` |
+| Bytes of the name of a variable or an object, as a program to start is given it | `libs/protocols/src/launch_draft.rs::MAX_NAME` | `libs/protocols/src/tests/launches.rs::the_names_are_bounded` |
+| Bytes of the name of a program to start | `libs/protocols/src/launch.rs::MAX_NAME` | `libs/protocols/src/tests/launches.rs::the_names_are_bounded` |
+| Bytes of a language tag in the settings of a program | `libs/protocols/src/program.rs::MAX_TAG` | `libs/protocols/src/tests/launches.rs::the_tags_of_the_settings_are_bounded` |
+| Languages in the settings of a program | `libs/protocols/src/program.rs::MAX_LANGUAGES` | `libs/protocols/src/tests/launches.rs::the_languages_are_bounded` |
+| Bytes of the time zone in the settings of a program | `libs/protocols/src/program.rs::MAX_ZONE` | `libs/protocols/src/tests/launches.rs::the_time_zone_is_bounded` |
 
 ## Not limits
 

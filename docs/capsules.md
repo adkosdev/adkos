@@ -162,7 +162,7 @@ record that the base never requires.
   (a kiosk has a device session without login). It holds the session's handles,
   applies the profile and starts capsules.
 - A **launcher** is an ordinary capsule with no privilege. It asks the session
-  to start a capsule through a `launch` protocol and never receives that
+  to start a capsule through the [`launch`](launch.md) protocol and never receives that
   capsule's handles. It places the windows of what it started, but cannot read
   their contents or their input; it sees a title and an icon. It may propose
   an object for the capsule it starts, but the session grants it only after the

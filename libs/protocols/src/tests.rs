@@ -8,6 +8,7 @@ mod buses;
 mod classes;
 mod devices;
 mod displays;
+mod launches;
 mod limits;
 mod networks;
 mod sealed;

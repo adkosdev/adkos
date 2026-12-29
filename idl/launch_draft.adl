@@ -1,0 +1,78 @@
+/// A program that `launch` is about to start, and what it is given, which it
+/// asks for through `program`. Closing the channel before `start` starts
+/// nothing, and closes what was lent.
+///
+/// A program that is a capsule of its own takes an object only if its manifest
+/// asks for one like it, and only once the person confirms it to the base,
+/// unless the profile allows it before.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol launch_draft = 47 @since(0) {
+    const MAX_NAME = 128;
+    const MAX_ARGUMENT = 480;
+    const MAX_ARGUMENTS = 8;
+    const MAX_VALUE = 360;
+    const MAX_VARIABLES = 8;
+
+    /// As in `program`.
+    struct Argument {
+        text: string<MAX_ARGUMENT>;
+        last: bool;
+    }
+
+    /// As in `program`.
+    struct Variable {
+        name: string<MAX_NAME>;
+        value: string<MAX_VALUE>;
+        last: bool;
+    }
+
+    /// As in `program`.
+    enum Which : u8 { input = 0, output = 1, errors = 2 }
+
+    /// As in `program`.
+    struct FileFrom {
+        file: handle<file>;
+        offset: u64;
+    }
+
+    /// As in `program`.
+    union Stream {
+        @1 terminal: handle<terminal>;
+        @2 file: FileFrom;
+    }
+
+    enum Failure : u32 {
+        /// The program does not take it, the profile forbids it, or the person
+        /// said no.
+        refused = 1,
+        /// More than a program may be given.
+        too_large = 2,
+        /// A name that is empty or holds `=` or a NUL, or a part of a
+        /// variable that does not go on with the one before.
+        bad_name = 3,
+        /// An argument or a variable lacks its last part.
+        unfinished = 4,
+        /// It is no program, or not one for this machine.
+        not_a_program = 5,
+        /// Its signature does not verify.
+        unsigned = 6,
+        /// Too little memory is left, or too few handles or programs.
+        no_memory = 7,
+    }
+
+    /// Adds arguments after those it has. The first, its name, is there
+    /// already.
+    @1 arguments(arguments: vec<Argument, MAX_ARGUMENTS>) -> () ! Failure;
+    /// Adds variables. One given again takes the place of the first.
+    @2 variables(variables: vec<Variable, MAX_VARIABLES>) -> () ! Failure;
+    @3 directory(directory: handle<file>) -> () ! Failure;
+    @4 stream(which: Which, stream: Stream) -> () ! Failure;
+    /// Lends an object under a name, in place of the one of that name.
+    @5 lend(name: string<MAX_NAME>, object: handle) -> () ! Failure;
+    /// Starts it. It answers once the program runs, so it may wait for the
+    /// person to confirm. The handle tells how the program ends and can end it,
+    /// and closing it does neither. After it starts, the draft is over; after a
+    /// failure it stays as it was.
+    @6 start() -> (process: handle<process>) ! Failure;
+}
