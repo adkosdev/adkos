@@ -1,10 +1,9 @@
 //! The channels that `files` has open to directories and files, each with its
-//! level, the memory lent on it and the events its client was not told yet.
+//! level and the memory lent on it.
 //!
 //! Attack: `fuzz serve_directory`
 
 use alloc::collections::BTreeMap;
-use alloc::vec::Vec;
 
 use adkos_fs::v7::files::{Files, ROOT};
 use adkos_fs::v7::volume::Device;
@@ -31,14 +30,27 @@ pub struct LentFiles {
     channels: Channels,
     sessions: BTreeMap<u64, Session>,
     kernel: Kernel,
-    /// The clients to tell that something changed.
-    due: Vec<u64>,
 }
 
-/// The memory lent, mapped for as long as it is.
+/// The memory that was used last, which is all that is mapped, since a process
+/// may map little at once.
 #[derive(Debug, Default)]
 struct Kernel {
-    lent: BTreeMap<u64, Shared>,
+    mapped: Option<(u64, Shared)>,
+}
+
+impl Kernel {
+    fn map(&mut self, memory: u64) -> Option<&Shared> {
+        if self
+            .mapped
+            .as_ref()
+            .is_none_or(|(known, _)| *known != memory)
+        {
+            self.mapped = None;
+            self.mapped = Some((memory, Shared::map_lent(memory).ok()?));
+        }
+        self.mapped.as_ref().map(|(_, lent)| lent)
+    }
 }
 
 impl LentFiles {
@@ -51,13 +63,12 @@ impl LentFiles {
             owner: ROOT,
             rights: directory::Rights::ALL,
         };
-        channels.lend(whole, MAX_CHANNELS);
+        channels.lend(whole, u32::try_from(MAX_CHANNELS).unwrap_or(0));
         Self {
             first,
             channels,
             sessions: BTreeMap::new(),
             kernel: Kernel::default(),
-            due: Vec::new(),
         }
     }
 
@@ -109,7 +120,6 @@ impl LentFiles {
             answer_directory(&mut service, channel, (header, body, moved), level, answer)
         }
         .map_err(|_| Error::BadCall)?;
-        self.due.extend(self.channels.take_due());
         let given = (count == 1).then_some(handles[0]);
         if header.transaction == 0 {
             given.into_iter().for_each(release);
@@ -123,7 +133,6 @@ impl LentFiles {
     /// Forgets a channel whose client closed it.
     pub fn close(&mut self, channel: u64) {
         self.sessions.remove(&channel);
-        self.due.retain(|due| *due != channel);
         for memory in self.channels.close(channel) {
             self.kernel.end(memory);
         }
@@ -133,14 +142,13 @@ impl LentFiles {
     /// Tells the clients that watch what changed, and whether all could be told:
     /// one that does not take its messages is told later.
     pub fn tell(&mut self) -> bool {
-        self.due.retain(|due| {
+        self.channels.tell(|channel| {
             let event = directory::Event::Changed(directory::ChangedEvent::default());
-            let sent = protocol::send_with(*due, |bytes, handles| {
+            let sent = protocol::send_with(channel, |bytes, handles| {
                 event.encode(directory::SINCE, bytes, handles)
             });
-            sent == Err(Error::WouldBlock)
-        });
-        self.due.is_empty()
+            sent != Err(Error::WouldBlock)
+        })
     }
 }
 
@@ -203,33 +211,24 @@ impl Pairs for Kernel {
 
 impl Memories for Kernel {
     fn size(&mut self, memory: u64) -> Option<u64> {
-        if let Some(lent) = self.lent.get(&memory) {
-            return Some(size(lent));
-        }
-        let lent = Shared::map_lent(memory).ok()?;
-        let size = size(&lent);
-        self.lent.insert(memory, lent);
-        Some(size)
+        let lent = self.map(memory)?;
+        Some(size_of_val(lent.words()) as u64)
     }
 
     fn read(&mut self, memory: u64, at: u64, bytes: &mut [u8]) -> bool {
         let at = usize::try_from(at).unwrap_or(usize::MAX);
-        let lent = self.lent.get(&memory);
+        let lent = self.map(memory);
         lent.is_some_and(|lent| lent.read_bytes(at, bytes) == bytes.len())
     }
 
     fn write(&mut self, memory: u64, at: u64, bytes: &[u8]) -> bool {
         let at = usize::try_from(at).unwrap_or(usize::MAX);
-        let lent = self.lent.get(&memory);
+        let lent = self.map(memory);
         lent.is_some_and(|lent| lent.write_bytes(at, bytes) == bytes.len())
     }
 
     fn end(&mut self, memory: u64) {
-        self.lent.remove(&memory);
+        self.mapped.take_if(|(known, _)| *known == memory);
         release(memory);
     }
-}
-
-fn size(lent: &Shared) -> u64 {
-    core::mem::size_of_val(lent.words()) as u64
 }
