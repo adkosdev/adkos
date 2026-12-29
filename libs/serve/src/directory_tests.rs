@@ -562,6 +562,7 @@ fn a_list_tells_each_name_once_whatever_changes_meanwhile() {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), count);
+        assert_eq!(served.list(HOME, "").unwrap().1, count > MAX_ENTRIES);
         served.make(HOME, &format!("n{count}")).unwrap();
     }
 
