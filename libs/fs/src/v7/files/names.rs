@@ -4,6 +4,7 @@
 //! `libs/fs/src/v7/files/tree_props.rs::a_tree_is_what_was_done_to_it`
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 use adkos_bytes::le;
 
@@ -90,37 +91,69 @@ impl<D: Device> Files<D> {
     }
 
     /// Visits every entry of the directory until `visit` returns false: leaf by
-    /// leaf in the order of the hash, and in a leaf as they were added.
+    /// leaf in the order of the hash, and in a leaf as they were added. With
+    /// `after`, those that come after that name, there or not, or from the first
+    /// one if it is empty, in the order of their hash and then of their name,
+    /// which no change of the directory moves.
     pub(super) fn each_name(
         &mut self,
         inode: &Inode,
+        after: Option<&[u8]>,
         mut visit: impl FnMut(&Entry) -> bool,
     ) -> Result<(), Error> {
-        if inode.size != 0 {
-            self.each_below(inode, 0, None, &mut visit)?;
+        if inode.size == 0 {
+            return Ok(());
         }
+        let after = match after {
+            None => None,
+            Some([]) => Some((0, &[][..])),
+            Some(name) => Some((self.hash(name)?, name)),
+        };
+        self.each_below(inode, 0, None, after, &mut visit)?;
         Ok(())
     }
 
     /// Visits the entries of the node `logical` and of those below it, eight
-    /// deep at most since each shares more bits. False once `visit` does.
+    /// deep at most since each shares more bits, but reads no node that has
+    /// only names before `after`. False once `visit` does.
     fn each_below(
         &mut self,
         inode: &Inode,
         logical: u64,
         above: Option<&Found>,
+        after: Option<(u64, &[u8])>,
         visit: &mut impl FnMut(&Entry) -> bool,
     ) -> Result<bool, Error> {
         let found = self.read_name_node(inode, logical)?;
         if !hangs_from(&found, above) {
             return Err(CORRUPT);
         }
-        let children = match &found.node.content {
-            Content::Leaf(entries) => return Ok(entries.iter().all(visit)),
-            Content::Inner(children) => children.chunk_by(|one, next| one == next),
+        let children = match (&found.node.content, after) {
+            (Content::Leaf(entries), None) => return Ok(entries.iter().all(visit)),
+            (Content::Leaf(entries), Some(after)) => {
+                let key = self.name_key()?;
+                let hashed = entries
+                    .iter()
+                    .map(|entry| (siphash(key, &entry.name), entry));
+                let mut later: Vec<_> = hashed
+                    .filter(|(hash, entry)| (*hash, &*entry.name) > after)
+                    .collect();
+                later.sort_unstable_by_key(|(hash, entry)| (*hash, &entry.name));
+                return Ok(later.into_iter().all(|(_, entry)| visit(entry)));
+            }
+            (Content::Inner(children), _) => children,
         };
-        for child in children.filter_map(|same| same.first()) {
-            if !self.each_below(inode, *child, Some(&found), visit)? {
+        let prefix = found.node.prefix;
+        let first = match after {
+            Some((hash, _)) if prefix.leads(hash) => Prefix::place(hash, prefix.len()),
+            _ => 0,
+        };
+        let children = children.get(first..).unwrap_or_default();
+        for child in children
+            .chunk_by(|one, next| one == next)
+            .filter_map(|same| same.first())
+        {
+            if !self.each_below(inode, *child, Some(&found), after, visit)? {
                 return Ok(false);
             }
         }
@@ -263,7 +296,7 @@ fn hangs_from(found: &Found, above: Option<&Found>) -> bool {
 const fn leaf(prefix: Prefix) -> Node {
     Node {
         prefix,
-        content: Content::Leaf(alloc::vec::Vec::new()),
+        content: Content::Leaf(Vec::new()),
     }
 }
 

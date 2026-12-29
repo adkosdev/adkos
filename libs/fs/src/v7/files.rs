@@ -193,6 +193,8 @@ mod damage_props;
 #[cfg(test)]
 mod encrypted_props;
 #[cfg(test)]
+mod handle_props;
+#[cfg(test)]
 mod keyed_props;
 #[cfg(test)]
 mod log_props;

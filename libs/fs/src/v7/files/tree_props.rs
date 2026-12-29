@@ -70,7 +70,7 @@ pub(super) fn check_whole(files: &mut Files<&mut Disk>) {
         found.extend(mapped);
         if inode.kind == Kind::Directory {
             files
-                .each_name(&inode, |entry| {
+                .each_name(&inode, None, |entry| {
                     assert!(inodes.insert(entry.inode), "{} has two names", entry.inode);
                     waiting.push(entry.inode);
                     true
@@ -139,6 +139,7 @@ enum Operation {
     Write(String, u32, u32, u8),
     Replace(String, u32, u8),
     Resize(String, u32),
+    Date(String, u64),
     Remove(String),
     Rename(String, String),
 }
@@ -156,6 +157,7 @@ fn operation() -> impl Strategy<Value = Operation> {
         2 => (path.clone(), size.clone(), 1..=255_u8)
             .prop_map(|(path, len, byte)| Operation::Replace(path, len, byte)),
         2 => (path.clone(), size).prop_map(|(path, size)| Operation::Resize(path, size)),
+        1 => (path.clone(), any::<u64>()).prop_map(|(path, date)| Operation::Date(path, date)),
         2 => path.clone().prop_map(Operation::Remove),
         2 => (path.clone(), path).prop_map(|(from, to)| Operation::Rename(from, to)),
     ]
@@ -241,6 +243,7 @@ fn expected(model: &Model, operation: &Operation) -> (Result<(), Error>, Model) 
     | Operation::Write(path, ..)
     | Operation::Replace(path, ..)
     | Operation::Resize(path, _)
+    | Operation::Date(path, _)
     | Operation::Remove(path)
     | Operation::Rename(path, _)) = operation;
     if let Operation::Create(..) | Operation::CreateWith(..) = operation {
@@ -285,6 +288,7 @@ fn expected(model: &Model, operation: &Operation) -> (Result<(), Error>, Model) 
             content.resize(*size as usize, 0);
             after.insert(path.clone(), Some(content));
         }
+        Operation::Date(..) if old.is_some() => {}
         _ => return refuse(Error::IsDirectory),
     }
     (Ok(()), after)
@@ -349,9 +353,32 @@ fn run(files: &mut Files<&mut Disk>, operation: &Operation) -> Result<(), Error>
             let (owner, _) = files.lookup(path)?;
             files.resize(owner, (*size).into(), 5)
         }
+        Operation::Date(path, date) => {
+            let (owner, _) = files.lookup(path)?;
+            files.set_date(owner, *date, 5)
+        }
         Operation::Remove(path) => files.remove(path, 6),
-        Operation::Rename(from, to) => files.rename(from, to, 7),
+        Operation::Rename(from, to) => match below_one(files, from, to) {
+            Some((base, from, to)) => files.rename_below(base, from, to, 7),
+            None => files.rename(from, to, 7),
+        },
     }
+}
+
+/// The first directory of two paths that both go through, and what is left of
+/// each.
+fn below_one<'p>(
+    files: &mut Files<&mut Disk>,
+    from: &'p str,
+    to: &'p str,
+) -> Option<(Owner, &'p str, &'p str)> {
+    let [(base, from), (other, to)] =
+        [from, to].map(|path| path[1..].split_once('/').unwrap_or((path, "")));
+    if base != other || from.is_empty() || to.is_empty() {
+        return None;
+    }
+    let (owner, inode) = files.lookup(base).ok()?;
+    (inode.kind == Kind::Directory).then_some((owner, from, to))
 }
 
 /// The power goes after `left` writes and flushes, and after `again` more in the
@@ -931,35 +958,6 @@ fn a_damaged_inode_hides_no_other_name() {
     assert_eq!(files.remove("39", 1), Err(Error::NotFound));
     let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
     assert_eq!(files.list(ROOT, 0, usize::MAX), Ok(Vec::new()));
-}
-
-#[test]
-fn a_page_of_names_reads_only_their_inodes() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, MIN_BLOCKS);
-    for at in 0..300 {
-        files.create(&format!("{at}"), Kind::File, 1).unwrap();
-    }
-    let all = files.list(ROOT, 0, usize::MAX).unwrap();
-    for (first, most) in [
-        (0, 1),
-        (0, 7),
-        (150, 7),
-        (299, 7),
-        (300, 7),
-        (usize::MAX, 7),
-    ] {
-        let page = files.list(ROOT, first, most).unwrap();
-        let expected: Vec<_> = all.iter().skip(first).take(most).collect();
-        assert_eq!(page.iter().collect::<Vec<_>>(), expected);
-    }
-    files.volume.commit().unwrap();
-    let mut reads = |most| {
-        let before = files.volume.device().reads;
-        files.list(ROOT, 0, most).unwrap();
-        files.volume.device().reads - before
-    };
-    assert!(10 * reads(2) < reads(300));
 }
 
 #[test]
