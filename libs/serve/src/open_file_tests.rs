@@ -284,9 +284,9 @@ fn memory_is_used_only_where_it_reaches() {
     assert_eq!(served.read_into(file, 0, (region + 1, 0), 1), Err(no));
     let other = served.file(READ);
     assert_eq!(served.read_into(other, 0, (region, 0), 1), Err(no));
-    let read_only = served.lend_memory(file, 8, vec![1; 7]).unwrap();
-    assert_eq!(served.read_into(file, 0, (read_only, 0), 1), Err(no));
-    assert_eq!(served.write_from(file, None, (read_only, 0), 7), Ok(8));
+    let odd = served.lend_memory(file, 8, vec![1; 7]).unwrap();
+    assert_eq!(served.read_into(file, 0, (odd, 0), 1), Err(no));
+    assert_eq!(served.write_from(file, None, (odd, 0), 7), Ok(8));
     assert_eq!(served.lend_again(file, 99), Err(Failure::Refused));
 }
 

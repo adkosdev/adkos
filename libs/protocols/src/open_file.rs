@@ -484,11 +484,11 @@ pub struct DateResponse;
 wire::empty!(DateResponse);
 
 /// Lends memory for `read_into` and `write_from`, which is named by the
-/// number returned. Refused for memory the client holds for a limited time.
-/// One held only to read serves only to write from. Only the channel that
-/// lent it can name it. The loan ends when `take_back` is answered or, once
-/// that channel closed, when no call uses the memory any more: a client that
-/// wants to use it again waits for `take_back`.
+/// number returned. Refused for memory that the client holds only to read
+/// or for a limited time. Only the channel that lent it can name it. The
+/// loan ends when `take_back` is answered or, once that channel closed,
+/// when no call uses the memory any more: a client that wants to use it
+/// again waits for `take_back`.
 ///
 /// Fails with [`Failure`].
 pub const LEND_MEMORY: u32 = 7;

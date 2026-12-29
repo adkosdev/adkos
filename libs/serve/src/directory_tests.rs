@@ -66,7 +66,7 @@ impl Memories for Ends {
         true
     }
 
-    /// Memory of an odd length was lent only to read.
+    /// Memory of an odd length takes nothing, as if it was cut meanwhile.
     fn write(&mut self, memory: u64, at: u64, bytes: &[u8]) -> bool {
         let at = usize::try_from(at).unwrap();
         let lent = self.lent.get_mut(&memory).unwrap();

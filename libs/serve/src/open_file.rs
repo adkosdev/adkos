@@ -32,8 +32,7 @@ pub trait Memories {
     fn size(&mut self, memory: u64) -> Option<u64>;
     /// Copies what `memory` holds from `at` on; false when it does not reach.
     fn read(&mut self, memory: u64, at: u64, bytes: &mut [u8]) -> bool;
-    /// Copies `bytes` to `memory` from `at` on; false when they do not fit or it
-    /// was lent only to read.
+    /// Copies `bytes` to `memory` from `at` on; false when they do not fit.
     fn write(&mut self, memory: u64, at: u64, bytes: &[u8]) -> bool;
     /// Lets go of it.
     fn end(&mut self, memory: u64);
