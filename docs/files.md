@@ -17,13 +17,14 @@ There is no owner, group or mode to check: who holds the channel may.
 
 | Call | Once it is answered |
 | --- | --- |
-| Those of a `directory` | On the disk, whole. Of those not answered, either whole or not there |
-| `write` with `durable`, and `write_from` | On the disk |
-| `write` without it, `resize`, `date` | Nothing is promised until the next `sync` that goes well |
-| `sync` | On the disk, all that was written to that file before |
-| `place` | The new file is there, whole. Before, the old one, whole |
+| Those of a `directory` | Each whole or not there, in their order; all on the disk after its `sync` |
+| `write` and `write_from` with `durable` | On the disk |
+| Either without it, `resize`, `date` | Nothing is promised until the next `sync` that goes well |
+| `sync` of a file | On the disk, all that was written to it before, and its name |
+| `place` | The old bytes or the new ones, whole; with `durable`, the new ones |
 
-A service may put more on the disk than it promises. A disk that says that it
+A service may put more on the disk than it promises, and today's does: each call
+that it answers is there. A disk that says that it
 wrote and did not is out of what the base can promise
 ([known debt](debt.md#known-debt)).
 
@@ -37,9 +38,9 @@ These are the least that a program may count on. They become
 
 | What | How much | Past it |
 | --- | --- | --- |
-| Channels open at once, of all that come from one that was lent | 64 | `full` |
+| Channels open at once that come from one to a directory, unless `enter` said another number | 256 | `full` |
 | Regions of memory lent by one channel of a file | 8 | `full` |
-| Names that changed and nobody took yet, in a directory that is watched | 64 | One empty name: list it again |
+| Names that changed and nobody took yet, in a directory that is watched | 64 | `lost`: list it again |
 
 ## `std`
 
@@ -52,21 +53,25 @@ These are the least that a program may count on. They become
 | `File::set_len`, `set_modified`, `metadata` | `resize`, `date`, `about` |
 | `File::try_clone` | `lend`. The place of the file is of the program and shared by both, as elsewhere |
 | `File::try_lock` | Fails as unsupported; `alone` when it is opened keeps others out |
-| `read_dir`, `create_dir`, `remove_file`, `remove_dir`, `rename` | `list`, `make`, `remove`, `move_to` with `replace` |
-| `write` | `aside`, `write` and `place`, so nobody sees half of it. A program that opens and writes itself chooses |
+| `read_dir`, `create_dir`, `remove_file`, `remove_dir` | `list`, `make`, `remove` with its kind |
+| `rename` | `move_to` with `replace`. A directory never takes the place of another |
+| `write` | `open` with `make` and `empty`, and `write`. To have nobody see half of a file, a program uses `aside` and `place` |
+| The name of a new file | As the program gives it. Those that [the file system](volume/adkfs.md) does not take, such as one with an accent written apart from its letter, fail |
 | Permissions, links, `canonicalize` | Do not exist: they fail as unsupported, and only `readonly` tells whether `write` was given |
 
-A file that is removed is gone for who has it open, which tells `gone`, unlike on
-Unix, where it lives on until the last one closes it.
+A file that is removed is gone for who has it open, which is told `gone`, unlike
+on Unix, where it lives on until the last one closes it. A program that wants a
+file nobody else sees asks for one with `aside` and never places it.
 
 | `io::ErrorKind` | Told by |
 | --- | --- |
 | `NotFound` | `not_found`, `gone` |
-| `PermissionDenied`, `InvalidInput` | `refused`; `bad_name`, `refused` for a value out of range |
+| `PermissionDenied`, `InvalidInput` | `refused`; `bad_name`, `bad_value` |
 | `AlreadyExists`, `DirectoryNotEmpty` | `exists`, `not_empty` |
 | `NotADirectory`, `IsADirectory` | `not_directory`, `is_directory` |
 | `ResourceBusy`, `QuotaExceeded` | `busy`, `full` |
 | `StorageFull`, `ReadOnlyFilesystem`, `FileTooLarge` | `no_room`, `read_only`, `too_large` |
+| `Other` | `failed` |
 
 ## Left open
 
@@ -74,3 +79,8 @@ Until these protocols are served they may still change. What comes later adds
 calls: copies that share their blocks, older versions of a file, room set apart
 before it is written, holes, reading past the cache, and moving a file from one
 directory that was lent to another.
+
+The file system must first learn to keep files aside from one call to the next:
+today it keeps one, within a call. Whether one that reads a file goes on with the
+old bytes after it is replaced or removed depends on the copies that share
+blocks.

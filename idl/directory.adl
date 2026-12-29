@@ -1,16 +1,18 @@
 /// A directory that a program was lent, and what is in it, served by `files`. A
 /// program reaches what is below and nothing above or beside: a path goes down
 /// from here, as `notes/today.txt`, and one that is empty, begins with `/` or
-/// has a part that is empty, `.` or `..` is a `bad_name`. There are no links, so a
-/// path never leads elsewhere. `docs/files.md` says how `std` uses this. It takes
-/// the place of `file`, which programs use until this is served.
+/// has a part that is empty, `.` or `..` is a `bad_name`, as is a new name that the
+/// file system does not take. There are no links, so a path never leads
+/// elsewhere. `docs/files.md` says how `std` uses this. It takes the place of
+/// `file`, which programs use until this is served.
 ///
 /// The channel is for the directory itself, not for its path: it stays when that
-/// one is moved, and tells `gone` once it is removed. What a user's own key
-/// protects is not seen here.
+/// one is moved, and tells `gone` once it is removed. The files that a user's own
+/// key protects are served apart from the others, by `users`.
 ///
-/// Each change is whole or not there after the power is cut, in the order they
-/// were answered, and is on the disk once it is answered.
+/// After the power is cut each change here is whole or not there, in the order
+/// they were answered: if one is there, so are those before it. All of them
+/// are on the disk once a `sync` is answered.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol directory = 53 @since(0) {
@@ -18,9 +20,10 @@ protocol directory = 53 @since(0) {
     const MAX_NAME = 255;
     const MAX_ENTRIES = 12;
 
-    /// What a channel is for. One never gives another more than it has itself.
+    /// What a channel is for. Asking for a right that the channel lacks is
+    /// `refused`, and nothing is opened with less than was asked.
     bits Rights : u16 {
-        /// To read files, and to see what there is.
+        /// To read files, and for `list`, `about` and `watch`.
         read = 0x1,
         /// To change what files hold.
         write = 0x2,
@@ -44,19 +47,26 @@ protocol directory = 53 @since(0) {
         about: About;
     }
 
+    struct Name {
+        name: string<MAX_NAME>;
+    }
+
     /// How to open a file.
     bits How : u16 {
-        /// Makes it if it is not there, which needs `arrange`.
+        /// Makes it if it is not there, and only then needs `arrange`.
         make = 0x1,
         /// Fails with `exists` if it is there. Only with `make`.
         fresh = 0x2,
         /// Empties it. Needs `write`.
         empty = 0x4,
         /// Fails with `busy` if it is open, and nobody else opens it until all
-        /// the channels that come from this one closed.
+        /// the channels that come from this one closed or the file is removed.
+        /// Needs `write`.
         alone = 0x8,
         /// Opens a new empty file to put in its place, as `aside` of
-        /// `open_file` does. With `make` there may be none yet.
+        /// `open_file` does. Needs `write`, and goes with `make` and `fresh`
+        /// alone. If there was none, it gets the name when it is put there, and
+        /// `exists` if another has it by then.
         aside = 0x10,
     }
 
@@ -80,30 +90,42 @@ protocol directory = 53 @since(0) {
         failed = 12,
         /// Too many channels are open.
         full = 13,
+        /// Two things in `how` that do not go together.
+        bad_value = 14,
     }
 
     @1 open(path: string<MAX_PATH>, how: How, rights: Rights) -> (file: handle<open_file>) ! Failure;
     /// A channel to a directory below, or to this same one if the path is empty.
-    @2 enter(path: string<MAX_PATH>, rights: Rights) -> (directory: handle<directory>) ! Failure;
-    /// What comes after a name in the order of their bytes, or from the first if
-    /// it is empty, and whether more follows. So what is there all the time is
-    /// told once, whatever changes meanwhile.
+    /// `most` channels may come from it at once, set apart from those of this
+    /// one; if absent, they count for this one.
+    @2 enter(path: string<MAX_PATH>, rights: Rights, most: u32?) -> (directory: handle<directory>) ! Failure;
+    /// What comes after a name that was told, there or not any more, or from the
+    /// first if it is empty, and whether more follows. The order is the service's
+    /// own and never changes, so what is there all the time is told once,
+    /// whatever changes meanwhile.
     @3 list(after: string<MAX_NAME>) -> (entries: vec<Entry, MAX_ENTRIES>, more: bool) ! Failure;
     /// What is at a path, or this directory if it is empty.
     @4 about(path: string<MAX_PATH>) -> (about: About, rights: Rights) ! Failure;
     /// Makes a directory.
     @5 make(path: string<MAX_PATH>) -> () ! Failure;
-    /// Removes a file or an empty directory. A channel that has it open tells
-    /// `gone` from now on.
-    @6 remove(path: string<MAX_PATH>) -> () ! Failure;
-    /// Moves a file or a directory below this one. If a file is there already, it
-    /// takes its place if `replace`, and else it tells `exists`.
+    /// Removes a file or an empty directory, whichever is asked for. A channel
+    /// that has it open tells `gone` from now on.
+    @6 remove(path: string<MAX_PATH>, kind: Kind) -> () ! Failure;
+    /// Moves a file or a directory below this one. A file takes the place of
+    /// another if `replace`, which is then removed; else it tells `exists`.
     @7 move_to(path: string<MAX_PATH>, to: string<MAX_PATH>, replace: bool) -> () ! Failure;
     /// Tells from now on, or no longer, what changes in this directory, but not
-    /// further below. Needs `read`.
+    /// further below: a name that comes, goes or leads to something else, and a
+    /// file whose `about` changes, also by this same client.
     @8 watch(on: bool) -> () ! Failure;
-    /// Something changed at that name, but not who did it. One name is told once
-    /// for all its changes until the client takes it. If it is empty, more
-    /// changed than could be told: the client lists the directory again.
-    @9 event changed(name: string<MAX_NAME>);
+    /// Something changed, or the directory is gone. It is sent once until the
+    /// next `changes`.
+    @9 event changed();
+    /// The names that changed since the last answer, each once, and whether more
+    /// did. With `lost`, more changed than could be kept: the client lists the
+    /// directory again. Who did it is not told.
+    @10 changes() -> (names: vec<Name, MAX_ENTRIES>, more: bool, lost: bool) ! Failure;
+    /// Answered once all that was changed here before, through any channel, is
+    /// on the disk: names, and not what the files hold.
+    @11 sync() -> () ! Failure;
 }

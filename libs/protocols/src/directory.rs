@@ -2,16 +2,18 @@
 //! A directory that a program was lent, and what is in it, served by `files`. A
 //! program reaches what is below and nothing above or beside: a path goes down
 //! from here, as `notes/today.txt`, and one that is empty, begins with `/` or
-//! has a part that is empty, `.` or `..` is a `bad_name`. There are no links, so a
-//! path never leads elsewhere. `docs/files.md` says how `std` uses this. It takes
-//! the place of `file`, which programs use until this is served.
+//! has a part that is empty, `.` or `..` is a `bad_name`, as is a new name that the
+//! file system does not take. There are no links, so a path never leads
+//! elsewhere. `docs/files.md` says how `std` uses this. It takes the place of
+//! `file`, which programs use until this is served.
 //!
 //! The channel is for the directory itself, not for its path: it stays when that
-//! one is moved, and tells `gone` once it is removed. What a user's own key
-//! protects is not seen here.
+//! one is moved, and tells `gone` once it is removed. The files that a user's own
+//! key protects are served apart from the others, by `users`.
 //!
-//! Each change is whole or not there after the power is cut, in the order they
-//! were answered, and is on the disk once it is answered.
+//! After the power is cut each change here is whole or not there, in the order
+//! they were answered: if one is there, so are those before it. All of them
+//! are on the disk once a `sync` is answered.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -37,12 +39,13 @@ pub const MAX_NAME: usize = 255;
 
 pub const MAX_ENTRIES: usize = 12;
 
-/// What a channel is for. One never gives another more than it has itself.
+/// What a channel is for. Asking for a right that the channel lacks is
+/// `refused`, and nothing is opened with less than was asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rights(pub u16);
 
 impl Rights {
-    /// To read files, and to see what there is.
+    /// To read files, and for `list`, `about` and `watch`.
     pub const READ: Self = Self(1);
     /// To change what files hold.
     pub const WRITE: Self = Self(2);
@@ -214,22 +217,53 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Name<'a> {
+    pub name: wire::Text<'a, MAX_NAME>,
+}
+
+impl<'a> Name<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Name<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.name, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            name: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 /// How to open a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct How(pub u16);
 
 impl How {
-    /// Makes it if it is not there, which needs `arrange`.
+    /// Makes it if it is not there, and only then needs `arrange`.
     pub const MAKE: Self = Self(1);
     /// Fails with `exists` if it is there. Only with `make`.
     pub const FRESH: Self = Self(2);
     /// Empties it. Needs `write`.
     pub const EMPTY: Self = Self(4);
     /// Fails with `busy` if it is open, and nobody else opens it until all
-    /// the channels that come from this one closed.
+    /// the channels that come from this one closed or the file is removed.
+    /// Needs `write`.
     pub const ALONE: Self = Self(8);
     /// Opens a new empty file to put in its place, as `aside` of
-    /// `open_file` does. With `make` there may be none yet.
+    /// `open_file` does. Needs `write`, and goes with `make` and `fresh`
+    /// alone. If there was none, it gets the name when it is put there, and
+    /// `exists` if another has it by then.
     pub const ASIDE: Self = Self(16);
     /// Every bit the protocol defines.
     pub const ALL: Self = Self(31);
@@ -291,6 +325,8 @@ pub enum Failure {
     Failed,
     /// Too many channels are open.
     Full,
+    /// Two things in `how` that do not go together.
+    BadValue,
 }
 
 impl Failure {
@@ -311,6 +347,7 @@ impl Failure {
             Self::ReadOnly => 11,
             Self::Failed => 12,
             Self::Full => 13,
+            Self::BadValue => 14,
         }
     }
 
@@ -331,6 +368,7 @@ impl Failure {
             11 => Some(Self::ReadOnly),
             12 => Some(Self::Failed),
             13 => Some(Self::Full),
+            14 => Some(Self::BadValue),
             _ => None,
         }
     }
@@ -430,6 +468,8 @@ impl wire::Wire<'_> for OpenResponse {
 }
 
 /// A channel to a directory below, or to this same one if the path is empty.
+/// `most` channels may come from it at once, set apart from those of this
+/// one; if absent, they count for this one.
 ///
 /// Fails with [`Failure`].
 pub const ENTER: u32 = 2;
@@ -440,6 +480,7 @@ pub const ENTER: u32 = 2;
 pub struct EnterRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
     pub rights: Rights,
+    pub most: Option<u32>,
 }
 
 impl<'a> EnterRequest<'a> {
@@ -456,12 +497,20 @@ impl<'a> EnterRequest<'a> {
         self.rights = rights;
         self
     }
+
+    /// Sets `most`.
+    #[must_use]
+    pub const fn with_most(mut self, most: Option<u32>) -> Self {
+        self.most = most;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for EnterRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.path, encoder)?;
         wire::Wire::encode(&self.rights, encoder)?;
+        wire::Wire::encode(&self.most, encoder)?;
         Ok(())
     }
 
@@ -469,6 +518,7 @@ impl<'a> wire::Wire<'a> for EnterRequest<'a> {
         Ok(Self {
             path: wire::Wire::decode(decoder)?,
             rights: wire::Wire::decode(decoder)?,
+            most: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -502,9 +552,10 @@ impl wire::Wire<'_> for EnterResponse {
     }
 }
 
-/// What comes after a name in the order of their bytes, or from the first if
-/// it is empty, and whether more follows. So what is there all the time is
-/// told once, whatever changes meanwhile.
+/// What comes after a name that was told, there or not any more, or from the
+/// first if it is empty, and whether more follows. The order is the service's
+/// own and never changes, so what is there all the time is told once,
+/// whatever changes meanwhile.
 ///
 /// Fails with [`Failure`].
 pub const LIST: u32 = 3;
@@ -691,8 +742,8 @@ pub struct MakeResponse;
 
 wire::empty!(MakeResponse);
 
-/// Removes a file or an empty directory. A channel that has it open tells
-/// `gone` from now on.
+/// Removes a file or an empty directory, whichever is asked for. A channel
+/// that has it open tells `gone` from now on.
 ///
 /// Fails with [`Failure`].
 pub const REMOVE: u32 = 6;
@@ -702,6 +753,7 @@ pub const REMOVE: u32 = 6;
 #[non_exhaustive]
 pub struct RemoveRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
+    pub kind: Kind,
 }
 
 impl<'a> RemoveRequest<'a> {
@@ -711,17 +763,26 @@ impl<'a> RemoveRequest<'a> {
         self.path = path;
         self
     }
+
+    /// Sets `kind`.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for RemoveRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.path, encoder)?;
+        wire::Wire::encode(&self.kind, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             path: wire::Wire::decode(decoder)?,
+            kind: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -733,8 +794,8 @@ pub struct RemoveResponse;
 
 wire::empty!(RemoveResponse);
 
-/// Moves a file or a directory below this one. If a file is there already, it
-/// takes its place if `replace`, and else it tells `exists`.
+/// Moves a file or a directory below this one. A file takes the place of
+/// another if `replace`, which is then removed; else it tells `exists`.
 ///
 /// Fails with [`Failure`].
 pub const MOVE_TO: u32 = 7;
@@ -796,7 +857,8 @@ pub struct MoveToResponse;
 wire::empty!(MoveToResponse);
 
 /// Tells from now on, or no longer, what changes in this directory, but not
-/// further below. Needs `read`.
+/// further below: a name that comes, goes or leads to something else, and a
+/// file whose `about` changes, also by this same client.
 ///
 /// Fails with [`Failure`].
 pub const WATCH: u32 = 8;
@@ -837,39 +899,99 @@ pub struct WatchResponse;
 
 wire::empty!(WatchResponse);
 
-/// Something changed at that name, but not who did it. One name is told once
-/// for all its changes until the client takes it. If it is empty, more
-/// changed than could be told: the client lists the directory again.
+/// Something changed, or the directory is gone. It is sent once until the
+/// next `changes`.
 pub const CHANGED: u32 = 9;
 
 /// The event of [`CHANGED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct ChangedEvent<'a> {
-    pub name: wire::Text<'a, MAX_NAME>,
+pub struct ChangedEvent;
+
+wire::empty!(ChangedEvent);
+
+/// The names that changed since the last answer, each once, and whether more
+/// did. With `lost`, more changed than could be kept: the client lists the
+/// directory again. Who did it is not told.
+///
+/// Fails with [`Failure`].
+pub const CHANGES: u32 = 10;
+
+/// The request of [`CHANGES`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ChangesRequest;
+
+wire::empty!(ChangesRequest);
+
+/// The response to [`CHANGES`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ChangesResponse<'a> {
+    pub names: wire::List<Name<'a>, MAX_ENTRIES>,
+    pub more: bool,
+    pub lost: bool,
 }
 
-impl<'a> ChangedEvent<'a> {
-    /// Sets `name`.
+impl<'a> ChangesResponse<'a> {
+    /// Sets `names`.
     #[must_use]
-    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
-        self.name = name;
+    pub const fn with_names(mut self, names: wire::List<Name<'a>, MAX_ENTRIES>) -> Self {
+        self.names = names;
+        self
+    }
+
+    /// Sets `more`.
+    #[must_use]
+    pub const fn with_more(mut self, more: bool) -> Self {
+        self.more = more;
+        self
+    }
+
+    /// Sets `lost`.
+    #[must_use]
+    pub const fn with_lost(mut self, lost: bool) -> Self {
+        self.lost = lost;
         self
     }
 }
 
-impl<'a> wire::Wire<'a> for ChangedEvent<'a> {
+impl<'a> wire::Wire<'a> for ChangesResponse<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.name, encoder)?;
+        wire::Wire::encode(&self.names, encoder)?;
+        wire::Wire::encode(&self.more, encoder)?;
+        wire::Wire::encode(&self.lost, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
-            name: wire::Wire::decode(decoder)?,
+            names: wire::Wire::decode(decoder)?,
+            more: wire::Wire::decode(decoder)?,
+            lost: wire::Wire::decode(decoder)?,
         })
     }
 }
+
+/// Answered once all that was changed here before, through any channel, is
+/// on the disk: names, and not what the files hold.
+///
+/// Fails with [`Failure`].
+pub const SYNC: u32 = 11;
+
+/// The request of [`SYNC`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct SyncRequest;
+
+wire::empty!(SyncRequest);
+
+/// The response to [`SYNC`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct SyncResponse;
+
+wire::empty!(SyncResponse);
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -883,6 +1005,8 @@ pub enum Request<'a> {
     Remove(RemoveRequest<'a>),
     MoveTo(MoveToRequest<'a>),
     Watch(WatchRequest),
+    Changes(ChangesRequest),
+    Sync(SyncRequest),
 }
 
 impl<'a> Request<'a> {
@@ -898,6 +1022,8 @@ impl<'a> Request<'a> {
             Self::Remove(_) => REMOVE,
             Self::MoveTo(_) => MOVE_TO,
             Self::Watch(_) => WATCH,
+            Self::Changes(_) => CHANGES,
+            Self::Sync(_) => SYNC,
         }
     }
 
@@ -920,6 +1046,8 @@ impl<'a> Request<'a> {
             REMOVE => wire::decode(body, handles, level).map(Self::Remove),
             MOVE_TO => wire::decode(body, handles, level).map(Self::MoveTo),
             WATCH => wire::decode(body, handles, level).map(Self::Watch),
+            CHANGES => wire::decode(body, handles, level).map(Self::Changes),
+            SYNC => wire::decode(body, handles, level).map(Self::Sync),
             _ => Err(wire::Error::Method),
         }
     }
@@ -947,6 +1075,8 @@ impl<'a> Request<'a> {
             Self::Remove(body) => wire::message(header, body, level, bytes, handles),
             Self::MoveTo(body) => wire::message(header, body, level, bytes, handles),
             Self::Watch(body) => wire::message(header, body, level, bytes, handles),
+            Self::Changes(body) => wire::message(header, body, level, bytes, handles),
+            Self::Sync(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -989,6 +1119,12 @@ pub fn reply_again(
         WATCH => {
             wire::arbitrary::reply_again::<WatchResponse>(header, body, handles, level, bytes, sent)
         }
+        CHANGES => wire::arbitrary::reply_again::<ChangesResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        SYNC => {
+            wire::arbitrary::reply_again::<SyncResponse>(header, body, handles, level, bytes, sent)
+        }
         _ => None,
     }
 }
@@ -996,11 +1132,11 @@ pub fn reply_again(
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub enum Event<'a> {
-    Changed(ChangedEvent<'a>),
+pub enum Event {
+    Changed(ChangedEvent),
 }
 
-impl<'a> Event<'a> {
+impl Event {
     /// The ordinal in the header.
     #[must_use]
     pub const fn method(&self) -> u32 {
@@ -1012,8 +1148,8 @@ impl<'a> Event<'a> {
     /// Decodes a message of this protocol at the negotiated `level`.
     pub fn decode(
         header: &wire::Header,
-        body: &'a [u8],
-        handles: &'a [u64],
+        body: &[u8],
+        handles: &[u64],
         level: u32,
     ) -> Result<Self, wire::Error> {
         if header.protocol != PROTOCOL || header.kind != wire::Kind::Event {
@@ -1071,6 +1207,7 @@ mod tests {
             round_trip!(Kind::Directory, level);
             round_trip!(About::default(), level);
             round_trip!(Entry::default(), level);
+            round_trip!(Name::default(), level);
             round_trip!(How(How::ALL.0 & !How::later(level).0), level);
             round_trip!(Failure::Refused, level);
             round_trip!(Failure::NotFound, level);
@@ -1085,6 +1222,7 @@ mod tests {
             round_trip!(Failure::ReadOnly, level);
             round_trip!(Failure::Failed, level);
             round_trip!(Failure::Full, level);
+            round_trip!(Failure::BadValue, level);
             round_trip!(OpenRequest::default(), level);
             round_trip!(OpenResponse::default(), level);
             round_trip!(EnterRequest::default(), level);
@@ -1101,7 +1239,11 @@ mod tests {
             round_trip!(MoveToResponse, level);
             round_trip!(WatchRequest::default(), level);
             round_trip!(WatchResponse, level);
-            round_trip!(ChangedEvent::default(), level);
+            round_trip!(ChangedEvent, level);
+            round_trip!(ChangesRequest, level);
+            round_trip!(ChangesResponse::default(), level);
+            round_trip!(SyncRequest, level);
+            round_trip!(SyncResponse, level);
         }
     }
 
@@ -1146,6 +1288,8 @@ mod tests {
             Request::Remove(RemoveRequest::default()),
             Request::MoveTo(MoveToRequest::default()),
             Request::Watch(WatchRequest::default()),
+            Request::Changes(ChangesRequest),
+            Request::Sync(SyncRequest),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1175,7 +1319,7 @@ mod tests {
     }
     #[test]
     fn every_event_decodes_by_its_ordinal() {
-        let messages = [Event::Changed(ChangedEvent::default())];
+        let messages = [Event::Changed(ChangedEvent)];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
             let mut handles = [0; wire::MAX_HANDLES];
@@ -1219,6 +1363,10 @@ mod tests {
             Entry::default()
         );
         assert_eq!(
+            Name::default().with_name(<wire::Text<'_, MAX_NAME>>::default()),
+            Name::default()
+        );
+        assert_eq!(
             OpenRequest::default()
                 .with_path(<wire::Text<'_, MAX_PATH>>::default())
                 .with_how(<How>::default())
@@ -1233,7 +1381,8 @@ mod tests {
         assert_eq!(
             EnterRequest::default()
                 .with_path(<wire::Text<'_, MAX_PATH>>::default())
-                .with_rights(<Rights>::default()),
+                .with_rights(<Rights>::default())
+                .with_most(<Option<u32>>::default()),
             EnterRequest::default()
         );
         assert_eq!(
@@ -1244,16 +1393,16 @@ mod tests {
             ListRequest::default().with_after(<wire::Text<'_, MAX_NAME>>::default()),
             ListRequest::default()
         );
+    }
+
+    #[test]
+    fn setters_build_values_1() {
         assert_eq!(
             ListResponse::default()
                 .with_entries(<wire::List<Entry<'_>, MAX_ENTRIES>>::default())
                 .with_more(<bool>::default()),
             ListResponse::default()
         );
-    }
-
-    #[test]
-    fn setters_build_values_1() {
         assert_eq!(
             AboutRequest::default().with_path(<wire::Text<'_, MAX_PATH>>::default()),
             AboutRequest::default()
@@ -1269,7 +1418,9 @@ mod tests {
             MakeRequest::default()
         );
         assert_eq!(
-            RemoveRequest::default().with_path(<wire::Text<'_, MAX_PATH>>::default()),
+            RemoveRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_kind(<Kind>::default()),
             RemoveRequest::default()
         );
         assert_eq!(
@@ -1284,8 +1435,11 @@ mod tests {
             WatchRequest::default()
         );
         assert_eq!(
-            ChangedEvent::default().with_name(<wire::Text<'_, MAX_NAME>>::default()),
-            ChangedEvent::default()
+            ChangesResponse::default()
+                .with_names(<wire::List<Name<'_>, MAX_ENTRIES>>::default())
+                .with_more(<bool>::default())
+                .with_lost(<bool>::default()),
+            ChangesResponse::default()
         );
     }
 }
@@ -1340,5 +1494,29 @@ mod proofs {
     #[kani::unwind(34)]
     fn watch_response() {
         wire::decodes_back!(WatchResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn changed_event() {
+        wire::decodes_back!(ChangedEvent, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn changes_request() {
+        wire::decodes_back!(ChangesRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn sync_request() {
+        wire::decodes_back!(SyncRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn sync_response() {
+        wire::decodes_back!(SyncResponse, 32);
     }
 }

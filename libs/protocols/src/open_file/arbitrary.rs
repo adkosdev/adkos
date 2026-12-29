@@ -22,13 +22,15 @@ impl wire::arbitrary::Arbitrary<'_> for Rights {
 
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true, true, true, true]) {
             1 => Self::Gone,
             2 => Self::NoRoom,
             3 => Self::ReadOnly,
             4 => Self::Failed,
             5 => Self::Full,
             6 => Self::TooLarge,
+            7 => Self::BadValue,
+            8 => Self::Exists,
             _ => Self::Refused,
         }
     }
@@ -46,6 +48,7 @@ impl wire::arbitrary::Arbitrary<'_> for AboutResponse {
             size: wire::arbitrary::Arbitrary::arbitrary(source, level),
             modified: wire::arbitrary::Arbitrary::arbitrary(source, level),
             rights: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            version: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -209,8 +212,10 @@ impl wire::arbitrary::Arbitrary<'_> for AsideResponse {
 }
 
 impl wire::arbitrary::Arbitrary<'_> for PlaceRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            durable: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 

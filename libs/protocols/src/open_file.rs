@@ -3,16 +3,17 @@
 //! it was opened with. Any number of its channels read and write at once.
 //!
 //! The channel is for the file itself, not for its path: it stays when that one
-//! is moved, and every call tells `gone` once it is removed or another took its
-//! place.
+//! is moved, and every call tells `gone` once it is removed.
 //!
 //! What was written is on the disk once a `write` with `durable` or a `sync` is
 //! answered. Until then all of it, a part or nothing may be there after the
-//! power is cut, in any order, but never what somebody else wrote.
+//! power is cut, in any order, but never what somebody else wrote. A write that
+//! was answered has its room: only a disk that fails loses it.
 //!
 //! A client that opened a lane, where many calls fit before one wake-up, sends
-//! every call the lane takes there and none on the channel. The calls of a
-//! channel are done in the order they were sent.
+//! every call the lane takes there and none on the channel. The calls of a lane
+//! are done in the order they were sent, and so are those of a channel, but
+//! nothing is said of the order between the two.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -34,7 +35,7 @@ pub const SINCE: u32 = 0;
 
 pub const MAX_DATA: usize = 4032;
 
-/// As in `directory`; `arrange` means nothing here.
+/// As in `directory`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rights(pub u16);
 
@@ -81,11 +82,10 @@ impl wire::Wire<'_> for Rights {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
-    /// The channel has no right to it, a value is out of range, or the
-    /// memory is not lent or ends before.
+    /// The channel has no right to it.
     #[default]
     Refused,
-    /// The file was removed, or another took its place.
+    /// The file was removed.
     Gone,
     NoRoom,
     ReadOnly,
@@ -95,6 +95,10 @@ pub enum Failure {
     Full,
     /// It would go past the largest file.
     TooLarge,
+    /// A value out of range, or memory that is not lent or ends before.
+    BadValue,
+    /// Another has the name of the file that was to be put there.
+    Exists,
 }
 
 impl Failure {
@@ -109,6 +113,8 @@ impl Failure {
             Self::Failed => 5,
             Self::Full => 6,
             Self::TooLarge => 7,
+            Self::BadValue => 8,
+            Self::Exists => 9,
         }
     }
 
@@ -123,6 +129,8 @@ impl Failure {
             5 => Some(Self::Failed),
             6 => Some(Self::Full),
             7 => Some(Self::TooLarge),
+            8 => Some(Self::BadValue),
+            9 => Some(Self::Exists),
             _ => None,
         }
     }
@@ -139,8 +147,9 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-/// Its bytes, when they changed last, as in `directory`, and what this
-/// channel may do.
+/// Its bytes, when they changed last, as in `directory`, what this channel
+/// may do, and a number that is another after each `place`: one that reads a
+/// file in pieces finds there whether all are of the same.
 ///
 /// Fails with [`Failure`].
 pub const ABOUT: u32 = 1;
@@ -159,6 +168,7 @@ pub struct AboutResponse {
     pub size: u64,
     pub modified: u64,
     pub rights: Rights,
+    pub version: u64,
 }
 
 impl AboutResponse {
@@ -182,6 +192,13 @@ impl AboutResponse {
         self.rights = rights;
         self
     }
+
+    /// Sets `version`.
+    #[must_use]
+    pub const fn with_version(mut self, version: u64) -> Self {
+        self.version = version;
+        self
+    }
 }
 
 impl wire::Wire<'_> for AboutResponse {
@@ -189,6 +206,7 @@ impl wire::Wire<'_> for AboutResponse {
         wire::Wire::encode(&self.size, encoder)?;
         wire::Wire::encode(&self.modified, encoder)?;
         wire::Wire::encode(&self.rights, encoder)?;
+        wire::Wire::encode(&self.version, encoder)?;
         Ok(())
     }
 
@@ -197,6 +215,7 @@ impl wire::Wire<'_> for AboutResponse {
             size: wire::Wire::decode(decoder)?,
             modified: wire::Wire::decode(decoder)?,
             rights: wire::Wire::decode(decoder)?,
+            version: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -361,7 +380,7 @@ impl wire::Wire<'_> for WriteResponse {
 }
 
 /// Answered once all that was written to the file before, through any
-/// channel, is on the disk. If any of that was lost, this tells `failed`, now
+/// channel, is on the disk, and its name too. If any of that was lost, this tells `failed`, now
 /// and always on the channels there were then: the client writes it again
 /// from the start in another file or tells the person.
 ///
@@ -467,8 +486,9 @@ wire::empty!(DateResponse);
 /// Lends memory for `read_into` and `write_from`, which is named by the
 /// number returned. Refused for memory the client holds for a limited time.
 /// One held only to read serves only to write from. Only the channel that
-/// lent it can name it. The loan ends when `take_back` is answered or when
-/// that channel closes.
+/// lent it can name it. The loan ends when `take_back` is answered or, once
+/// that channel closed, when no call uses the memory any more: a client that
+/// wants to use it again waits for `take_back`.
 ///
 /// Fails with [`Failure`].
 pub const LEND_MEMORY: u32 = 7;
@@ -769,9 +789,10 @@ impl wire::Wire<'_> for WriteFromResponse {
     }
 }
 
-/// A new empty file that takes the place of this one with `place`, so that
-/// nobody ever sees it half written. Until then nobody else sees it, and if
-/// its channels close before, it is gone. Needs `write`.
+/// A new empty file, with the rights of this channel, whose bytes take the
+/// place of those of this file with `place`, so that nobody ever sees them
+/// half written. Until then nobody else sees it, and if its channels close
+/// before, it is gone. Needs `write`.
 ///
 /// Fails with [`Failure`].
 pub const ASIDE: u32 = 11;
@@ -812,9 +833,13 @@ impl wire::Wire<'_> for AsideResponse {
     }
 }
 
-/// Puts a file that was made aside in its place, all of it on the disk, and
-/// is answered then. After the power is cut either the old one is there or
-/// this one, whole. Only the channel that `aside` gave may, and once.
+/// Puts all the bytes of a file made aside in the place of those of the
+/// other, wherever that was moved, or tells `gone` if it was removed. It
+/// stays the same file, and all its channels go on with the new bytes. Of
+/// two that do this, the last stays. After the power is cut either the old
+/// ones are there or these, whole, and with `durable` it is answered once
+/// these are on the disk. Then this channel is for that same file. Only the
+/// channel that `aside` gave may, and once.
 ///
 /// Fails with [`Failure`].
 pub const PLACE: u32 = 12;
@@ -822,9 +847,31 @@ pub const PLACE: u32 = 12;
 /// The request of [`PLACE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct PlaceRequest;
+pub struct PlaceRequest {
+    pub durable: bool,
+}
 
-wire::empty!(PlaceRequest);
+impl PlaceRequest {
+    /// Sets `durable`.
+    #[must_use]
+    pub const fn with_durable(mut self, durable: bool) -> Self {
+        self.durable = durable;
+        self
+    }
+}
+
+impl wire::Wire<'_> for PlaceRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.durable, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            durable: wire::Wire::decode(decoder)?,
+        })
+    }
+}
 
 /// The response to [`PLACE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -971,14 +1018,16 @@ impl wire::Wire<'_> for StreamResponse {
     }
 }
 
-pub const LANE: [u32; 6] = [READ, WRITE, SYNC, TAKE_BACK, READ_INTO, WRITE_FROM];
+pub const LANE: [u32; 10] = [
+    ABOUT, READ, WRITE, SYNC, RESIZE, DATE, TAKE_BACK, READ_INTO, WRITE_FROM, PLACE,
+];
 
 /// Whether calls with this ordinal may travel on the lane.
 #[must_use]
 pub const fn on_lane(method: u32) -> bool {
     matches!(
         method,
-        READ | WRITE | SYNC | TAKE_BACK | READ_INTO | WRITE_FROM
+        ABOUT | READ | WRITE | SYNC | RESIZE | DATE | TAKE_BACK | READ_INTO | WRITE_FROM | PLACE
     )
 }
 
@@ -1176,6 +1225,8 @@ mod tests {
             round_trip!(Failure::Failed, level);
             round_trip!(Failure::Full, level);
             round_trip!(Failure::TooLarge, level);
+            round_trip!(Failure::BadValue, level);
+            round_trip!(Failure::Exists, level);
             round_trip!(AboutRequest, level);
             round_trip!(AboutResponse::default(), level);
             round_trip!(ReadRequest::default(), level);
@@ -1198,7 +1249,7 @@ mod tests {
             round_trip!(WriteFromResponse::default(), level);
             round_trip!(AsideRequest, level);
             round_trip!(AsideResponse::default(), level);
-            round_trip!(PlaceRequest, level);
+            round_trip!(PlaceRequest::default(), level);
             round_trip!(PlaceResponse, level);
             round_trip!(LendRequest::default(), level);
             round_trip!(LendResponse::default(), level);
@@ -1238,7 +1289,7 @@ mod tests {
             Request::ReadInto(ReadIntoRequest::default()),
             Request::WriteFrom(WriteFromRequest::default()),
             Request::Aside(AsideRequest),
-            Request::Place(PlaceRequest),
+            Request::Place(PlaceRequest::default()),
             Request::Lend(LendRequest::default()),
             Request::Stream(StreamRequest::default()),
         ];
@@ -1282,7 +1333,8 @@ mod tests {
             AboutResponse::default()
                 .with_size(<u64>::default())
                 .with_modified(<u64>::default())
-                .with_rights(<Rights>::default()),
+                .with_rights(<Rights>::default())
+                .with_version(<u64>::default()),
             AboutResponse::default()
         );
         assert_eq!(
@@ -1360,13 +1412,17 @@ mod tests {
             AsideResponse::default()
         );
         assert_eq!(
-            LendRequest::default().with_rights(<Rights>::default()),
-            LendRequest::default()
+            PlaceRequest::default().with_durable(<bool>::default()),
+            PlaceRequest::default()
         );
     }
 
     #[test]
     fn setters_build_values_2() {
+        assert_eq!(
+            LendRequest::default().with_rights(<Rights>::default()),
+            LendRequest::default()
+        );
         assert_eq!(
             LendResponse::default().with_file(<wire::Handle<Endpoint>>::default()),
             LendResponse::default()
