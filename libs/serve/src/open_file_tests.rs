@@ -13,11 +13,11 @@ use adkos_fs::v7::volume::Error;
 use adkos_fs::v7::{BLOCK, MAX_FILE};
 use adkos_protocols::directory::{How, Kind, Rights as Asked};
 use adkos_protocols::open_file::{
-    self, AboutRequest, AboutResponse, AsideRequest, DateRequest, Failure, LendMemoryRequest,
-    LendMemoryResponse, LendRequest, LendResponse, MAX_DATA, PlaceRequest, ReadIntoRequest,
-    ReadIntoResponse, ReadRequest, ReadResponse, Request, ResizeRequest, ResizeResponse, Rights,
-    StreamRequest, SyncRequest, SyncResponse, TakeBackRequest, TakeBackResponse, WriteFromRequest,
-    WriteFromResponse, WriteRequest, WriteResponse,
+    self, AboutRequest, AboutResponse, AsideRequest, DateRequest, DateResponse, Failure,
+    LendMemoryRequest, LendMemoryResponse, LendRequest, LendResponse, MAX_DATA, PlaceRequest,
+    ReadIntoRequest, ReadIntoResponse, ReadRequest, ReadResponse, Request, ResizeRequest,
+    ResizeResponse, Rights, StreamRequest, SyncRequest, SyncResponse, TakeBackRequest,
+    TakeBackResponse, WriteFromRequest, WriteFromResponse, WriteRequest, WriteResponse,
 };
 use adkos_wire::{Bytes, Handle, Header, Wire, reply, status};
 
@@ -395,12 +395,37 @@ fn a_full_disk_tells_no_room() {
 }
 
 #[test]
+fn a_date_stays_until_the_file_changes_again() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let (reads, writes) = (served.file(READ), served.file(READ.union(WRITE)));
+    let date = Request::Date(DateRequest::default().with_modified(5));
+    let dated = served.ask_file::<DateResponse>(reads, &date);
+    assert_eq!(dated.map(drop), Err(Failure::Refused.value()));
+    served.watch(HOME, true).unwrap();
+    for asked in [5, 0, u64::MAX] {
+        let date = Request::Date(DateRequest::default().with_modified(asked));
+        served.ask_file::<DateResponse>(writes, &date).unwrap();
+        assert_eq!(modified(&mut served, reads), asked);
+        assert_eq!(served.changes(HOME).unwrap().0, ["a"]);
+    }
+    let resize = Request::Resize(ResizeRequest::default().with_size(3));
+    served.ask_file::<ResizeResponse>(writes, &resize).unwrap();
+    assert_eq!(modified(&mut served, reads), NOW);
+}
+
+fn modified(served: &mut Served<'_>, file: u64) -> u64 {
+    let about = Request::About(AboutRequest::default());
+    let about: AboutResponse = served.ask_file(file, &about).unwrap();
+    about.modified
+}
+
+#[test]
 fn what_is_not_served_yet_is_told_as_unknown() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
     let file = served.file(WRITE);
     for request in [
-        Request::Date(DateRequest::default()),
         Request::Aside(AsideRequest::default()),
         Request::Place(PlaceRequest::default()),
         Request::Stream(StreamRequest::default()),

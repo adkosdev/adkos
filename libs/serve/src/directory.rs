@@ -3,15 +3,17 @@
 //!
 //! Attack: `fuzz serve_directory`
 
+use alloc::vec::Vec;
+
 use adkos_fs::v7::extents::Owner;
-use adkos_fs::v7::files::{Files, ROOT};
+use adkos_fs::v7::files::{Files, Listed, ROOT};
 use adkos_fs::v7::inode::{self, Inode};
 use adkos_fs::v7::volume::{Device, Error};
 use adkos_protocols::directory::{
-    self, About, AboutRequest, AboutResponse, ChangesResponse, EnterRequest, EnterResponse,
-    Failure, How, Kind, MakeRequest, MakeResponse, MoveToRequest, MoveToResponse, Name,
-    OpenRequest, OpenResponse, RemoveRequest, RemoveResponse, Request, Rights, SyncResponse,
-    WatchRequest, WatchResponse,
+    self, About, AboutRequest, AboutResponse, ChangesResponse, EnterRequest, EnterResponse, Entry,
+    Failure, How, Kind, ListRequest, ListResponse, MAX_ENTRIES, MakeRequest, MakeResponse,
+    MoveToRequest, MoveToResponse, Name, OpenRequest, OpenResponse, RemoveRequest, RemoveResponse,
+    Request, Rights, SyncResponse, WatchRequest, WatchResponse,
 };
 use adkos_wire::{self as wire, Handle, Header, List, Text, Wire, status};
 
@@ -62,6 +64,11 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
                 reply(header, &self.open(here, open), answer)
             }
             Request::Enter(enter) => reply(header, &self.enter(here, enter), answer),
+            Request::List(list) => {
+                let listed = self.list(here, list);
+                let told = listed.as_ref().map(entries).map_err(|failure| *failure);
+                reply(header, &told, answer)
+            }
             Request::About(about) => reply(header, &self.about(here, about), answer),
             Request::Make(make) => reply(header, &self.make(here, make), answer),
             Request::Remove(remove) => reply(header, &self.remove(here, remove), answer),
@@ -169,6 +176,26 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
         Ok(EnterResponse::default().with_directory(Handle::new(given)))
     }
 
+    /// The names that follow in a directory, and whether more do. The tree of
+    /// the users service is not told.
+    fn list(
+        &mut self,
+        here: Directory,
+        list: &ListRequest<'_>,
+    ) -> Result<(Vec<Listed>, bool), Failure> {
+        allow(here, Rights::READ)?;
+        let most = MAX_ENTRIES.saturating_add(2);
+        let after = list.after.0.as_bytes();
+        let listed = self.files.list_after(here.owner, after, most);
+        let mut listed = listed.map_err(failure)?;
+        if here.owner == ROOT {
+            listed.retain(|entry| entry.name != PRIVATE.as_bytes());
+        }
+        let more = listed.len() > MAX_ENTRIES;
+        listed.truncate(MAX_ENTRIES);
+        Ok((listed, more))
+    }
+
     fn about(
         &mut self,
         here: Directory,
@@ -176,14 +203,11 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
     ) -> Result<AboutResponse, Failure> {
         allow(here, Rights::READ)?;
         let (_, inode) = self.reach(here, about.path.0)?;
-        let mut told = About::default().with_modified(inode.content_changed);
         let mut rights = here.rights;
-        if inode.kind == inode::Kind::Directory {
-            told = told.with_kind(Kind::Directory);
-        } else {
-            told = told.with_kind(Kind::File).with_size(inode.size);
+        if inode.kind != inode::Kind::Directory {
             rights.0 &= !Rights::ARRANGE.0;
         }
+        let told = told(Some(inode.kind), inode.size, inode.content_changed);
         Ok(AboutResponse::default()
             .with_about(told)
             .with_rights(rights))
@@ -257,9 +281,8 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
         if self.found(to)?.is_some() && !asked.replace {
             return Err(Failure::Exists);
         }
-        let (source, target) = ((from.0, from.1.as_bytes()), (to.0, to.1.as_bytes()));
         self.files
-            .rename_in(source, target, self.now)
+            .rename_below(here.owner, asked.path.0, asked.to.0, self.now)
             .map_err(failure)?;
         self.channels.moved(moved, from, to);
         Ok(MoveToResponse::default())
@@ -346,6 +369,31 @@ fn allow(here: Directory, rights: Rights) -> Result<(), Failure> {
     } else {
         Err(Failure::Refused)
     }
+}
+
+/// What is told of a file or a directory. What is damaged is told as an empty
+/// file, since nothing tells its kind.
+fn told(kind: Option<inode::Kind>, size: u64, modified: u64) -> About {
+    let told = About::default().with_modified(modified);
+    if kind == Some(inode::Kind::Directory) {
+        told.with_kind(Kind::Directory)
+    } else {
+        told.with_kind(Kind::File).with_size(size)
+    }
+}
+
+fn entries((listed, more): &(Vec<Listed>, bool)) -> ListResponse<'_> {
+    let mut entries = List::default();
+    for entry in listed {
+        let name = core::str::from_utf8(&entry.name).unwrap_or_default();
+        let about = told(entry.kind, entry.size, entry.modified);
+        let entry = Entry::default().with_name(Text(name)).with_about(about);
+        let is_full = entries.push(entry).is_err();
+        debug_assert!(!is_full, "no more names are taken than fit");
+    }
+    ListResponse::default()
+        .with_entries(entries)
+        .with_more(*more)
 }
 
 fn shown((names, more, lost): &Changes) -> ChangesResponse<'_> {

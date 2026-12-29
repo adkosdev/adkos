@@ -13,8 +13,8 @@ use adkos_fs::v7::inode::Kind;
 use adkos_fs::v7::memory::Memory;
 use adkos_fs::v7::volume::{Identity, New, Volume};
 use adkos_protocols::directory::{
-    self, AboutRequest, EnterRequest, How, MakeRequest, MoveToRequest, OpenRequest, RemoveRequest,
-    Request, Rights, SINCE,
+    self, AboutRequest, EnterRequest, How, ListRequest, MakeRequest, MoveToRequest, OpenRequest,
+    RemoveRequest, Request, Rights, SINCE,
 };
 use adkos_protocols::open_file::{
     self, LendMemoryRequest, ReadIntoRequest, ReadRequest, WriteFromRequest, WriteRequest,
@@ -95,7 +95,8 @@ impl Memories for Ends {
 fn request<'a>(source: &mut Source<'a>) -> Request<'a> {
     let path = Text(PATHS[source.below(PATHS.len())]);
     let to = Text(PATHS[source.below(PATHS.len())]);
-    match source.below(8) {
+    match source.below(9) {
+        7 => Request::List(ListRequest::default().with_after(path)),
         0 | 1 => Request::Open(
             OpenRequest::default()
                 .with_path(path)
