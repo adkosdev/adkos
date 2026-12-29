@@ -26,11 +26,11 @@ pub const ROOT: Owner = Owner {
     generation: 1,
 };
 
-/// Where a name is: by its path, whose names are all in clear, or in the
-/// directory of a handle, as that directory keeps it.
+/// Where a name is: by its path from a directory, whose names are all in clear,
+/// or in the directory of a handle, as that directory keeps it.
 #[derive(Clone, Copy)]
 enum Place<'n> {
-    Path(&'n str),
+    Path(Owner, &'n str),
     In(Owner, &'n [u8]),
 }
 
@@ -41,6 +41,8 @@ pub struct Listed {
     /// `None` when its inode is damaged.
     pub kind: Option<Kind>,
     pub size: u64,
+    /// When its content changed last.
+    pub modified: u64,
 }
 
 impl<D: Device> Files<D> {
@@ -66,7 +68,12 @@ impl<D: Device> Files<D> {
     /// [`Error::NotFound`], and [`Error::NotDirectory`] when the path goes
     /// through a file.
     pub fn lookup(&mut self, path: &str) -> Result<(Owner, Inode), Error> {
-        let mut found = (ROOT, self.open(ROOT)?);
+        self.lookup_below(ROOT, path)
+    }
+
+    /// What is at `path` from the directory `base`.
+    fn lookup_below(&mut self, base: Owner, path: &str) -> Result<(Owner, Inode), Error> {
+        let mut found = (base, self.open(base)?);
         for name in segments(path) {
             let child = self.child(&found.1, name.as_bytes())?;
             found = child.ok_or(Error::NotFound)?;
@@ -107,7 +114,7 @@ impl<D: Device> Files<D> {
     /// [`Error::Exists`], [`Error::BadName`], also in a directory with a key of
     /// its own, and those of [`Files::lookup`].
     pub fn create(&mut self, path: &str, kind: Kind, now: u64) -> Result<Owner, Error> {
-        self.create_empty(Place::Path(path), new_inode(kind, now), None)
+        self.create_empty(Place::Path(ROOT, path), new_inode(kind, now), None)
     }
 
     /// Makes an empty file or directory called `name` in a directory without a
@@ -194,7 +201,7 @@ impl<D: Device> Files<D> {
     /// Those of [`Files::create`] and [`Files::write`].
     pub fn create_with(&mut self, path: &str, data: &[u8], now: u64) -> Result<Owner, Error> {
         let small = self.operation(|files| {
-            let (parent, name) = files.parent(Place::Path(path))?;
+            let (parent, name) = files.parent(Place::Path(ROOT, path))?;
             files.check_absent(parent, name)?;
             if data.len() > PART {
                 return Err(Error::TooLarge);
@@ -210,7 +217,7 @@ impl<D: Device> Files<D> {
             return small;
         }
         self.through_orphan(data, now, |files, spare, mut inode| {
-            let (parent, name) = files.parent(Place::Path(path))?;
+            let (parent, name) = files.parent(Place::Path(ROOT, path))?;
             files.volume.superblock_mut()?.first_unfinished = inode.next;
             (inode.kind, inode.next) = (Kind::File, 0);
             files.store(spare.inode, &inode)?;
@@ -323,6 +330,24 @@ impl<D: Device> Files<D> {
         })
     }
 
+    /// Has a file, with a key of its own or not, say that its content changed
+    /// last at `modified`, until it changes again.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::IsDirectory`], [`Error::ReadOnly`] for a guest's link, and those
+    /// of [`Files::open`].
+    pub fn set_date(&mut self, owner: Owner, modified: u64, now: u64) -> Result<(), Error> {
+        self.operation(|files| {
+            let mut inode = files.open_content(owner)?;
+            if inode.kind != Kind::File {
+                return Err(Error::ReadOnly);
+            }
+            (inode.content_changed, inode.inode_changed) = (modified, now);
+            files.store(owner.inode, &inode)
+        })
+    }
+
     /// Gives the file `inode` its new size, and lets go of the blocks past it.
     pub(super) fn set_size(
         &mut self,
@@ -348,12 +373,39 @@ impl<D: Device> Files<D> {
     ///
     /// [`Error::NotDirectory`], and those of [`Files::open`].
     pub fn list(&mut self, owner: Owner, first: usize, most: usize) -> Result<Vec<Listed>, Error> {
+        self.list_from(owner, None, first, most)
+    }
+
+    /// Up to `most` names of a directory, after the name `after`, there or not
+    /// any more, or from the first one if it is empty. The order never changes,
+    /// so going on from the last name told gives what is there all the time
+    /// once, whatever changes between two calls.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Files::list`].
+    pub fn list_after(
+        &mut self,
+        owner: Owner,
+        after: &[u8],
+        most: usize,
+    ) -> Result<Vec<Listed>, Error> {
+        self.list_from(owner, Some(after), 0, most)
+    }
+
+    fn list_from(
+        &mut self,
+        owner: Owner,
+        after: Option<&[u8]>,
+        first: usize,
+        most: usize,
+    ) -> Result<Vec<Listed>, Error> {
         let inode = self.open_directory(owner)?;
         if most == 0 {
             return Ok(Vec::new());
         }
         let (mut before, mut entries) = (first, Vec::new());
-        self.each_name(&inode, |entry| {
+        self.each_name(&inode, after, |entry| {
             if before > 0 {
                 before = before.saturating_sub(1);
             } else {
@@ -362,17 +414,18 @@ impl<D: Device> Files<D> {
             entries.len() < most
         })?;
         let listed = entries.into_iter().map(|entry| {
-            let (kind, size) = match self.load(entry.inode) {
+            let (kind, size, modified) = match self.load(entry.inode) {
                 Ok(inode) if !matches!(inode.kind, Kind::Free | Kind::Orphan) => {
-                    (Some(inode.kind), inode.size)
+                    (Some(inode.kind), inode.size, inode.content_changed)
                 }
-                Ok(_) | Err(Error::Refused(_)) => (None, 0),
+                Ok(_) | Err(Error::Refused(_)) => (None, 0, 0),
                 Err(error) => return Err(error),
             };
             Ok(Listed {
                 name: entry.name.into(),
                 kind,
                 size,
+                modified,
             })
         });
         listed.collect()
@@ -385,7 +438,7 @@ impl<D: Device> Files<D> {
     ///
     /// [`Error::NotEmpty`], and those of [`Files::lookup`].
     pub fn remove(&mut self, path: &str, now: u64) -> Result<(), Error> {
-        self.remove_at(Place::Path(path), now)
+        self.remove_at(Place::Path(ROOT, path), now)
     }
 
     /// Removes what is called `name` in a directory, as [`Files::remove`].
@@ -427,7 +480,24 @@ impl<D: Device> Files<D> {
     ///
     /// [`Error::Exists`], [`Error::BadName`], and those of [`Files::lookup`].
     pub fn rename(&mut self, from: &str, to: &str, now: u64) -> Result<(), Error> {
-        self.rename_at(Place::Path(from), Place::Path(to), now)
+        self.rename_below(ROOT, from, to, now)
+    }
+
+    /// Moves what is at `from` to `to`, both from the directory `base`, as
+    /// [`Files::rename`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Files::rename`], also for a `base` with a key of its own, whose
+    /// names are not in clear.
+    pub fn rename_below(
+        &mut self,
+        base: Owner,
+        from: &str,
+        to: &str,
+        now: u64,
+    ) -> Result<(), Error> {
+        self.rename_at(Place::Path(base, from), Place::Path(base, to), now)
     }
 
     /// Moves what has a name in a directory to another name there or in another
@@ -627,13 +697,13 @@ impl<D: Device> Files<D> {
     /// changes directories without a key, whose names are in clear.
     fn parent<'p>(&mut self, place: Place<'p>) -> Result<(Owner, &'p [u8]), Error> {
         let (owner, name, by_path) = match place {
-            Place::Path(path) => {
+            Place::Path(base, path) => {
                 let path = path.trim_end_matches('/');
                 let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
                 if !is_name(name.as_bytes()) {
                     return Err(Error::BadName);
                 }
-                (self.lookup(directory)?.0, name.as_bytes(), true)
+                (self.lookup_below(base, directory)?.0, name.as_bytes(), true)
             }
             Place::In(directory, name) => (directory, name, false),
         };
@@ -686,7 +756,7 @@ impl<D: Device> Files<D> {
 
     pub(super) fn check_empty(&mut self, inode: &Inode) -> Result<(), Error> {
         let mut is_empty = true;
-        self.each_name(inode, |_| {
+        self.each_name(inode, None, |_| {
             is_empty = false;
             false
         })?;
@@ -754,9 +824,10 @@ fn new_inode(kind: Kind, now: u64) -> Inode {
     }
 }
 
-/// Whether what is at `from` could go below itself at `to`.
+/// Whether what is at `from` could go below itself at `to`; two paths are from
+/// the same directory.
 fn may_go_below(from: Place<'_>, to: Place<'_>) -> bool {
-    let (Place::Path(from), Place::Path(to)) = (from, to) else {
+    let (Place::Path(_, from), Place::Path(_, to)) = (from, to) else {
         return true;
     };
     let mut inside = segments(to);
