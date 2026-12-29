@@ -494,7 +494,8 @@ fn a_disk_asks_until_it_is_open() {
         disk(accounts::Disk::Open),
     ]);
     let person = open(&users, &["guess", "right"]);
-    let asked = "disk locked: type its password or recovery code\n";
+    let asked =
+        "disk locked: type its password or recovery code, or forgot to set a new password\n";
     assert_eq!(
         person.seen,
         format!("{asked}error: wrong password\n{asked}disk open\n")
@@ -517,7 +518,8 @@ fn a_disk_out_of_step_says_what_going_on_with_it_means() {
         disk(accounts::Disk::Open),
     ]);
     let person = open(&users, &["pass", "guess", "code"]);
-    let locked = "disk locked: type its password or recovery code\n";
+    let locked =
+        "disk locked: type its password or recovery code, or forgot to set a new password\n";
     assert_eq!(
         person.seen,
         format!(
@@ -614,7 +616,7 @@ fn a_changed_tpm_takes_the_recovery_code_and_a_new_password() {
         "pass", "code", "", "", "pass", "code", "new", "now", "pass", "code", "new", "new",
     ];
     let person = open(&users, &typed);
-    let asked = "disk locked: type its password or recovery code\ntpm changed: type the disk recovery code; each user may then need their recovery key\nnew disk password:\ntype it again:\n";
+    let asked = "disk locked: type its password or recovery code, or forgot to set a new password\ntpm changed: type the disk recovery code; each user may then need their recovery key\nnew disk password:\ntype it again:\n";
     assert_eq!(
         person.seen,
         format!(
@@ -646,11 +648,11 @@ fn the_disk_password_is_changed_with_the_old_one_or_the_code() {
         ),
         (
             failed(Failure::OpenedByCode),
-            "error: the disk was opened with its recovery code, so the tpm keeps its secret: restart and type the disk password\n",
+            "error: the disk was opened with its recovery code, so the tpm keeps its secret: restart and type the disk password, or forgot if nobody knows it\n",
         ),
         (
             failed(Failure::StorageDevice),
-            "error: storage device\nif the disk was already being changed, the next boot takes the old password or the new one\n",
+            "error: storage device\nif the disk was already being changed, the next boot takes the old one or the new one\n",
         ),
     ] {
         let users = scripted([given]);
@@ -675,6 +677,44 @@ fn the_disk_password_is_changed_with_the_old_one_or_the_code() {
         assert_eq!(person.seen, format!("{asked}{seen}"));
         assert!(users.calls.borrow().is_empty());
     }
+}
+
+#[test]
+fn a_forgotten_disk_password_is_replaced_with_the_recovery_code() {
+    const ASKED: &str = "disk locked: type its password or recovery code, or forgot to set a new password\na new disk password takes the disk recovery code. Each user then needs their own recovery key: the files of one without it are lost\nset a new disk password? type yes\n";
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        disk(accounts::Disk::Locked),
+        answer_resealed(),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(
+        &users,
+        &["forgot", "no", "forgot", "yes", "code", "new", "new"],
+    );
+    assert_eq!(
+        person.seen,
+        format!(
+            "{ASKED}nothing changed\n{ASKED}type the disk recovery code:\nnew disk password:\ntype it again:\ndisk open and sealed again\n"
+        )
+    );
+    assert_eq!(
+        person.shown,
+        [false, true, false, true, false, false, false]
+    );
+    let seals = accounts::Request::Reseal(
+        accounts::ResealRequest::default()
+            .with_code(Text("code"))
+            .with_password(Text("new")),
+    );
+    assert_eq!(users.calls.borrow()[2], (None, format!("{seals:?}")));
+    let users = scripted([
+        disk(accounts::Disk::OutOfStep),
+        failed(Failure::WrongPassword),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["forgot"]);
+    assert!(person.seen.ends_with("error: wrong password\n"));
 }
 
 fn answer_resealed() -> Answer {

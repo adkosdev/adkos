@@ -67,6 +67,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 sealed: &sealed,
                 writer: record(RecordKind::Writer)?,
                 key: record(RecordKind::WriterKey)?,
+                boot: None,
             };
             let writer = self.kept_writer(&old)?.ok_or(NOT_HELD)?;
             if self.desk.system.enforced_release() != Some(writer.values) {

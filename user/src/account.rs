@@ -61,7 +61,7 @@ pub const fn reason(failure: Failure) -> &'static str {
         Failure::OutOfStep => "the disk is not as this machine left it",
         Failure::WrongCode => "that is not the end of the code",
         Failure::OpenedByCode => {
-            "the disk was opened with its recovery code, so the tpm keeps its secret: restart and type the disk password"
+            "the disk was opened with its recovery code, so the tpm keeps its secret: restart and type the disk password, or forgot if nobody knows it"
         }
         _ => "unknown failure",
     }

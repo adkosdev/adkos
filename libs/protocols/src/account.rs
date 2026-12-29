@@ -1075,7 +1075,9 @@ wire::empty!(StartResponse);
 /// recovery `code`; seals a new machine secret, or the same one when only
 /// the counter was lost, and replaces the disk secret. With a `password`, a
 /// personal machine: it becomes the disk password. With an empty one, a
-/// server: `users` makes a new disk secret and answers it, shown once.
+/// server: `users` makes a new disk secret and answers it, shown once. A
+/// locked disk whose password was forgotten takes it too, on the boot its
+/// header records.
 ///
 /// Fails with [`Failure`].
 pub const RESEAL: u32 = 16;

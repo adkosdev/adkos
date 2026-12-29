@@ -91,6 +91,14 @@ impl Sealable {
         adkos_tpm::boot_record(self.hash, manager, secure)
     }
 
+    /// Whether this can be the boot `recorded`: its record in another bank
+    /// says nothing about it.
+    #[must_use]
+    pub fn may_be(&self, recorded: &[u8]) -> bool {
+        self.record() == recorded
+            || adkos_tpm::recorded_manager(recorded).is_some_and(|(hash, _)| hash != self.hash)
+    }
+
     /// Whether a seal to this boot and to what is `required` opens under one
     /// of the `branches` of a seal that the TPM opened before: then every PCR
     /// it was made from is as it was, whatever a device on the TPM's bus
