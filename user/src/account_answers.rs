@@ -13,8 +13,8 @@ use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, Text, Wire, status};
 
 use crate::account::{
     self, ClaimResponse, ConfirmResponse, CreateResponse, DiskResponse, GetResponse,
-    PasswordResponse, RenewRecoveryResponse, ResealResponse, SetResponse, SetupResponse,
-    UnlockResponse,
+    NewDiskCodeResponse, PasswordResponse, RenewRecoveryResponse, ResealResponse, SetResponse,
+    SetupResponse, UnlockResponse,
 };
 use crate::client::{self, Client};
 use crate::{Error, refusal};
@@ -42,6 +42,7 @@ pub enum Answer {
     Confirmed(Secret<String>),
     Resealed(Secret<String>),
     Renewed(Secret<String>),
+    DiskCode(Secret<String>),
 }
 
 /// Answers one message with what `serve` answers its request; an error means
@@ -133,6 +134,10 @@ fn reply(
         }
         Answer::Confirmed(code) => {
             let response = ConfirmResponse::default().with_account(Text(code.expose()));
+            send(client, request, Ok(&response))
+        }
+        Answer::DiskCode(code) => {
+            let response = NewDiskCodeResponse::default().with_recovery(Text(code.expose()));
             send(client, request, Ok(&response))
         }
         Answer::Resealed(secret) => {

@@ -134,6 +134,7 @@ fn execute(
         Asked::Home(request) => session.item(&request, reply, shell),
         Asked::Net(asked) => net_steps::on_net(&shell.device.network(), asked, shell),
         Asked::Disk(disk::Ask::Password) => session.disk_password(shell),
+        Asked::Disk(disk::Ask::Recovery) => session.disk_recovery(shell),
         Asked::Disk(disk::Ask::Check) => {
             install_steps::check_machine(&shell.device.installer(), shell)
         }

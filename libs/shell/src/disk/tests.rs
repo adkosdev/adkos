@@ -67,8 +67,11 @@ fn a_line_it_cannot_take_says_what_to_type() {
 #[test]
 fn a_line_that_changes_the_disk_never_repeats_a_secret() {
     assert_eq!(change(" set  disk password "), Some(Ok(Ask::Password)));
+    assert_eq!(change("new disk recovery"), Some(Ok(Ask::Recovery)));
     for line in [
         "set disk",
+        "set disk recovery",
+        "new disk recovery hunter2",
         "set disk hunter2",
         "set disk password hunter2",
         "set disk password --hunter2",

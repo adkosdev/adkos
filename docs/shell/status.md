@@ -147,8 +147,12 @@ secret is changed only with the recovery code. On a machine with a TPM, a boot
 that the recovery code opened cannot change it: the TPM still keeps what the
 password releases. If nobody knows the password, `forgot` in its place at the
 disk prompt asks for the recovery code and a new one; each user then needs
-their own recovery key, which the shell says before it goes on. The line takes no other word, and the
-shell never shows, logs or repeats one typed after `disk password`.
+their own recovery key, which the shell says before it goes on.
+`new disk recovery` takes the disk password or the code the disk has, shows a
+new recovery code and replaces the old one once the person types its last
+group back; an empty line leaves the old one. A copy of the disk made before
+still opens with the old code. Neither line takes another word, and the shell
+never shows, logs or repeats one typed after them.
 Accounts follow the grammar: `new user <name>` creates an encrypted user,
 `unlock user <name>` and `lock user <name>` open and close it, `set user
 <name> password` changes its password, `unlock user <name> recovery` opens

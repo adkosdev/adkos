@@ -47,6 +47,14 @@ their recovery key";
 const WRITE_IT_DOWN: &str = "write it down: if the tpm fails, only this code opens the disk. \
 To set up the disk, type the last nine characters of the code";
 
+/// What the shell asks for under a new recovery code of a disk in use.
+const REPLACES_THE_OLD: &str = "write it down: it replaces the old one once you type its last nine \
+characters; an empty line keeps the old one";
+
+/// What the shell says once the disk has its new recovery code.
+const RECOVERY_CHANGED: &str = "disk recovery code changed: the old one no longer opens this disk, \
+but it opens a copy made before; if someone else may have both, install again";
+
 /// The users service, and the sessions it answers.
 pub trait Users {
     /// Sends `request` on the account's `session`, or on the service's own
@@ -538,6 +546,65 @@ impl<U: Users> Unlocked<U> {
             Err(fault) => not_changed(fault, console),
         }
     }
+
+    /// Replaces the recovery code of the open disk with a new one, which is
+    /// shown until the person types its end back or an empty line, which
+    /// leaves the one before.
+    pub fn disk_recovery(&self, console: &mut impl Console) -> fmt::Result {
+        let mut proof = Secret::unfilled();
+        let proof = ask_secret(
+            console,
+            format_args!("to change the disk recovery code, the disk password or the code it has:"),
+            &mut proof,
+        )?;
+        let request = accounts::Request::NewDiskCode(
+            accounts::NewDiskCodeRequest::default().with_proof(Text(proof)),
+        );
+        let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
+        let (reply, mut slot) = (buffer.expose_mut(), 0);
+        let made = self
+            .users
+            .call::<accounts::NewDiskCodeResponse<'_>>(None, &request, reply, &mut slot);
+        let code = match made {
+            Ok(made) => made.recovery.0,
+            Err(fault) => return refused(fault, console),
+        };
+        loop {
+            writeln!(
+                console,
+                "new disk recovery code: {code}\n{REPLACES_THE_OLD}"
+            )?;
+            let mut end = Secret::unfilled();
+            let end = console.ask(end.expose_mut(), true)?;
+            if end.is_empty() {
+                return match self.confirm_recovery(proof, end) {
+                    Ok(()) => writeln!(console, "nothing changed"),
+                    Err(fault) => refused(fault, console),
+                };
+            }
+            match self.confirm_recovery(proof, end) {
+                Ok(()) => return writeln!(console, "{RECOVERY_CHANGED}"),
+                Err(Fault::Failed(Failure::WrongCode) | Fault::Channel(Error::BadCall)) => {
+                    refused(Fault::Failed(Failure::WrongCode), console)?;
+                }
+                Err(fault) => return not_changed(fault, console),
+            }
+        }
+    }
+
+    /// Has the new recovery code replace the old one, once `end` is its end,
+    /// or has `users` forget it when `end` is empty.
+    fn confirm_recovery(&self, proof: &str, end: &str) -> Result<(), Fault> {
+        let request = accounts::Request::ConfirmDiskCode(
+            accounts::ConfirmDiskCodeRequest::default()
+                .with_proof(Text(proof))
+                .with_end(Text(end)),
+        );
+        let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+        self.users
+            .call::<accounts::ConfirmDiskCodeResponse>(None, &request, &mut reply, &mut slot)
+            .map(drop)
+    }
 }
 
 /// Says why the disk was not changed, or that it may have been.
@@ -552,8 +619,8 @@ fn not_changed(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
     Ok(())
 }
 
-/// Whether a disk may have the password that a change refused with `fault`
-/// gave it: the refusal is not one made before the disk is written.
+/// Whether a disk may have the password or code that a change refused with
+/// `fault` gave it: the refusal is not one made before the disk is written.
 const fn may_be_done(fault: Fault) -> bool {
     !matches!(
         fault,

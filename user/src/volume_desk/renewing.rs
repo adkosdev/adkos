@@ -1,16 +1,20 @@
-//! A new password for the open disk. The header with it is on the disk, read
-//! back and proved, before the TPM forgets what the password before needs, so
-//! a power loss at any point leaves the disk with one of the two and always
-//! with its recovery code.
+//! A new password or recovery code for the open disk. The header with it is
+//! on the disk, read back and proved, before the TPM forgets what the password
+//! before needs, so a power loss at any point leaves the disk with one of the
+//! two and always with a recovery code the person has: a new one replaces the
+//! one before only once they typed its end back.
 //!
 //! Attack: `mutants user/src/volume_desk/renewing.rs`
 
+use adkos_crypto::Secret;
 use adkos_vault::Key;
+use adkos_vault::disk_secret::{CODE, code_text, parse_code};
 use adkos_vault::header::{Header, Kind as RecordKind, Slot};
 
+use super::setup::{WRONG_CODE, is_end};
 use super::{
     Answer, Disk, Failure, Machine, MachineSecret, NO_STORAGE, OldSeal, Revocation, Storage,
-    Stored, VolumeDesk, is_password, owner_key, sealing,
+    Stored, VolumeDesk, is_password, owner_key, sealing, shown,
 };
 use crate::chip::{Chip, Pinned};
 use crate::refusal::NOT_HELD;
@@ -27,23 +31,72 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// a TPM such a copy still does.
     pub(super) fn renew_disk(&mut self, proof: &str, password: &str) -> Result<Answer, Failure> {
         let machine = self.machine()?;
-        let Disk::Open(header) = &self.disk else {
-            return Err(NO_STORAGE);
-        };
         if !is_password(password) {
             return Err("weak password");
         }
-        if self.header_in_doubt {
-            return Err(IN_DOUBT);
-        }
-        let header = header.clone();
-        let system = &self.desk.system;
-        let key = owner_key(system, &header, &mut self.disk_attempts, proof, &machine)?;
+        let (header, key) = self.prove_open(proof)?;
         let changed = self.with_password(&header, key.expose(), machine, password)?;
         self.store_changed(&header, &changed, key.expose())?;
         self.remove_old_revocation();
         self.anchor_soon();
         Ok(Answer::Done)
+    }
+
+    /// Makes a new recovery code for the open disk, once `proof` is its
+    /// password or the code it has, and answers it. The disk does not change
+    /// until [`Self::confirm_disk_code`].
+    pub(super) fn new_disk_code(&mut self, proof: &str) -> Result<Answer, Failure> {
+        self.prove_open(proof)?;
+        let code = self.random_secret::<CODE>()?;
+        let code = shown(code_text(code.expose()).expose())?;
+        self.new_code = Some(Secret::new(code.expose().clone()));
+        Ok(Answer::DiskCode(code))
+    }
+
+    /// Puts the recovery code last made in place of the one of the open disk,
+    /// once `end` is its last group and `proof` still proves the owner; an
+    /// empty `end` forgets it.
+    pub(super) fn confirm_disk_code(&mut self, proof: &str, end: &str) -> Result<Answer, Failure> {
+        if end.is_empty() {
+            self.new_code = None;
+            return Ok(Answer::Done);
+        }
+        let code = self.new_code.as_ref().ok_or("bad request")?.expose();
+        if !is_end(end, code) {
+            return Err(WRONG_CODE);
+        }
+        let code = parse_code(code.as_bytes()).ok_or("bad request")?;
+        let (header, key) = self.prove_open(proof)?;
+        let mut changed = header.clone();
+        changed.remove_recovery_slots();
+        self.add_recovery(&mut changed, key.expose(), code.expose())?;
+        self.store_changed(&header, &changed, key.expose())?;
+        self.new_code = None;
+        self.anchor_soon();
+        Ok(Answer::Done)
+    }
+
+    /// The header of the open disk, which may be changed, and its volume key,
+    /// once `proof` is its password or its recovery code. On a boot that has no
+    /// machine secret, as one the recovery code opened, only the code is.
+    fn prove_open(&mut self, proof: &str) -> Result<(Header, Secret<Key>), Failure> {
+        let Disk::Open(header) = &self.disk else {
+            return Err(NO_STORAGE);
+        };
+        if self.header_in_doubt {
+            return Err(IN_DOUBT);
+        }
+        let header = header.clone();
+        let key = match self.machine() {
+            Err(_) if parse_code(proof.as_bytes()).is_some() => {
+                self.open_by_code(|code| header.recover(code), proof)?
+            }
+            machine => {
+                let (system, attempts) = (&self.desk.system, &mut self.disk_attempts);
+                owner_key(system, &header, attempts, proof, &machine?)?
+            }
+        };
+        Ok((header, key))
     }
 
     /// The open volume's `header` with `password` in place of the one it has,
