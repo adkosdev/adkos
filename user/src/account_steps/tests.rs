@@ -539,11 +539,16 @@ fn a_disk_the_service_cannot_open_stays_closed() {
     );
 }
 
+fn made() -> Answer {
+    Box::new(|bytes, handles| {
+        let made = accounts::SetupResponse::default().with_recovery(Text("co-de"));
+        encoded(&made, bytes, handles)
+    })
+}
+
 fn set_up(account: &'static str) -> Answer {
     Box::new(move |bytes, handles| {
-        let set = accounts::SetupResponse::default()
-            .with_recovery(Text("code"))
-            .with_account(Text(account));
+        let set = accounts::ConfirmResponse::default().with_account(Text(account));
         encoded(&set, bytes, handles)
     })
 }
@@ -558,25 +563,35 @@ fn a_new_disk_is_set_up_with_its_first_user() {
             disk(accounts::Disk::New),
             disk(accounts::Disk::New),
             disk(accounts::Disk::New),
+            made(),
+            failed(Failure::WrongCode),
             set_up(account),
             disk(accounts::Disk::Open),
         ]);
-        let person = open(&users, &["", "ana", "pass", "pess", "ana", "pass", "pass"]);
+        let person = open(
+            &users,
+            &["", "ana", "pass", "pess", "ana", "pass", "pass", "ed", "de"],
+        );
+        let shown = format!("disk recovery code: co-de\n{WRITE_IT_DOWN}\n");
         let name = "new disk: type the first user's name\n";
         let twice = "password for ana, which also opens the disk:\ntype it again:\n";
         assert_eq!(
             person.seen,
             format!(
-                "{name}error: type a name\n{name}{twice}error: passwords differ\n{name}{twice}{said}disk recovery code: code\n"
+                "{name}error: type a name\n{name}{twice}error: passwords differ\n{name}{twice}{shown}error: that is not the end of the code\n{shown}{said}"
             )
         );
-        assert_eq!(person.shown, [true, true, false, false, true, false, false]);
+        let shown = [true, true, false, false, true, false, false, true, true];
+        assert_eq!(person.shown, shown);
         let setup = accounts::Request::Setup(
             accounts::SetupRequest::default()
                 .with_name(Text("ana"))
                 .with_password(Text("pass")),
         );
         assert_eq!(users.calls.borrow()[3], (None, format!("{setup:?}")));
+        let confirm =
+            accounts::Request::Confirm(accounts::ConfirmRequest::default().with_end(Text("de")));
+        assert_eq!(users.calls.borrow()[5], (None, format!("{confirm:?}")));
     }
 }
 

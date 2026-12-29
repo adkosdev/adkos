@@ -92,6 +92,14 @@ Part of the [guarantees](../guarantees.md).
   but one landed, or a sample of them landed, whole or in part; a disk that confirms flushes it did not do may lose files,
   but never shows one with content it never had:
   `scenario survives_a_power_cut_at_every_flush`.
+- A disk is never in use with a recovery code nobody has: nothing is written to
+  it until the person has typed the end of the code back. A power cut at any
+  flush of the first setup leaves a disk that asks for it again or one that the
+  code opens, and one while the disk is sealed to a new TPM leaves it sealed or
+  as it was, with what the cut left in the TPM:
+  `user/src/volume_desk/tests.rs::a_disk_is_not_written_until_its_code_is_typed_back`,
+  `scenario survives_a_power_cut_in_the_first_setup_with_a_tpm`,
+  `scenario survives_a_power_cut_sealing_to_a_new_tpm`.
 - Planned: Adiantum on CPUs without AES instructions, a row of
   [Known debt](../debt.md#known-debt).
 - A disk that refuses to write a block of one header copy still opens with

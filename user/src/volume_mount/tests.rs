@@ -536,6 +536,37 @@ fn power_lost_at_any_write_of_a_setup_or_a_boot_never_loses_the_volume() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a boot for each write takes too long")]
+fn power_lost_while_a_new_counter_is_adopted_asks_for_no_code() {
+    const NEW_COUNTER: u64 = 90;
+    let adopts = |disk: &Ram, counter: u64| {
+        let mut users = owner(counter);
+        if !disk.starts_with(0, &changed()) && !disk.starts_with(1, &changed()) {
+            users.header = Some((0, changed()));
+            users.adopt = true;
+        }
+        users
+    };
+    let (disk, _) = used(1);
+    for writes in 0.. {
+        let cut = disk.copy();
+        cut.lose_power_after(writes);
+        let mut users = adopts(&cut, NEW_COUNTER);
+        let whole = boot(&cut, &mut users).is_ok() && cut.0.borrow().writes_left > 0;
+        for keeps in [true, false] {
+            let again = cut.after_power_loss(|_| keeps);
+            let mut users = adopts(&again, users.counter);
+            let reopened = boot(&again, &mut users);
+            assert!(reopened.is_ok(), "{writes}, {keeps}: {reopened:?}");
+            assert_eq!(users.person.asked, 0, "{writes}, {keeps}");
+        }
+        if whole {
+            break;
+        }
+    }
+}
+
+#[test]
 fn a_disk_that_does_not_open_says_why() {
     let (disk, mut users) = used(1);
     let refusal = |held: &Held, disk: &Ram, users: &mut Owner| {

@@ -58,6 +58,7 @@ mod release;
 mod report;
 mod scenarios;
 mod secrets;
+mod setup_cuts;
 mod size;
 mod slots;
 mod stub_kernel;
