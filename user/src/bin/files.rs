@@ -17,7 +17,7 @@ use adkos_protocols::sealed;
 use adkos_serve::file::{self as serve, Reply};
 use adkos_serve::sealed::SealedMemory;
 use adkos_user::protocol::{self, Beside, patience};
-use adkos_user::volume_mount::{New, Opened, Part, System, Users, Volume, open};
+use adkos_user::volume_mount::{self, New, NotReplaced, Opened, Part, System, Users, Volume, open};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Shared, Text, block, disk_parts, entropy, fill, headers, log, release,
     volume, wait, wait_any, write,
@@ -409,6 +409,12 @@ fn reply_sealed(
         return Ok(());
     }
     let sent = match request {
+        Ok(sealed::Request::Headers(_)) => send_headers(files, client, header),
+        Ok(sealed::Request::ReplaceHeader(request)) => {
+            let stored = replace_header(files, &request);
+            let result = stored.as_ref().map_err(|failure| failure.value());
+            protocol::answer(client, header, result, level)
+        }
         Ok(request) => protocol::send_with(client, |bytes, _| {
             let asked = (header, &request);
             adkos_serve::sealed::answer(files, &mut Lent, asked, bytes).map(|len| (len, 0))
@@ -416,6 +422,50 @@ fn reply_sealed(
         Err(error) => refuse(client, header, error, level),
     };
     sent.map(drop)
+}
+
+/// Answers with the copies of the volume's header that the disk holds.
+fn send_headers(
+    files: &mut Volume<Disk>,
+    client: u64,
+    header: &wire::Header,
+) -> Result<u64, adkos_user::Error> {
+    let len = |copy: &Vec<u8>| u32::try_from(copy.len()).ok();
+    let partition = files.device().part().bytes();
+    let lent = volume_mount::headers(files)
+        .ok_or(sealed::Failure::Device)
+        .and_then(|[first, second]| {
+            let lens = len(&first).zip(len(&second));
+            let copies = headers::lend([&first, &second]);
+            copies.zip(lens).ok_or(sealed::Failure::BadMemory)
+        });
+    let (copies, (first, second)) = match lent {
+        Ok(lent) => lent,
+        Err(failure) => {
+            let failure = Err(failure.value());
+            return protocol::answer::<u32>(client, header, failure, sealed::SINCE);
+        }
+    };
+    let response = sealed::HeadersResponse::default()
+        .with_copies(Handle::new(copies))
+        .with_first(first)
+        .with_second(second)
+        .with_partition(partition);
+    protocol::answer(client, header, Ok(&response), sealed::SINCE).inspect_err(|_| release(copies))
+}
+
+/// Stores the header that `request` carries, whose memory the caller closes.
+fn replace_header(
+    files: &mut Volume<Disk>,
+    request: &sealed::ReplaceHeaderRequest,
+) -> Result<sealed::ReplaceHeaderResponse, sealed::Failure> {
+    let [stored, _] = headers::read(request.header.raw(), [request.length, 0])
+        .ok_or(sealed::Failure::BadMemory)?;
+    match volume_mount::replace_header(files, request.place, &stored, &Kernel) {
+        Ok(()) => Ok(sealed::ReplaceHeaderResponse::default()),
+        Err(NotReplaced::BadHeader) => Err(sealed::Failure::BadHeader),
+        Err(NotReplaced::Device) => Err(sealed::Failure::Device),
+    }
 }
 
 /// Answers a request that does not decode.

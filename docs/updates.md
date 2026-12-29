@@ -151,7 +151,8 @@ list that already exists.
 - The base restarts into the new slot in this first design: it is the robust
   choice, Fuchsia does the same, and it takes seconds.
 - Later: services and drivers already restart in isolation when they fail, so
-  one can be replaced live by handing its handles to the new version.
+  one can be replaced live by its new version. A port of the network stays open
+  meanwhile ([the network](network.md#starting-a-service-again)).
 
 ## For developers
 
