@@ -4,8 +4,8 @@
 /// comes to the window. `docs/surfaces.md` says who gets what.
 ///
 /// Only what is done on this window comes, and keys and text only while it has
-/// the focus. The keys of the base never do. When the focus goes, its keys count
-/// as up and a key that stays down tells nothing to the next window. Buttons,
+/// the focus. The keys of the base never do. After `focus` false all its keys
+/// count as up, and one that stays down tells nothing to the next window. Buttons,
 /// fingers and pens go on until they are up, or `undone`.
 ///
 /// Places are in pixels of the window, from its top left, with 8 bits after the
@@ -106,6 +106,16 @@ protocol window_input = 58 @since(0) {
 
     enum Action : u8 { press = 0, repeat = 1, release = 2 }
 
+    /// What a key does comes as an act of its own too. A program takes one of the
+    /// two and skips the other: a game or a virtual machine the key.
+    enum Told : u8 {
+        no = 0,
+        /// As `text`, `edit` or `draft`.
+        text = 1,
+        /// As the `command` that comes right after the key.
+        command = 2,
+    }
+
     struct Key {
         action: Action;
         /// Which key it is, wherever its sign is on this keyboard: a usage of
@@ -119,10 +129,7 @@ protocol window_input = 58 @since(0) {
         /// of the Latin keyboard of the person. For shortcuts.
         plain: u32;
         keypad: bool;
-        /// What it types or asks for comes as an act of its own too: `text`,
-        /// `edit`, `draft` or `command`. A program that takes those skips this
-        /// key; a game or a virtual machine takes the keys and skips those.
-        told: bool;
+        told: Told;
     }
 
     /// Text that may take several, one after the other, with nothing between
@@ -281,6 +288,8 @@ protocol window_input = 58 @since(0) {
         /// because the person ended it, the focus went or the base asks
         /// something.
         @13 held: bool;
+        /// Whether the window has the focus, at first not.
+        @14 focus: bool;
     }
 
     struct Act {
@@ -324,6 +333,8 @@ protocol window_input = 58 @since(0) {
 
     /// Where the person types text.
     struct Field {
+        /// It is the one told last, and a draft in it goes on.
+        same: bool;
         kind: Kind;
         hints: Hints;
         /// The text around the cursor, without the draft, and in it the cursor
@@ -353,16 +364,18 @@ protocol window_input = 58 @since(0) {
     /// that was down counts as up and all that touched as `undone`, and nothing
     /// is told of it until it comes down again. If something typed was among
     /// them, all of it that waited was, the draft is over, and with a field no
-    /// more comes until the next `field`.
+    /// more comes until the next `field`. The last `focus`, `held` and `left`
+    /// always come.
     ///
-    /// With a field, what is typed after a press, a touch, a command or a key that
-    /// is not `told` waits for the next `take`, as the program may go to another
-    /// field with it.
+    /// What is typed after a press, a touch, a command or a key whose `told` is
+    /// `no` waits for the next `take`, as the program may go to a field with it.
+    /// So does an `edit` that takes something away after another, as the program
+    /// may have changed what that one left.
     @3 take() -> (acts: vec<Act, MAX_ACTS>, more: bool, lost: bool);
     /// Where the person types now, or absent if nowhere, as at first. It counts
     /// after all that was taken, so the program sends it before the next `take` if
-    /// the text, the cursor or its place changed, but by an `edit` alone. With a
-    /// field, what types text comes as `edit` and `draft`. On a screen that is
+    /// its place changed, or the text or the cursor did but by an `edit` alone. With
+    /// a field, what types text comes as `edit` and `draft`. On a screen that is
     /// touched a keyboard is shown, and if the person hid it only once they touch
     /// the window again.
     @4 field(field: Field?) -> () ! Failure;

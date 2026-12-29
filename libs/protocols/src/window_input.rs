@@ -5,8 +5,8 @@
 //! comes to the window. `docs/surfaces.md` says who gets what.
 //!
 //! Only what is done on this window comes, and keys and text only while it has
-//! the focus. The keys of the base never do. When the focus goes, its keys count
-//! as up and a key that stays down tells nothing to the next window. Buttons,
+//! the focus. The keys of the base never do. After `focus` false all its keys
+//! count as up, and one that stays down tells nothing to the next window. Buttons,
 //! fingers and pens go on until they are up, or `undone`.
 //!
 //! Places are in pixels of the window, from its top left, with 8 bits after the
@@ -98,11 +98,13 @@ wire::empty!(ReadyEvent);
 /// that was down counts as up and all that touched as `undone`, and nothing
 /// is told of it until it comes down again. If something typed was among
 /// them, all of it that waited was, the draft is over, and with a field no
-/// more comes until the next `field`.
+/// more comes until the next `field`. The last `focus`, `held` and `left`
+/// always come.
 ///
-/// With a field, what is typed after a press, a touch, a command or a key that
-/// is not `told` waits for the next `take`, as the program may go to another
-/// field with it.
+/// What is typed after a press, a touch, a command or a key whose `told` is
+/// `no` waits for the next `take`, as the program may go to a field with it.
+/// So does an `edit` that takes something away after another, as the program
+/// may have changed what that one left.
 pub const TAKE: u32 = 3;
 
 /// The request of [`TAKE`].
@@ -163,8 +165,8 @@ impl<'a> wire::Wire<'a> for TakeResponse<'a> {
 
 /// Where the person types now, or absent if nowhere, as at first. It counts
 /// after all that was taken, so the program sends it before the next `take` if
-/// the text, the cursor or its place changed, but by an `edit` alone. With a
-/// field, what types text comes as `edit` and `draft`. On a screen that is
+/// its place changed, or the text or the cursor did but by an `edit` alone. With
+/// a field, what types text comes as `edit` and `draft`. On a screen that is
 /// touched a keyboard is shown, and if the person hid it only once they touch
 /// the window again.
 ///
@@ -482,6 +484,9 @@ mod tests {
             round_trip!(Action::Press, level);
             round_trip!(Action::Repeat, level);
             round_trip!(Action::Release, level);
+            round_trip!(Told::No, level);
+            round_trip!(Told::Text, level);
+            round_trip!(Told::Command, level);
             round_trip!(Key::default(), level);
             round_trip!(Text::default(), level);
             round_trip!(Place::default(), level);
@@ -549,6 +554,7 @@ mod tests {
             round_trip!(What::Draft(<Draft<'_>>::default()), level);
             round_trip!(What::Pushed(<Place>::default()), level);
             round_trip!(What::Held(<bool>::default()), level);
+            round_trip!(What::Focus(<bool>::default()), level);
             round_trip!(Act::default(), level);
             round_trip!(Kind::Text, level);
             round_trip!(Kind::Number, level);
@@ -607,6 +613,11 @@ mod tests {
         assert_eq!(Action::from_value(3), None);
         assert_eq!(
             wire::decode::<Action>(&3_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        assert_eq!(Told::from_value(3), None);
+        assert_eq!(
+            wire::decode::<Told>(&3_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
         assert_eq!(Button::from_value(5), None);
@@ -739,7 +750,7 @@ mod tests {
                 .with_character(<u32>::default())
                 .with_plain(<u32>::default())
                 .with_keypad(<bool>::default())
-                .with_told(<bool>::default()),
+                .with_told(<Told>::default()),
             Key::default()
         );
         assert_eq!(
@@ -828,6 +839,7 @@ mod tests {
         );
         assert_eq!(
             Field::default()
+                .with_same(<bool>::default())
                 .with_kind(<Kind>::default())
                 .with_hints(<Hints>::default())
                 .with_around(<wire::Text<'_, MAX_AROUND>>::default())

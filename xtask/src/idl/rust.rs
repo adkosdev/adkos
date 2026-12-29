@@ -45,7 +45,8 @@ pub(super) const PROOF_UNWIND: usize = PROOF_BODY + 2;
 /// Clippy's limit.
 const SETTERS_PER_TEST: usize = 8;
 /// The round trips in one generated test past which those of the messages get
-/// a test of their own, to stay under clippy's hundred lines.
+/// a test of their own, and those of the types several, to stay under clippy's
+/// hundred lines.
 const ROUND_TRIPS_PER_TEST: usize = 90;
 
 fn docs(out: &mut String, docs: &[String], prefix: &str) {

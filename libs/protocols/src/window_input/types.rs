@@ -343,6 +343,53 @@ impl wire::Wire<'_> for Action {
     }
 }
 
+/// What a key does comes as an act of its own too. A program takes one of the
+/// two and skips the other: a game or a virtual machine the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Told {
+    #[default]
+    No,
+    /// As `text`, `edit` or `draft`.
+    Text,
+    /// As the `command` that comes right after the key.
+    Command,
+}
+
+impl Told {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::No => 0,
+            Self::Text => 1,
+            Self::Command => 2,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::No),
+            1 => Some(Self::Text),
+            2 => Some(Self::Command),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for Told {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Key {
@@ -358,10 +405,7 @@ pub struct Key {
     /// of the Latin keyboard of the person. For shortcuts.
     pub plain: u32,
     pub keypad: bool,
-    /// What it types or asks for comes as an act of its own too: `text`,
-    /// `edit`, `draft` or `command`. A program that takes those skips this
-    /// key; a game or a virtual machine takes the keys and skips those.
-    pub told: bool,
+    pub told: Told,
 }
 
 impl Key {
@@ -409,7 +453,7 @@ impl Key {
 
     /// Sets `told`.
     #[must_use]
-    pub const fn with_told(mut self, told: bool) -> Self {
+    pub const fn with_told(mut self, told: Told) -> Self {
         self.told = told;
         self
     }
@@ -1262,6 +1306,8 @@ pub enum What<'a> {
     /// because the person ended it, the focus went or the base asks
     /// something.
     Held(bool),
+    /// Whether the window has the focus, at first not.
+    Focus(bool),
 }
 
 impl Default for What<'_> {
@@ -1325,6 +1371,10 @@ impl<'a> wire::Wire<'a> for What<'a> {
                 encoder.u32(13)?;
                 wire::Wire::encode(value, encoder)
             }
+            Self::Focus(value) => {
+                encoder.u32(14)?;
+                wire::Wire::encode(value, encoder)
+            }
         }
     }
 
@@ -1343,6 +1393,7 @@ impl<'a> wire::Wire<'a> for What<'a> {
             11 => wire::Wire::decode(decoder).map(Self::Draft),
             12 => wire::Wire::decode(decoder).map(Self::Pushed),
             13 => wire::Wire::decode(decoder).map(Self::Held),
+            14 => wire::Wire::decode(decoder).map(Self::Focus),
             _ => Err(wire::Error::Tag),
         }
     }
@@ -1569,6 +1620,8 @@ impl wire::Wire<'_> for Rectangle {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Field<'a> {
+    /// It is the one told last, and a draft in it goes on.
+    pub same: bool,
     pub kind: Kind,
     pub hints: Hints,
     /// The text around the cursor, without the draft, and in it the cursor
@@ -1583,6 +1636,13 @@ pub struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
+    /// Sets `same`.
+    #[must_use]
+    pub const fn with_same(mut self, same: bool) -> Self {
+        self.same = same;
+        self
+    }
+
     /// Sets `kind`.
     #[must_use]
     pub const fn with_kind(mut self, kind: Kind) -> Self {
@@ -1628,6 +1688,7 @@ impl<'a> Field<'a> {
 
 impl<'a> wire::Wire<'a> for Field<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.same, encoder)?;
         wire::Wire::encode(&self.kind, encoder)?;
         wire::Wire::encode(&self.hints, encoder)?;
         wire::Wire::encode(&self.around, encoder)?;
@@ -1639,6 +1700,7 @@ impl<'a> wire::Wire<'a> for Field<'a> {
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
+            same: wire::Wire::decode(decoder)?,
             kind: wire::Wire::decode(decoder)?,
             hints: wire::Wire::decode(decoder)?,
             around: wire::Wire::decode(decoder)?,

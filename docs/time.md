@@ -35,8 +35,9 @@ programs. `boot` is `monotonic` and the time slept.
 The clocks of the kernel, and the moments in messages to programs, tell the time
 only as finely as is safe: a fine clock helps to learn the secrets of others from
 how long things take. All of them, and the waits, are rounded to one same step,
-or the finest would tell what the others keep; a wait is rounded up. The kernel
-tells the step, which may change, so no program counts on it. Until the kernel does so, a program can read the counter of
+or the finest would tell what the others keep. A wait is rounded up, and the time
+slept is counted in whole steps. The kernel tells the step, which only changes when
+the machine starts, and no program counts on any. Until the kernel does so, a program can read the counter of
 the CPU ([known debt](debt.md#known-debt)).
 
 ## What a program is told by `std`

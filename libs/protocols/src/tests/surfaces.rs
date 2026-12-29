@@ -70,7 +70,7 @@ fn the_text_of_an_edit_is_bounded() {
 fn the_text_around_the_cursor_is_bounded() {
     let told: Decode = |body| decode_as::<window_input::Field<'_>>(body);
     let bytes = Field {
-        before: 3,
+        before: 4,
         item: 1,
         after: 20,
     };

@@ -154,7 +154,7 @@ protocol surface = 57 @since(0) {
         width: u32;
         height: u32;
         /// It only tells something, such as what a button does: what the person
-        /// does goes through it to what is under.
+        /// does goes through it to this surface, and to no other.
         passive: bool;
     }
 

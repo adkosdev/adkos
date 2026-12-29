@@ -102,6 +102,16 @@ impl wire::arbitrary::Arbitrary<'_> for Action {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for Told {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Text,
+            2 => Self::Command,
+            _ => Self::No,
+        }
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for Key {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
@@ -285,7 +295,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Draft<'a> {
 impl<'a> wire::arbitrary::Arbitrary<'a> for What<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
         ]) {
             1 => Self::Text(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Moved(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -299,6 +309,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for What<'a> {
             10 => Self::Draft(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             11 => Self::Pushed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             12 => Self::Held(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            13 => Self::Focus(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Key(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -353,6 +364,7 @@ impl wire::arbitrary::Arbitrary<'_> for Rectangle {
 impl<'a> wire::arbitrary::Arbitrary<'a> for Field<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
+            same: wire::arbitrary::Arbitrary::arbitrary(source, level),
             kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
             hints: wire::arbitrary::Arbitrary::arbitrary(source, level),
             around: wire::arbitrary::Arbitrary::arbitrary(source, level),

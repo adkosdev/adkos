@@ -57,17 +57,21 @@ A window can look like anything, also like a question of the base. So:
   a password in a window that they do not see.
 - A window with the whole screen lies over black, and the base says for a moment
   whose it is.
-- A new window takes no focus from one in which something is being typed.
-- What the person does goes to nothing that was not seen at that place for a
+- A new window takes no focus from one in which something is being typed. If the
+  focus moves and the person did not choose where, as when a window closes, what
+  is typed goes to nobody until they stop for a moment or choose. To the one that
+  they chose it goes at once.
+- What is pressed or touched goes to nothing that was not seen at that place for a
   moment, whether it is new or what was over it went away.
 - Some keys never reach a program: those for the base, for locking the screen and
   for letting go of a pointer that is held.
 - What the person does goes to one window: the one with the focus for keys, and
   the topmost at that place for the rest. A program cannot let it through to the
-  one below, but for its own passive menus.
+  one below. What is done on a passive menu goes to its window or menu, if that is
+  under it, and else to nobody.
 - A menu never has the focus. What is typed goes to its window, and does not close
-  it. While a button or a finger that came down on a window or its menu is down,
-  the one of them that it is over is told, also when it goes up. The act that
+  it. What came down on one of the two is told there until it is up, wherever it
+  is, and to the other as well while it is over that. The act that
   closes a menu is told to no one else than its own program.
 - No program sees what is done on others, nor makes up a key or a press.
 - The edge of a menu, which can lie over another program, is marked by the base.
