@@ -22,6 +22,7 @@ There is no owner, group or mode to check: who holds the channel may.
 | Either without it, `resize`, `date` | Nothing is promised until the next `sync` that goes well |
 | `sync` of a file | On the disk, all that was written to it before, and its name |
 | `place` | The old bytes or the new ones, whole; with `durable`, the new ones |
+| Anything to a file made with `aside`, also `sync` | Nothing of it is there until `place` |
 
 A service may put more on the disk than it promises, and today's does: each call
 that it answers is there. A disk that says that it
