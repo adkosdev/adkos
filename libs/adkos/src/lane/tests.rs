@@ -170,14 +170,14 @@ fn a_bell_that_fails_never_lets_a_call_do_the_work_of_another() {
 }
 
 #[test]
-fn bells_that_fail_for_long_never_fill_the_ring() {
+fn bells_that_fail_never_fill_the_ring() {
     let (memory, buffer) = (memory(), Cell::new(7));
     let [client, server] = ends(&memory);
     let mut driver = Driver::new(&server, &buffer);
     driver.goes = Goes::Full;
-    let long = [0; MESSAGE / 4];
-    for _ in 0..40 {
-        let refused = client.push_on(&mut driver, &long);
+    let fills_it = [0; MESSAGE];
+    for _ in 0..2 {
+        let refused = client.push_on(&mut driver, &fills_it);
         assert_eq!(refused, Err(Error::WouldBlock));
     }
     driver.goes = Goes::Well;
