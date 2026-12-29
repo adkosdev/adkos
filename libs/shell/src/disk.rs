@@ -1,6 +1,8 @@
-//! Installing in the grammar: `install disk <name>`, with `--dry` or a `mode`,
-//! and `check sys`, which says whether adkos can be installed on this machine;
-//! and the records of `ls disk`.
+//! Disks in the grammar: `install disk <name>`, with `--dry` or a `mode`,
+//! `check sys`, which says whether adkos can be installed on this machine, and
+//! `set disk password`; and the records of `ls disk`. A secret never goes on
+//! the line: a line that sets something of the disk never shows, logs or
+//! repeats a word past `password`.
 //!
 //! Attack: `fuzz shell_line`
 
@@ -8,12 +10,18 @@ use core::fmt::{self, Display, Formatter, Write};
 
 use crate::grammar::{Action, Head, Kind, Line, Object};
 
-/// What a line asks about installing.
+/// The words that name the disk and its password on a line.
+const DISK: &str = "disk";
+const PASSWORD: &str = "password";
+
+/// What a line asks about a disk or installing on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask<'a> {
     /// `check sys`.
     Check,
     Install(Install<'a>),
+    /// `set disk password`, which the shell asks for afterwards.
+    Password,
 }
 
 /// `install disk <name>`, which installs adkos on that disk once the person
@@ -59,7 +67,7 @@ processor's own, a device on its bus could read the disk's secret now",
     }
 }
 
-/// Why a line about installing cannot run. Its text says what to type instead.
+/// Why a line about a disk cannot run. Its text says what to type instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
     /// `check sys` with anything more.
@@ -68,6 +76,8 @@ pub enum Refused {
     Install,
     /// A field that is not one `mode` it has.
     Mode,
+    /// `set disk` or `new disk` with anything but `password` after `set`.
+    Password,
 }
 
 impl Display for Refused {
@@ -78,8 +88,62 @@ impl Display for Refused {
                 "install disk takes the name of one disk, which ls disk shows, and --dry"
             }
             Self::Mode => "the install modes are mode=no-iommu and mode=unproven-tpm; without one, the secure mode",
+            Self::Password => {
+                "only set disk password is built, with nothing more on the line; each password is asked for afterwards"
+            }
         })
     }
+}
+
+/// What `text` asks to change of the open disk, or `None` when it starts as
+/// no line that does. It is seen as typed, before the grammar, whose refusals
+/// could repeat a secret typed by mistake.
+#[must_use]
+pub fn change(text: &str) -> Option<Result<Ask<'static>, Refused>> {
+    is_change(text).then(|| {
+        if text.split_whitespace().eq(["set", DISK, PASSWORD]) {
+            Ok(Ask::Password)
+        } else {
+            Err(Refused::Password)
+        }
+    })
+}
+
+/// Whether `text` starts as a line that changes the disk.
+fn is_change(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    matches!(words.next(), Some("set" | "new")) && words.next() == Some(DISK)
+}
+
+/// Whether `text` changes the disk or may be a mistyped line that does, so
+/// that a word of it may be a secret and [`write_shown`] writes its echo: any
+/// word before `disk password`, or `set password` without the disk.
+#[must_use]
+pub fn hides(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let words = [words.next(), words.next(), words.next()].map(Option::unwrap_or_default);
+    is_change(text)
+        || matches!(
+            words,
+            [_, DISK, PASSWORD]
+                | [DISK, PASSWORD, _]
+                | ["set" | "new", PASSWORD | "disk-password", _]
+        )
+}
+
+/// Writes what may be shown of `text`, a line that [`hides`]: its first word
+/// and, after it, `disk` and `password`, and nothing else.
+///
+/// # Errors
+///
+/// Fails when `out` does.
+pub fn write_shown(text: &str, out: &mut impl Write) -> fmt::Result {
+    let mut words = text.split_whitespace();
+    out.write_str(words.next().unwrap_or_default())?;
+    words
+        .take(2)
+        .take_while(|word| [DISK, PASSWORD].contains(word))
+        .try_for_each(|word| write!(out, " {word}"))
 }
 
 /// What `line` asks about installing, or `None` when it is neither

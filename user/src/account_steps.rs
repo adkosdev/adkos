@@ -478,6 +478,66 @@ impl<U: Users> Unlocked<U> {
             Err(fault) => refused(fault, console),
         }
     }
+
+    /// Changes the password of the open disk, which the one it has or its
+    /// recovery code proves.
+    pub fn disk_password(&self, console: &mut impl Console) -> fmt::Result {
+        let mut proof = Secret::unfilled();
+        let proof = ask_secret(
+            console,
+            format_args!("to change the disk password, the one it has or the disk recovery code:"),
+            &mut proof,
+        )?;
+        let (mut password, mut again) = (Secret::unfilled(), Secret::unfilled());
+        let asked = format_args!("new disk password:");
+        let Some(password) = ask_new(console, asked, &mut password, &mut again)? else {
+            return writeln!(console, "error: passwords differ");
+        };
+        if password == proof {
+            return writeln!(console, "error: that is the password it has");
+        }
+        let request = accounts::Request::RenewDisk(
+            accounts::RenewDiskRequest::default()
+                .with_proof(Text(proof))
+                .with_password(Text(password)),
+        );
+        let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
+        let (reply, mut slot) = (buffer.expose_mut(), 0);
+        match self
+            .users
+            .call::<accounts::RenewDiskResponse>(None, &request, reply, &mut slot)
+        {
+            Ok(_) => writeln!(
+                console,
+                "disk password changed: the old one no longer opens this disk; no user's password changed"
+            ),
+            Err(fault) => {
+                refused(fault, console)?;
+                if may_be_done(fault) {
+                    writeln!(
+                        console,
+                        "if the disk was already being changed, the next boot takes the old password or the new one"
+                    )?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Whether a disk may have the password that a change refused with `fault`
+/// gave it: the refusal is not one made before the disk is written.
+const fn may_be_done(fault: Fault) -> bool {
+    !matches!(
+        fault,
+        Fault::Failed(
+            Failure::WrongPassword
+                | Failure::TooManyAttempts
+                | Failure::WeakPassword
+                | Failure::OpenedByCode
+                | Failure::Tampered
+        ) | Fault::Channel(Error::BadCall)
+    )
 }
 
 /// Prints why `users` refused a request. A field past its maximum does not

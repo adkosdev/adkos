@@ -50,6 +50,7 @@ pub fn code(failure: Failure) -> account::Failure {
         "first unlock" => Code::FirstUnlock,
         "out of step" => Code::OutOfStep,
         "wrong code" => Code::WrongCode,
+        "opened by recovery code" => Code::OpenedByCode,
         _ => Code::Unavailable,
     }
 }
@@ -115,6 +116,7 @@ mod tests {
             ("first unlock", Code::FirstUnlock),
             ("out of step", Code::OutOfStep),
             ("wrong code", Code::WrongCode),
+            ("opened by recovery code", Code::OpenedByCode),
             ("no memory", Code::Unavailable),
             ("anything else", Code::Unavailable),
         ] {

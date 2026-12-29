@@ -54,6 +54,7 @@ Part of the [guarantees](../guarantees.md).
   recovery code (the console says when the TPM fails to forget the old one, and
   a device on a TPM's bus is a row of [Known debt](../debt.md#known-debt)):
   `user/src/volume_desk/tests/renewing.rs::an_older_copy_of_the_disk_does_not_bring_the_old_password_back`,
+  `scenario survives_a_power_cut_changing_the_disk_password`,
   `user/src/volume_desk/tests/renewing.rs::power_lost_between_the_two_copies_leaves_the_new_password`,
   `user/src/volume_desk/tests/renewing.rs::a_secret_is_sealed_only_to_what_opened_it_on_this_boot`,
   `user/src/volume_mount/tests.rs::power_lost_at_any_write_of_a_new_header_leaves_one_that_opens`.
@@ -107,7 +108,9 @@ Part of the [guarantees](../guarantees.md).
   as it was, with what the cut left in the TPM:
   `user/src/volume_desk/tests.rs::a_disk_is_not_written_until_its_code_is_typed_back`,
   `scenario survives_a_power_cut_in_the_first_setup_with_a_tpm`,
-  `scenario survives_a_power_cut_sealing_to_a_new_tpm`.
+  `scenario survives_a_power_cut_sealing_to_a_new_tpm`. A cut while its
+  password is changed leaves it with the old or the new one:
+  `scenario survives_a_power_cut_changing_the_disk_password`.
 - Planned: Adiantum on CPUs without AES instructions, a row of
   [Known debt](../debt.md#known-debt).
 - A disk that refuses to write a block of one header copy still opens with

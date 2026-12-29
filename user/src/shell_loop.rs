@@ -133,10 +133,11 @@ fn execute(
         Asked::User(asked) => session.user(&asked.request, asked.care, reply, shell),
         Asked::Home(request) => session.item(&request, reply, shell),
         Asked::Net(asked) => net_steps::on_net(&shell.device.network(), asked, shell),
-        Asked::Install(disk::Ask::Check) => {
+        Asked::Disk(disk::Ask::Password) => session.disk_password(shell),
+        Asked::Disk(disk::Ask::Check) => {
             install_steps::check_machine(&shell.device.installer(), shell)
         }
-        Asked::Install(disk::Ask::Install(install)) => {
+        Asked::Disk(disk::Ask::Install(install)) => {
             install_steps::install_disk(&shell.device.installer(), &install, shell)
         }
         Asked::Run(launch) => run(&launch, session.of_grant(launch.grant), reply, shell),

@@ -118,10 +118,13 @@ fn a_password_is_replaced_only_by_its_owner_and_only_by_a_strong_one() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
-fn a_disk_opened_with_its_recovery_code_alone_is_sealed_again_first() {
+fn a_disk_opened_with_its_recovery_code_keeps_its_password() {
     let (world, recovery) = ready();
     let mut desk = open(&world, &recovery);
-    assert!(renew(&mut desk, &recovery, OTHER_PASSWORD).is_err());
+    assert_eq!(
+        renew(&mut desk, &recovery, OTHER_PASSWORD),
+        Err("opened by recovery code")
+    );
     only_opens_with(&world, PASSWORD, &recovery);
 }
 
