@@ -55,13 +55,20 @@ fn extents(files: &mut Files<&mut Disk>, inode: &Inode, blocks: &mut Vec<u64>) -
 }
 
 /// Checks that each block in use is of one file or of the volume, and that each
-/// inode has one name or is in the free list.
+/// inode has one name, is in the free list or is of a file aside.
 pub(super) fn check_whole(files: &mut Files<&mut Disk>) {
     let superblock = *files.volume.superblock().unwrap();
     let mut blocks = Vec::new();
     let mut found = extents(files, &superblock.inode_file, &mut blocks);
     let mut inodes = BTreeSet::from([0, 1]);
     let mut waiting = vec![1];
+    let (mut unfinished, mut aside) = (superblock.first_unfinished, 0);
+    while unfinished != 0 {
+        assert!(files.is_aside(unfinished) && inodes.insert(unfinished));
+        waiting.push(unfinished);
+        unfinished = files.load(unfinished).unwrap().next;
+        aside += 1;
+    }
     while let Some(number) = waiting.pop() {
         let inode = files.load(number).unwrap();
         let mapped = extents(files, &inode, &mut blocks);
@@ -87,7 +94,7 @@ pub(super) fn check_whole(files: &mut Files<&mut Disk>) {
         free = inode.next;
     }
     assert!(inodes.into_iter().eq(0..superblock.inodes));
-    assert_eq!(superblock.first_unfinished, 0);
+    assert_eq!(aside, files.aside.len());
 
     blocks.extend(
         found
@@ -133,7 +140,7 @@ pub(super) fn read_all(files: &mut Files<&mut Disk>) -> Model {
 }
 
 #[derive(Debug, Clone)]
-enum Operation {
+pub(super) enum Operation {
     Create(String, bool),
     CreateWith(String, u32, u8),
     Write(String, u32, u32, u8),
@@ -144,7 +151,7 @@ enum Operation {
     Rename(String, String),
 }
 
-fn operation() -> impl Strategy<Value = Operation> {
+pub(super) fn operation() -> impl Strategy<Value = Operation> {
     let name = prop::sample::select(vec!["a", "b", "año", "d"]);
     let path = prop::collection::vec(name, 1..4).prop_map(|names| format!("/{}", names.join("/")));
     let size = prop_oneof![0..9000_u32, 0..400_000_u32, 0..1_400_000_u32];
@@ -165,7 +172,7 @@ fn operation() -> impl Strategy<Value = Operation> {
 
 /// Whether `found` has the start of a write to `path`, which takes several
 /// commits when it is long, and the rest of `old`.
-fn is_written_in_part(found: &Model, old: &Model, new: &Model, path: &str) -> bool {
+pub(super) fn is_written_in_part(found: &Model, old: &Model, new: &Model, path: &str) -> bool {
     let [Some(Some(now)), Some(Some(before)), Some(Some(after))] =
         [found, old, new].map(|model| model.get(path))
     else {
@@ -229,7 +236,7 @@ fn has_parent(model: &Model, path: &str) -> bool {
 }
 
 /// What `operation` answers and leaves by the rules of the documentation.
-fn expected(model: &Model, operation: &Operation) -> (Result<(), Error>, Model) {
+pub(super) fn expected(model: &Model, operation: &Operation) -> (Result<(), Error>, Model) {
     let mut after = model.clone();
     let refuse = |error| (Err(error), model.clone());
     let new = |path: &String| match model.get(path) {
@@ -327,7 +334,7 @@ fn renamed(model: &Model, from: &String, to: &String) -> (Result<(), Error>, Mod
     (Ok(()), after)
 }
 
-fn run(files: &mut Files<&mut Disk>, operation: &Operation) -> Result<(), Error> {
+pub(super) fn run(files: &mut Files<&mut Disk>, operation: &Operation) -> Result<(), Error> {
     let filled = |len: u32, byte: u8| vec![byte; len as usize];
     match operation {
         Operation::Create(path, is_file) => {

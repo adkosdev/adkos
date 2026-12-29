@@ -36,6 +36,8 @@ enum Step {
     CreateWith(u8, u16, u8),
     Write(u8, u8, u16, u8),
     Replace(u8, u16, u8),
+    /// As `Replace`, with a file made aside.
+    Place(u8, u16, u8),
     Resize(u8, u8, u16),
     Remove(u8),
     Rename(u8, u8),
@@ -62,6 +64,7 @@ impl Step {
             1 => Self::Create(at, true),
             2 => Self::CreateWith(at, input.arbitrary()?, other),
             3 => Self::Write(at, other, input.arbitrary()?, input.arbitrary()?),
+            4 if step >= 128 => Self::Place(at, input.arbitrary()?, other),
             4 => Self::Replace(at, input.arbitrary()?, other),
             5 => Self::Resize(at, other, input.arbitrary()?),
             6 => Self::Remove(at),
@@ -272,6 +275,12 @@ fn change(files: &mut Files<&mut Disk>, model: &mut Model, step: &Step, is_forge
                 model.insert(path(at).into(), Some(data));
             }
         }
+        Step::Place(at, size, byte) => {
+            let data = vec![byte; len(size)];
+            if place(files, path(at), &data).is_ok() {
+                model.insert(path(at).into(), Some(data));
+            }
+        }
         Step::Resize(at, block, byte) => {
             let size = offset(block, byte);
             let found = files.lookup(path(at));
@@ -314,6 +323,29 @@ fn change(files: &mut Files<&mut Disk>, model: &mut Model, step: &Step, is_forge
         }
         Step::Forge(..) | Step::ForgeLists(..) | Step::ForgeLog(_) | Step::Remount => {}
     }
+}
+
+/// Replaces a file with one made aside, cut after it was longer, and leaves
+/// another aside until the volume is mounted again.
+fn place(
+    files: &mut Files<&mut Disk>,
+    path: &str,
+    data: &[u8],
+) -> std::result::Result<(), Error> {
+    let (owner, _) = files.lookup(path)?;
+    let aside = files.make_aside(3)?;
+    let placed = files
+        .write(aside, 0, data, 3)
+        .and_then(|()| files.write(aside, data.len() as u64, data, 3))
+        .and_then(|()| files.resize(aside, data.len() as u64, 3))
+        .and_then(|()| files.place(aside, owner, 3));
+    if placed.is_err() {
+        files.drop_aside(aside);
+    }
+    if let Ok(left) = files.make_aside(3) {
+        drop(files.write(left, 0, &[1], 3));
+    }
+    placed
 }
 
 /// Writes in the file with a key, which is made the first time. Its model holds
