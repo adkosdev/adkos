@@ -678,8 +678,8 @@ impl wire::Wire<'_> for Classes {
     }
 }
 
-/// What sizes the window admits, in units. The person may still make it smaller, and
-/// then sees a part.
+/// What sizes the window admits, in units. The person may still make
+/// it smaller, and then sees a part.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Sizes {
@@ -1206,7 +1206,7 @@ pub struct When(pub u16);
 impl When {
     /// It takes its turn after the last one was shown for a refresh, and does
     /// not take the place of one that waits. While the surface cannot be
-    /// seen, the turns go on, one a second or more, and the frames are
+    /// seen, the turns go on, at least one a second, and they are
     /// `unseen`.
     pub const EACH: Self = Self(1);
     /// It may be shown at once, with a part of the last above it, if it has

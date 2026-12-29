@@ -131,8 +131,8 @@ protocol surface = 57 @since(0) {
         wide = 0x4,
     }
 
-    /// What sizes the window admits, in units. The person may still make it smaller, and
-    /// then sees a part.
+    /// What sizes the window admits, in units. The person may still make
+    /// it smaller, and then sees a part.
     struct Sizes {
         least_width: u32;
         least_height: u32;
@@ -211,7 +211,7 @@ protocol surface = 57 @since(0) {
     bits When : u16 {
         /// It takes its turn after the last one was shown for a refresh, and does
         /// not take the place of one that waits. While the surface cannot be
-        /// seen, the turns go on, one a second or more, and the frames are
+        /// seen, the turns go on, at least one a second, and they are
         /// `unseen`.
         each = 0x1,
         /// It may be shown at once, with a part of the last above it, if it has
