@@ -35,7 +35,7 @@ use crate::slots;
 const NEW_PASSWORD: &str = "kestrel42x";
 /// The file swtpm replaces with each state of the TPM that outlives a power
 /// loss.
-const STATE: &str = "tpm2-00.permall";
+const STATE_FILE: &str = "tpm2-00.permall";
 /// How often that file is read: a command that changes it takes longer.
 const LOOK: Duration = Duration::from_micros(500);
 /// How many ways the cached writes of each cut are drawn to land.
@@ -45,12 +45,17 @@ const STAGED: &str = "adkos: process 18 says users secure boot staged generation
 /// Every scenario here starts from a machine with a TPM.
 const NO_TPM: &str = "swtpm or swtpm_setup is not installed";
 
-/// States of the TPM, each with how many writes and flushes the disk had
-/// finished when it stored it.
-type States = Vec<(usize, Vec<u8>)>;
+/// A state the TPM stored, and how many writes and flushes the disk had
+/// finished when it was first and last seen.
+struct State {
+    first: usize,
+    last: usize,
+    bytes: Vec<u8>,
+}
 
-/// The states the TPM stored while a machine runs, each with how many writes
-/// and flushes the disk had finished.
+type States = Vec<State>;
+
+/// The states the TPM stored while a machine runs.
 struct Watch {
     states: Arc<Mutex<States>>,
     is_over: Arc<AtomicBool>,
@@ -70,8 +75,14 @@ impl Watch {
                     continue;
                 }
                 let mut kept = lock(&kept);
-                if !now.is_empty() && kept.last().is_none_or(|(_, last)| *last != now) {
-                    kept.push((at, now));
+                match kept.last_mut() {
+                    Some(state) if state.bytes == now => state.last = at,
+                    _ if now.is_empty() => {}
+                    _ => kept.push(State {
+                        first: at,
+                        last: at,
+                        bytes: now,
+                    }),
                 }
                 drop(kept);
                 thread::sleep(LOOK);
@@ -131,6 +142,8 @@ struct Run {
     states: States,
     /// How far the disk was at the prompt.
     from: usize,
+    /// How far it was once the machine had said that the answers were done.
+    told: usize,
     /// Where the volume starts on the disk.
     volume: usize,
 }
@@ -147,41 +160,47 @@ fn recorded<T>(
     let sector = slots::header_sector(&machine.disk(), 0)?;
     let volume = usize::try_from(sector)? * adkos_gpt::BLOCK;
     let disk = RecordedDisk::serve(qemu::socket(machine.esp(), "disk")?, first)?;
-    let watch = Watch::start(machine.tpm_state().join(STATE), disk.counter());
+    let watch = Watch::start(machine.tpm_state().join(STATE_FILE), disk.counter());
     let mut session = machine.clone().served_disk(disk.socket()).boot()?;
     session.expect(prompt)?;
     let from = disk.finished();
     let before = lock(&watch.states).len().saturating_sub(1);
     let answered = answers(&mut session, &disk)?;
+    let told = disk.finished();
     session.sees(SHELL_READY)?;
     session.sees(STAGED)?;
     drop(session);
     let mut states = watch.end();
     states.drain(..before);
+    let record = disk.into_record();
+    if let Some(state) = states.last_mut() {
+        state.last = record.len();
+    }
     let run = Run {
-        record: disk.into_record(),
+        record,
         states,
         from,
+        told,
         volume,
     };
     Ok((run, answered))
 }
 
 impl Run {
-    /// Every moment a cut is told apart by, in order: each state of the TPM
-    /// as it was stored, and each flush of the disk while it lasted.
+    /// Every moment a cut is told apart by, in order: when each state of the
+    /// TPM was first and last seen, and each flush of the disk in between.
     fn moments(&self) -> Vec<Moment> {
-        let flushes = self.record.flushes();
         let mut moments = Vec::new();
-        for (state, (at, _)) in self.states.iter().enumerate() {
-            let start = self.from.max(*at);
-            let next = self.states.get(state + 1);
-            let end = next.map_or(self.record.len(), |(at, _)| *at);
-            let within = flushes.iter().filter(|&&at| at > start && at < end);
-            moments.push(Moment::new(start, state));
-            moments.extend(within.map(|&after| Moment::new(after, state)));
+        for (number, state) in self.states.iter().enumerate() {
+            let first = self.from.max(state.first);
+            let mut places = self.record.flushes();
+            places.retain(|&at| at > first && at < state.last);
+            places.insert(0, first);
+            if state.last > first {
+                places.push(state.last);
+            }
+            moments.extend(places.iter().map(|&after| Moment::new(after, number)));
         }
-        moments.push(self.end());
         moments
     }
 
@@ -268,48 +287,13 @@ impl Run {
         Ok(proved.header().generation())
     }
 
-    /// Checks the disks that cuts at every flush leave: each waits for its
-    /// setup or opens and mounts with the recovery `code`.
-    fn opens_with_the_code(&self, name: &str, code: &str) -> Result {
-        let mut places = self.record.flushes();
-        places.retain(|&after| after >= self.from);
-        places.push(self.record.len());
-        let mut waiting = 0;
-        for &after in &places {
-            let drawn = (0..DRAWN).map(|draw| Landing::Drawn(after as u64 * DRAWN + draw));
-            for landing in [Landing::None, Landing::All].into_iter().chain(drawn) {
-                let cut = Cut {
-                    after,
-                    lies: 0,
-                    landing,
-                };
-                let disk = self.record.after(cut);
-                let volume = &disk[self.volume..];
-                if waits_for_its_setup(volume)? {
-                    waiting += 1;
-                    continue;
-                }
-                recovered(volume, code)
-                    .and_then(|key| mounted(volume, key.expose(), &mut Memory::new(0)).map(drop))
-                    .map_err(|error| format!("{name}: {cut:?}: {error}"))?;
-            }
-        }
-        println!(
-            "power cuts in the {name}: {} at {} flushes, {waiting} ask for the setup again, {} states of the tpm",
-            places.len() * (2 + usize::try_from(DRAWN)?),
-            places.len(),
-            self.states.len()
-        );
-        Ok(())
-    }
-
     /// Leaves `machine` as a cut at `moment` does, and boots it.
     fn boot_from(&self, machine: &Machine, moment: Moment) -> Result<Session> {
         fs::write(machine.disk(), self.torn(moment))?;
         let state = machine.tpm_state();
         fs::remove_dir_all(&state)?;
         fs::create_dir(&state)?;
-        fs::write(state.join(STATE), &self.states[moment.state].1)?;
+        fs::write(state.join(STATE_FILE), &self.states[moment.state].bytes)?;
         machine.clone().boot()
     }
 }
@@ -399,6 +383,14 @@ pub enum Stage {
     Seal,
 }
 
+impl Stage {
+    /// Whether the person was told that something is done which only the disk
+    /// holds: that it is set up, or sealed again.
+    fn makes_a_header(self) -> bool {
+        self != Self::Boot
+    }
+}
+
 /// The recorded boot of a stage and what the person had written down.
 struct Recorded {
     machine: Machine,
@@ -419,46 +411,96 @@ fn seals(session: &mut Session, code: &str) -> Result {
 impl Recorded {
     fn setup(machine: &Machine) -> Result<Self> {
         let (run, code) = set_up(machine)?;
-        run.opens_with_the_code("first setup", &code)?;
-        Ok(Self {
+        let setup = Self {
             machine: machine.clone(),
             stage: Stage::Setup,
             run,
             code,
-        })
+        };
+        setup.opens_with_the_code()?;
+        Ok(setup)
     }
 
     /// The next boot of the disk this one leaves, with its TPM or a new one.
     fn then(&self, stage: Stage) -> Result<Self> {
         let disk = self.run.last_disk();
         let machine = &self.machine;
-        let (name, run) = if stage == Stage::Seal {
+        let (run, ()) = if stage == Stage::Seal {
             fs::remove_dir_all(machine.tpm_state())?;
-            let sealed = recorded(machine, disk, LOCKED_PROMPT, |session, _| {
+            recorded(machine, disk, LOCKED_PROMPT, |session, _| {
                 seals(session, &self.code)
-            });
-            ("seal to a new tpm", sealed?.0)
+            })?
         } else {
-            let opened = recorded(machine, disk, LOCKED_PROMPT, |session, _| {
+            recorded(machine, disk, LOCKED_PROMPT, |session, _| {
                 session.type_serial(&format!("{DISK_PASSWORD}\r"))
-            });
-            ("next boot", opened?.0)
+            })?
         };
-        run.opens_with_the_code(name, &self.code)?;
-        Ok(Self {
+        let next = Self {
             machine: machine.clone(),
             stage,
             run,
             code: self.code.clone(),
-        })
+        };
+        next.opens_with_the_code()?;
+        Ok(next)
+    }
+
+    /// Whether `disk`, which a cut after `after` writes and flushes left, holds
+    /// the header its stage makes; it must once the person was told so.
+    fn is_done(&self, disk: &[u8], after: usize) -> Result<bool> {
+        let first = self.run.first_generation(&self.code)?;
+        let is_done = self.run.generation(disk, &self.code)? > first;
+        if self.stage.makes_a_header() && !is_done && after >= self.run.told {
+            return Err("the header the person was told of is lost".into());
+        }
+        Ok(is_done)
+    }
+
+    /// Checks the disks that cuts at every flush leave: each waits for its
+    /// setup, before the person was told it is done, or opens and mounts with
+    /// the recovery code.
+    fn opens_with_the_code(&self) -> Result {
+        let (stage, run) = (self.stage, &self.run);
+        let mut places = run.record.flushes();
+        places.retain(|&after| after >= run.from);
+        places.extend([run.told, run.record.len()]);
+        let mut waiting = 0;
+        for &after in &places {
+            let drawn = (0..DRAWN).map(|draw| Landing::Drawn(after as u64 * DRAWN + draw));
+            for landing in [Landing::None, Landing::All].into_iter().chain(drawn) {
+                let cut = Cut {
+                    after,
+                    lies: 0,
+                    landing,
+                };
+                let disk = run.record.after(cut);
+                let volume = &disk[run.volume..];
+                self.is_done(&disk, after)
+                    .and_then(|_| {
+                        if waits_for_its_setup(volume)? {
+                            waiting += 1;
+                            return Ok(());
+                        }
+                        let key = recovered(volume, &self.code)?;
+                        mounted(volume, key.expose(), &mut Memory::new(0)).map(drop)
+                    })
+                    .map_err(|error| format!("{stage:?}: {cut:?}: {error}"))?;
+            }
+        }
+        println!(
+            "power cuts, {stage:?}: {} at {} places, {waiting} ask for the setup again, {} states of the tpm",
+            places.len() * (2 + usize::try_from(DRAWN)?),
+            places.len(),
+            run.states.len()
+        );
+        Ok(())
     }
 
     /// Boots from a cut at `moment`: the system asks for what it has to and
     /// the disk opens, with its first user, and again on the boot after one
     /// that had to begin again.
     fn goes_on_from(&self, moment: Moment) -> Result {
-        let generation = self.run.generation(&self.run.torn(moment), &self.code)?;
-        let is_done = generation > self.run.first_generation(&self.code)?;
+        let is_done = self.is_done(&self.run.torn(moment), moment.after)?;
         let mut session = self.run.boot_from(&self.machine, moment)?;
         let password = match (self.stage, is_done) {
             (Stage::Setup, false) => {
@@ -485,8 +527,10 @@ impl Recorded {
         scenarios::opens_the_disk(&mut session, password)?;
         is_open(&mut session)?;
         match self.stage {
-            Stage::Setup => has_or_takes_the_first_user(&mut session),
-            Stage::Boot => scenarios::unlocks_the_first_user(&mut session),
+            Stage::Setup if is_done && moment.after < self.run.told => {
+                has_or_takes_the_first_user(&mut session)
+            }
+            Stage::Setup | Stage::Boot => scenarios::unlocks_the_first_user(&mut session),
             Stage::Seal => Ok(()),
         }
     }
