@@ -1151,7 +1151,6 @@ fn resealed_answer(secret: Option<Secret<String>>) -> Answer {
     Answer::Resealed(secret.unwrap_or_else(nothing_shown))
 }
 
-/// The text of an answer that shows no code or disk secret.
 /// A code or a disk secret as the text a person is shown.
 fn shown(text: &[u8]) -> Result<Secret<String>, Failure> {
     core::str::from_utf8(text)

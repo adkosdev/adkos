@@ -10,6 +10,7 @@
 //! for it again, and any other opens with the password or the code.
 
 use std::fs;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -38,7 +39,7 @@ const STATE: &str = "tpm2-00.permall";
 /// How often that file is read: a command that changes it takes longer.
 const LOOK: Duration = Duration::from_micros(500);
 /// How many ways the cached writes of each cut are drawn to land.
-const DRAWN: u64 = 3;
+const DRAWN: u64 = 10;
 /// What `users` writes last on a boot with Secure Boot off.
 const STAGED: &str = "adkos: process 18 says users secure boot staged generation=";
 /// Every scenario here starts from a machine with a TPM.
@@ -65,6 +66,9 @@ impl Watch {
             while !over.load(Ordering::Acquire) {
                 let at = finished();
                 let now = fs::read(&state).unwrap_or_default();
+                if finished() != at {
+                    continue;
+                }
                 let mut kept = lock(&kept);
                 if !now.is_empty() && kept.last().is_none_or(|(_, last)| *last != now) {
                     kept.push((at, now));
@@ -80,12 +84,19 @@ impl Watch {
         }
     }
 
-    fn end(mut self) -> States {
+    fn end(self) -> States {
+        let states = Arc::clone(&self.states);
+        drop(self);
+        mem::take(&mut lock(&states))
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
         self.is_over.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        std::mem::take(&mut lock(&self.states))
     }
 }
 
@@ -221,6 +232,17 @@ impl Run {
     fn around_the_tpm(&self) -> Result<[Moment; 2]> {
         let last = self.end().state;
         self.around(|moment| Ok(moment.state == last))
+    }
+
+    /// The `first` moment, and the start of each later state of the TPM.
+    fn each_state_from(&self, first: Moment) -> Vec<Moment> {
+        let mut starts = vec![first];
+        for moment in self.moments() {
+            if starts.last().is_some_and(|last| moment.state > last.state) {
+                starts.push(moment);
+            }
+        }
+        starts
     }
 
     /// The generation of the header on `disk`, 0 while it waits for its setup.
@@ -387,6 +409,7 @@ pub fn survives_a_power_cut_in_the_first_setup_with_a_tpm(esp: &Path) -> Result 
     scenarios::makes_the_disk(&mut session)?;
     session.expect("adkos: process 9 says created ana")?;
     session.sees(SHELL_READY)?;
+    session.sees("adkos: process 18 says users lockout set")?;
     drop(session);
     drop(opens_again(&machine, DISK_PASSWORD)?);
     let mut session = setup.boot_from(&machine, made)?;
@@ -431,7 +454,7 @@ pub fn survives_a_power_cut_sealing_to_a_new_tpm(esp: &Path) -> Result {
     session.sees(SHELL_READY)?;
     drop(session);
     drop(opens_again(&machine, NEW_PASSWORD)?);
-    for moment in [sealed, seal.around_the_tpm()?[1]] {
+    for moment in seal.each_state_from(sealed) {
         let mut session = seal.boot_from(&machine, moment)?;
         scenarios::opens_the_disk(&mut session, NEW_PASSWORD)?;
         is_open(&mut session)?;
