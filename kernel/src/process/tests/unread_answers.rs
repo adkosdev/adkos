@@ -105,3 +105,15 @@ fn what_a_program_left_unread_counts_against_its_parent_until_it_is_received() {
     call(&mut system, &mut user, A, call::CLOSE, [parent, 0, 0, 0]);
     assert_eq!(system.processes[A].unread, 0);
 }
+
+#[test]
+fn a_program_with_the_number_of_one_that_ended_gets_nothing_for_its_messages() {
+    let (mut system, mut user, ends) = serving(1);
+    assert_eq!(answers(&mut system, &mut user, ends[0]), CHANNEL_DEPTH);
+    system.finish(SERVICE, crate::UserRun::default());
+    assert!(system.create(SERVICE, QUOTA));
+    let read = [1, 0x3000, 16, 0x4000];
+    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, read), 1);
+    assert_eq!(system.processes[SERVICE].messages, QUOTA.messages);
+    assert!(unread_match(&system));
+}
