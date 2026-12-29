@@ -332,13 +332,18 @@ fn place(
     path: &str,
     data: &[u8],
 ) -> std::result::Result<(), Error> {
-    let (owner, _) = files.lookup(path)?;
+    let named = files.lookup(path);
+    let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let (directory, _) = files.lookup(above)?;
     let aside = files.make_aside(3)?;
     let placed = files
         .write(aside, 0, data, 3)
         .and_then(|()| files.write(aside, data.len() as u64, data, 3))
         .and_then(|()| files.resize(aside, data.len() as u64, 3))
-        .and_then(|()| files.place(aside, owner, 3));
+        .and_then(|()| match named {
+            Ok((owner, _)) => files.place(aside, owner, 3),
+            Err(_) => files.place_in(aside, directory, name.as_bytes(), 3).map(drop),
+        });
     if placed.is_err() {
         files.drop_aside(aside);
     }
