@@ -272,8 +272,9 @@ is refused.
 - **The cost.** Version 1 refuses a cost below 64 MiB, three passes and one
   lane, or above 1 GiB, 16 passes and four lanes: the cost is read before
   anything is authenticated, so a forged one must neither weaken the search
-  nor stop the machine. Setup raises it from the floor until it takes about a
-  second.
+  nor stop the machine. Whatever makes a password slot
+  times the floor and raises the passes until it takes about a second or they are 16; the
+  memory stays at the floor, so a disk opens on a machine with less of it.
 - **The rule.** `policy` 1: a password with the TPM, at least eight
   characters, not only digits, and not in a list of common passwords. `users` also asks
   for a digit in one under fourteen characters, and for letters that do not

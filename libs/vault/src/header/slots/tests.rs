@@ -518,3 +518,44 @@ fn a_hint_is_the_start_of_a_digest_of_the_name_keyed_with_the_volume() {
     assert_eq!(hint(&volume, "abc"), 0x3ad6);
     assert_ne!(hint(&volume, "abd"), 0x3ad6);
 }
+
+#[test]
+fn a_new_password_takes_about_a_second_within_the_bounds() {
+    for (least, passes) in [
+        (0, 3),
+        (1, 16),
+        (187, 16),
+        (188, 15),
+        (500, 6),
+        (750, 4),
+        (751, 3),
+        (1000, 3),
+        (u64::MAX, 3),
+    ] {
+        let cost = cost_from(least);
+        assert_eq!(
+            cost,
+            Cost {
+                passes,
+                ..COST_FLOOR
+            },
+            "{least} ms"
+        );
+        assert!(within_bounds(cost));
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_new_password_is_the_one_its_cost_gives() {
+    let salt = [3; SALT];
+    for (pace, passes) in [(0, 3), (600, 5)] {
+        let now = core::cell::Cell::new(9);
+        let clock = || now.replace(now.get() + pace);
+        let (made, cost) = Factor::new_password(b"typed", &salt, clock).unwrap();
+        assert_eq!(cost.passes, passes);
+        let again = Factor::password(b"typed", &salt, cost).unwrap();
+        assert_eq!(made.value.expose(), again.value.expose());
+        assert_eq!(made.cost, Some(cost));
+    }
+}
