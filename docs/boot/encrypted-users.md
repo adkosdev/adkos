@@ -289,6 +289,7 @@ such as one for a post-quantum TPM, needs no new format.
 
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`new` or `open`, then
+`reseal` when the person has the disk sealed again, and
 `advance` after an `open` checked against the boot counter, below). `users`
 makes and reads the header, and `files` stores it. A header can take almost
 1 MiB, more than a message, so it goes in shared memory lent for the call
@@ -388,10 +389,13 @@ While `files` waits for its answer, `users` serves the shell, which asks
   then asks for the disk recovery code (`tpm changed: type the disk recovery
   code; each user may then need their recovery key`) and a new disk password,
   twice, refusing an empty one, and sends them with `reseal`. `users` opens
-  the recovery slot (a wrong code counts as a wrong disk secret), seals a new
+  the recovery slot (a wrong code counts as a wrong disk secret) and answers
+  `open` with the volume key alone; `files` mounts the volume, refuses a header
+  older than it (the TPM is as it was, and so are the accounts) and asks
+  `reseal`. `users` then seals a new
   machine secret to the TPM, builds a header with the same volume key, a slot
   for the new password (or, for an empty one, a new server secret)
-  with that secret, and the recovery slot, and answers `open` with it. The
+  with that secret, and the recovery slot, and answers `reseal` with it. The
   old password's slot is dropped. When the TPM
   still holds the boot counter, the volume is checked against it as on any
   boot, so an older copy of the disk asks for the recovery code again (below); a new or cleared TPM, or one
@@ -402,7 +406,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   password, and only the counter is new (when the released secret is not the
   one of the proved header, a new one is made as above). A counter that is there but cannot be
   read is left where it is and fails the open or the reseal, to be tried again
-  on the next boot. `files` mounts the volume, records the adopted epoch, then writes
+  on the next boot. `files` records the adopted epoch, then writes
   the header over the older copy of the header (`files replaced
   the volume header`), so a power loss before it leaves the old header,
   which is sealed again on the next boot, or, when only the counter was lost

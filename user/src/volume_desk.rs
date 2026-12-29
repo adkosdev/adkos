@@ -649,8 +649,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
 
     /// Opens a locked disk whose TPM changed with its recovery `code`, seals
     /// a new machine secret, or the one a TPM that only lost the boot counter
-    /// released, and answers `files` with the volume key and a
-    /// header whose disk secret is `password`, or a new server secret when it
+    /// released, once `files` took the header with the volume key, and answers
+    /// it a header whose disk secret is `password`, or a new server secret when it
     /// is empty, which it answers (the shell never sends an empty one; it is
     /// kept for the advanced install). The slot for the old disk secret is
     /// dropped: its seal is replaced.
@@ -714,6 +714,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             machine,
             ..
         } = locked;
+        let request = match self.taken_header(&request, &opened.key) {
+            Ok(request) => request,
+            Err(failure) => return self.fail(failure),
+        };
         let resealed = self.resealed_volume(&opened, &stored, machine.ok(), server, password);
         let resealed = match resealed {
             Ok(resealed) => resealed,
@@ -722,12 +726,11 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 return self.fail(failure);
             }
         };
-        let response = volume::OpenResponse::default()
-            .with_key(wire::Bytes(opened.key.expose()))
+        let response = volume::ResealResponse::default()
             .with_epoch(resealed.epoch)
             .with_adopt(resealed.adopt);
-        let replaced = Some(&resealed.stored);
-        if let Err(failure) = answers::answer_open(&self.desk.files, &request, response, replaced) {
+        let (files, replaced) = (&self.desk.files, &resealed.stored);
+        if let Err(failure) = answers::answer_reseal(files, &request, response, replaced) {
             return self.fail(failure);
         }
         let settled = self.settle(Pending {
@@ -744,6 +747,29 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             adopted: false,
         });
         settled.map(resealed_answer)
+    }
+
+    /// Answers the `request` of `files` to open the volume with its `key`
+    /// alone, and waits until it took the header and asks for the reseal. A
+    /// header older than the volume takes ends `files` instead, before the TPM
+    /// holds anything for a new seal.
+    fn taken_header(
+        &mut self,
+        request: &wire::Header,
+        key: &Secret<Key>,
+    ) -> Result<wire::Header, Failure> {
+        let response = volume::OpenResponse::default()
+            .with_key(wire::Bytes(key.expose()))
+            .with_reseal(true);
+        answers::answer_open(&self.desk.files, request, response, None)?;
+        let mut buffer = [0; MAX_MESSAGE];
+        let (header, body) = self.receive(&mut buffer)?;
+        let asked = volume::Request::decode(&header, body, &[], volume::SINCE);
+        if matches!(asked, Ok(volume::Request::Reseal(_))) {
+            return Ok(header);
+        }
+        answers::refuse(&self.desk.files, &header);
+        Err(NO_STORAGE)
     }
 
     /// Whether this boot measured a mode other than the one a volume header

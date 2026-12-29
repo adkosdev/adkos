@@ -16,7 +16,9 @@ use adkos_protocols::sealed;
 use adkos_serve::sealed::SealedMemory;
 use adkos_user::lent_files::LentFiles;
 use adkos_user::protocol::{self, Beside, patience};
-use adkos_user::volume_mount::{self, New, NotReplaced, Opened, Part, System, Users, Volume, open};
+use adkos_user::volume_mount::{
+    self, New, NotReplaced, Opened, Part, Settled, System, Users, Volume, open,
+};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Shared, Text, block, clock, disk_parts, entropy, fill, headers, log,
     release, volume, wait, wait_any, write,
@@ -93,15 +95,26 @@ impl Users for Owner<'_> {
         let request = volume::Request::Open(request);
         let answer: volume::OpenResponse<'_> = self.ask(&request, (&mut buffer, &mut slot))?;
         let header = match answer.header {
-            Some(header) => {
-                let [header, _] = headers::take(header.raw(), [answer.length, 0])?;
-                Some((usize::from(answer.place), header))
-            }
+            Some(header) => Some(changed(header.raw(), answer.length, answer.place)?),
             None => None,
+        };
+        let settled = Settled {
+            header,
+            epoch: answer.epoch,
+            adopt: answer.adopt,
         };
         Some(Opened {
             key: Secret::new(answer.key.0.try_into().ok()?),
-            header,
+            settled: (!answer.reseal).then_some(settled),
+        })
+    }
+
+    fn reseal(&mut self) -> Option<Settled> {
+        let request = volume::Request::Reseal(volume::ResealRequest::default());
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let answer: volume::ResealResponse = self.ask(&request, (&mut buffer, &mut slot))?;
+        Some(Settled {
+            header: Some(changed(answer.header.raw(), answer.length, answer.place)?),
             epoch: answer.epoch,
             adopt: answer.adopt,
         })
@@ -131,6 +144,12 @@ impl Users for Owner<'_> {
         .ok()?;
         Some(answer.epoch)
     }
+}
+
+/// The header of `length` bytes in `memory`, with the copy it goes in first.
+fn changed(memory: u64, length: u32, place: u8) -> Option<(usize, Vec<u8>)> {
+    let [header, _] = headers::take(memory, [length, 0])?;
+    Some((usize::from(place), header))
 }
 
 /// The kernel, and the console.
