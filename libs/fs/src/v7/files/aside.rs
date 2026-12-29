@@ -9,6 +9,7 @@ use super::super::extents::Owner;
 use super::super::inode::Kind;
 use super::super::volume::{Device, Error};
 use super::Files;
+use super::operations::{Place, new_inode};
 use super::unfinished::Freed;
 
 /// The most files that are aside at once.
@@ -57,14 +58,49 @@ impl<D: Device> Files<D> {
         if aside == owner {
             return Err(Error::BadName);
         }
+        self.give(aside, now, |_| Ok(owner)).map(drop)
+    }
+
+    /// Makes a file called `name` in a directory with the content of the file
+    /// `aside`, all or nothing, and gives its handle. The handle `aside` is then
+    /// no longer good, as after [`Files::place`]; it still is when the name is
+    /// taken.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] when `aside` or the directory is not there,
+    /// [`Error::NotDirectory`], [`Error::Exists`], [`Error::BadName`], also in a
+    /// directory with a key of its own, and those of [`Files::write`].
+    pub fn place_in(
+        &mut self,
+        aside: Owner,
+        directory: Owner,
+        name: &[u8],
+        now: u64,
+    ) -> Result<Owner, Error> {
+        self.give(aside, now, |files| {
+            files.make_named(Place::In(directory, name), new_inode(Kind::File, now), None)
+        })
+    }
+
+    /// Gives the content of the file `aside` to the one that `to` answers, in
+    /// one commit.
+    fn give(
+        &mut self,
+        aside: Owner,
+        now: u64,
+        to: impl Fn(&mut Self) -> Result<Owner, Error>,
+    ) -> Result<Owner, Error> {
         let placed = self.operation(|files| {
             let new = files.open(aside)?;
             if !files.is_aside(aside.inode) {
                 return Err(Error::NotFound);
             }
-            files.swap_content(owner, aside, new, now)
+            let owner = to(files)?;
+            files.swap_content(owner, aside, new, now)?;
+            Ok(owner)
         });
-        if matches!(placed, Ok(()) | Err(Error::Device)) {
+        if matches!(placed, Ok(_) | Err(Error::Device)) {
             self.drop_aside(aside);
         }
         placed

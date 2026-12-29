@@ -398,11 +398,11 @@ replaced when no block is free, so a full volume still counts wrong passwords.
   until then no log entry frees it or raises its size, and none names an
   orphan.
 - **A file made aside**, to take the place of the content of another once it is
-  whole, is an orphan of that list too, after the ones that wait to be freed.
+  whole or to be a new one, is an orphan of that list too, after the ones that wait to be freed.
   It stays there while whoever serves the volume keeps it, and every change of
   it is a block commit; the other files go on using the log meanwhile. One
-  block commit gives its content to the other file and takes that one's, which
-  is then freed. After a power loss the next mount frees it, as any orphan.
+  block commit gives its content to the other file, which it may make with its
+  name, and takes that one's, which is then freed. After a power loss the next mount frees it, as any orphan.
 - **A damaged file**, whose extents or tree are refused, never keeps a volume
   from being mounted; only an error of the disk does. Its inode leaves the
   list, the blocks it has stay in use, and an orphan stays one, in no list. A
