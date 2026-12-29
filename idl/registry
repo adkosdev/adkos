@@ -45,6 +45,8 @@
 13 serial
 6 socket
 22 spi
+57 surface
+56 surfaces
 50 tcp
 51 tcp_listener
 44 terminal

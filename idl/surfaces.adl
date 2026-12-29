@@ -1,0 +1,56 @@
+/// The screen, for a program with a graphical interface: it opens windows here
+/// and draws in each through `surface`. The compositor of the base serves it, and
+/// alone knows the screens: a program learns nothing of them but what it needs
+/// to draw, nor of the windows of others. `docs/surfaces.md` says how much a
+/// program may have and how others draw on it.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol surfaces = 56 @since(0) {
+    const MAX_TITLE = 256;
+    const MAX_FORMATS = 128;
+
+    /// As in `display_frames`.
+    struct Format {
+        fourcc: u32;
+        modifier: u64;
+    }
+
+    enum Contrast : u8 { normal = 0, more = 1, less = 2 }
+
+    /// How the person likes to see things. It may tell people apart or that one
+    /// sees badly, so a profile may have a program get common ones instead, and
+    /// the program is not told that it does.
+    struct Looks {
+        dark: bool;
+        /// The color of what stands out, 0xRRGGBB.
+        accent: u32;
+        /// The size of text, in hundredths of the usual.
+        text: u16;
+        contrast: Contrast;
+        /// Whether to do without what moves for show.
+        still: bool;
+    }
+
+    enum Failure : u32 {
+        /// Too many windows or channels.
+        full = 1,
+        /// The profile gives this program one window, which it has.
+        refused = 2,
+    }
+
+    /// Opens a window, which is seen once it has a picture. The base puts it
+    /// where the person or their launcher wants it, and does not say where. The
+    /// title is shown beside the name of the program, never alone.
+    @1 open(title: string<MAX_TITLE>) -> (surface: handle<surface>) ! Failure;
+    /// The formats that a picture may have, the ones that cost least first, from
+    /// the `from`th on, and whether more follow. Among them always are
+    /// `XRGB8888` and `ARGB8888` in rows, with the modifier 0, for a program that
+    /// draws without a graphics card.
+    @2 formats(from: u16) -> (formats: vec<Format, MAX_FORMATS>, more: bool);
+    @3 looks() -> (looks: Looks);
+    /// The looks or the formats changed. It is sent once until the next call of
+    /// either. Pictures in a format that is gone go on being shown.
+    @4 event changed();
+    /// Another channel as this one, whose windows count as of this one.
+    @5 lend() -> (surfaces: handle<surfaces>) ! Failure;
+}
