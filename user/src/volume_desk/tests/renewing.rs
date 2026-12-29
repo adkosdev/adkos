@@ -466,3 +466,28 @@ fn a_new_password_and_a_new_code_keep_each_other() {
     only_opens_with(&world, OTHER_PASSWORD, &new);
     assert_eq!(start(&mut world.boot(), &old), Err(WRONG));
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_new_password_costs_what_the_machine_bears_and_opens() {
+    let (world, recovery) = ready();
+    let passes = || {
+        let header = world.disk.header();
+        let [slot] = &header.password_slots(NO_ACCOUNT)[..] else {
+            panic!("not one password slot");
+        };
+        slot.password().unwrap().cost.passes
+    };
+    assert_eq!(passes(), 3);
+    for (pace, asked, before, after) in [
+        (500, 6, PASSWORD, OTHER_PASSWORD),
+        (1, 16, OTHER_PASSWORD, PASSWORD),
+    ] {
+        let mut desk = open(&world, before);
+        world.kernel.pace.set(pace);
+        assert_eq!(renew(&mut desk, before, after), Ok(()));
+        world.kernel.pace.set(0);
+        assert_eq!(passes(), asked);
+        only_opens_with(&world, after, &recovery);
+    }
+}
