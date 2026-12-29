@@ -131,7 +131,10 @@ impl Channels {
             let account = self.accounts.get(&id);
             account.is_some_and(|account| needed <= account.free)
         };
-        has_room(account) && self.shared(account).is_none_or(has_room)
+        [Some(account), self.shared(account)]
+            .into_iter()
+            .flatten()
+            .all(has_room)
     }
 
     /// Adds a channel to a directory that comes from `from`, which has room.
