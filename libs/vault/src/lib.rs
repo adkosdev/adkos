@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod account;
 pub mod attempts;
+mod common;
 pub mod disk_secret;
 pub mod file_key;
 pub mod header;

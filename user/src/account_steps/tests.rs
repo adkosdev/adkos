@@ -644,7 +644,7 @@ fn the_disk_password_is_changed_with_the_old_one_or_the_code() {
         (failed(Failure::WrongPassword), "error: wrong password\n"),
         (
             failed(Failure::WeakPassword),
-            "error: weak password, use eight characters with letters and digits\n",
+            "error: weak password, use eight characters with letters and digits, not a common word\n",
         ),
         (
             failed(Failure::OpenedByCode),

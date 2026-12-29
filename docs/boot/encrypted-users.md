@@ -273,7 +273,7 @@ encrypting the volume again. `users` makes three kinds today, a password with
 the TPM, a password on a machine without a TPM and the recovery code (which
 works without the TPM); the others the document fixes wait for the changes
 that use them. No kind opens the volume with the TPM alone, passwords need
-eight characters with letters and digits, and each goes through Argon2id
+eight characters with letters and digits and may not be a common one, and each goes through Argon2id
 (64 MiB, three passes) outside the TPM, so a TPM whose attempt limit is
 bypassed still leaves an offline search. Setup does not raise that cost to
 the machine's speed yet ([Known debt](../debt.md#known-debt)). A reader
@@ -348,7 +348,9 @@ While `files` waits for its answer, `users` serves the shell, which asks
   on every machine, and refuses an empty one. The person types a name and a
   password, twice; the password is the disk secret (one secret, as FileVault does)
   and must pass `disk_secret::strong_pin` (eight characters with letters and
-  digits). `setup` makes and seals the volume in memory and the shell prints
+  digits, and not a common password in other capitals, with digits or signs
+  around it or with them in place of letters: `password`, `P4ssw0rd!` and
+  `Password2026` are one). Every new password of an account must pass it too. `setup` makes and seals the volume in memory and the shell prints
   the disk recovery code, which nothing shows again, and asks for its last nine
   characters. `confirm` takes them: only then does `files` get the volume and
   write the disk, so a power loss while the code is on the screen leaves a new

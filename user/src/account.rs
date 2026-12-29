@@ -51,7 +51,9 @@ pub const fn reason(failure: Failure) -> &'static str {
         Failure::StorageCorrupt => "storage corrupt",
         Failure::NoStorage => "no storage: the files service has ended; its last line says why",
         Failure::Unavailable => "unavailable",
-        Failure::WeakPassword => "weak password, use eight characters with letters and digits",
+        Failure::WeakPassword => {
+            "weak password, use eight characters with letters and digits, not a common word"
+        }
         Failure::TpmChanged => "tpm changed, type the recovery code",
         Failure::BootOptions => {
             "boot options keep the tpm secret: remove them or type the recovery code"
