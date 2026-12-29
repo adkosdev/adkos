@@ -1,0 +1,122 @@
+/// A connection, as `internet` opens it or `tcp_listener` takes it. What was
+/// sent on it arrives in order or it fails. It is not secret nor safe from
+/// change on its way: that is up to TLS, in the program.
+///
+/// The bytes go in the messages, or in memory that the client lent. A client
+/// that opened a lane, where many calls fit before one wake-up, sends every
+/// call the lane takes there and none on the channel. The calls of a channel are
+/// done in the order they were sent, and the service answers each at once, but
+/// for `write_from`: later ones are answered before it.
+///
+/// It ends when all its channels closed. What was written is still sent, for a
+/// minute at most, unless something was left to read: then, as after that
+/// minute, the peer is told that it broke off. Until then it counts in its share.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol tcp = 50 @since(0) {
+    const MAX_DATA = 4064;
+    const MAX_IP = 16;
+
+    /// As in `internet`.
+    struct Address {
+        ip: bytes<MAX_IP>;
+        network: u32;
+    }
+
+    /// As in `internet`.
+    struct Place {
+        address: Address;
+        port: u16;
+    }
+
+    enum Failure : u32 {
+        /// A value out of range, or memory not lent or past its end.
+        refused = 1,
+        /// It is not open yet.
+        opening = 2,
+        /// It never opened: the peer does not take connections there.
+        rejected = 3,
+        /// It never opened: the address, or the network to it, is not reached.
+        unreachable = 4,
+        /// The peer stopped answering.
+        timed_out = 5,
+        /// The peer broke it off.
+        reset = 6,
+        /// This side ended its writing before.
+        closed = 7,
+        /// Too much memory, or too many channels, are lent.
+        full = 8,
+        /// It never opened: the name has no address, or none that the client
+        /// may reach.
+        not_found = 9,
+        /// It never opened: no network is up.
+        no_network = 10,
+    }
+
+    /// How soon the network should take care of it, if it must choose.
+    enum Class : u8 {
+        normal = 0,
+        /// Little, and at once: a call, a game, a remote shell.
+        interactive = 1,
+        /// Much, and whenever: a download, a copy.
+        background = 2,
+    }
+
+    /// In `tune`, what is absent stays as it was.
+    struct Options {
+        class: Class?;
+        /// Whether little pieces wait for a moment to go together. False at
+        /// the start.
+        gather: bool?;
+        /// After how many quiet seconds to ask whether the peer is still there,
+        /// more or less; 0, as at the start, is never.
+        alive: u32?;
+        /// The TTL or hop limit that its packets leave with, from 1 up.
+        hops: u8?;
+        /// The most bytes that the service keeps for the client to read. It
+        /// grows by itself up to there, and may be less than asked for.
+        ahead: u32?;
+    }
+
+    /// Both ends of it, once it is open. Before, it fails with `opening`, and
+    /// if it never opened, with why.
+    @1 ends() -> (here: Place, peer: Place) ! Failure;
+    /// The next bytes, as many as there are and at most `most`, from 1 up, and
+    /// whether it has ended: after them no more come. With `keep` they stay to
+    /// be read again.
+    @2 read(most: u32, keep: bool) -> (data: bytes<MAX_DATA>, ended: bool) ! Failure;
+    /// Takes as many of the bytes as there is room for, and says how many.
+    @3 write(data: bytes<MAX_DATA>) -> (written: u32) ! Failure;
+    /// It is worth trying again: it opened or failed, or there are bytes to read,
+    /// room to write or an end to be told of. It is sent to each channel after
+    /// its own calls that told `opening`, read fewer bytes than `most` and no
+    /// end, or wrote only some, once for all those before it. A new channel
+    /// counts as one that made such calls. It may come before their answers, if
+    /// these travel on a lane, so a client remembers it.
+    @4 event ready();
+    /// No more is written: the peer reads to the end of what was.
+    @5 finish() -> () ! Failure;
+    @6 tune(options: Options) -> () ! Failure;
+    /// What holds now, with nothing absent.
+    @12 options() -> (options: Options);
+    /// Lends memory for `read_into` and `write_from`, which is named by the
+    /// number returned. Refused for memory the client holds for a limited time.
+    /// One held only to read serves only to write from, such as a file. Only the
+    /// channel that lent it can name it. The loan ends when `take_back` is
+    /// answered, when that channel closes or when the connection ends.
+    @7 lend_memory(memory: handle<memory>) -> (region: u32) ! Failure;
+    /// Refused while a `write_from` uses the region.
+    @8 take_back(region: u32) -> () ! Failure;
+    /// As `read`, to `offset` of a region.
+    @9 read_into(region: u32, offset: u64, most: u32) -> (read: u32, ended: bool) ! Failure;
+    /// Sends `length` bytes from `offset` of a region, after what was written
+    /// before, and is answered once the peer has them all, so that the memory
+    /// can be used again without a copy. The client does not change it before,
+    /// or the peer may get any mix. If the channel closes meanwhile, the
+    /// service sends no more of it, and the connection breaks off.
+    @10 write_from(region: u32, offset: u64, length: u32) -> () ! Failure;
+    /// Another channel to the same connection. Each byte is read by one of them.
+    @11 lend() -> (connection: handle<tcp>) ! Failure;
+
+    lane { read, write, finish, take_back, read_into, write_from }
+}
