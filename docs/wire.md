@@ -6,7 +6,7 @@ Every system protocol is described once, in an `.adl` file under `idl/`, and
 language that reads and writes these bytes can talk to the system, without
 Rust and without a runtime of ours.
 
-`echo`, `file`, `directory`, `open_file`, `program`, `sealed`, `account`, `volume`, `install`, `screen`, `input`,
+`echo`, `directory`, `open_file`, `program`, `sealed`, `account`, `volume`, `install`, `screen`, `input`,
 `socket`, `block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format, and every protocol served today runs on it. The
 others (`device`, the buses, the unserved device classes, `health`, `firmware`,
@@ -228,9 +228,7 @@ header, the body and the handle that came with it. `user/src/bin/ping.rs` and
 and calls answered by transaction. `call` sends a request and waits for its
 answer, `ask` also decodes the answer or its typed failure, `answer`
 replies to a request, and `accept` answers a `hello` or returns the level
-of the channel a request is served at. `adkos::file`
-wraps the `file` protocol in one function per method, `adkos::files` calls
-`directory` and `open_file`,
+of the channel a request is served at. `adkos::files` calls `directory` and `open_file`,
 `adkos_user::account` gives `account` calls their failure reasons, and
 `adkos::socket` calls `socket` on the channel or, with `ask_lane`
 underneath, on a lane, and `adkos_user::block` does the same for `block`,

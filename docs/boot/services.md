@@ -61,23 +61,10 @@ for the volume too (`protocol::ask_beside`), as `users` reads what it staged
 before it offers a reseal ([Secure Boot](../secure-boot.md#enrolment)). It mounts
 the first disk with a file system, and formats one only when the first sector
 it serves starts with `adkos-scratch`, so a real disk is never written by
-accident. It serves the `file` protocol of `idl/file.adl` over the [wire
-format](../wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
-`rename`, `write` and `map`, each with a path from the volume's root. `list`
-answers a page of at most twelve entries from a given index, and whether more
-follow, so a directory of any size is listed in pages; a file lists as itself.
-`get` answers up to 3 KiB of content from an offset, so larger files are read
-in pieces. `write` takes an offset, at most the file's size, and up to 3 KiB
-to write there, so larger files are written in pieces. `map` takes a handle to
-shared memory the reader made, and so pays for, lent with the write right;
-`files` writes the file into it through `fill`, as far as it fits, closes the
-handle and answers with the file's size, so a reader whose memory was too
-small asks again with enough (up to 1 MiB, 256 shared pages). The copy is a
-snapshot: later writes do not change it. The shell forwards `map`, with the
-handle, for a file lent with `with <file>` only. A failure answers with the `Failure`
-code of the file system error, which the shell prints by name; a request that
-does not decode answers with a common status code, and `files` goes on
-serving.
+accident. It serves the `directory` and `open_file` protocols
+([files.md](../files.md)) over the [wire format](../wire.md) to the shell, to
+`users` and to whoever got a channel from them. A request that does not decode
+answers with a common status code, and `files` goes on serving.
 
 The boot scenarios attach a 10 MiB scratch disk next to the boot disk: both
 block drivers must report and, once the scenario types the disk password,

@@ -447,7 +447,7 @@ pub const LEND: u32 = 2;
 pub struct LendRequest {
     pub memory: wire::Handle<wire::kind::Memory>,
     pub spare: Option<wire::Handle<Endpoint>>,
-    pub other: wire::Handle<crate::file::Endpoint>,
+    pub other: wire::Handle<crate::echo::Endpoint>,
 }
 
 impl LendRequest {
@@ -467,7 +467,7 @@ impl LendRequest {
 
     /// Sets `other`.
     #[must_use]
-    pub const fn with_other(mut self, other: wire::Handle<crate::file::Endpoint>) -> Self {
+    pub const fn with_other(mut self, other: wire::Handle<crate::echo::Endpoint>) -> Self {
         self.other = other;
         self
     }
@@ -1075,7 +1075,7 @@ mod tests {
             LendRequest::default()
                 .with_memory(<wire::Handle<wire::kind::Memory>>::default())
                 .with_spare(<Option<wire::Handle<Endpoint>>>::default())
-                .with_other(<wire::Handle<crate::file::Endpoint>>::default()),
+                .with_other(<wire::Handle<crate::echo::Endpoint>>::default()),
             LendRequest::default()
         );
         assert_eq!(

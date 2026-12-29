@@ -11,7 +11,6 @@ extern crate alloc;
 
 pub mod app;
 mod arch;
-pub mod file;
 pub mod files;
 pub mod input;
 pub mod lane;

@@ -20,7 +20,6 @@ use adkos_protocols::sealed::{
 };
 use adkos_wire::{Bytes, Handle, Header, MAX_MESSAGE, Text, Wire, decode};
 
-use crate::file::LentMemory;
 use crate::sealed::{SealedMemory, answer};
 use crate::tests::new_files;
 
@@ -30,15 +29,13 @@ const LENT: u64 = 1;
 /// Shared memory behind the handle [`LENT`].
 struct Lent(Vec<u8>);
 
-impl LentMemory for Lent {
+impl SealedMemory for Lent {
     fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool {
         let at = usize::try_from(offset).unwrap();
         let target = self.0.get_mut(at..at + bytes.len());
         into == LENT && target.map(|target| target.copy_from_slice(bytes)).is_some()
     }
-}
 
-impl SealedMemory for Lent {
     fn read(&mut self, from: u64, blocks: &mut [Block]) -> bool {
         let source = self.0.get(..blocks.len() * BLOCK);
         let copied = source.map(|source| blocks.as_flattened_mut().copy_from_slice(source));

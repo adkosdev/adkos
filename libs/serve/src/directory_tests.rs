@@ -87,14 +87,17 @@ impl Memories for Ends {
     }
 }
 
-/// A disk that no longer flushes once it is told so.
+/// A disk that counts the blocks read from it, and no longer flushes once it is
+/// told so.
 pub(crate) struct Flushing<'d> {
     disk: &'d mut Memory,
     fails: Rc<Cell<bool>>,
+    pub read: usize,
 }
 
 impl Device for Flushing<'_> {
     fn read(&mut self, first: u64, blocks: &mut [Block]) -> bool {
+        self.read += blocks.len();
         self.disk.read(first, blocks)
     }
 
@@ -129,6 +132,7 @@ impl<'d> Served<'d> {
         let disk = Flushing {
             disk,
             fails: Rc::clone(&fails),
+            read: 0,
         };
         let mut files = files_on(disk, len);
         files.create("/users", Made::Directory, 0).unwrap();
@@ -354,6 +358,46 @@ fn a_path_goes_down_from_what_was_lent_and_nowhere_else() {
         served.about(HOME, "beside").map(drop),
         Err(Failure::NotFound)
     );
+}
+
+#[test]
+fn a_new_name_is_only_taken_in_normalization_form_c() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let old = "u\u{308}";
+    let path = format!("/home/{old}");
+    served.files.create(&path, Made::Directory, 0).unwrap();
+    for name in ["\u{e9}", "\u{d55c}", "\u{915}\u{301}\u{1f600}", "K"] {
+        served.put(&format!("{old}/{name}"), b"1");
+    }
+    served.put("x", b"1");
+    let no = Err(Failure::BadName);
+    for bad in ["e\u{301}", "\u{1112}\u{1161}", "\u{212a}", "\u{958}"] {
+        assert_eq!(served.make(HOME, bad), no, "{bad:?}");
+        assert_eq!(served.move_to(HOME, "x", bad, true), no, "{bad:?}");
+        let opened = served.open(HOME, bad, How::MAKE, WRITE);
+        assert_eq!(opened.map(drop), no, "{bad:?}");
+    }
+    served.make(HOME, "d").unwrap();
+    let kept = format!("d/{old}");
+    assert_eq!(served.move_to(HOME, old, &kept, false), Ok(()));
+    assert_eq!(served.move_to(HOME, &kept, "a\u{308}", false), no);
+    assert_eq!(served.move_to(HOME, &kept, "\u{fc}", false), Ok(()));
+}
+
+#[test]
+fn no_new_name_starts_or_ends_with_white_space() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    served.make(HOME, "docs").unwrap();
+    served.put("docs/x y", b"1");
+    let no = Err(Failure::BadName);
+    for bad in ["docs/ x", "docs/x ", "docs/\u{3000}x", "docs/x\n", " "] {
+        assert_eq!(served.make(HOME, bad), no, "{bad:?}");
+        assert_eq!(served.move_to(HOME, "docs/x y", bad, true), no, "{bad:?}");
+        let opened = served.open(HOME, bad, How::MAKE, WRITE);
+        assert_eq!(opened.map(drop), no, "{bad:?}");
+    }
 }
 
 #[test]

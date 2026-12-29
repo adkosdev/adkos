@@ -18,10 +18,14 @@ use adkos_protocols::sealed::{
 };
 use adkos_wire::{self as wire, Bytes, Header, List, Wire, status};
 
-use crate::file::{LentMemory, NO_DATE, check_new, last_name, private};
+use crate::NO_DATE;
+use crate::names::{check_new, last_name, private};
 
 /// Shared memory that the users service lends for whole blocks.
-pub trait SealedMemory: LentMemory {
+pub trait SealedMemory {
+    /// Writes `bytes` at `offset` of the memory `into`; false when they do not fit.
+    fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool;
+
     /// Copies what `from` holds at its start into `blocks`; false when it holds
     /// less.
     fn read(&mut self, from: u64, blocks: &mut [Block]) -> bool;
