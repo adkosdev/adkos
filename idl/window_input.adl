@@ -387,5 +387,8 @@ protocol window_input = 58 @since(0) {
     /// it in other ways. It is given once, and `refused` after that.
     @6 accessibility() -> (accessibility: handle<accessibility>) ! Failure;
 
+    /// To copy, paste and drag. It is given once, and `refused` after that.
+    @7 transfer() -> (transfer: handle<transfer>) ! Failure;
+
     lane { take, field }
 }
