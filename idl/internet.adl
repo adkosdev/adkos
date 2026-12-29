@@ -1,0 +1,92 @@
+/// What a program may reach of the network, local or beyond, served by the
+/// network service of the base. The one who holds this gets sockets, each one
+/// an object of its own that it can wait for and lend. `docs/network.md` says how
+/// `std` and `mio` use them. It takes the place of `socket`, which programs use
+/// until this is served.
+///
+/// Which names, addresses and ports it may reach or open is up to the profile:
+/// what goes past is `refused`, and nothing leaves the machine for it. The
+/// names are looked up by the service, so a rule by name holds, and a name of
+/// the internet never leads to an address of the local network.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol internet = 49 @since(0) {
+    const MAX_NAME = 253;
+    const MAX_IP = 16;
+    const MAX_ADDRESSES = 16;
+
+    struct Address {
+        /// 4 bytes for IPv4 or 16 for IPv6, as they are on the wire. An IPv4
+        /// address is never written as an IPv6 one.
+        ip: bytes<MAX_IP>;
+        /// The network it is in, for an address that is only valid within one,
+        /// such as `fe80::1`; else 0.
+        network: u32;
+    }
+
+    struct Place {
+        address: Address;
+        port: u16;
+    }
+
+    enum Failure : u32 {
+        /// Not allowed, or a value out of range.
+        refused = 1,
+        /// Another has the port.
+        in_use = 2,
+        /// The address is not of this machine.
+        not_here = 3,
+        /// The name has no address.
+        not_found = 4,
+        /// No network to ask or to go through.
+        no_network = 5,
+        /// Nobody answered in time.
+        timed_out = 6,
+        /// More sockets, or channels, than the client may have.
+        full = 7,
+    }
+
+    /// The most that the holder of a channel may have open at once, all that
+    /// was lent through it included. What is absent is what the lender has.
+    struct Share {
+        connections: u32?;
+        listeners: u32?;
+        /// UDP sockets.
+        others: u32?;
+    }
+
+    struct State {
+        /// Whether some network is up, and whether one leads to the internet, as
+        /// far as is known without asking anybody outside.
+        up: bool;
+        internet: bool;
+        /// Whether traffic costs the person money or runs out.
+        metered: bool;
+    }
+
+    /// Opens a connection, which is there at once and tells itself when it is
+    /// open or failed.
+    @1 connect(to: Place) -> (connection: handle<tcp>) ! Failure;
+    /// The same, to a port of a name. If it has several addresses, more than one
+    /// is tried, and the first that opens is kept.
+    @2 connect_name(name: string<MAX_NAME>, port: u16) -> (connection: handle<tcp>) ! Failure;
+    /// Takes the connections that come to a port of this machine, or to any
+    /// free one if it is 0, and says which. An empty address is any of its
+    /// addresses, of both kinds.
+    @3 listen(at: Place) -> (listener: handle<tcp_listener>, port: u16) ! Failure;
+    /// A socket for UDP at such a place.
+    @4 bind(at: Place) -> (socket: handle<udp>, port: u16) ! Failure;
+    /// The addresses of a name, the best first, and for how many seconds they
+    /// hold. The answer comes when they are known or after 30 s at most, and
+    /// later calls may be answered before.
+    @5 resolve(name: string<MAX_NAME>) -> (addresses: vec<Address, MAX_ADDRESSES>, seconds: u32) ! Failure;
+    /// Asks a machine whether it is there, and tells how long its answer took,
+    /// in nanoseconds. Answered as `resolve` is.
+    @6 ping(to: Address) -> (nanoseconds: u64) ! Failure;
+    /// Another channel to the same, with a share of what this one may have. What
+    /// it holds counts for this one too.
+    @7 lend(share: Share) -> (internet: handle<internet>) ! Failure;
+    @8 state() -> (state: State);
+    /// The state changed. It is sent once until the next `state`.
+    @9 event changed();
+}

@@ -1,0 +1,46 @@
+/// A port of this machine where connections come in, as `internet` opens it.
+/// The one who holds this takes the connections to that port and nothing else:
+/// it opens no other port nor connection.
+///
+/// So a service can be started again without anybody finding its port closed:
+/// it lends a channel to whoever starts it, which gives it to the next one. The
+/// port stays open as long as one of its channels is, and connections wait for
+/// one to take them.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol tcp_listener = 51 @since(0) {
+    const MAX_IP = 16;
+
+    /// As in `internet`.
+    struct Address {
+        ip: bytes<MAX_IP>;
+        network: u32;
+    }
+
+    /// As in `internet`.
+    struct Place {
+        address: Address;
+        port: u16;
+    }
+
+    enum Failure : u32 {
+        /// Too many channels are lent.
+        full = 1,
+        /// The share of connections is used up: the next one waits.
+        no_room = 2,
+        /// None is waiting.
+        none = 3,
+    }
+
+    /// The next connection that waits, already open. It counts in the share of
+    /// the `internet` that opened the port, whoever takes it.
+    @1 accept() -> (connection: handle<tcp>, peer: Place) ! Failure;
+    /// After an `accept` that told `none` or `no_room`, it is worth trying
+    /// again. It is sent once for all of those before it, to every channel, so
+    /// another may have taken the connection.
+    @2 event ready();
+    /// Where it listens.
+    @3 place() -> (here: Place);
+    /// Another channel to the same port.
+    @4 lend() -> (listener: handle<tcp_listener>) ! Failure;
+}
