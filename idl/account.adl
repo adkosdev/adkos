@@ -124,7 +124,9 @@ protocol account = 8 @since(0) {
     /// recovery `code`; seals a new machine secret, or the same one when only
     /// the counter was lost, and replaces the disk secret. With a `password`, a
     /// personal machine: it becomes the disk password. With an empty one, a
-    /// server: `users` makes a new disk secret and answers it, shown once.
+    /// server: `users` makes a new disk secret and answers it, shown once. A
+    /// locked disk whose password was forgotten takes it too, on the boot its
+    /// header records.
     @16 reseal(code: string<DISK_CODE>, password: string<MAX_SECRET>)
         -> (secret: string<DISK_CODE>) ! Failure;
     /// The first unlock of an account `create` made: with the `code` it
@@ -151,4 +153,14 @@ protocol account = 8 @since(0) {
     /// the console says so and the next boot tries again. No account's password
     /// changes. After a failure to store it, `unavailable` until the next boot.
     @20 renew_disk(proof: string<MAX_SECRET>, password: string<MAX_SECRET>) -> () ! Failure;
+    /// Makes a new recovery code for the open disk and answers it. `proof` is
+    /// the disk's password or the code it has, which goes on opening it until
+    /// `confirm_disk_code`. Asked again before that, it makes another.
+    @21 new_disk_code(proof: string<MAX_SECRET>) -> (recovery: string<DISK_CODE>) ! Failure;
+    /// Replaces the recovery code of the open disk with the one
+    /// `new_disk_code` made, once `end` is its last group; any other is refused
+    /// with `wrong_code` and may be typed again. An empty one forgets the new
+    /// code. `proof` is as there. A copy of
+    /// the disk's header from before still opens with the old code.
+    @22 confirm_disk_code(proof: string<MAX_SECRET>, end: string<CODE_GROUP>) -> () ! Failure;
 }

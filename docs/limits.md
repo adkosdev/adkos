@@ -359,6 +359,11 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of typed text in one part | `libs/protocols/src/window_input.rs::MAX_TEXT` | `libs/protocols/src/tests/surfaces.rs::the_text_of_an_edit_is_bounded` |
 | Bytes of the text around the cursor | `libs/protocols/src/window_input.rs::MAX_AROUND` | `libs/protocols/src/tests/surfaces.rs::the_text_around_the_cursor_is_bounded` |
 | Acts of the person told at once | `libs/protocols/src/window_input.rs::MAX_ACTS` | `libs/protocols/src/tests/surfaces.rs::the_acts_told_at_once_are_bounded` |
+| Bytes of a text of the tree of a window in one part | `libs/protocols/src/accessibility.rs::MAX_TEXT` | `libs/protocols/src/tests/accessibility.rs::the_text_of_a_node_is_bounded` |
+| Changes to the tree of a window in one call | `libs/protocols/src/accessibility.rs::MAX_CHANGES` | `libs/protocols/src/tests/accessibility.rs::the_changes_told_at_once_are_bounded` |
+| Nodes inside another in one change | `libs/protocols/src/accessibility.rs::MAX_CHILDREN` | `libs/protocols/src/tests/accessibility.rs::the_children_in_a_change_are_bounded` |
+| Characters of a run in one change | `libs/protocols/src/accessibility.rs::MAX_CHARACTERS` | `libs/protocols/src/tests/accessibility.rs::the_characters_in_a_change_are_bounded` |
+| Acts asked of a program for the person at once | `libs/protocols/src/accessibility.rs::MAX_ASKS` | `libs/protocols/src/tests/accessibility.rs::the_acts_asked_at_once_are_bounded` |
 
 ## Not limits
 

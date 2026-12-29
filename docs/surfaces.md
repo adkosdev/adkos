@@ -43,7 +43,8 @@ then the compositor scales what there is.
 
 An input method and an aid are programs too, which the person allowed. They get
 nothing of a field that is `secret`, but that there is one, unless the person
-allowed that one for secrets, such as who types with the voice alone.
+allowed that one for secrets, such as who types with the voice alone. What an aid
+is told of a window is in [accessibility](accessibility.md).
 
 ## What the base keeps to itself
 
@@ -142,8 +143,7 @@ and most of `xdg-shell` and `color-management`.
 
 Until these protocols are served they may still change. They lack:
 
-- Game controllers. Copying, pasting and dragging between programs. What a
-  program tells an aid of its window, such as a reader for one who does not see.
+- Game controllers. Copying, pasting and dragging between programs.
 - Keeping the pointer inside a window without holding it still, and what each key
   of the keyboard types, before it is pressed.
 - What an input method and a keyboard on the screen get from the base.

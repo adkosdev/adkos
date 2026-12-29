@@ -5483,6 +5483,41 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result 
     next.sees("adkos: process 9 says shell ready")?;
     next.type_serial("unlock user dan\rdanpass22\r")?;
     next.expect(&says("unlocked dan"))?;
+    drop(next);
+    replaces_a_forgotten_password(esp, code, dan)
+}
+
+/// `forgot` at the disk prompt, once confirmed, takes the recovery code and a
+/// new password for the disk, on the TPM that still keeps what the forgotten
+/// one releases; dan's account then opens with its recovery key alone. The
+/// disk then gets a new recovery code, and the next boot takes no other.
+fn replaces_a_forgotten_password(esp: &Path, code: &str, dan: &str) -> Result {
+    const NEW_PASSWORD: &str = "heron73plum";
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    let mut boot = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    opens_the_disk(&mut boot, "forgot")?;
+    boot.expect(&says("set a new disk password? type yes"))?;
+    boot.type_serial("yes\r")?;
+    boot.expect(&says("type the disk recovery code:"))?;
+    boot.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
+    boot.expect(&says("disk open and sealed again"))?;
+    boot.expect(SHELL_READY)?;
+    boot.type_serial(&format!(
+        "unlock user dan\rdanpass22\runlock user dan recovery\r{dan}\rdanpass33\rdanpass33\r"
+    ))?;
+    boot.expect(&says("error: tpm changed, type the recovery code"))?;
+    boot.expect(&says("recovered dan"))?;
+    boot.reject(NEW_PASSWORD)?;
+    boot.type_serial(&format!("new disk recovery\r{NEW_PASSWORD}\r"))?;
+    let new = shown_code(&mut boot, &says("new disk recovery code: "), 79)?;
+    types_the_end_back(&mut boot, &new)?;
+    boot.expect(&says("disk recovery code changed"))?;
+    drop(boot);
+    let mut boot = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    opens_the_disk(&mut boot, code)?;
+    boot.expect(&says("error: wrong password"))?;
+    opens_the_disk(&mut boot, &new)?;
+    boot.expect(&says("disk open"))?;
     Ok(())
 }
 

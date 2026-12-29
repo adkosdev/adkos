@@ -43,7 +43,7 @@ fuzz_target!(|data: &[u8]| {
     if disk::hides(text) {
         let mut shown = String::new();
         let _ = disk::write_shown(text, &mut shown);
-        let known = |word: &str| ["disk", "password"].contains(&word);
+        let known = |word: &str| ["disk", "password", "recovery"].contains(&word);
         assert!(shown.split(' ').count() <= 3, "{text:?} showed {shown:?}");
         assert!(
             shown.split(' ').skip(1).all(known),
@@ -95,7 +95,7 @@ fuzz_target!(|data: &[u8]| {
     }
     match disk::ask(&line) {
         Some(Ok(disk::Ask::Install(install))) => assert!(!install.disk.is_empty(), "{text:?}"),
-        Some(Ok(disk::Ask::Check | disk::Ask::Password)) | None => {}
+        Some(Ok(disk::Ask::Check | disk::Ask::Password | disk::Ask::Recovery)) | None => {}
         Some(Err(refused)) => _ = refused.to_string(),
     }
     if let Some(Ok(asked)) = help::ask(&line) {

@@ -1,8 +1,8 @@
 //! Disks in the grammar: `install disk <name>`, with `--dry` or a `mode`,
 //! `check sys`, which says whether adkos can be installed on this machine, and
-//! `set disk password`; and the records of `ls disk`. A secret never goes on
-//! the line: a line that sets something of the disk never shows, logs or
-//! repeats a word past `password`.
+//! `set disk password` and `new disk recovery`; and the records of `ls disk`.
+//! A secret never goes on the line: one that changes the disk never shows,
+//! logs or repeats a word past `password` or `recovery`.
 //!
 //! Attack: `fuzz shell_line`
 
@@ -10,9 +10,10 @@ use core::fmt::{self, Display, Formatter, Write};
 
 use crate::grammar::{Action, Head, Kind, Line, Object};
 
-/// The words that name the disk and its password on a line.
+/// The words that name the disk, its password and its recovery code on a line.
 const DISK: &str = "disk";
 const PASSWORD: &str = "password";
+const RECOVERY: &str = "recovery";
 
 /// What a line asks about a disk or installing on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub enum Ask<'a> {
     Install(Install<'a>),
     /// `set disk password`, which the shell asks for afterwards.
     Password,
+    /// `new disk recovery`, a new recovery code in place of the one it has.
+    Recovery,
 }
 
 /// `install disk <name>`, which installs adkos on that disk once the person
@@ -76,7 +79,8 @@ pub enum Refused {
     Install,
     /// A field that is not one `mode` it has.
     Mode,
-    /// `set disk` or `new disk` with anything but `password` after `set`.
+    /// `set disk` or `new disk` with anything but
+    /// `password` after `set` or `recovery` after `new`.
     Password,
 }
 
@@ -89,7 +93,7 @@ impl Display for Refused {
             }
             Self::Mode => "the install modes are mode=no-iommu and mode=unproven-tpm; without one, the secure mode",
             Self::Password => {
-                "only set disk password is built, with nothing more on the line; each password is asked for afterwards"
+                "the disk takes set disk password and new disk recovery, with nothing more on the line; each password is asked for afterwards"
             }
         })
     }
@@ -101,8 +105,11 @@ impl Display for Refused {
 #[must_use]
 pub fn change(text: &str) -> Option<Result<Ask<'static>, Refused>> {
     is_change(text).then(|| {
-        if text.split_whitespace().eq(["set", DISK, PASSWORD]) {
+        let is = |words| text.split_whitespace().eq(words);
+        if is(["set", DISK, PASSWORD]) {
             Ok(Ask::Password)
+        } else if is(["new", DISK, RECOVERY]) {
+            Ok(Ask::Recovery)
         } else {
             Err(Refused::Password)
         }
@@ -117,7 +124,8 @@ fn is_change(text: &str) -> bool {
 
 /// Whether `text` changes the disk or may be a mistyped line that does, so
 /// that a word of it may be a secret and [`write_shown`] writes its echo: any
-/// word before `disk password`, or `set password` without the disk.
+/// word before `disk password` or `disk recovery`, or `set password` or
+/// `new recovery` without the disk.
 #[must_use]
 pub fn hides(text: &str) -> bool {
     let mut words = text.split_whitespace();
@@ -125,14 +133,18 @@ pub fn hides(text: &str) -> bool {
     is_change(text)
         || matches!(
             words,
-            [_, DISK, PASSWORD]
-                | [DISK, PASSWORD, _]
-                | ["set" | "new", PASSWORD | "disk-password", _]
+            [_, DISK, PASSWORD | RECOVERY]
+                | [DISK, PASSWORD | RECOVERY, _]
+                | [
+                    "set" | "new",
+                    PASSWORD | RECOVERY | "disk-password" | "disk-recovery",
+                    _,
+                ]
         )
 }
 
 /// Writes what may be shown of `text`, a line that [`hides`]: its first word
-/// and, after it, `disk` and `password`, and nothing else.
+/// and, after it, `disk`, `password` and `recovery`, and nothing else.
 ///
 /// # Errors
 ///
@@ -142,7 +154,7 @@ pub fn write_shown(text: &str, out: &mut impl Write) -> fmt::Result {
     out.write_str(words.next().unwrap_or_default())?;
     words
         .take(2)
-        .take_while(|word| [DISK, PASSWORD].contains(word))
+        .take_while(|word| [DISK, PASSWORD, RECOVERY].contains(word))
         .try_for_each(|word| write!(out, " {word}"))
 }
 
