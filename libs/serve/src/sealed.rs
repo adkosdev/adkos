@@ -19,7 +19,7 @@ use adkos_protocols::sealed::{
 use adkos_wire::{self as wire, Bytes, Header, List, Wire, status};
 
 use crate::NO_DATE;
-use crate::names::{check_new, last_name, private};
+use crate::names::{PRIVATE, check_new};
 
 /// Shared memory that the users service lends for whole blocks.
 pub trait SealedMemory {
@@ -116,7 +116,7 @@ fn reply<'v, T: Wire<'v>>(
     wire::answer(request, result, sealed::SINCE, bytes, &mut []).map(|(len, _)| len)
 }
 
-const fn failure(error: Error) -> Failure {
+pub(crate) const fn failure(error: Error) -> Failure {
     match error {
         Error::Device => Failure::Device,
         Error::Refused(_) => Failure::Corrupt,
@@ -178,6 +178,11 @@ fn with_key<D: Device>(files: &mut Files<D>, file: File) -> Result<Owner, Failur
     }
 }
 
+/// Whether `path` is inside the users service's private tree.
+fn private(path: &str) -> bool {
+    path.split('/').find(|part| !part.is_empty()) == Some(PRIVATE)
+}
+
 fn opened<D: Device>(
     files: &mut Files<D>,
     request: &OpenRequest<'_>,
@@ -195,12 +200,12 @@ fn opened<D: Device>(
 
 fn made<D: Device>(files: &mut Files<D>, request: &MakeRequest<'_>) -> Result<(), Failure> {
     let path = request.path.0.trim_end_matches('/');
-    let name = last_name(path);
+    let name = path.rsplit('/').next().unwrap_or(path);
     let parent = path.strip_suffix(name).unwrap_or_default();
     if !private(parent) {
         return Err(Failure::Denied);
     }
-    check_new(path).map_err(failure)?;
+    check_new(name).map_err(failure)?;
     let (parent, inode) = files.lookup(parent).map_err(failure)?;
     if inode.has_key() {
         return Err(Failure::Denied);

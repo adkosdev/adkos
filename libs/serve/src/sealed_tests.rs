@@ -11,7 +11,8 @@ use std::vec::Vec;
 use adkos_fs::v7::files::Files;
 use adkos_fs::v7::inode::Kind;
 use adkos_fs::v7::memory::Memory;
-use adkos_fs::v7::{BLOCK, Block};
+use adkos_fs::v7::volume::Error;
+use adkos_fs::v7::{BLOCK, Block, Refused};
 use adkos_protocols::sealed::{
     self, AnchorRequest, CreateRequest, CreateResponse, Failure, File, FindRequest, FindResponse,
     KEY, ListRequest, ListResponse, MAX_BLOCKS, MAX_ENTRIES, MakeRequest, NextRequest,
@@ -418,4 +419,20 @@ fn an_anchor_records_an_epoch_that_never_goes_back() {
     }
     service.home();
     assert!(written(&mut service));
+}
+
+#[test]
+fn a_sealed_file_says_why_the_file_system_refused() {
+    for (error, told) in [
+        (Error::Device, Failure::Device),
+        (Error::Refused(Refused::Corrupt), Failure::Corrupt),
+        (Error::NotFound, Failure::NotFound),
+        (Error::Exists, Failure::Exists),
+        (Error::NotEmpty, Failure::NotEmpty),
+        (Error::Full, Failure::Full),
+        (Error::ReadOnly, Failure::Denied),
+        (Error::OtherHandle, Failure::MovedOn),
+    ] {
+        assert_eq!(crate::sealed::failure(error), told);
+    }
 }

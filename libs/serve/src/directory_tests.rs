@@ -13,12 +13,12 @@ use std::string::{String, ToString};
 use std::vec;
 use std::vec::Vec;
 
-use adkos_fs::v7::Block;
 use adkos_fs::v7::extents::Owner;
 use adkos_fs::v7::files::{Files, ROOT};
 use adkos_fs::v7::inode::{FILE_KEY, Kind as Made};
 use adkos_fs::v7::memory::Memory;
-use adkos_fs::v7::volume::Device;
+use adkos_fs::v7::volume::{Device, Error};
+use adkos_fs::v7::{Block, Refused};
 use adkos_protocols::directory::{
     self, About, AboutRequest, AboutResponse, ChangesRequest, ChangesResponse, EnterRequest,
     EnterResponse, Failure, How, Kind, ListRequest, ListResponse, MAX_ENTRIES, MakeRequest,
@@ -28,7 +28,7 @@ use adkos_protocols::directory::{
 use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE, Text, Wire, reply};
 
 use crate::channels::{Channels, Directory, MAX_CHANGED, MAX_CHANNELS, MAX_FROM_ONE, MAX_OF_USERS};
-use crate::directory::{Pairs, Service};
+use crate::directory::{self as service, Pairs, Service};
 use crate::open_file::Memories;
 use crate::tests::{files_on, mounted, new_files};
 
@@ -93,12 +93,14 @@ pub(crate) struct Flushing<'d> {
     disk: &'d mut Memory,
     fails: Rc<Cell<bool>>,
     pub read: usize,
+    /// Whether nothing more can be read from it.
+    pub is_unreadable: bool,
 }
 
 impl Device for Flushing<'_> {
     fn read(&mut self, first: u64, blocks: &mut [Block]) -> bool {
         self.read += blocks.len();
-        self.disk.read(first, blocks)
+        !self.is_unreadable && self.disk.read(first, blocks)
     }
 
     fn write(&mut self, first: u64, blocks: &[Block]) -> bool {
@@ -133,6 +135,7 @@ impl<'d> Served<'d> {
             disk,
             fails: Rc::clone(&fails),
             read: 0,
+            is_unreadable: false,
         };
         let mut files = files_on(disk, len);
         files.create("/users", Made::Directory, 0).unwrap();
@@ -1007,4 +1010,23 @@ fn a_call_that_fails_leaves_no_channel_and_no_file() {
     let last = served.ends.made;
     assert_eq!(served.ends.closed, [last, last + 1]);
     assert!(served.channels.has_room(HOME, Some(255)));
+}
+
+#[test]
+fn a_directory_says_why_the_file_system_refused() {
+    for (error, told) in [
+        (Error::NotFound, Failure::NotFound),
+        (Error::Exists, Failure::Exists),
+        (Error::NotEmpty, Failure::NotEmpty),
+        (Error::Full, Failure::NoRoom),
+        (Error::TooManyAside, Failure::Full),
+        (Error::NotDirectory, Failure::NotDirectory),
+        (Error::IsDirectory, Failure::IsDirectory),
+        (Error::ReadOnly, Failure::ReadOnly),
+        (Error::WrongContent, Failure::Refused),
+        (Error::Device, Failure::Failed),
+        (Error::Refused(Refused::Corrupt), Failure::Failed),
+    ] {
+        assert_eq!(service::failure(error), told);
+    }
 }

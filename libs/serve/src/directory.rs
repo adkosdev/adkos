@@ -446,7 +446,7 @@ fn reply<'v, T: Wire<'v>>(
     wire::answer(header, result, directory::SINCE, bytes, handles)
 }
 
-const fn failure(error: Error) -> Failure {
+pub(crate) const fn failure(error: Error) -> Failure {
     match error {
         Error::NotFound => Failure::NotFound,
         Error::Exists => Failure::Exists,

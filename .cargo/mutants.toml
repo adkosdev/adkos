@@ -107,7 +107,6 @@ examine_globs = [
 exclude_globs = [
     "libs/adkos/src/arch/**",
     "libs/adkos/src/app.rs",
-    "libs/adkos/src/file.rs",
     "libs/adkos/src/files.rs",
     "libs/adkos/src/input.rs",
     "libs/adkos/src/lib.rs",

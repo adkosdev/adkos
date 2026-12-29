@@ -14,8 +14,7 @@ log and a mount do. In short, on blocks of 4 KiB:
   version reads as corrupt. A tag of zeros marks a block never written, so
   making a volume writes only the blocks it fills.
 - Every operation is whole or absent after a power loss: a file made or
-  replaced with its content (`set`) is never found empty, and `rename` is
-  atomic. A small operation is one entry of the log in the journal, written
+  replaced with its content is never found empty, and a move is atomic. A small operation is one entry of the log in the journal, written
   after its data and before one flush; a larger one is a block commit, which
   writes its blocks to the journal, flushes, and writes them in place. A
   mount carries out what the journal holds.
