@@ -166,7 +166,7 @@ impl<'d> Served<'d> {
         answer.map(|open| open.file.raw() - 1).map_err(failure)
     }
 
-    fn enter(
+    pub fn enter(
         &mut self,
         on: u64,
         path: &str,
@@ -212,7 +212,7 @@ impl<'d> Served<'d> {
         }
     }
 
-    fn make(&mut self, on: u64, path: &str) -> Result<(), Failure> {
+    pub fn make(&mut self, on: u64, path: &str) -> Result<(), Failure> {
         let make = MakeRequest::default().with_path(Text(path));
         let answer: Result<MakeResponse, _> = self.ask(on, &Request::Make(make));
         answer.map(drop).map_err(failure)
@@ -586,6 +586,28 @@ fn a_list_of_the_whole_volume_leaves_the_tree_of_the_users_service_out() {
     }
     served.make(HOME, "users").unwrap();
     assert_eq!(served.names(HOME), ["users"]);
+}
+
+#[test]
+fn a_list_goes_on_past_a_page_that_the_tree_of_the_users_service_is_in() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    served.lend(2, ROOT, 256);
+    let mut made = 0;
+    for count in 0.. {
+        let name = format!("n{count}");
+        served.make(2, &name).unwrap();
+        let after = served.files.list_after(ROOT, b"users", 99).unwrap();
+        if !after.iter().any(|entry| entry.name == name.as_bytes()) {
+            served.remove(2, &name, Kind::Directory).unwrap();
+        } else if made == MAX_ENTRIES {
+            break;
+        } else {
+            made += 1;
+        }
+    }
+    let all = served.files.list_after(ROOT, b"", 99).unwrap();
+    assert_eq!(served.names(2).len(), all.len() - 1);
 }
 
 #[test]

@@ -80,9 +80,10 @@ file nobody else sees asks for one with `aside` and never places it.
 ## Left open
 
 Until programs are given these protocols they may still change. The code that
-answers them does not know `aside`, `place` nor `stream` yet. It lends [few
-channels](limits.md), since the answers that clients do not read count as
-messages of `files` and not of who leaves them unread ([known
+answers them does not know `aside`, `place` nor `stream` yet. It is not given the
+time, so that a file that is written has the date 0 until `date` sets another,
+and it lends [few channels](limits.md), since the answers that clients do not
+read count as messages of `files` and not of who leaves them unread ([known
 debt](debt.md#known-debt)). Who watches a directory is not told of what is
 changed through `file`, which also passes over `alone`, until nobody uses that.
 What comes later adds calls: copies that share their blocks, older versions of a

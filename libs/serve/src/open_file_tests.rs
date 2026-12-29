@@ -437,6 +437,33 @@ fn modified(served: &mut Served<'_>, file: u64) -> u64 {
 }
 
 #[test]
+fn a_file_moved_to_another_directory_is_told_of_there() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let mut inside = Vec::new();
+    for directory in ["d", "e"] {
+        served.make(HOME, directory).unwrap();
+        served.put(&format!("{directory}/a"), b"1");
+        let lent = served.enter(HOME, directory, Asked::ALL, None);
+        inside.push(lent.unwrap());
+    }
+    let [from, to] = [inside[0], inside[1]];
+    let replaced = served.open(to, "a", How(0), Asked::READ).unwrap();
+    let file = served.open(from, "a", How(0), Asked(3)).unwrap();
+    for directory in [from, to] {
+        served.watch(directory, true).unwrap();
+    }
+    served.move_to(HOME, "d/a", "e/a", true).unwrap();
+    assert_eq!(served.told(replaced).map(drop), Err(Failure::Gone));
+    for directory in [from, to] {
+        assert_eq!(served.changes(directory).unwrap().0, ["a"]);
+    }
+    served.write(file, None, b"2").unwrap();
+    assert!(served.changes(from).unwrap().0.is_empty());
+    assert_eq!(served.changes(to).unwrap().0, ["a"]);
+}
+
+#[test]
 fn what_is_not_served_yet_is_told_as_unknown() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
