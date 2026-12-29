@@ -21,7 +21,7 @@ use unicode_normalization::is_nfc;
 pub const PRIVATE: &str = "users";
 
 /// The date of every change: none, until a clock is served.
-pub(crate) const NO_DATE: u64 = 0;
+pub const NO_DATE: u64 = 0;
 
 /// How many blocks `map` reads at once, since each read looks the file up again.
 const COPY_BLOCKS: usize = 16;
