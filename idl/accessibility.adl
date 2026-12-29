@@ -505,7 +505,7 @@ protocol accessibility = 60 @since(0) {
 
     /// Something waits to be taken, or `wanted` changed. It is sent once until the
     /// next `take`, and again if that one left some.
-    @1 event ready();
+    @3 event ready();
     /// What the person asks for, the oldest first, without waiting for more, and
     /// whether others do. With `lost`, all that waited before these was dropped,
     /// also the rest of a text that had begun, because nobody took it.
@@ -518,13 +518,13 @@ protocol accessibility = 60 @since(0) {
     /// else a number that was not given before. Each time that it is another, the
     /// program tells all that it tells, from nothing. So it is after `tell` failed:
     /// for `full` once there is room, and for the rest later each time in a row.
-    @2 take() -> (asks: vec<Ask, MAX_ASKS>, more: bool, lost: bool, wanted: u64);
+    @1 take() -> (asks: vec<Ask, MAX_ASKS>, more: bool, lost: bool, wanted: u64);
     /// Changes the tree, all at once with the last call, which says `done`. What
     /// the root does not lead to then is gone. A link or a selection to what is not
     /// there counts as not told until it is. With a `wanted` other than the last
     /// one, or after a failure for the same one, it is answered and forgotten. The
     /// answer may wait, so that one program does not take the time of the others.
-    @3 tell(wanted: u64, changes: vec<Change, MAX_CHANGES>, done: bool) -> () ! Failure;
+    @2 tell(wanted: u64, changes: vec<Change, MAX_CHANGES>, done: bool) -> () ! Failure;
 
     lane { take, tell }
 }
