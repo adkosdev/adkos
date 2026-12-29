@@ -416,9 +416,12 @@ slots of a header have the same bit; a header where they do is refused.
 - When the other handle is taken and the header's own is free, the new index
   goes to the header's own: that header is an older copy, or its index was
   deleted, and the index at the other handle may be the one the current header
-  needs. `files` refuses the older copy, and the current one still has its
-  index once it is back (see [Known debt](debt.md#known-debt) for what an older
-  copy still costs).
+  needs. A copy of the whole disk still gets that far, and costs what
+  [Known debt](debt.md#known-debt) says. One of the header alone does not:
+  `users` gives `files` the volume key and changes nothing in the TPM, but for
+  a boot counter that is missing, which it may define, until `files` mounted the volume and took the header (`reseal` of
+  `idl/volume.adl`), and `files` refuses one older than the superblock
+  records, so the current header still opens once it is back.
 - A TPM slot whose index is missing, never written, another one or not named by
   the header (number 0, as in disks made before the index was used) is locked,
   and the recovery code seals the disk again.

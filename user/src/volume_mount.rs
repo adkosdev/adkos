@@ -31,6 +31,7 @@ const RECORD_EPOCH: Refusal = b"files cannot record the boot counter in the volu
 const READ_ONLY: Refusal =
     b"files cannot record the boot counter in the volume: a newer release changed it";
 const NO_KEY: Refusal = b"files was refused the volume key";
+const NO_SEAL: Refusal = b"files was refused a new seal of the disk";
 const NO_HEADER: Refusal = b"files does not take the volume header";
 const NOT_FORMATTED: Refusal = b"files cannot format the disk";
 
@@ -47,6 +48,8 @@ pub trait Users {
     /// The volume in a partition of `partition` bytes with these `copies` of
     /// its header.
     fn open(&mut self, partition: u64, copies: &[Vec<u8>; 2]) -> Option<Opened>;
+    /// Seals the disk again, asked once the volume took its header.
+    fn reseal(&mut self) -> Option<Settled>;
     /// Whether the person agrees that the volume, which is out of step with
     /// the boot counter, takes the counter's value.
     fn adopt(&mut self) -> bool;
@@ -76,15 +79,21 @@ pub struct New {
     pub epoch: u64,
 }
 
-/// A volume `users` opened: its key, the copy its header goes in first and
-/// that header, when `users` has one to store, the boot counter's value and
-/// whether the volume adopts it.
+/// A volume `users` opened: its key and what `files` settles of it, `None`
+/// when `users` first seals the disk again (see [`Users::reseal`]).
 #[expect(
     missing_debug_implementations,
     reason = "it holds the volume's key, which is never printed"
 )]
 pub struct Opened {
     pub key: Secret<[u8; KEY]>,
+    pub settled: Option<Settled>,
+}
+
+/// The copy a volume's header goes in first and that header, when `users` has
+/// one to store, the boot counter's value and whether the volume adopts it.
+#[derive(Debug, Clone)]
+pub struct Settled {
     pub header: Option<(usize, Vec<u8>)>,
     pub epoch: u64,
     pub adopt: bool,
@@ -151,7 +160,8 @@ pub fn open<D: Part>(
 /// before the counter moves, which tells `users` whether it was; a cut in
 /// between leaves the old one, which `users` changes again on the next boot. A
 /// new boot counter is adopted as the volume's epoch, and so is one the volume
-/// is out of step with, once the person agrees.
+/// is out of step with, once the person agrees. `users` seals a disk again
+/// only once the volume took its header, so an older one costs nothing.
 fn mount_encrypted<D: Part>(
     disk: D,
     copies: &[Vec<u8>; 2],
@@ -171,14 +181,15 @@ fn mount_encrypted<D: Part>(
     if header.generation() < recorded.header_generation {
         return Err(OLD_HEADER);
     }
+    let settled = opened.settled.or_else(|| users.reseal()).ok_or(NO_SEAL)?;
     let mut epoch = recorded.epoch;
-    if opened.adopt || agreed(epoch, opened.epoch, users, system)? {
-        epoch = opened.epoch;
+    if settled.adopt || agreed(epoch, settled.epoch, users, system)? {
+        epoch = settled.epoch;
         record(&mut files, epoch, recorded.header_generation)?;
     }
-    let next = next_epoch(epoch, opened.epoch)?;
+    let next = next_epoch(epoch, settled.epoch)?;
     let (mut in_force, mut is_kept) = (header.generation(), false);
-    if let Some((place, changed)) = &opened.header {
+    if let Some((place, changed)) = &settled.header {
         let changed_generation = generation(changed, partition, key).ok_or(NO_HEADER)?;
         is_kept = store_header(&mut files.device().0, *place, changed, system) == Stored::Failed;
         if !is_kept {

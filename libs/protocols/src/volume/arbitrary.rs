@@ -56,6 +56,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for OpenResponse<'a> {
             length: wire::arbitrary::Arbitrary::arbitrary(source, level),
             place: wire::arbitrary::Arbitrary::arbitrary(source, level),
             adopt: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            reseal: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -88,12 +89,31 @@ impl wire::arbitrary::Arbitrary<'_> for AdoptResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for ResealRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for ResealResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            epoch: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            header: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            length: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            place: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            adopt: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for Request {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true]) {
             1 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Advance(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Adopt(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            4 => Self::Reseal(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::New(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
