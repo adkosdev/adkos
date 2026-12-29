@@ -89,7 +89,12 @@ impl<D: Device> Files<D> {
     pub fn open(&mut self, owner: Owner) -> Result<Inode, Error> {
         self.ready()?;
         let inode = self.load(owner.inode)?;
-        if inode.generation != owner.generation || matches!(inode.kind, Kind::Free | Kind::Orphan) {
+        let is_there = match inode.kind {
+            Kind::Free => false,
+            Kind::Orphan => self.is_aside(owner.inode),
+            Kind::File | Kind::Directory | Kind::GuestLink => true,
+        };
+        if inode.generation != owner.generation || !is_there {
             return Err(Error::NotFound);
         }
         Ok(inode)
@@ -280,16 +285,28 @@ impl<D: Device> Files<D> {
         if !matches!(small, Err(Error::TooLarge | CORRUPT)) {
             return small;
         }
-        self.through_orphan(data, now, |files, spare, mut new| {
-            let mut inode = files.open_to_write(owner)?;
-            core::mem::swap(&mut inode.size, &mut new.size);
-            core::mem::swap(&mut inode.extents, &mut new.extents);
-            core::mem::swap(&mut inode.extent_tree, &mut new.extent_tree);
-            core::mem::swap(&mut inode.tree_owner, &mut new.tree_owner);
-            (inode.content_changed, inode.inode_changed) = (now, now);
-            files.store(owner.inode, &inode)?;
-            files.store(spare.inode, &new)
+        self.through_orphan(data, now, |files, spare, new| {
+            files.swap_content(owner, spare, new, now)
         })
+    }
+
+    /// Gives a file the content of `new`, the inode of `spare`, which takes the
+    /// one it had.
+    pub(super) fn swap_content(
+        &mut self,
+        owner: Owner,
+        spare: Owner,
+        mut new: Inode,
+        now: u64,
+    ) -> Result<(), Error> {
+        let mut inode = self.open_to_write(owner)?;
+        core::mem::swap(&mut inode.size, &mut new.size);
+        core::mem::swap(&mut inode.extents, &mut new.extents);
+        core::mem::swap(&mut inode.extent_tree, &mut new.extent_tree);
+        core::mem::swap(&mut inode.tree_owner, &mut new.tree_owner);
+        (inode.content_changed, inode.inode_changed) = (now, now);
+        self.store(owner.inode, &inode)?;
+        self.store(spare.inode, &new)
     }
 
     /// Replaces the content of a file of one block where it is, which needs no
@@ -319,6 +336,9 @@ impl<D: Device> Files<D> {
         if size > MAX_FILE {
             return Err(Error::TooLarge);
         }
+        if self.is_aside(owner.inode) && size < self.open(owner)?.size {
+            return self.cut_aside(owner, size, now);
+        }
         self.operation(|files| {
             let inode = files.open_to_write(owner)?;
             if size < inode.size {
@@ -340,7 +360,7 @@ impl<D: Device> Files<D> {
     pub fn set_date(&mut self, owner: Owner, modified: u64, now: u64) -> Result<(), Error> {
         self.operation(|files| {
             let mut inode = files.open_content(owner)?;
-            if inode.kind != Kind::File {
+            if inode.kind == Kind::GuestLink {
                 return Err(Error::ReadOnly);
             }
             (inode.content_changed, inode.inode_changed) = (modified, now);
@@ -567,7 +587,7 @@ impl<D: Device> Files<D> {
     }
 
     /// Frees what is left to be freed now, or else before the next change.
-    fn finish_later(&mut self) {
+    pub(super) fn finish_later(&mut self) {
         if self.finish().is_err() {
             self.abort();
         }
@@ -575,7 +595,7 @@ impl<D: Device> Files<D> {
 
     /// Makes `change` in one commit. When the volume has no room for it on top of
     /// what the log has, that goes in a block commit of its own first.
-    fn transaction<T>(
+    pub(super) fn transaction<T>(
         &mut self,
         mut change: impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<T, Error> {
@@ -608,12 +628,7 @@ impl<D: Device> Files<D> {
         take: impl Fn(&mut Self, Owner, Inode) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.finish()?;
-        let spare = self.transaction(|files| {
-            let spare = files.new_inode(new_inode(Kind::Orphan, now))?;
-            let orphan = files.load(spare.inode)?;
-            files.begin(spare, orphan)?;
-            Ok(spare)
-        })?;
+        let spare = self.new_orphan(now)?;
         let taken = self.write_parts(spare, 0, data, now).and_then(|()| {
             self.transaction(|files| {
                 let inode = files.load(spare.inode)?;
@@ -622,6 +637,16 @@ impl<D: Device> Files<D> {
         });
         self.finish_later();
         taken
+    }
+
+    /// Makes an empty file without a name, the first of the unfinished list.
+    pub(super) fn new_orphan(&mut self, now: u64) -> Result<Owner, Error> {
+        self.transaction(|files| {
+            let spare = files.new_inode(new_inode(Kind::Orphan, now))?;
+            let orphan = files.load(spare.inode)?;
+            files.begin(spare, orphan)?;
+            Ok(spare)
+        })
     }
 
     fn write_parts(
@@ -677,9 +702,9 @@ impl<D: Device> Files<D> {
         Ok(inode)
     }
 
-    fn open_to_write(&mut self, owner: Owner) -> Result<Inode, Error> {
+    pub(super) fn open_to_write(&mut self, owner: Owner) -> Result<Inode, Error> {
         let inode = self.open_file(owner)?;
-        if inode.kind != Kind::File {
+        if inode.kind == Kind::GuestLink {
             return Err(Error::ReadOnly);
         }
         Ok(inode)
