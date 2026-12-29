@@ -64,7 +64,11 @@ pub(crate) fn whole(
     for _ in 0..TRIES {
         let before = version()?;
         let mut bytes = Vec::new();
-        while bytes.len() <= most && read(bytes.len() as u64, &mut bytes)? > 0 {}
+        while bytes.len() <= most {
+            if read(bytes.len() as u64, &mut bytes)? == 0 {
+                break;
+            }
+        }
         if version()? == before {
             let is_all = bytes.len() <= most;
             return is_all
