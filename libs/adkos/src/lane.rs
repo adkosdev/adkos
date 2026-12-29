@@ -59,8 +59,8 @@ impl Bells for Channel {
 pub struct Lane {
     shared: Shared,
     server: bool,
-    /// Whether a call ended without its answer.
-    abandoned: Cell<bool>,
+    /// Why a call ended without its answer, which ended the lane.
+    ended: Cell<Option<Error>>,
 }
 
 impl Lane {
@@ -69,7 +69,7 @@ impl Lane {
         let lane = Self {
             shared,
             server: false,
-            abandoned: Cell::new(false),
+            ended: Cell::new(None),
         };
         lane.rings().ok_or(Error::NoMemory)?;
         Self::offer(channel, memory)?;
@@ -95,7 +95,7 @@ impl Lane {
         let lane = Self {
             shared: shared?,
             server: true,
-            abandoned: Cell::new(false),
+            ended: Cell::new(None),
         };
         lane.rings().ok_or(Error::NoMemory)?;
         Ok(lane)
@@ -153,8 +153,8 @@ impl Lane {
     /// Pushes `message` and waits up to `limit` milliseconds for the bell
     /// that brings the answer; anything else on the channel is dropped. A
     /// lane whose message went out and whose answer did not come takes no
-    /// more calls ([`Lane::is_abandoned`]); one whose message could not go
-    /// out does.
+    /// more calls, as its peer may still answer; one whose message could not
+    /// go out does.
     pub fn call<'a>(
         &self,
         channel: u64,
@@ -172,31 +172,52 @@ impl Lane {
         message: &[u8],
         reply: &'a mut [u8; MESSAGE],
     ) -> Result<&'a [u8], Error> {
-        if self.is_abandoned() {
-            return Err(Error::TimedOut);
+        if let Some(ended) = self.ended.get() {
+            return Err(ended);
         }
         self.push_on(line, message)?;
-        self.abandon();
+        self.or_end(self.answer(line, limit, reply))
+    }
+
+    fn answer<'a>(
+        &self,
+        line: &mut impl Line,
+        limit: u64,
+        reply: &'a mut [u8; MESSAGE],
+    ) -> Result<&'a [u8], Error> {
         let mut bell = [0; MAX_MESSAGE];
         let not_a_kick = |bell: &[u8]| Bell::read(bell, None) != Some(Bell::Kick);
         if let (_, Some(handle)) = next_within(line, limit, &mut bell, not_a_kick)? {
             line.release(handle);
         }
-        let answer = self.take(reply).ok_or(Error::BadAddress)?;
-        self.abandoned.set(false);
-        Ok(answer)
+        self.take(reply).ok_or(Error::BadAddress)
     }
 
-    /// Whether a call ended without its answer: the peer may still answer
-    /// it, or be using memory lent for it, so that memory must not change
-    /// and the lane takes no more calls.
+    /// `result`, whose error ends the lane.
+    fn or_end<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
+        result.inspect_err(|&error| self.ended.set(Some(error)))
+    }
+
+    /// The header and body of `answer`, which [`Lane::call`] returned for
+    /// `transaction`; the answer of another call ends the lane.
+    pub(super) fn answered<'a>(
+        &self,
+        transaction: u32,
+        answer: &'a [u8],
+    ) -> Result<(Header, &'a [u8]), Error> {
+        let decoded = Header::decode(answer).map_err(|_| Error::BadAddress);
+        self.or_end(match decoded {
+            Ok((header, _)) if header.transaction != transaction => Err(Error::WrongObject),
+            decoded => decoded,
+        })
+    }
+
+    /// Writes `bytes` at the start of `lent`, memory lent to the peer for
+    /// the calls of this lane, or returns false when it cannot take them or
+    /// the peer may still be using it for a call that got no answer.
     #[must_use]
-    pub const fn is_abandoned(&self) -> bool {
-        self.abandoned.get()
-    }
-
-    pub(super) fn abandon(&self) {
-        self.abandoned.set(true);
+    pub fn fill(&self, lent: &Shared, bytes: &[u8]) -> bool {
+        self.ended.get().is_none() && lent.write_bytes(0, bytes) == bytes.len()
     }
 }
 

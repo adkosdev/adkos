@@ -6,8 +6,11 @@ use core::cell::Cell;
 use core::mem::ManuallyDrop;
 use core::sync::atomic::AtomicU32;
 
-use super::{Bell, Bells, Lane, Line, MESSAGE, PAGES, RING};
+use super::{
+    Bell, Bells, HALF, KickRequest, Lane, Line, MESSAGE, OpenRequest, PAGES, RING, Request, SINCE,
+};
 use crate::{Error, Shared};
+use adkos_wire::{Handle, Header, Kind};
 
 const LIMIT: u64 = 1000;
 const WRITE: u8 = 1;
@@ -22,7 +25,7 @@ fn ends(memory: &[AtomicU32]) -> [ManuallyDrop<Lane>; 2] {
                 words: memory.len(),
             },
             server,
-            abandoned: Cell::new(false),
+            ended: Cell::new(None),
         })
     })
 }
@@ -41,6 +44,8 @@ enum Goes {
     Silent,
     /// The bell of the answer rings with nothing in the ring.
     Empty,
+    /// The driver ends without answering.
+    Closed,
 }
 
 /// A disk driver at the other end of a lane, which writes what the buffer
@@ -79,7 +84,7 @@ impl<'a> Driver<'a> {
             FLUSH => self.flushed = true,
             _ => panic!("an unknown request"),
         }
-        if self.goes == Goes::Silent {
+        if matches!(self.goes, Goes::Silent | Goes::Closed) {
             return;
         }
         let mut answers = Answers(&mut self.bells);
@@ -110,6 +115,9 @@ impl Line for Driver<'_> {
     }
 
     fn receive(&mut self, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
+        if self.goes == Goes::Closed {
+            return Err(Error::PeerClosed);
+        }
         let bell = self.bells.pop().ok_or(Error::WouldBlock)?;
         buffer[..bell.len()].copy_from_slice(&bell);
         Ok((bell.len(), None))
@@ -180,20 +188,85 @@ fn a_lane_whose_answer_never_came_takes_no_more_calls() {
     for (goes, failed) in [
         (Goes::Silent, Error::TimedOut),
         (Goes::Empty, Error::BadAddress),
+        (Goes::Closed, Error::PeerClosed),
     ] {
         let (memory, buffer) = (memory(), Cell::new(1));
         let [client, server] = ends(&memory);
         let mut driver = Driver::new(&server, &buffer);
         driver.goes = goes;
-        assert!(!client.is_abandoned());
         assert_eq!(ask(&client, &mut driver, [1, WRITE, 0]), Err(failed));
-        assert!(client.is_abandoned());
 
         driver.goes = Goes::Well;
         let later = ask(&client, &mut driver, [2, WRITE, 1]);
-        assert_eq!(later, Err(Error::TimedOut));
+        assert_eq!(later, Err(failed));
         assert_eq!(driver.disk, [1, 0, 0, 0]);
     }
+}
+
+#[test]
+fn lent_memory_does_not_change_once_a_call_got_no_answer() {
+    let (memory, page) = (memory(), memory());
+    let [client, _] = ends(&memory);
+    let lent = ManuallyDrop::new(Shared {
+        base: page.as_ptr(),
+        words: 1,
+    });
+    let mut held = [0; 4];
+    assert!(client.fill(&lent, &[1, 2, 3, 4]));
+    assert!(!client.fill(&lent, &[0; 5]));
+    assert!(client.fill(&lent, &[1, 2, 3, 4]));
+    client.ended.set(Some(Error::TimedOut));
+    assert!(!client.fill(&lent, &[9; 4]));
+    assert_eq!(lent.read_bytes(0, &mut held), 4);
+    assert_eq!(held, [1, 2, 3, 4]);
+}
+
+#[test]
+fn the_answer_of_another_call_ends_the_lane() {
+    let header = Header {
+        kind: Kind::Response,
+        protocol: 1,
+        method: 2,
+        transaction: 7,
+    };
+    let answer = header.encode();
+    for (answer, transaction, failed) in [
+        (&answer[..], 8, Error::WrongObject),
+        (&answer[1..], 7, Error::BadAddress),
+    ] {
+        let memory = memory();
+        let [client, _] = ends(&memory);
+        assert_eq!(client.answered(7, &header.encode()), Ok((header, &[][..])));
+        assert_eq!(client.ended.get(), None);
+        assert_eq!(client.answered(transaction, answer), Err(failed));
+        assert_eq!(client.ended.get(), Some(failed));
+    }
+}
+
+#[test]
+fn a_lane_needs_memory_for_both_rings() {
+    let memory = memory();
+    for (words, fits) in [(2 * HALF, true), (2 * HALF - 1, false), (0, false)] {
+        let [client, _] = ends(&memory[..words]);
+        assert_eq!(client.rings().is_some(), fits);
+    }
+}
+
+#[test]
+fn only_a_lane_message_is_a_bell() {
+    let encoded = |request: Request| {
+        let (mut bytes, mut handles) = ([0; 64], [0]);
+        let (len, _) = request.encode(0, SINCE, &mut bytes, &mut handles).unwrap();
+        bytes[..len].to_vec()
+    };
+    let open = encoded(Request::Open(
+        OpenRequest::default().with_memory(Handle::new(9)),
+    ));
+    let kick = encoded(Request::Kick(KickRequest::default()));
+    assert_eq!(Bell::read(&open, Some(9)), Some(Bell::Open(9)));
+    assert_eq!(Bell::read(&open, None), None);
+    assert_eq!(Bell::read(&kick, None), Some(Bell::Kick));
+    assert_eq!(Bell::read(&kick[1..], None), None);
 }
 
 #[test]
@@ -206,4 +279,9 @@ fn a_message_too_long_is_refused_and_the_lane_goes_on() {
     let refused = client.call_on(&mut driver, LIMIT, &long, &mut reply);
     assert_eq!(refused, Err(Error::WouldBlock));
     assert_eq!(ask(&client, &mut driver, [1, FLUSH, 0]), Ok(1));
+    client
+        .push_on(&mut Answers(&mut Vec::new()), &long[1..])
+        .unwrap();
+    let mut taken = [1; MESSAGE];
+    assert_eq!(server.take(&mut taken), Some(&long[1..]));
 }
