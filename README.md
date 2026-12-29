@@ -171,8 +171,8 @@ You need `rustup` (the toolchain is pinned in `rust-toolchain.toml` and
 installed automatically), QEMU and OVMF.
 
 ```sh
-sudo apt install qemu-system-x86 ovmf swtpm swtpm-tools   # Debian, Ubuntu
-brew install qemu swtpm                                   # macOS, ships OVMF
+sudo apt install qemu-system-x86 ovmf swtpm swtpm-tools xz-utils   # Debian, Ubuntu
+brew install qemu swtpm xz                                         # macOS, ships OVMF
 
 cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
@@ -203,7 +203,8 @@ runs out before the loader's first line also says how much QEMU wrote.
 
 Add `--release` to `build`, `run`, `test`, `chaos` or `bench` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
-swtpm and its `swtpm_setup` the TPM scenarios are skipped, before QEMU 10.1 the AMD-Vi DMA
+swtpm and its `swtpm_setup` the TPM scenarios are skipped, without `xz` the
+one of a firmware update is, before QEMU 10.1 the AMD-Vi DMA
 scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI
 (where `CI` is set), or with `ADKOS_REQUIRE_TOOLS=1`, every skipped scenario fails
 the run instead. Without KVM half as many scenarios run at once, so that the

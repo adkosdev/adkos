@@ -83,7 +83,7 @@ runs:
         # the next one resumes what apt already has; the updates above end
         # after two.
         # qemu-system-arm and qemu-efi-aarch64 boot the AArch64 scenarios.
-        packages="qemu-system-x86 ovmf swtpm swtpm-tools qemu-system-arm qemu-efi-aarch64"
+        packages="qemu-system-x86 ovmf swtpm swtpm-tools xz-utils qemu-system-arm qemu-efi-aarch64"
         .github/scripts/retry.sh sudo timeout -k 10 180 apt-get install -yq --download-only --no-install-recommends $packages
         .github/scripts/retry.sh sudo apt-get install -yq --no-download --no-install-recommends $packages
         # Ubuntu 26.04 splits ovmf into ovmf-generic and friends; look for the files.
