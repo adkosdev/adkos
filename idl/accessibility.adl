@@ -4,7 +4,8 @@
 /// is told with the window. `docs/accessibility.md` says who gets it.
 ///
 /// It is the tree of AccessKit: nodes with a role and some traits, one inside the
-/// other. A menu has one of its own. The base keeps the last one that was whole
+/// other. A menu has one of its own, with numbers that its window does not use,
+/// and a link may go from one to the other. The base keeps the last one that was whole
 /// and gives it to the aids that the person allowed. It trusts nothing in it, and shows it as what the
 /// program says and never as its own word.
 ///
@@ -162,11 +163,12 @@ protocol accessibility = 60 @since(0) {
         /// What is in it is not seen past its edge.
         clips = 0x200,
         /// What is typed in it is not for others to know. A `password_input` is
-        /// so without saying it, and so is the node with the focus while the
-        /// `field` of `window_input` is `secret`. Its `value`, `characters`,
-        /// `selected` and what is in it go to no aid but one that the person
-        /// allowed for secrets; the rest get its `length`, which the base counts
-        /// if it was not told.
+        /// so without saying it. So is the node that `focus` of the window names
+        /// while the `field` of `window_input` is `secret`, and that number stays
+        /// so until it is gone. Its `value`, in words or as an amount, its
+        /// `characters`, `selected` and what is in it go to no aid but one that
+        /// the person allowed for secrets; the rest get its `length`, which the
+        /// base counts if it was not told.
         secret = 0x400,
         breaks_line = 0x800,
         breaks_page = 0x1000,
@@ -181,6 +183,8 @@ protocol accessibility = 60 @since(0) {
         role: Role;
         states: States;
         acts: Acts;
+        /// What is in it is as told before, and no `children` follow.
+        same_children: bool;
     }
 
     /// Text that may take several, one after the other, with nothing between
@@ -424,8 +428,8 @@ protocol accessibility = 60 @since(0) {
         @11 own: Own;
         @12 root: u64;
         /// The one with the focus while the window has it, or the `root`. In a
-        /// menu, the one that the keys act on: while it is open it counts before
-        /// that of its window.
+        /// menu, the one that the keys act on, which counts before that of its
+        /// window, or 0 while they act on none. In a passive one it is 0.
         @13 focus: u64;
     }
 
@@ -471,7 +475,8 @@ protocol accessibility = 60 @since(0) {
         /// As `scroll_x` and `scroll_y`.
         @4 scroll_to: Offset;
         @5 select: Selected;
-        /// All of its value.
+        /// All of its value. This and `replace` are done once, when the last of
+        /// the text came, and not at all if it is `lost` before.
         @6 set: Text;
         @7 set_number: f64;
         /// In place of what is selected.
@@ -492,8 +497,9 @@ protocol accessibility = 60 @since(0) {
         refused = 1,
         /// The base has no room now.
         full = 2,
-        /// It is more than a program may have, or too deep. It is to tell less,
-        /// such as what is seen and what is near.
+        /// It is more than a program may have, or too deep. From now on it tells
+        /// less, here or of another window: what is seen, what is near and the
+        /// ends of what is `selected`.
         large = 3,
     }
 
@@ -508,9 +514,10 @@ protocol accessibility = 60 @since(0) {
     /// the window, as for opening a menu, and `show_tip` as pointing at the node.
     /// The rest do not, nor do they close a menu.
     ///
-    /// `wanted` is 0 while nobody reads. Each time that it is another number, the
-    /// program tells all there is, from nothing. So it is after `tell` failed, for
-    /// `full` once there is room.
+    /// `wanted` is 0 while nobody reads, as the program takes it to be at first, and
+    /// else a number that was not given before. Each time that it is another, the
+    /// program tells all that it tells, from nothing. So it is after `tell` failed:
+    /// for `full` once there is room, and for the rest later each time in a row.
     @2 take() -> (asks: vec<Ask, MAX_ASKS>, more: bool, lost: bool, wanted: u64);
     /// Changes the tree, all at once with the last call, which says `done`. What
     /// the root does not lead to then is gone. A link or a selection to what is not

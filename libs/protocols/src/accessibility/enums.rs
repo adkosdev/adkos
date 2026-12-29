@@ -426,11 +426,12 @@ impl States {
     /// What is in it is not seen past its edge.
     pub const CLIPS: Self = Self(512);
     /// What is typed in it is not for others to know. A `password_input` is
-    /// so without saying it, and so is the node with the focus while the
-    /// `field` of `window_input` is `secret`. Its `value`, `characters`,
-    /// `selected` and what is in it go to no aid but one that the person
-    /// allowed for secrets; the rest get its `length`, which the base counts
-    /// if it was not told.
+    /// so without saying it. So is the node that `focus` of the window names
+    /// while the `field` of `window_input` is `secret`, and that number stays
+    /// so until it is gone. Its `value`, in words or as an amount, its
+    /// `characters`, `selected` and what is in it go to no aid but one that
+    /// the person allowed for secrets; the rest get its `length`, which the
+    /// base counts if it was not told.
     pub const SECRET: Self = Self(1024);
     pub const BREAKS_LINE: Self = Self(2048);
     pub const BREAKS_PAGE: Self = Self(4096);
@@ -1183,8 +1184,9 @@ pub enum Failure {
     Refused,
     /// The base has no room now.
     Full,
-    /// It is more than a program may have, or too deep. It is to tell less,
-    /// such as what is seen and what is near.
+    /// It is more than a program may have, or too deep. From now on it tells
+    /// less, here or of another window: what is seen, what is near and the
+    /// ends of what is `selected`.
     Large,
 }
 

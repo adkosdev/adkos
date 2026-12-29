@@ -5,7 +5,8 @@
 //! is told with the window. `docs/accessibility.md` says who gets it.
 //!
 //! It is the tree of AccessKit: nodes with a role and some traits, one inside the
-//! other. A menu has one of its own. The base keeps the last one that was whole
+//! other. A menu has one of its own, with numbers that its window does not use,
+//! and a link may go from one to the other. The base keeps the last one that was whole
 //! and gives it to the aids that the person allowed. It trusts nothing in it, and shows it as what the
 //! program says and never as its own word.
 //!
@@ -67,9 +68,10 @@ wire::empty!(ReadyEvent);
 /// the window, as for opening a menu, and `show_tip` as pointing at the node.
 /// The rest do not, nor do they close a menu.
 ///
-/// `wanted` is 0 while nobody reads. Each time that it is another number, the
-/// program tells all there is, from nothing. So it is after `tell` failed, for
-/// `full` once there is room.
+/// `wanted` is 0 while nobody reads, as the program takes it to be at first, and
+/// else a number that was not given before. Each time that it is another, the
+/// program tells all that it tells, from nothing. So it is after `tell` failed:
+/// for `full` once there is room, and for the rest later each time in a row.
 pub const TAKE: u32 = 2;
 
 /// The request of [`TAKE`].
@@ -831,7 +833,8 @@ mod tests {
                 .with_number(<u64>::default())
                 .with_role(<Role>::default())
                 .with_states(<States>::default())
-                .with_acts(<Acts>::default()),
+                .with_acts(<Acts>::default())
+                .with_same_children(<bool>::default()),
             Node::default()
         );
         assert_eq!(

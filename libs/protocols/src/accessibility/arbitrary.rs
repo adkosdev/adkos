@@ -154,6 +154,7 @@ impl wire::arbitrary::Arbitrary<'_> for Node {
             role: wire::arbitrary::Arbitrary::arbitrary(source, level),
             states: wire::arbitrary::Arbitrary::arbitrary(source, level),
             acts: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            same_children: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }

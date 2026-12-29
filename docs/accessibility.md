@@ -54,8 +54,9 @@ tests when it is served.
 
 | What | How much | Past it |
 | --- | --- | --- |
-| Nodes of a program, in all its windows and with what waits for `done` | 65,536 | `large` |
+| Nodes of a program, in all its windows | 65,536 | `large` |
 | What the base keeps of them, as it came | 16 MiB | `large` |
+| What waits for `done`, besides | As much again | `large` |
 | One in another | 256 deep | `large` |
 | Asks that wait on a window, a text as one | 64 | All that wait are dropped, and `lost` tells it |
 | Bytes of a text that is asked for | 1 MiB | The aid is told so |

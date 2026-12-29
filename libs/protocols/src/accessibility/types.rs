@@ -19,6 +19,8 @@ pub struct Node {
     pub role: Role,
     pub states: States,
     pub acts: Acts,
+    /// What is in it is as told before, and no `children` follow.
+    pub same_children: bool,
 }
 
 impl Node {
@@ -49,6 +51,13 @@ impl Node {
         self.acts = acts;
         self
     }
+
+    /// Sets `same_children`.
+    #[must_use]
+    pub const fn with_same_children(mut self, same_children: bool) -> Self {
+        self.same_children = same_children;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Node {
@@ -57,6 +66,7 @@ impl wire::Wire<'_> for Node {
         wire::Wire::encode(&self.role, encoder)?;
         wire::Wire::encode(&self.states, encoder)?;
         wire::Wire::encode(&self.acts, encoder)?;
+        wire::Wire::encode(&self.same_children, encoder)?;
         Ok(())
     }
 
@@ -66,6 +76,7 @@ impl wire::Wire<'_> for Node {
             role: wire::Wire::decode(decoder)?,
             states: wire::Wire::decode(decoder)?,
             acts: wire::Wire::decode(decoder)?,
+            same_children: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -560,8 +571,8 @@ pub enum Change<'a> {
     Own(Own<'a>),
     Root(u64),
     /// The one with the focus while the window has it, or the `root`. In a
-    /// menu, the one that the keys act on: while it is open it counts before
-    /// that of its window.
+    /// menu, the one that the keys act on, which counts before that of its
+    /// window, or 0 while they act on none. In a passive one it is 0.
     Focus(u64),
 }
 
@@ -697,7 +708,8 @@ pub enum Act<'a> {
     /// As `scroll_x` and `scroll_y`.
     ScrollTo(Offset),
     Select(Selected),
-    /// All of its value.
+    /// All of its value. This and `replace` are done once, when the last of
+    /// the text came, and not at all if it is `lost` before.
     Set(Text<'a>),
     SetNumber(f64),
     /// In place of what is selected.
