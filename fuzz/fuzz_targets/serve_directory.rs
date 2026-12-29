@@ -252,7 +252,10 @@ fuzz_target!(|data: &[u8]| {
         let (len, count) = answered.expect("every answer fits");
         let (header, _) = Header::decode(&bytes[..len]).expect("the answer has a header");
         assert!(count == 0 || header.kind == Sort::Response);
-        assert!(channels.take_due().iter().all(|due| open.contains(due)));
+        channels.tell(|due| {
+            assert!(open.contains(&due));
+            source.below(2) == 0
+        });
         for given in &handles[..count] {
             let kept = given - 1;
             let from = before.expect("only a directory gives channels");

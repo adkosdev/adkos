@@ -8,12 +8,18 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_abi::{CHANNEL_DEPTH, SERVICE_MESSAGES};
 use adkos_fs::v7::extents::Owner;
 use adkos_protocols::directory::{MAX_ENTRIES, Rights};
 use adkos_protocols::open_file;
 
-/// How many channels may come at once from one that says no other number.
-pub const MAX_CHANNELS: u32 = 256;
+/// The channels of `files` that it always has: the shell, `users`, its staging
+/// partition and the disk.
+const FIXED: usize = 4;
+
+/// How many channels `files` lends at once, to every client. If none of them
+/// reads an answer, it still has messages left for the disk and the rest.
+pub const MAX_CHANNELS: usize = SERVICE_MESSAGES / CHANNEL_DEPTH - FIXED;
 
 /// How many changed names a directory that is watched keeps until they are
 /// taken.
@@ -329,15 +335,20 @@ impl Channels {
         (names, !watch.names.is_empty(), is_lost)
     }
 
-    /// Takes the channels that have to be told that something changed.
-    pub fn take_due(&mut self) -> Vec<u64> {
-        let due = self.open.iter_mut().filter_map(|(channel, open)| {
-            let What::Directory(Some(watch)) = &mut open.what else {
-                return None;
-            };
-            core::mem::take(&mut watch.is_due).then_some(*channel)
-        });
-        due.collect()
+    /// Tells with `tell` each client that has to know that something changed.
+    /// One for which it gives false is told the next time, unless it took what
+    /// changed by then. Gives whether all were told.
+    pub fn tell(&mut self, mut tell: impl FnMut(u64) -> bool) -> bool {
+        let mut is_done = true;
+        for (channel, open) in &mut self.open {
+            if let What::Directory(Some(watch)) = &mut open.what
+                && watch.is_due
+            {
+                watch.is_due = !tell(*channel);
+                is_done &= !watch.is_due;
+            }
+        }
+        is_done
     }
 
     fn what(&mut self, channel: u64) -> Option<&mut What> {

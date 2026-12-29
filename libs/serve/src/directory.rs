@@ -213,18 +213,20 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
     ) -> Result<RemoveResponse, Failure> {
         allow(here, Rights::ARRANGE)?;
         let place = self.place(here, remove.path.0)?;
-        let removed = match self.child(place) {
-            Ok((owner, inode)) => match (inode.kind, remove.kind) {
-                (inode::Kind::Directory, Kind::File) => return Err(Failure::IsDirectory),
-                (kind, Kind::Directory) if kind != inode::Kind::Directory => {
-                    return Err(Failure::NotDirectory);
-                }
-                _ => Some(owner),
-            },
-            Err(Failure::Failed) => None,
-            Err(failure) => return Err(failure),
-        };
         let name = place.1.as_bytes();
+        let removed = match self.files.lookup_in(place.0, name) {
+            Err(Error::Refused(_)) => None,
+            found => {
+                let (owner, inode) = in_clear(found)?;
+                match (inode.kind, remove.kind) {
+                    (inode::Kind::Directory, Kind::File) => return Err(Failure::IsDirectory),
+                    (kind, Kind::Directory) if kind != inode::Kind::Directory => {
+                        return Err(Failure::NotDirectory);
+                    }
+                    _ => Some(owner),
+                }
+            }
+        };
         self.files
             .remove_in(place.0, name, self.now)
             .map_err(failure)?;
@@ -290,9 +292,9 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
         let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
         let mut directory = here.owner;
         for part in above.split('/').filter(|part| !part.is_empty()) {
-            directory = self.child((directory, part))?.0;
+            directory = self.child(not_private((directory, part))?)?.0;
         }
-        Ok((directory, name))
+        not_private((directory, name))
     }
 
     /// What is at a path below `here`, or that directory if it is empty.
@@ -314,17 +316,26 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
         }
     }
 
-    /// What is at `place`, unless it is of the users service, which serves it
-    /// itself.
+    /// What is at `place`.
     fn child(&mut self, place: Place<'_>) -> Result<Found, Failure> {
-        if place == (ROOT, PRIVATE) {
-            return Err(Failure::Refused);
-        }
-        let found = self.files.lookup_in(place.0, place.1.as_bytes());
-        match found.map_err(failure)? {
-            (_, inode) if inode.has_key() => Err(Failure::Refused),
-            found => Ok(found),
-        }
+        in_clear(self.files.lookup_in(place.0, place.1.as_bytes()))
+    }
+}
+
+/// Refuses the tree of the users service, which serves it itself.
+fn not_private(place: Place<'_>) -> Result<Place<'_>, Failure> {
+    if place == (ROOT, PRIVATE) {
+        Err(Failure::Refused)
+    } else {
+        Ok(place)
+    }
+}
+
+/// What was found, unless it has a key of its own.
+fn in_clear(found: Result<Found, Error>) -> Result<Found, Failure> {
+    match found.map_err(failure)? {
+        (_, inode) if inode.has_key() => Err(Failure::Refused),
+        found => Ok(found),
     }
 }
 

@@ -150,7 +150,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of a file's guest attributes | `libs/fs/src/v7/inode.rs::MAX_GUEST_ATTRIBUTES` | `libs/fs/src/v7/inode/tests.rs::extreme_guest_attributes_past_their_limit_are_refused` |
 | Levels of a file's extent tree | `libs/fs/src/v7/extents.rs::MAX_LEVEL` | `libs/fs/src/v7/extents/tests.rs::extreme_a_block_past_max_level_or_its_room_is_refused` |
 | Bytes of a file name | `libs/fs/src/v7/directory.rs::MAX_NAME` | `libs/fs/src/v7/directory/tests.rs::extreme_a_name_past_max_name_is_refused` |
-| Channels that come from one to a directory, unless another number was set apart | `libs/serve/src/channels.rs::MAX_CHANNELS` | `libs/serve/src/directory_tests.rs::at_most_max_channels_come_from_one_and_each_that_closes_leaves_room`, `libs/serve/src/directory_tests.rs::channels_set_apart_come_back_once_the_last_of_them_closes` |
+| Channels to directories and files that `files` lends at once | `libs/serve/src/channels.rs::MAX_CHANNELS` | `libs/serve/src/directory_tests.rs::at_most_max_channels_are_lent_and_each_that_closes_leaves_room`, `libs/serve/src/directory_tests.rs::channels_set_apart_come_back_once_the_last_of_them_closes` |
 | Regions of memory lent at once on a channel to a file | `libs/serve/src/channels.rs::MAX_REGIONS` | `libs/serve/src/open_file_tests.rs::a_channel_lends_max_regions_and_each_taken_back_leaves_room` |
 | Bytes that one call moves between a file and memory that was lent | `libs/serve/src/open_file.rs::MAX_MOVED` | `libs/serve/src/open_file_tests.rs::a_call_moves_max_moved_bytes_at_most` |
 | Changed names kept for one that watches a directory | `libs/serve/src/channels.rs::MAX_CHANGED` | `libs/serve/src/directory_tests.rs::a_watch_keeps_max_changed_names_and_then_says_that_it_lost_them` |

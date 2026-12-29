@@ -5,15 +5,19 @@
 
 extern crate std;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::format;
 use std::string::{String, ToString};
 use std::vec;
 use std::vec::Vec;
 
+use adkos_fs::v7::Block;
+use adkos_fs::v7::extents::Owner;
 use adkos_fs::v7::files::{Files, ROOT};
 use adkos_fs::v7::inode::{FILE_KEY, Kind as Made};
 use adkos_fs::v7::memory::Memory;
+use adkos_fs::v7::volume::Device;
 use adkos_protocols::directory::{
     self, AboutRequest, AboutResponse, ChangesRequest, ChangesResponse, EnterRequest,
     EnterResponse, Failure, How, Kind, ListRequest, MAX_ENTRIES, MakeRequest, MakeResponse,
@@ -25,7 +29,7 @@ use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE, Text, Wire, reply, status};
 use crate::channels::{Channels, Directory, MAX_CHANGED, MAX_CHANNELS};
 use crate::directory::{Pairs, Service};
 use crate::open_file::Memories;
-use crate::tests::new_files;
+use crate::tests::{mounted, new_files};
 
 pub(crate) const HOME: u64 = 1;
 pub(crate) const NOW: u64 = 77;
@@ -108,18 +112,29 @@ impl<'d> Served<'d> {
             bytes: [0; MAX_MESSAGE],
             handles: [0; MAX_HANDLES],
         };
-        served.lend(HOME, owner);
+        served.lend(HOME, owner, 256);
         served
     }
 
-    fn lend(&mut self, channel: u64, owner: adkos_fs::v7::extents::Owner) {
+    fn lend(&mut self, channel: u64, owner: Owner, most: usize) {
         let rights = Rights::ALL;
         let directory = Directory {
             channel,
             owner,
             rights,
         };
-        self.channels.lend(directory, MAX_CHANNELS);
+        let most = u32::try_from(most).unwrap();
+        self.channels.lend(directory, most);
+    }
+
+    /// The clients that are told that something changed.
+    pub fn due(&mut self) -> Vec<u64> {
+        let mut due = Vec::new();
+        assert!(self.channels.tell(|channel| {
+            due.push(channel);
+            true
+        }));
+        due
     }
 
     fn ask<'a, T: Wire<'a>>(&'a mut self, on: u64, request: &Request<'_>) -> Result<T, u32> {
@@ -283,7 +298,7 @@ fn a_path_goes_down_from_what_was_lent_and_nowhere_else() {
 fn nobody_reaches_the_tree_of_the_users_service() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
-    served.lend(2, ROOT);
+    served.lend(2, ROOT, 256);
     let no = Err(Failure::Refused);
     for path in ["users", "users/ana"] {
         assert_eq!(served.about(2, path).map(drop), no);
@@ -294,6 +309,7 @@ fn nobody_reaches_the_tree_of_the_users_service() {
         assert_eq!(served.move_to(2, "beside", path, true), no);
     }
     assert_eq!(served.make(2, "users/ana"), no);
+    assert_eq!(served.make(2, "users"), no);
     assert_eq!(served.make(HOME, "users"), Ok(()));
     assert_eq!(served.make(2, "home/users/ana"), Ok(()));
 
@@ -412,6 +428,95 @@ fn a_removal_takes_only_the_kind_that_was_asked_for() {
     assert_eq!(remove("d", Kind::Directory), Ok(()));
 }
 
+/// A disk with one read that goes wrong, after some that do not.
+struct Failing<'d> {
+    disk: &'d mut Memory,
+    left: &'d Cell<Option<u32>>,
+    /// Whether that read gives other bytes instead of an error.
+    is_damage: bool,
+}
+
+impl Device for Failing<'_> {
+    fn read(&mut self, first: u64, blocks: &mut [Block]) -> bool {
+        let read = self.disk.read(first, blocks);
+        let left = self.left.get();
+        self.left.set(left.and_then(|left| left.checked_sub(1)));
+        if left != Some(0) {
+            return read;
+        }
+        blocks.as_flattened_mut().fill(9);
+        self.is_damage
+    }
+
+    fn write(&mut self, first: u64, blocks: &[Block]) -> bool {
+        self.disk.write(first, blocks)
+    }
+
+    fn flush(&mut self) -> bool {
+        true
+    }
+
+    fn discard(&mut self, first: u64, len: u64) {
+        self.disk.discard(first, len);
+    }
+}
+
+/// Asks to remove the directory `d` as a file while the read `at` goes wrong,
+/// if there are as many, and gives whether it was and whether it is gone.
+fn removed_while(at: u32, is_damage: bool) -> (bool, bool) {
+    let (mut disk, left) = (Memory::new(2048), Cell::new(None));
+    let mut files = new_files(&mut disk);
+    files.create("/d", Made::Directory, 0).unwrap();
+    for other in 0..600 {
+        let name = format!("/{other}");
+        files.create(&name, Made::Directory, 0).unwrap();
+    }
+    drop(files);
+    let failing = Failing {
+        disk: &mut disk,
+        left: &left,
+        is_damage,
+    };
+    let mut files = mounted(failing, 2048);
+    let mut channels = Channels::default();
+    let whole = Directory {
+        channel: HOME,
+        owner: ROOT,
+        rights: Rights::ALL,
+    };
+    channels.lend(whole, 1);
+    let remove = RemoveRequest::default().with_path(Text("d"));
+    let request = Request::Remove(remove.with_kind(Kind::File));
+    let header = Header {
+        kind: adkos_wire::Kind::Request,
+        protocol: directory::PROTOCOL,
+        method: request.method(),
+        transaction: 9,
+    };
+    left.set(Some(at));
+    let mut service = Service {
+        files: &mut files,
+        channels: &mut channels,
+        pairs: &mut Ends::default(),
+        now: NOW,
+    };
+    let mut bytes = [0; MAX_MESSAGE];
+    let answer = (&mut bytes[..], &mut [0; MAX_HANDLES][..]);
+    service.answer((HOME, &header), &request, answer).unwrap();
+    let is_reached = left.replace(None).is_none();
+    (is_reached, files.lookup("/d").is_err())
+}
+
+#[test]
+fn only_what_is_damaged_goes_whichever_kind_was_asked_for() {
+    for (is_damage, is_ever_gone) in [(false, false), (true, true)] {
+        let tried = (0..).map(|at| removed_while(at, is_damage));
+        let reached: Vec<_> = tried.take_while(|(is_reached, _)| *is_reached).collect();
+        assert!(!reached.is_empty());
+        assert_eq!(reached.iter().any(|(_, is_gone)| *is_gone), is_ever_gone);
+    }
+}
+
 #[test]
 fn a_move_replaces_only_a_file_and_only_if_asked() {
     let mut disk = Memory::new(2048);
@@ -449,7 +554,7 @@ fn a_channel_follows_its_directory_until_that_is_removed() {
     served.remove(inside, "x", Kind::Directory).unwrap();
     served.watch(inside, true).unwrap();
     served.remove(HOME, "e", Kind::Directory).unwrap();
-    assert_eq!(served.channels.take_due(), [inside]);
+    assert_eq!(served.due(), [inside]);
     served.make(HOME, "e").unwrap();
     let gone = Err(Failure::Gone);
     assert_eq!(served.about(inside, "").map(drop), gone);
@@ -465,16 +570,16 @@ fn a_watch_tells_what_changed_there_and_not_below() {
     served.make(HOME, "d").unwrap();
     served.open(HOME, "other", How::MAKE, WRITE).unwrap();
     served.watch(HOME, true).unwrap();
-    assert!(served.channels.take_due().is_empty());
+    assert!(served.due().is_empty());
     served.make(HOME, "d/below").unwrap();
     assert_eq!(served.changes(HOME), Ok(names(&[])));
     let file = served.open(HOME, "a", How::MAKE, WRITE).unwrap();
-    assert_eq!(served.channels.take_due(), [HOME]);
+    assert_eq!(served.due(), [HOME]);
     served.open(HOME, "a", How::MAKE, WRITE).unwrap();
     assert_eq!(served.make(HOME, "a"), Err(Failure::Exists));
     served.make(HOME, "b").unwrap();
     served.open(HOME, "a", How::EMPTY, WRITE).unwrap();
-    assert!(served.channels.take_due().is_empty());
+    assert!(served.due().is_empty());
     assert_eq!(served.changes(HOME), Ok(names(&["a", "b"])));
     assert_eq!(served.changes(HOME), Ok(names(&[])));
 
@@ -482,7 +587,7 @@ fn a_watch_tells_what_changed_there_and_not_below() {
     let (owner, _) = served.files.lookup("/home/c").unwrap();
     assert_eq!(served.changes(HOME), Ok(names(&["a", "c"])));
     served.channels.written(owner);
-    assert_eq!(served.channels.take_due(), [HOME]);
+    assert_eq!(served.due(), [HOME]);
     assert_eq!(served.changes(HOME), Ok(names(&["c"])));
     served.remove(HOME, "c", Kind::File).unwrap();
     assert_eq!(served.changes(HOME), Ok(names(&["c"])));
@@ -494,7 +599,7 @@ fn a_watch_tells_what_changed_there_and_not_below() {
     served.watch(HOME, false).unwrap();
     served.make(HOME, "y").unwrap();
     assert_eq!(served.changes(HOME), Ok(names(&[])));
-    assert_eq!(served.channels.take_due(), vec![file; 0]);
+    assert_eq!(served.due(), vec![file; 0]);
 }
 
 #[test]
@@ -527,46 +632,75 @@ fn a_watch_keeps_max_changed_names_and_then_says_that_it_lost_them() {
     assert_eq!(served.changes(HOME), Ok(names(&[])));
 }
 
+/// `home` lent again, now with [`MAX_CHANNELS`] to come from it.
+fn few(served: &mut Served<'_>) -> u64 {
+    let (home, _) = served.files.lookup("/home").unwrap();
+    served.lend(2, home, MAX_CHANNELS);
+    2
+}
+
 #[test]
-fn at_most_max_channels_come_from_one_and_each_that_closes_leaves_room() {
+fn at_most_max_channels_are_lent_and_each_that_closes_leaves_room() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
+    let few = few(&mut served);
     let opened: Vec<_> = (0..MAX_CHANNELS)
-        .map(|_| served.open(HOME, "a", How::MAKE, READ).unwrap())
+        .map(|_| served.open(few, "a", How::MAKE, READ).unwrap())
         .collect();
     let full = Err(Failure::Full);
     for _ in 0..MAX_CHANNELS * 10 {
-        assert_eq!(served.open(HOME, "b", How::MAKE, READ), full);
+        assert_eq!(served.open(few, "b", How::MAKE, READ), full);
     }
-    assert_eq!(served.enter(HOME, "", READ, None), full);
-    assert_eq!(served.about(HOME, "b").map(drop), Err(Failure::NotFound));
+    assert_eq!(served.enter(few, "", READ, None), full);
+    assert_eq!(served.about(few, "b").map(drop), Err(Failure::NotFound));
     served.channels.close(opened[0]);
     served.channels.close(opened[0]);
-    assert!(served.enter(HOME, "", READ, None).is_ok());
-    assert_eq!(served.enter(HOME, "", READ, None), full);
+    assert!(served.enter(few, "", READ, None).is_ok());
+    assert_eq!(served.enter(few, "", READ, None), full);
 }
 
 #[test]
 fn channels_set_apart_come_back_once_the_last_of_them_closes() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
+    let few = few(&mut served);
     let full = Err(Failure::Full);
-    for most in [MAX_CHANNELS, MAX_CHANNELS * 10, u32::MAX] {
-        assert_eq!(served.enter(HOME, "", READ, Some(most)), full);
+    let max = u32::try_from(MAX_CHANNELS).unwrap();
+    for most in [max, max * 10, u32::MAX] {
+        assert_eq!(served.enter(few, "", READ, Some(most)), full);
     }
-    let all = Some(MAX_CHANNELS - 1);
-    let apart = served.enter(HOME, "", Rights::ALL, all).unwrap();
-    assert_eq!(served.enter(HOME, "", READ, None), full);
+    let all = Some(max - 1);
+    let apart = served.enter(few, "", Rights::ALL, all).unwrap();
+    assert_eq!(served.enter(few, "", READ, None), full);
     let inner = served.enter(apart, "", READ, Some(1)).unwrap();
     let last = served.enter(inner, "", READ, None).unwrap();
     assert_eq!(served.enter(inner, "", READ, None), full);
     served.channels.close(apart);
     served.channels.close(inner);
-    assert_eq!(served.enter(HOME, "", READ, None), full);
+    assert_eq!(served.enter(few, "", READ, None), full);
     served.channels.close(last);
-    let again = served.enter(HOME, "", READ, all).unwrap();
-    let none = served.channels.has_room(again, all);
-    assert!(!none && served.channels.has_room(again, Some(MAX_CHANNELS - 2)));
+    let again = served.enter(few, "", READ, all).unwrap();
+    assert!(!served.channels.has_room(again, all));
+    assert!(served.channels.has_room(again, Some(max - 2)));
+}
+
+#[test]
+fn a_client_that_takes_no_messages_is_told_once_when_it_does() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    served.watch(HOME, true).unwrap();
+    for name in ["a", "b", "c"] {
+        served.make(HOME, name).unwrap();
+        assert!(!served.channels.tell(|_| false));
+    }
+    assert_eq!(served.due(), [HOME]);
+    assert_eq!(served.due(), []);
+    served.make(HOME, "d").unwrap();
+    assert_eq!(served.changes(HOME), Ok(names(&["a", "b", "c", "d"])));
+    assert_eq!(served.due(), []);
+    served.make(HOME, "e").unwrap();
+    served.watch(HOME, false).unwrap();
+    assert_eq!(served.due(), []);
 }
 
 #[test]
@@ -594,7 +728,7 @@ fn a_call_that_fails_leaves_no_channel_and_no_file() {
     assert_eq!(failed, Failure::NoRoom);
     let last = served.ends.made;
     assert_eq!(served.ends.closed, [last, last + 1]);
-    assert!(served.channels.has_room(HOME, Some(MAX_CHANNELS - 1)));
+    assert!(served.channels.has_room(HOME, Some(255)));
 }
 
 #[test]
