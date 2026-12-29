@@ -27,6 +27,7 @@ mod ek;
 mod fail_open;
 mod fat;
 mod firmware_keys;
+mod firmware_update;
 mod flush_cuts;
 mod fuzz_coverage;
 mod guarantees;
