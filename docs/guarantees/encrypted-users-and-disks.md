@@ -75,7 +75,7 @@ Part of the [guarantees](../guarantees.md).
   never with the TPM alone or a weak secret:
   `libs/vault/src/header/slots/tests.rs::a_tpm_slot_needs_its_factor_and_the_machine_secret`,
   `libs/vault/src/header/slots/tests.rs::a_slot_without_the_tpm_needs_only_its_factor`,
-  `libs/vault/src/disk_secret/tests.rs::a_password_needs_its_length_a_letter_and_a_digit`,
+  `libs/vault/src/disk_secret/tests.rs::a_password_needs_its_length_and_letters_and_a_digit_unless_it_is_long`,
   `libs/vault/src/header/tests.rs::a_header_is_read_back_and_proved_only_by_its_key`,
   `xtask/src/scenarios.rs::reboots_with_the_same_and_a_new_tpm`.
 - A disk of an older format is refused, to be installed again:

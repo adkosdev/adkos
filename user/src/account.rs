@@ -52,7 +52,7 @@ pub const fn reason(failure: Failure) -> &'static str {
         Failure::NoStorage => "no storage: the files service has ended; its last line says why",
         Failure::Unavailable => "unavailable",
         Failure::WeakPassword => {
-            "weak password, use eight characters with letters and digits, not a common word"
+            "weak password, use eight characters with letters and digits, or fourteen letters, not a common word"
         }
         Failure::TpmChanged => "tpm changed, type the recovery code",
         Failure::BootOptions => {
