@@ -424,9 +424,12 @@ a code the program does not know reads as `Unknown`, never as a value.
   `receive` installs it. A sender keeps at most 16 messages queued in
   each direction of a channel, so a peer that reads slowly cannot take its
   sender's whole message quota from the sender's other channels, and a
-  sender flooding an end it shares leaves the others their room; a sender
-  at that depth, a
-  sender out of its message quota or an empty queue answers "would block",
+  sender flooding an end it shares leaves the others their room. It queues a
+  second message or more on a channel only while it may still send more than it
+  has queued on all of them, so peers that read nothing take half of its quota
+  at most, and then one message each: a service with no more channels than half
+  its quota always has one for its disk and for each client. A sender at that
+  depth, a sender out of its message quota or an empty queue answers "would block",
   and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
   All processes and channels live in one table behind one lock for now;
