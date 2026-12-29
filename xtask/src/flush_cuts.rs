@@ -1,6 +1,6 @@
 //! Power cuts at every flush of a whole system that writes files.
 //!
-//! One boot writes, replaces, moves and removes files on a disk that records
+//! One boot writes, replaces, copies, moves and removes files on a disk that records
 //! every write and flush ([`crate::recorded_disk`]). The disk that a cut at
 //! each flush, and just after each answer of the shell, leaves is then made
 //! from the record, with the writes since the flush before it lost, torn or
@@ -34,8 +34,7 @@ use crate::scenarios;
 
 /// A file that every later change leaves as it is.
 const KEPT: &str = "cut-1";
-/// How many ways the cached writes of each cut are drawn to land, besides
-/// all and none.
+/// How many ways the cached writes of each cut are drawn to land.
 const DRAWN: u64 = 6;
 /// What the shell may take to change one file on a slow emulated CPU.
 const CHANGE_TIME: Duration = Duration::from_secs(4);
@@ -48,8 +47,8 @@ const MOST_NAMES: usize = 256;
 /// its own.
 const PROGRAM: &str = "bin/hello";
 
-/// The program and the files at the root of a volume, by path, each with what it holds; `None` when it
-/// reads as an error.
+/// The program and the files at the root of a volume, by path, each with what
+/// it holds; `None` when it reads as an error.
 type Tree = BTreeMap<String, Option<Vec<u8>>>;
 
 /// One command of the shell that changes the files.
@@ -133,6 +132,13 @@ fn changes() -> Vec<Change> {
         .chain(removed)
         .chain(made_after)
         .collect()
+}
+
+/// How a volume that passes its check ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Mounted,
+    Refused,
 }
 
 /// What the recorded run did.
@@ -269,7 +275,7 @@ impl Run {
     }
 
     /// Checks the disk that `cut` leaves.
-    fn check(&self, cut: Cut) -> Result {
+    fn check(&self, cut: Cut) -> Result<End> {
         let found = tree(&self.record.after(cut), &self.key);
         let done = self.answered_by(cut.after);
         let is_right = match &found {
@@ -278,7 +284,11 @@ impl Run {
             Err(_) => cut.lies > 0,
         };
         if is_right {
-            return Ok(());
+            return Ok(if found.is_ok() {
+                End::Mounted
+            } else {
+                End::Refused
+            });
         }
         let under_way = self.changes.get(done).map(Change::command);
         Err(format!(
@@ -320,17 +330,16 @@ impl Run {
     }
 
     /// Whether each file of `tree` holds what it held at some point of the run
-    /// up to the change after the `done` ones, or the start of it, or reads
-    /// as an error.
+    /// up to the change after the `done` ones, or the start of what was being
+    /// written there, or reads as an error.
     fn once_held(&self, tree: &Tree, done: usize) -> bool {
         let past = &self.trees[..self.trees.len().min(done + 2)];
         tree.iter().all(|(name, held)| {
             let Some(held) = held else { return true };
-            let were = past.iter().filter_map(|tree| tree.get(name)?.as_deref());
+            let mut were = past.iter().filter_map(|tree| tree.get(name)?.as_deref());
             let written = (0..=done).filter_map(|index| self.written_at(index));
-            let beside = written.filter(|(path, _)| path == name);
-            were.chain(beside.map(|(_, whole)| whole))
-                .any(|once| once.starts_with(held))
+            let mut beside = written.filter(|(path, _)| path == name);
+            were.any(|once| once == held) || beside.any(|(_, whole)| whole.starts_with(held))
         })
     }
 }
@@ -344,79 +353,71 @@ fn describe(tree: &Tree) -> String {
     files.collect::<Vec<_>>().join(", ")
 }
 
-/// How each cut's cached writes land on a disk that flushes.
-fn landings() -> Vec<Landing> {
-    let drawn = (0..DRAWN).map(Landing::Drawn);
-    [Landing::None, Landing::All]
-        .into_iter()
-        .chain(drawn)
-        .collect()
-}
-
-/// Every cut of a `run`, on a disk that flushes and on one that lies.
-fn every_cut(run: &Run) -> Vec<Cut> {
-    let landings = landings();
-    let honest = |after| {
-        landings.iter().map(move |&landing| Cut {
+/// The cuts of a `run` on a disk that flushes: at each place, with every
+/// cached write lost, none, each one alone, and some drawn anew.
+fn honest_cuts(run: &Run) -> Vec<Cut> {
+    let landings = |after: usize| {
+        let drawn = (0..DRAWN).map(move |draw| Landing::Drawn(after as u64 * DRAWN + draw));
+        [Landing::None, Landing::All]
+            .into_iter()
+            .chain((0..run.record.cached(after)).map(Landing::AllBut))
+            .chain(drawn)
+    };
+    let places = run.cuts().into_iter();
+    let cuts = places.flat_map(|after| {
+        landings(after).map(move |landing| Cut {
             after,
             lies: 0,
             landing,
         })
-    };
-    let lying = |after| {
+    });
+    cuts.collect()
+}
+
+/// The cuts of a `run` on a disk that lied about 1 to [`MOST_LIES`] flushes.
+fn lying_cuts(run: &Run) -> Vec<Cut> {
+    let places = run.cuts().into_iter();
+    let cuts = places.flat_map(|after| {
         (1..=MOST_LIES).map(move |lies| Cut {
             after,
             lies,
-            landing: Landing::Drawn(lies as u64),
+            landing: Landing::Drawn((after * MOST_LIES + lies) as u64),
         })
-    };
-    let places = run.cuts();
-    places
-        .into_iter()
-        .flat_map(|after| honest(after).chain(lying(after)))
-        .collect()
+    });
+    cuts.collect()
 }
 
-/// Checks every cut of `run`, several at once, and returns what was wrong
-/// with each that failed.
-fn failed_cuts(run: &Run, cuts: &[Cut]) -> Vec<String> {
+/// Checks `cuts` of the `run` on the disk called `name`, several at once.
+fn check_all(name: &str, run: &Run, cuts: &[Cut]) -> Result {
     let started = AtomicUsize::new(0);
     let work = || {
-        let mut failures = Vec::new();
+        let mut ends = Vec::new();
         while let Some(cut) = cuts.get(started.fetch_add(1, Ordering::Relaxed)) {
-            failures.extend(run.check(*cut).err().map(|error| error.to_string()));
+            ends.push(run.check(*cut).map_err(|error| error.to_string()));
         }
-        failures
+        ends
     };
     let workers = thread::available_parallelism().map_or(1, usize::from);
-    thread::scope(|scope| {
+    let ends: Vec<_> = thread::scope(|scope| {
         let workers: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
         let ended = workers.into_iter().flat_map(|worker| {
-            let panicked = |_| vec!["a mount panicked".to_owned()];
+            let panicked = |_| vec![Err("a mount panicked".to_owned())];
             worker.join().unwrap_or_else(panicked)
         });
         ended.collect()
-    })
-}
-
-/// Cuts the power at every flush of `machine`; returns its run.
-fn cut_at_every_flush(name: &str, machine: Machine) -> Result<Run> {
-    let run = run(machine)?;
-    let cuts = every_cut(&run);
-    let failures = failed_cuts(&run, &cuts);
+    });
+    let refused = ends.iter().filter(|end| **end == Ok(End::Refused)).count();
+    let wrong: Vec<_> = ends.iter().filter_map(|end| end.as_ref().err()).collect();
     println!(
-        "power cuts on {name}: {} at {} places of {} writes and flushes, {} wrong",
+        "power cuts on {name}: {} at {} places of {} writes and flushes, {refused} refused, {} wrong",
         cuts.len(),
         run.cuts().len(),
         run.record.len(),
-        failures.len()
+        wrong.len()
     );
-    match failures.first() {
-        None => Ok(run),
-        Some(first) => {
-            let count = failures.len();
-            Err(format!("on {name} {count} cuts, the first: {first}").into())
-        }
+    match wrong.first() {
+        None => Ok(()),
+        Some(first) => Err(format!("on {name} {} cuts, the first: {first}", wrong.len()).into()),
     }
 }
 
@@ -439,10 +440,23 @@ fn a_lie_is_seen(run: &Run) -> Result {
     }
 }
 
-/// The system itself boots from the disk that a cut halfway through `run`
-/// left, with its cached writes torn, and holds a file the shell had made.
+/// The first flush after the first change that ends the second of two long
+/// batches of writes: the journal, and then the places its blocks go to.
+fn inside_a_block_commit(run: &Run) -> Option<usize> {
+    const LONG: usize = 8;
+    let flushes = run.record.flushes();
+    let is_long = |after: usize| run.record.cached(after) >= LONG;
+    flushes.windows(2).find_map(|pair| {
+        let is_later = pair[0] > *run.answered.first()?;
+        (is_later && pair.iter().all(|&after| is_long(after))).then_some(pair[1])
+    })
+}
+
+/// The system itself boots from the disk that a cut while a block commit went
+/// to its places left, with those writes torn, finishes that commit, and
+/// holds a file the shell had made.
 fn boots_after_a_cut(esp: &Path, run: &Run) -> Result {
-    let after = run.answered[run.answered.len() / 2] + 1;
+    let after = inside_a_block_commit(run).ok_or("the run made no block commit")?;
     let cut = Cut {
         after,
         lies: 0,
@@ -473,9 +487,12 @@ pub fn survives_a_power_cut_at_every_flush(esp: &Path) -> Result {
         ("sata", machine().sata()),
         ("virtio", machine().modern_virtio().virtio_disk()),
     ] {
-        cut_at_every_flush(name, machine)?;
+        let run = run(machine)?;
+        check_all(name, &run, &honest_cuts(&run))?;
     }
-    let run = cut_at_every_flush("nvme", machine())?;
+    let run = run(machine())?;
+    check_all("nvme", &run, &honest_cuts(&run))?;
+    check_all("nvme that lies", &run, &lying_cuts(&run))?;
     a_lie_is_seen(&run)?;
     boots_after_a_cut(esp, &run)
 }

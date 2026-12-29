@@ -3,6 +3,12 @@
 //! any point of a run is then made from the record, as many times as wanted,
 //! without running the machine again: what was written before the last flush
 //! is there, and each later write lands whole, in part or not at all.
+//!
+//! It takes one request at a time and holds each flush back a moment, so that
+//! a system that answers before its flush is done is found out. It counts
+//! every write that came before a flush as flushed, though a real disk owes
+//! that only to those it had answered: a driver that flushes without waiting
+//! for its writes would pass here.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -10,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use std::{fs, mem};
 
 use adkos_bytes::Fields;
@@ -18,6 +25,9 @@ use crate::Result;
 use crate::chaos::next;
 
 const SECTOR: usize = adkos_gpt::BLOCK;
+/// How long a flush takes: longer than an answer of the shell takes to reach
+/// the session.
+const FLUSH_TIME: Duration = Duration::from_millis(50);
 /// The longest read or write QEMU may ask for, as NBD has it by default.
 const LONGEST: u32 = 32 << 20;
 
@@ -71,6 +81,8 @@ pub struct Cut {
 pub enum Landing {
     None,
     All,
+    /// All but the one of this number.
+    AllBut(usize),
     /// Each lands whole, not at all, or in some of its sectors, as this seed
     /// draws.
     Drawn(u64),
@@ -98,22 +110,38 @@ impl Record {
             .collect()
     }
 
+    /// How many writes the cache holds after so many writes and flushes.
+    pub fn cached(&self, after: usize) -> usize {
+        writes(self.split(after, 0).1).count()
+    }
+
+    /// The first `after` writes and flushes, split into those that a disk
+    /// which lied about the last `lies` flushes made safe, and the rest.
+    fn split(&self, after: usize, lies: usize) -> (&[Event], &[Event]) {
+        let done = &self.events[..after];
+        let mut flushes = (0..done.len()).rev().filter(|&at| done[at] == Event::Flush);
+        done.split_at(flushes.nth(lies).unwrap_or(0))
+    }
+
     /// The disk after the power went as `cut` says.
     pub fn after(&self, cut: Cut) -> Vec<u8> {
-        let done = &self.events[..cut.after];
-        let mut flushes = (0..done.len()).rev().filter(|&at| done[at] == Event::Flush);
-        let (safe, cached) = done.split_at(flushes.nth(cut.lies).unwrap_or(0));
+        let (safe, cached) = self.split(cut.after, cut.lies);
         let mut disk = self.first.clone();
         for (at, bytes) in writes(safe) {
             disk[at..at + bytes.len()].copy_from_slice(bytes);
         }
         let mut state = match cut.landing {
-            Landing::None => return disk,
-            Landing::All => None,
-            Landing::Drawn(seed) => Some(seed),
+            Landing::Drawn(seed) => seed,
+            _ => 0,
         };
-        for (at, bytes) in writes(cached) {
-            land(&mut disk[at..at + bytes.len()], bytes, state.as_mut());
+        for (number, (at, bytes)) in writes(cached).enumerate() {
+            let place = &mut disk[at..at + bytes.len()];
+            match cut.landing {
+                Landing::None => {}
+                Landing::AllBut(lost) if lost == number => {}
+                Landing::All | Landing::AllBut(_) => place.copy_from_slice(bytes),
+                Landing::Drawn(_) => land_drawn(place, bytes, &mut state),
+            }
         }
         disk
     }
@@ -126,13 +154,9 @@ fn writes(events: &[Event]) -> impl Iterator<Item = (usize, &[u8])> {
     })
 }
 
-/// Puts the write of `bytes` on its place of the `disk`: whole without a
-/// `state` to draw from, and otherwise whole, not at all or in some sectors.
-fn land(disk: &mut [u8], bytes: &[u8], state: Option<&mut u64>) {
-    let Some(state) = state else {
-        disk.copy_from_slice(bytes);
-        return;
-    };
+/// Puts the write of `bytes` on its place of the `disk` whole, not at all or
+/// in some sectors, as `state` draws.
+fn land_drawn(disk: &mut [u8], bytes: &[u8], state: &mut u64) {
     match next(state) % 3 {
         0 => {}
         1 => disk.copy_from_slice(bytes),
@@ -333,6 +357,7 @@ fn answer(stream: &mut UnixStream, contents: &Mutex<Contents>) -> io::Result<boo
             lock(contents).write(at, bytes).map(|()| Vec::new())
         }
         FLUSH => {
+            thread::sleep(FLUSH_TIME);
             lock(contents).record.events.push(Event::Flush);
             Some(Vec::new())
         }

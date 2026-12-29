@@ -53,6 +53,12 @@ fn a_cut_keeps_what_was_flushed_and_any_of_the_rest() {
     assert_eq!(after(2, 0, Landing::None), [1, 1, 0, 0, 0, 0, 0, 0]);
     assert_eq!(after(6, 0, Landing::None), [1, 2, 2, 0, 0, 0, 0, 0]);
     assert_eq!(after(6, 0, Landing::All), [1, 2, 3, 3, 0, 0, 4, 0]);
+    assert_eq!(after(6, 0, Landing::AllBut(0)), [1, 2, 2, 0, 0, 0, 4, 0]);
+    assert_eq!(after(6, 0, Landing::AllBut(1)), [1, 2, 3, 3, 0, 0, 0, 0]);
+    assert_eq!(
+        [0, 1, 2, 6].map(|after| record().cached(after)),
+        [0, 1, 0, 2]
+    );
 }
 
 #[test]
