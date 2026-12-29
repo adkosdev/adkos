@@ -14,6 +14,8 @@ protocol account = 8 @since(0) {
     const MAX_CODE = 64;
     /// A disk recovery code or a server's disk secret, as shown.
     const DISK_CODE = 79;
+    /// A group of a disk recovery code.
+    const CODE_GROUP = 9;
     const MAX_ITEM = 256;
 
     /// What the encrypted disk needs before the shell starts.
@@ -69,6 +71,8 @@ protocol account = 8 @since(0) {
         first_unlock = 23,
         /// The disk is out of step with the boot counter (see `Disk`).
         out_of_step = 24,
+        /// `confirm` got something else than the end of the recovery code.
+        wrong_code = 25,
     }
 
     /// Creates an account that waits for its first unlock, with no password
@@ -100,13 +104,14 @@ protocol account = 8 @since(0) {
         -> (sealed: u32) ! Failure;
     /// The state of the encrypted disk.
     @13 disk() -> (state: Disk) ! Failure;
-    /// Sets up a new disk. With a name, a personal machine: `password` opens
-    /// the disk and the first account, created with it and left locked. With an empty name,
-    /// a server: `users` makes the disk secret. Answers the disk's recovery
-    /// code, the server's secret (empty with a name) and the account's
-    /// recovery code (empty without one), each shown once.
+    /// Makes the volume of a new disk. With a name, a personal machine:
+    /// `password` opens the disk and the first account. With an empty name, a
+    /// server: `users` makes the disk secret. Answers the disk's recovery code
+    /// and the server's secret (empty with a name), each shown once. The disk
+    /// is not written until `confirm`, so a power loss before that leaves it
+    /// `new`.
     @14 setup(name: string<MAX_NAME>, password: string<MAX_SECRET>)
-        -> (recovery: string<DISK_CODE>, secret: string<DISK_CODE>, account: string<MAX_CODE>)
+        -> (recovery: string<DISK_CODE>, secret: string<DISK_CODE>)
         ! Failure;
     /// Opens a locked disk with its password, a server's secret or the
     /// recovery code. One `out_of_step` takes only the recovery code.
@@ -131,4 +136,10 @@ protocol account = 8 @since(0) {
     /// unlock.
     @18 renew_recovery(name: string<MAX_NAME>, password: string<MAX_SECRET>)
         -> (recovery: string<MAX_CODE>) ! Failure;
+    /// Sets up the disk with the volume `setup` made, once `end` is the last
+    /// group of the recovery code it answered, which shows that the person has
+    /// it; any other is refused with `wrong_code` and may be typed again.
+    /// Creates the first account, left locked, and answers its recovery code,
+    /// shown once: empty on a server, or when it could not be created.
+    @19 confirm(end: string<CODE_GROUP>) -> (account: string<MAX_CODE>) ! Failure;
 }

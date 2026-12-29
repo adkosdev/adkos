@@ -139,7 +139,8 @@ which replaced `adkos-crypt4` and `adkos-slots-1`.
   installation is never chosen for its higher generation. Setup then writes a
   header with state 1 in copy B, the file system
   and its first epoch, flushes, and writes both copies with state 0, A first,
-  before the volume is first used. A power loss at any step leaves the mark or
+  before the volume is first used. None of it begins until the person has typed
+  back the end of the recovery code. A power loss at any step leaves the mark or
   a header in state 1 or 0. A
   disk found in state 1 holds no data yet, so `files` says that a setup did
   not finish and the disk is set up as a new one, which nobody does without
@@ -537,7 +538,9 @@ every user sees at login that it exists. Removing it needs a new volume key.
   flushes (`scenario survives_a_power_cut_at_every_flush`), a firmware update that changes the measured boot, a cleared TPM, a
   TPM whose state is put back, a power loss at
   each step of an A/B update, of a slot's removal and of a new revocation
-  index, and a power loss at each step of the first setup.
+  index, and a power loss at each step of the first setup
+  (`scenario survives_a_power_cut_in_the_first_setup_with_a_tpm`,
+  `scenario survives_a_power_cut_sealing_to_a_new_tpm`).
 - Fuzzers read the header, the slots, the superblock and
   both kinds of journal, and recorded volumes are mounted again by every
   change.

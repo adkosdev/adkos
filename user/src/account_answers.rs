@@ -12,8 +12,9 @@ use adkos_wire::control::{Accepted, Session, Speaks};
 use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, Text, Wire, status};
 
 use crate::account::{
-    self, ClaimResponse, CreateResponse, DiskResponse, GetResponse, PasswordResponse,
-    RenewRecoveryResponse, ResealResponse, SetResponse, SetupResponse, UnlockResponse,
+    self, ClaimResponse, ConfirmResponse, CreateResponse, DiskResponse, GetResponse,
+    PasswordResponse, RenewRecoveryResponse, ResealResponse, SetResponse, SetupResponse,
+    UnlockResponse,
 };
 use crate::client::{self, Client};
 use crate::{Error, refusal};
@@ -37,8 +38,8 @@ pub enum Answer {
     Setup {
         recovery: Secret<String>,
         secret: Secret<String>,
-        account: Secret<String>,
     },
+    Confirmed(Secret<String>),
     Resealed(Secret<String>),
     Renewed(Secret<String>),
 }
@@ -124,15 +125,14 @@ fn reply(
             request,
             Ok(&DiskResponse::default().with_state(*state)),
         ),
-        Answer::Setup {
-            recovery,
-            secret,
-            account,
-        } => {
+        Answer::Setup { recovery, secret } => {
             let response = SetupResponse::default()
                 .with_recovery(Text(recovery.expose()))
-                .with_secret(Text(secret.expose()))
-                .with_account(Text(account.expose()));
+                .with_secret(Text(secret.expose()));
+            send(client, request, Ok(&response))
+        }
+        Answer::Confirmed(code) => {
+            let response = ConfirmResponse::default().with_account(Text(code.expose()));
             send(client, request, Ok(&response))
         }
         Answer::Resealed(secret) => {

@@ -35,6 +35,9 @@ pub const MAX_CODE: usize = 64;
 /// A disk recovery code or a server's disk secret, as shown.
 pub const DISK_CODE: usize = 79;
 
+/// A group of a disk recovery code.
+pub const CODE_GROUP: usize = 9;
+
 pub const MAX_ITEM: usize = 256;
 
 /// What the encrypted disk needs before the shell starts.
@@ -134,6 +137,8 @@ pub enum Failure {
     FirstUnlock,
     /// The disk is out of step with the boot counter (see `Disk`).
     OutOfStep,
+    /// `confirm` got something else than the end of the recovery code.
+    WrongCode,
 }
 
 impl Failure {
@@ -164,6 +169,7 @@ impl Failure {
             Self::BootOptions => 22,
             Self::FirstUnlock => 23,
             Self::OutOfStep => 24,
+            Self::WrongCode => 25,
         }
     }
 
@@ -194,6 +200,7 @@ impl Failure {
             22 => Some(Self::BootOptions),
             23 => Some(Self::FirstUnlock),
             24 => Some(Self::OutOfStep),
+            25 => Some(Self::WrongCode),
             _ => None,
         }
     }
@@ -928,11 +935,12 @@ impl wire::Wire<'_> for DiskResponse {
     }
 }
 
-/// Sets up a new disk. With a name, a personal machine: `password` opens
-/// the disk and the first account, created with it and left locked. With an empty name,
-/// a server: `users` makes the disk secret. Answers the disk's recovery
-/// code, the server's secret (empty with a name) and the account's
-/// recovery code (empty without one), each shown once.
+/// Makes the volume of a new disk. With a name, a personal machine:
+/// `password` opens the disk and the first account. With an empty name, a
+/// server: `users` makes the disk secret. Answers the disk's recovery code
+/// and the server's secret (empty with a name), each shown once. The disk
+/// is not written until `confirm`, so a power loss before that leaves it
+/// `new`.
 ///
 /// Fails with [`Failure`].
 pub const SETUP: u32 = 14;
@@ -982,7 +990,6 @@ impl<'a> wire::Wire<'a> for SetupRequest<'a> {
 pub struct SetupResponse<'a> {
     pub recovery: wire::Text<'a, DISK_CODE>,
     pub secret: wire::Text<'a, DISK_CODE>,
-    pub account: wire::Text<'a, MAX_CODE>,
 }
 
 impl<'a> SetupResponse<'a> {
@@ -999,20 +1006,12 @@ impl<'a> SetupResponse<'a> {
         self.secret = secret;
         self
     }
-
-    /// Sets `account`.
-    #[must_use]
-    pub const fn with_account(mut self, account: wire::Text<'a, MAX_CODE>) -> Self {
-        self.account = account;
-        self
-    }
 }
 
 impl<'a> wire::Wire<'a> for SetupResponse<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.recovery, encoder)?;
         wire::Wire::encode(&self.secret, encoder)?;
-        wire::Wire::encode(&self.account, encoder)?;
         Ok(())
     }
 
@@ -1020,7 +1019,6 @@ impl<'a> wire::Wire<'a> for SetupResponse<'a> {
         Ok(Self {
             recovery: wire::Wire::decode(decoder)?,
             secret: wire::Wire::decode(decoder)?,
-            account: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1317,6 +1315,73 @@ impl<'a> wire::Wire<'a> for RenewRecoveryResponse<'a> {
     }
 }
 
+/// Sets up the disk with the volume `setup` made, once `end` is the last
+/// group of the recovery code it answered, which shows that the person has
+/// it; any other is refused with `wrong_code` and may be typed again.
+/// Creates the first account, left locked, and answers its recovery code,
+/// shown once: empty on a server, or when it could not be created.
+///
+/// Fails with [`Failure`].
+pub const CONFIRM: u32 = 19;
+
+/// The request of [`CONFIRM`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ConfirmRequest<'a> {
+    pub end: wire::Text<'a, CODE_GROUP>,
+}
+
+impl<'a> ConfirmRequest<'a> {
+    /// Sets `end`.
+    #[must_use]
+    pub const fn with_end(mut self, end: wire::Text<'a, CODE_GROUP>) -> Self {
+        self.end = end;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for ConfirmRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.end, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            end: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`CONFIRM`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ConfirmResponse<'a> {
+    pub account: wire::Text<'a, MAX_CODE>,
+}
+
+impl<'a> ConfirmResponse<'a> {
+    /// Sets `account`.
+    #[must_use]
+    pub const fn with_account(mut self, account: wire::Text<'a, MAX_CODE>) -> Self {
+        self.account = account;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for ConfirmResponse<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.account, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            account: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1337,6 +1402,7 @@ pub enum Request<'a> {
     Reseal(ResealRequest<'a>),
     Claim(ClaimRequest<'a>),
     RenewRecovery(RenewRecoveryRequest<'a>),
+    Confirm(ConfirmRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -1360,6 +1426,7 @@ impl<'a> Request<'a> {
             Self::Reseal(_) => RESEAL,
             Self::Claim(_) => CLAIM,
             Self::RenewRecovery(_) => RENEW_RECOVERY,
+            Self::Confirm(_) => CONFIRM,
         }
     }
 
@@ -1390,6 +1457,7 @@ impl<'a> Request<'a> {
             RESEAL => wire::decode(body, handles, level).map(Self::Reseal),
             CLAIM => wire::decode(body, handles, level).map(Self::Claim),
             RENEW_RECOVERY => wire::decode(body, handles, level).map(Self::RenewRecovery),
+            CONFIRM => wire::decode(body, handles, level).map(Self::Confirm),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1425,6 +1493,7 @@ impl<'a> Request<'a> {
             Self::Reseal(body) => wire::message(header, body, level, bytes, handles),
             Self::Claim(body) => wire::message(header, body, level, bytes, handles),
             Self::RenewRecovery(body) => wire::message(header, body, level, bytes, handles),
+            Self::Confirm(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1491,6 +1560,9 @@ pub fn reply_again(
         RENEW_RECOVERY => wire::arbitrary::reply_again::<RenewRecoveryResponse>(
             header, body, handles, level, bytes, sent,
         ),
+        CONFIRM => wire::arbitrary::reply_again::<ConfirmResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -1545,6 +1617,7 @@ mod tests {
             round_trip!(Failure::BootOptions, level);
             round_trip!(Failure::FirstUnlock, level);
             round_trip!(Failure::OutOfStep, level);
+            round_trip!(Failure::WrongCode, level);
             round_trip!(CreateRequest::default(), level);
             round_trip!(CreateResponse::default(), level);
             round_trip!(UnlockRequest::default(), level);
@@ -1577,6 +1650,8 @@ mod tests {
             round_trip!(ClaimResponse::default(), level);
             round_trip!(RenewRecoveryRequest::default(), level);
             round_trip!(RenewRecoveryResponse::default(), level);
+            round_trip!(ConfirmRequest::default(), level);
+            round_trip!(ConfirmResponse::default(), level);
         }
     }
 
@@ -1613,6 +1688,7 @@ mod tests {
             Request::Reseal(ResealRequest::default()),
             Request::Claim(ClaimRequest::default()),
             Request::RenewRecovery(RenewRecoveryRequest::default()),
+            Request::Confirm(ConfirmRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1751,8 +1827,7 @@ mod tests {
         assert_eq!(
             SetupResponse::default()
                 .with_recovery(<wire::Text<'_, DISK_CODE>>::default())
-                .with_secret(<wire::Text<'_, DISK_CODE>>::default())
-                .with_account(<wire::Text<'_, MAX_CODE>>::default()),
+                .with_secret(<wire::Text<'_, DISK_CODE>>::default()),
             SetupResponse::default()
         );
         assert_eq!(
@@ -1795,6 +1870,14 @@ mod tests {
         assert_eq!(
             RenewRecoveryResponse::default().with_recovery(<wire::Text<'_, MAX_CODE>>::default()),
             RenewRecoveryResponse::default()
+        );
+        assert_eq!(
+            ConfirmRequest::default().with_end(<wire::Text<'_, CODE_GROUP>>::default()),
+            ConfirmRequest::default()
+        );
+        assert_eq!(
+            ConfirmResponse::default().with_account(<wire::Text<'_, MAX_CODE>>::default()),
+            ConfirmResponse::default()
         );
     }
 }

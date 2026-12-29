@@ -49,6 +49,7 @@ pub fn code(failure: Failure) -> account::Failure {
         "boot options" => Code::BootOptions,
         "first unlock" => Code::FirstUnlock,
         "out of step" => Code::OutOfStep,
+        "wrong code" => Code::WrongCode,
         _ => Code::Unavailable,
     }
 }
@@ -113,6 +114,7 @@ mod tests {
             ("boot options", Code::BootOptions),
             ("first unlock", Code::FirstUnlock),
             ("out of step", Code::OutOfStep),
+            ("wrong code", Code::WrongCode),
             ("no memory", Code::Unavailable),
             ("anything else", Code::Unavailable),
         ] {

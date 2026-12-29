@@ -348,9 +348,15 @@ While `files` waits for its answer, `users` serves the shell, which asks
   on every machine, and refuses an empty one. The person types a name and a
   password, twice; the password is the disk secret (one secret, as FileVault does)
   and must pass `disk_secret::strong_pin` (eight characters with letters and
-  digits), and `setup` creates that first account with it, already claimed since
-  its own user typed the password, so the shell prints the account's recovery key
-  and the disk recovery code, both shown only then. `users` also sets up a
+  digits). `setup` makes and seals the volume in memory and the shell prints
+  the disk recovery code, shown only then, and asks for its last nine
+  characters. `confirm` takes them: only then does `files` get the volume and
+  write the disk, so a power loss while the code is on the screen leaves a new
+  disk, never one in use whose code nobody has. It creates that first account
+  with the password, already claimed since its own user typed it, and the shell
+  prints the account's recovery key. A power loss after the disk is written and
+  before the account is whole leaves an open disk without it, where
+  `new user <name>` makes it again. `users` also sets up a
   server, with an empty name: it makes a random 256-bit disk secret and
   creates no account; the shell does not offer it, which the advanced
   install will, with a disk PIN apart from the first user's password
