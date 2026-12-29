@@ -11,7 +11,7 @@ Rust and without a runtime of ours.
 already use this format, and every protocol served today runs on it. The
 others (`device`, the buses, the unserved device classes, `health`, `firmware`,
 `terminal`, `launch`, `program`, `byte_stream`, `internet` and its
-sockets, `directory`, `open_file`, `time`, `surfaces`, `surface`, `window_input` and `pointer`) are defined in the IDL and are served on it when their servers come.
+sockets, `directory`, `open_file`, `time`, `surfaces`, `surface`, `window_input`, `pointer` and `accessibility`) are defined in the IDL and are served on it when their servers come.
 
 ## Messages
 
@@ -209,7 +209,8 @@ header. Text and bytes are borrowed from the message and lists are kept
 inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
 A module that would pass the line limit of a source file has its types in
-`<name>/types.rs`.
+`<name>/types.rs`, and if that would pass it too, the enums and bits in
+`<name>/enums.rs`.
 A deprecated item, and the variant of `Request` or `Event` of a deprecated
 method, carries `#[deprecated]` with a note that names the level and the Rust
 item to use instead, so code built against it is warned; a server that still
