@@ -296,6 +296,50 @@ impl wire::Wire<'_> for AccessibilityResponse {
     }
 }
 
+/// To copy, paste and drag. It is given once, and `refused` after that.
+///
+/// Fails with [`Failure`].
+pub const TRANSFER: u32 = 7;
+
+/// The request of [`TRANSFER`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct TransferRequest;
+
+wire::empty!(TransferRequest);
+
+/// The response to [`TRANSFER`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct TransferResponse {
+    pub transfer: wire::Handle<crate::transfer::Endpoint>,
+}
+
+impl TransferResponse {
+    /// Sets `transfer`.
+    #[must_use]
+    pub const fn with_transfer(
+        mut self,
+        transfer: wire::Handle<crate::transfer::Endpoint>,
+    ) -> Self {
+        self.transfer = transfer;
+        self
+    }
+}
+
+impl wire::Wire<'_> for TransferResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.transfer, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            transfer: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 pub const LANE: [u32; 2] = [TAKE, FIELD];
 
 /// Whether calls with this ordinal may travel on the lane.
@@ -313,6 +357,7 @@ pub enum Request<'a> {
     Field(FieldRequest<'a>),
     Pointer(PointerRequest),
     Accessibility(AccessibilityRequest),
+    Transfer(TransferRequest),
 }
 
 impl<'a> Request<'a> {
@@ -325,6 +370,7 @@ impl<'a> Request<'a> {
             Self::Field(_) => FIELD,
             Self::Pointer(_) => POINTER,
             Self::Accessibility(_) => ACCESSIBILITY,
+            Self::Transfer(_) => TRANSFER,
         }
     }
 
@@ -344,6 +390,7 @@ impl<'a> Request<'a> {
             FIELD => wire::decode(body, handles, level).map(Self::Field),
             POINTER => wire::decode(body, handles, level).map(Self::Pointer),
             ACCESSIBILITY => wire::decode(body, handles, level).map(Self::Accessibility),
+            TRANSFER => wire::decode(body, handles, level).map(Self::Transfer),
             _ => Err(wire::Error::Method),
         }
     }
@@ -368,6 +415,7 @@ impl<'a> Request<'a> {
             Self::Field(body) => wire::message(header, body, level, bytes, handles),
             Self::Pointer(body) => wire::message(header, body, level, bytes, handles),
             Self::Accessibility(body) => wire::message(header, body, level, bytes, handles),
+            Self::Transfer(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -399,6 +447,9 @@ pub fn reply_again(
             header, body, handles, level, bytes, sent,
         ),
         ACCESSIBILITY => wire::arbitrary::reply_again::<AccessibilityResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        TRANSFER => wire::arbitrary::reply_again::<TransferResponse>(
             header, body, handles, level, bytes, sent,
         ),
         _ => None,
@@ -638,6 +689,8 @@ mod tests {
             round_trip!(PointerResponse::default(), level);
             round_trip!(AccessibilityRequest, level);
             round_trip!(AccessibilityResponse::default(), level);
+            round_trip!(TransferRequest, level);
+            round_trip!(TransferResponse::default(), level);
         }
     }
 
@@ -731,6 +784,7 @@ mod tests {
             Request::Field(FieldRequest::default()),
             Request::Pointer(PointerRequest),
             Request::Accessibility(AccessibilityRequest),
+            Request::Transfer(TransferRequest),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -932,6 +986,11 @@ mod tests {
                 .with_accessibility(<wire::Handle<crate::accessibility::Endpoint>>::default()),
             AccessibilityResponse::default()
         );
+        assert_eq!(
+            TransferResponse::default()
+                .with_transfer(<wire::Handle<crate::transfer::Endpoint>>::default()),
+            TransferResponse::default()
+        );
     }
 }
 
@@ -991,5 +1050,17 @@ mod proofs {
     #[kani::unwind(34)]
     fn accessibility_response() {
         wire::decodes_back!(AccessibilityResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn transfer_request() {
+        wire::decodes_back!(TransferRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn transfer_response() {
+        wire::decodes_back!(TransferResponse, 32);
     }
 }
