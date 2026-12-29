@@ -27,6 +27,8 @@ pub trait Lender: Client {
         reply: &'b mut [u8; MAX_MESSAGE],
         slot: &'b mut u64,
     ) -> Result<T, accounts::Fault>;
+    /// The program's channel to the shell.
+    fn own(&self) -> u64;
     /// Both ends of a new channel.
     fn channel(&self) -> Option<(u64, u64)>;
     /// As [`Client::answer`], on another `channel` that the program holds.
@@ -49,6 +51,8 @@ enum Loan<'g> {
 #[derive(Debug)]
 pub struct Lent<'g, L> {
     lender: L,
+    /// The program's channel to the shell, until it closes it.
+    own: Option<u64>,
     loan: Option<Loan<'g>>,
     program: Session,
     sockets: Session,
@@ -67,6 +71,7 @@ impl<'g, L: Lender> Lent<'g, L> {
             (Some(Grant::Item(_)), None) | (None, _) => None,
         };
         Self {
+            own: Some(lender.own()),
             lender,
             loan,
             program: Session::default(),
@@ -79,12 +84,16 @@ impl<'g, L: Lender> Lent<'g, L> {
         &self.lender
     }
 
-    /// The channels that the program asks on besides its own.
-    pub fn others(&self) -> Vec<u64> {
-        match &self.loan {
-            Some(Loan::Item(item, _)) => item.channels().collect(),
-            _ => Vec::new(),
-        }
+    /// The channels that the program asks on: its own, and those of an item.
+    pub fn channels(&self) -> Vec<u64> {
+        let item = match &self.loan {
+            Some(Loan::Item(item, _)) => Some(item.channels()),
+            _ => None,
+        };
+        self.own
+            .into_iter()
+            .chain(item.into_iter().flatten())
+            .collect()
     }
 
     /// Closes what the program did not take, and what it was served here.
@@ -96,30 +105,31 @@ impl<'g, L: Lender> Lent<'g, L> {
         }
     }
 
-    /// Closes one of [`Self::others`], which the program closed.
-    pub fn close_other(&mut self, channel: u64) {
-        if let Some(Loan::Item(item, _)) = &mut self.loan {
+    /// Forgets one of [`Self::channels`], which the program closed.
+    pub fn closed(&mut self, channel: u64) {
+        if self.own == Some(channel) {
+            self.own = None;
+        } else if let Some(Loan::Item(item, _)) = &mut self.loan {
             item.close(&self.lender, channel);
         }
     }
 
-    /// Answers `message`, which came on one of [`Self::others`]. No request
-    /// brings a handle, so `moved` is closed.
-    pub fn serve_other(&mut self, channel: u64, message: &[u8], moved: Option<u64>) {
+    /// Answers `message`, which came on one of [`Self::channels`], with no more
+    /// than the program's grant allows. No request brings a handle, so `moved`
+    /// is closed.
+    pub fn serve(&mut self, channel: u64, message: &[u8], moved: Option<u64>) {
         if let Some(moved) = moved {
             self.lender.release(moved);
         }
-        if let Some(Loan::Item(item, _)) = &mut self.loan {
+        if self.own == Some(channel) {
+            self.serve_own(message);
+        } else if let Some(Loan::Item(item, _)) = &mut self.loan {
             item.serve(&self.lender, channel, message);
         }
     }
 
-    /// Answers `message` from the program with no more than its grant
-    /// allows. No request brings a handle, so `moved` is closed.
-    pub fn serve(&mut self, message: &[u8], moved: Option<u64>) {
-        if let Some(moved) = moved {
-            self.lender.release(moved);
-        }
+    /// Answers `message` on the program's own channel.
+    fn serve_own(&mut self, message: &[u8]) {
         let Ok((header, body)) = Header::decode(message) else {
             return;
         };

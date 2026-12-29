@@ -111,12 +111,12 @@ pub enum Next {
 
 impl Next {
     /// The handles to wait on for what comes next, the first of them that is
-    /// ready first: the end of `child` comes before a key of `input`, and a
-    /// key before a request, so a program that never stops asking can be
-    /// stopped. The channels of what it was lent, `others`, come last.
+    /// ready first: the end of `process` comes before a key of `input`, and a
+    /// key before a request on one of the `channels`, so a program that never
+    /// stops asking can be stopped.
     #[must_use]
-    pub fn awaited(child: &Child, input: u64, others: &[u64]) -> Vec<u64> {
-        [&[child.process, input, child.channel], others].concat()
+    pub fn awaited(process: u64, input: u64, channels: &[u64]) -> Vec<u64> {
+        [&[process, input], channels].concat()
     }
 
     /// What came when the handle at `ready` among those `awaited` is, if there
@@ -145,10 +145,9 @@ pub trait Running {
 
 /// A program the shell started, and the services it reaches for it.
 pub trait Program: Lender {
-    /// Its channel to the shell.
-    fn own(&self) -> u64;
-    /// Waits for what comes next, as [`Next::awaited`] orders it.
-    fn next(&self, others: &[u64]) -> Result<Next, Error>;
+    /// Waits for what comes next, as [`Next::awaited`] orders it with these
+    /// `channels`.
+    fn next(&self, channels: &[u64]) -> Result<Next, Error>;
     /// The length of the next message on `channel`, written over `message`,
     /// and the handle that came with it.
     fn receive(
@@ -167,29 +166,21 @@ pub trait Program: Lender {
 
 impl<P: Program> Running for Lent<'_, P> {
     fn next(&mut self) -> Result<Next, Error> {
-        self.lender().next(&self.others())
+        self.lender().next(&self.channels())
     }
 
-    /// Answers it within what the program was lent. If its own channel gives no
-    /// message, such as when it is about to end, that is left a moment, and any
-    /// other is closed.
+    /// Answers it within what the program was lent. A channel that the program
+    /// closed is closed here, and one that gives no message for another reason
+    /// is left a moment.
     fn serve(&mut self, channel: u64, reply: &mut [u8; MAX_MESSAGE]) {
-        let is_own = channel == self.lender().own();
-        let Ok((len, moved)) = self.lender().receive(channel, reply) else {
-            if is_own {
-                self.lender().pause();
-            } else {
-                self.close_other(channel);
-            }
-            return;
+        let (len, moved) = match self.lender().receive(channel, reply) {
+            Ok(received) => received,
+            Err(Error::PeerClosed) => return self.closed(channel),
+            Err(_) => return self.lender().pause(),
         };
         let message = Secret::new(Vec::from(reply.get(..len).unwrap_or_default()));
         reply.zeroize();
-        if is_own {
-            Lent::serve(self, message.expose(), moved);
-        } else {
-            self.serve_other(channel, message.expose(), moved);
-        }
+        Lent::serve(self, channel, message.expose(), moved);
     }
 
     fn kill(&mut self) -> bool {

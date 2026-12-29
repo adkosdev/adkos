@@ -21,12 +21,8 @@ use super::services::Net;
 pub struct Started(pub Child);
 
 impl Program for Started {
-    fn own(&self) -> u64 {
-        self.0.channel
-    }
-
-    fn next(&self, others: &[u64]) -> Result<Next, Error> {
-        let awaited = Next::awaited(&self.0, INPUT, others);
+    fn next(&self, channels: &[u64]) -> Result<Next, Error> {
+        let awaited = Next::awaited(self.0.process, INPUT, channels);
         let ready = wait_any(&awaited, FOREVER)?;
         Next::of(ready, &awaited, || input::take(INPUT).ok()).ok_or(Error::BadCall)
     }
@@ -75,6 +71,10 @@ impl Lender for Started {
         slot: &'b mut u64,
     ) -> Result<T, account::Fault> {
         account::call(session, request, reply, slot)
+    }
+
+    fn own(&self) -> u64 {
+        self.0.channel
     }
 
     fn channel(&self) -> Option<(u64, u64)> {

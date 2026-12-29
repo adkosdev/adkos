@@ -1,4 +1,5 @@
 use adkos_wire::{self as wire, status};
+use alloc::format;
 
 use super::*;
 use crate::lending::tests::{ASKED, FIRST, SESSION, Shell, with_item};
@@ -132,6 +133,7 @@ fn an_item_is_written_anywhere_in_it_and_at_its_end() {
         let item = &mut opened(&shell);
         assert_eq!(write(&shell, item, FIRST, (offset, data)), Ok(at));
         assert_eq!(*shell.item.borrow(), expected);
+        assert_eq!(shell.writes.get(), 1);
     }
 }
 
@@ -184,7 +186,7 @@ fn what_is_set_aside_takes_the_place_of_the_item_whole() {
     let item = &mut opened(&shell);
     assert_eq!(set_aside(&shell, item, FIRST), Ok(ASIDE.1));
     let channels: Vec<u64> = item.channels().collect();
-    assert_eq!(channels, [FIRST, ASIDE.0]);
+    assert_eq!(channels, [ASIDE.0, FIRST]);
     assert_eq!(about(&shell, item, ASIDE.0), (0, 0));
     let letters = "né".as_bytes();
     for byte in letters {
@@ -313,4 +315,63 @@ fn what_is_no_request_on_a_channel_of_the_item_gets_no_answer() {
     item.serve(&&shell, FIRST, &message(&cut, 0));
     assert!(shell.sent.borrow().is_empty());
     assert!(shell.item.borrow().is_empty());
+}
+
+#[test]
+fn a_program_that_replaces_its_item_again_and_again_always_finds_room() {
+    let shell = with_item(b"words");
+    let item = &mut opened(&shell);
+    let mut closed = None;
+    for round in 0..10 {
+        let first = item.channels().next();
+        if let Some(closed) = closed.take() {
+            assert_eq!(
+                first,
+                Some(closed),
+                "its room is back before it is asked for"
+            );
+            item.close(&&shell, closed);
+        }
+        set_aside(&shell, item, FIRST).unwrap();
+        let aside = item.channels().next().unwrap();
+        write(&shell, item, aside, (None, format!("{round}").as_bytes())).unwrap();
+        place(&shell, item, aside).unwrap();
+        closed = Some(aside);
+    }
+    assert_eq!(*shell.item.borrow(), b"9");
+}
+
+#[test]
+fn after_a_place_that_failed_the_channel_is_for_nothing() {
+    let shell = with_item(b"words");
+    let item = &mut opened(&shell);
+    set_aside(&shell, item, FIRST).unwrap();
+    for (why, told) in [
+        (accounts::Failure::StorageFull, Failure::NoRoom),
+        (accounts::Failure::StorageDevice, Failure::Failed),
+        (accounts::Failure::StorageDevice, Failure::Refused),
+    ] {
+        shell.fails.set(Some(why));
+        assert_eq!(place(&shell, item, ASIDE.0), code(told));
+    }
+    shell.fails.set(None);
+    let gone = Err(Failure::Gone.value());
+    assert_eq!(write(&shell, item, ASIDE.0, (None, b"!")), gone);
+    assert_eq!(resize(&shell, item, ASIDE.0, 0), code(Failure::Gone));
+    assert_eq!(
+        set_aside(&shell, item, ASIDE.0),
+        Err(Failure::Refused.value())
+    );
+    assert_eq!(about(&shell, item, FIRST), (5, 1));
+}
+
+#[test]
+fn the_bytes_of_an_item_never_move_when_they_grow() {
+    let mut item = copied(b"a");
+    let at = item.expose().as_ptr();
+    put(item.expose_mut(), None, &[b'b'; MAX_ITEM - 1]).unwrap();
+    assert_eq!(
+        (item.expose().len(), item.expose().as_ptr()),
+        (MAX_ITEM, at)
+    );
 }

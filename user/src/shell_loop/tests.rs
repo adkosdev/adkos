@@ -18,6 +18,8 @@ use crate::{Cause, Ended, Killed, Options};
 
 const SESSION: u64 = 40;
 const GONE: Error = Error::PeerClosed;
+/// What a program sends when it closes its channel instead.
+const CLOSED: &[u8] = b"closed";
 
 /// The services and the terminal's device: what they were asked, in order, and
 /// the files. Every call but opening an account's session fails.
@@ -264,6 +266,10 @@ impl Lender for Services {
         Users::call(self, Some(session), request, reply, slot)
     }
 
+    fn own(&self) -> u64 {
+        21
+    }
+
     fn channel(&self) -> Option<(u64, u64)> {
         Some((50, 51))
     }
@@ -278,13 +284,9 @@ impl Lender for Services {
 }
 
 impl Program for Services {
-    fn own(&self) -> u64 {
-        21
-    }
-
-    fn next(&self, others: &[u64]) -> Result<Next, Error> {
-        if !others.is_empty() {
-            self.note(format!("waits for {others:?}"));
+    fn next(&self, channels: &[u64]) -> Result<Next, Error> {
+        if channels.is_empty() {
+            self.note(String::from("waits for its end"));
         }
         if self.stops.take() {
             return Ok(Next::Key(Some(STOP)));
@@ -301,6 +303,9 @@ impl Program for Services {
         assert_eq!(channel, 21);
         let sent = self.sends.borrow_mut().pop_front().unwrap();
         if sent.is_empty() {
+            return Err(Error::WouldBlock);
+        }
+        if sent == CLOSED {
             return Err(GONE);
         }
         message[..sent.len()].copy_from_slice(&sent);
@@ -727,4 +732,13 @@ fn a_lent_file_is_closed_when_its_program_does_not_start() {
     assert_eq!(desk.typed(), format!("error: {refused}\n"));
     let asked = desk.asked();
     assert!(asked.contains(&String::from("release 60")), "{asked:?}");
+}
+
+#[test]
+fn a_program_that_closed_its_channel_is_followed_to_its_end() {
+    let desk = desk(&["run hello"]);
+    desk.sends.borrow_mut().push_back(Vec::from(CLOSED));
+    assert_eq!(desk.typed(), "exited code=3\n");
+    let spawned = "spawn hello after > run hello";
+    assert_eq!(desk.asked(), [spawned, "waits for its end", "close"]);
 }

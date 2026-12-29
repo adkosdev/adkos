@@ -260,7 +260,7 @@ fn a_program_is_killed_when_the_keys_are_lost() {
 fn a_program_that_never_stops_asking_leaves_its_end_and_the_keys_first() {
     const INPUT: u64 = 5;
     const OTHER: u64 = 6;
-    let awaited = Next::awaited(&CHILD, INPUT, &[OTHER]);
+    let awaited = Next::awaited(CHILD.process, INPUT, &[CHILD.channel, OTHER]);
     let first = |ready: &[u64]| {
         let at = awaited.iter().position(|handle| ready.contains(handle));
         Next::of(at.unwrap(), &awaited, || Some(STOP)).unwrap()

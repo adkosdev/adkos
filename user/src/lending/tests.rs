@@ -8,6 +8,8 @@ use super::*;
 
 /// The transaction of the program's requests.
 pub(crate) const ASKED: u32 = 9;
+/// The program's channel to the shell.
+const OWN: u64 = 21;
 /// A handle the program moves with its request.
 const MOVED: u64 = 40;
 /// The channel to the network service.
@@ -34,6 +36,9 @@ pub(crate) struct Shell {
     pub hides: Cell<Option<accounts::Failure>>,
     /// Why the users service does not set it.
     pub fails: Cell<Option<accounts::Failure>>,
+    /// How many times a part of the item was written, which leaves it as
+    /// readable as it was.
+    pub writes: Cell<u64>,
     /// The channel the network service gives.
     network: Option<u64>,
     /// How many channels it made.
@@ -109,10 +114,26 @@ impl Lender for &Shell {
                 *self.item.borrow_mut() = Vec::from(set.text.0.as_bytes());
                 wire::encode(&accounts::SetResponse::default(), 0, reply, &mut [])
             }
+            accounts::Request::Write(write) => {
+                assert_eq!(write.item.0, "notes");
+                if let Some(why) = self.fails.get() {
+                    return Err(accounts::Fault::Failed(why));
+                }
+                let mut item = self.item.borrow_mut();
+                let (at, data) = (usize::try_from(write.offset).unwrap(), write.text.0);
+                let end = item.len().min(at.saturating_add(data.len()));
+                item.splice(at..end, data.bytes());
+                self.writes.set(self.writes.get().wrapping_add(1));
+                wire::encode(&accounts::WriteResponse::default(), 0, reply, &mut [])
+            }
             other => panic!("asked for {other:?}"),
         }
         .unwrap();
         Ok(wire::decode(&reply[..len], &[], 0).unwrap())
+    }
+
+    fn own(&self) -> u64 {
+        OWN
     }
 
     fn channel(&self) -> Option<(u64, u64)> {
@@ -159,7 +180,7 @@ fn lent(name: &str) -> program::Request<'_> {
 
 /// The handle that a program lent `loan` gets when it asks for it.
 fn given(shell: &Shell, loan: &mut Lent<'_, &Shell>) -> Result<u64, u32> {
-    loan.serve(&asks(&lent(LENT), ASKED), None);
+    loan.serve(OWN, &asks(&lent(LENT), ASKED), None);
     if shell.sent.borrow()[0].1.kind == Kind::Error {
         return Err(shell.error());
     }
@@ -178,7 +199,7 @@ fn a_program_gets_the_open_file_once() {
     let mut loan = Lent::new(&shell, Some(&lent_file()), Some(FILE), None);
     assert_eq!(given(&shell, &mut loan), Ok(FILE));
     assert_eq!(given(&shell, &mut loan), Err(TAKEN));
-    assert!(loan.others().is_empty());
+    assert_eq!(loan.channels(), [OWN]);
     loan.close();
     assert!(shell.released.borrow().is_empty());
 }
@@ -198,7 +219,7 @@ fn a_file_that_does_not_reach_the_program_is_closed() {
         let shell = Shell::default();
         shell.gone.set(gone);
         let mut loan = Lent::new(&shell, Some(&lent_file()), Some(FILE), None);
-        loan.serve(&asks(&lent(LENT), transaction), None);
+        loan.serve(OWN, &asks(&lent(LENT), transaction), None);
         assert!(shell.sent.borrow().is_empty());
         assert_eq!(*shell.released.borrow(), [FILE]);
     }
@@ -223,7 +244,7 @@ fn a_program_gets_only_what_it_asks_for_by_its_name() {
     let shell = Shell::default();
     let mut loan = Lent::new(&shell, Some(&lent_file()), Some(FILE), None);
     for name in ["", "/docs/a", "adkos.launch", "adkos.file/"] {
-        loan.serve(&asks(&lent(name), ASKED), None);
+        loan.serve(OWN, &asks(&lent(name), ASKED), None);
         assert_eq!(shell.error(), ABSENT, "{name}");
     }
     for (request, told) in [
@@ -239,7 +260,7 @@ fn a_program_gets_only_what_it_asks_for_by_its_name() {
             status::UNKNOWN_METHOD,
         ),
     ] {
-        loan.serve(&asks(&request, ASKED), None);
+        loan.serve(OWN, &asks(&request, ASKED), None);
         assert_eq!(shell.error(), told, "{request:?}");
     }
     assert_eq!(given(&shell, &mut loan), Ok(FILE));
@@ -250,10 +271,10 @@ fn a_program_gets_a_channel_to_an_item_once() {
     let shell = with_item(b"words");
     let mut loan = Lent::new(&shell, ITEM, None, Some(SESSION));
     assert_eq!(given(&shell, &mut loan), Ok(FIRST + 1));
-    assert_eq!(loan.others(), [FIRST]);
+    assert_eq!(loan.channels(), [OWN, FIRST]);
     assert_eq!(given(&shell, &mut loan), Err(TAKEN));
-    loan.close_other(FIRST);
-    assert!(loan.others().is_empty());
+    loan.closed(FIRST);
+    assert_eq!(loan.channels(), [OWN]);
     assert_eq!(given(&shell, &mut loan), Err(TAKEN));
     assert_eq!(*shell.released.borrow(), [FIRST]);
 }
@@ -279,16 +300,16 @@ fn the_channels_of_an_item_close_with_the_program() {
     given(&shell, &mut loan).unwrap();
     loan.close();
     assert_eq!(*shell.released.borrow(), [FIRST]);
-    assert!(loan.others().is_empty());
+    assert_eq!(loan.channels(), [OWN]);
 }
 
 #[test]
 fn a_handle_that_comes_with_a_message_is_closed() {
     let shell = with_item(b"words");
     let mut loan = Lent::new(&shell, ITEM, None, Some(SESSION));
-    loan.serve(b"", Some(MOVED));
-    loan.serve(&asks(&lent(LENT), ASKED), Some(MOVED));
-    loan.serve_other(FIRST, b"", Some(MOVED));
+    loan.serve(OWN, b"", Some(MOVED));
+    loan.serve(OWN, &asks(&lent(LENT), ASKED), Some(MOVED));
+    loan.serve(FIRST, b"", Some(MOVED));
     assert_eq!(*shell.released.borrow(), [MOVED; 3]);
 }
 
@@ -299,7 +320,7 @@ fn network_request(shell: &Shell, grant: Option<&Grant<'static>>, transaction: u
     let (len, _) = request
         .encode(transaction, socket::SINCE, &mut bytes, &mut [0])
         .unwrap();
-    Lent::new(shell, grant, None, None).serve(&bytes[..len], None);
+    Lent::new(shell, grant, None, None).serve(OWN, &bytes[..len], None);
 }
 
 fn with_network(network: Option<u64>) -> Shell {
@@ -345,7 +366,7 @@ fn a_program_lent_something_else_gets_no_network() {
     let (len, _) = request
         .encode(ASKED, socket::SINCE, &mut bytes, &mut [0])
         .unwrap();
-    Lent::new(&shell, Some(&Grant::Network), None, None).serve(&bytes[..len], None);
+    Lent::new(&shell, Some(&Grant::Network), None, None).serve(OWN, &bytes[..len], None);
     assert_eq!(shell.error(), refused);
 }
 
@@ -370,7 +391,7 @@ fn each_protocol_agrees_on_its_level() {
         let (len, _) = wire::encode(&hello, 0, &mut bytes, &mut []).unwrap();
         let header = head(Kind::Request, protocol, HELLO);
         let message = [&header.encode()[..], &bytes[..len]].concat();
-        Lent::new(&shell, None, None, None).serve(&message, None);
+        Lent::new(&shell, None, None, None).serve(OWN, &message, None);
         let (header, body, _) = shell.answer(None);
         assert_eq!(header.kind, Kind::Response);
         let welcome: Welcome = wire::decode(&body, &[], 0).unwrap();
@@ -394,7 +415,7 @@ fn what_is_no_request_gets_no_answer() {
             ..header
         },
     ] {
-        loan.serve(&[&header.encode()[..], body].concat(), None);
+        loan.serve(OWN, &[&header.encode()[..], body].concat(), None);
     }
     assert!(shell.sent.borrow().is_empty());
 }
@@ -405,8 +426,20 @@ fn a_request_that_does_not_decode_is_told_so() {
         for (method, told) in [(99, status::UNKNOWN_METHOD), (1, status::BAD_MESSAGE)] {
             let shell = Shell::default();
             let message = [&head(Kind::Request, protocol, method).encode()[..], &[7]].concat();
-            Lent::new(&shell, None, None, None).serve(&message, None);
+            Lent::new(&shell, None, None, None).serve(OWN, &message, None);
             assert_eq!(shell.error(), told, "{protocol} {method}");
         }
     }
+}
+
+#[test]
+fn a_program_that_closed_its_own_channel_goes_on_with_its_item() {
+    let shell = with_item(b"words");
+    let mut loan = Lent::new(&shell, ITEM, None, Some(SESSION));
+    given(&shell, &mut loan).unwrap();
+    loan.closed(OWN);
+    assert_eq!(loan.channels(), [FIRST]);
+    loan.serve(OWN, &asks(&lent(LENT), ASKED), None);
+    assert!(shell.sent.borrow().is_empty());
+    assert!(shell.released.borrow().is_empty());
 }
