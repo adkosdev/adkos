@@ -132,6 +132,9 @@ exclude_re = [
     "^libs/fs/src/v7/directory\\.rs:\\d+:\\d+: replace \\| with \\^ in Prefix::halves$",
     # fs: the bit of the flag is cleared just before it is set again.
     "^libs/fs/src/v7/inode\\.rs:\\d+:\\d+: replace \\| with \\^ in Inode::encode$",
+    # fs: a file made aside that is cut to the size it has is left the same by
+    # the cut and by the change of size.
+    "^libs/fs/src/v7/files/operations\\.rs:\\d+:47: replace < with <= in Files<D>::resize$",
     # fs: the last group of a volume has its bitmap inside, so no volume ends at
     # a bitmap.
     "^libs/fs/src/v7/volume\\.rs:\\d+:\\d+: replace < with <= in Volume<D>::check_place$",
