@@ -17,6 +17,7 @@ fn the_echo_of_a_line_hides_what_may_be_a_secret() {
         ("set password disk hunter2", "set password disk"),
         ("set disk-password hunter2", "set"),
         ("help disk password", "help disk password"),
+        ("help disk password hunter2", "help disk password"),
         ("get password", "get password"),
         ("cp password copy", "cp password copy"),
         (" new  disk hunter2 password", "new disk"),

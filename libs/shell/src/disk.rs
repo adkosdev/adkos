@@ -123,13 +123,12 @@ pub fn hides(text: &str) -> bool {
     let mut words = text.split_whitespace();
     let words = [words.next(), words.next(), words.next()].map(Option::unwrap_or_default);
     is_change(text)
-        || match words {
-            ["help", ..] => false,
+        || matches!(
+            words,
             [_, DISK, PASSWORD]
-            | [DISK, PASSWORD, _]
-            | ["set" | "new", PASSWORD | "disk-password", _] => true,
-            _ => false,
-        }
+                | [DISK, PASSWORD, _]
+                | ["set" | "new", PASSWORD | "disk-password", _]
+        )
 }
 
 /// Writes what may be shown of `text`, a line that [`hides`]: its first word
