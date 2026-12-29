@@ -349,7 +349,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   password, twice; the password is the disk secret (one secret, as FileVault does)
   and must pass `disk_secret::strong_pin` (eight characters with letters and
   digits). `setup` makes and seals the volume in memory and the shell prints
-  the disk recovery code, shown only then, and asks for its last nine
+  the disk recovery code, which nothing shows again, and asks for its last nine
   characters. `confirm` takes them: only then does `files` get the volume and
   write the disk, so a power loss while the code is on the screen leaves a new
   disk, never one in use whose code nobody has. It creates that first account
@@ -362,7 +362,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   install will, with a disk PIN apart from the first user's password
   ([installer](../installer.md#the-installer)).
 - `locked`: the shell prints `disk locked: type its password or recovery
-  code` and sends what is typed with `start`. `users` tries the PIN slot with
+  code, or forgot to set a new password` and sends what is typed with `start`. `users` tries the PIN slot with
   the TPM's secret, which it released when `files` asked, and, when the text
   parses as a recovery code, the recovery slot; a server's secret is typed
   the same way, in either case. A wrong secret answers `wrong password` and
@@ -447,6 +447,16 @@ survives_a_power_cut_changing_the_disk_password` cuts the power on both sides
 of the moment the disk has the new one, and puts a copy of the disk from
 before back: the old password is refused, and the recovery code opens it after
 the warning that it is an older copy.
+A disk password that nobody knows is replaced at the disk prompt: `forgot`
+there, once the person confirms it, takes the recovery code and a new password
+through `reseal`, as after a change of TPM and under the same condition, that
+the boot is the one the header records. What the TPM keeps for the forgotten
+password is never released, so the disk gets a new machine secret and each
+account opens next with its own recovery key. After many wrong passwords the
+TPM first makes everyone wait: the disk is sealed again and opens with the
+recovery code, and its accounts and the new password answer `too many
+attempts, wait` until the count goes down
+(`user/src/volume_desk/tests/renewing.rs::a_forgotten_password_is_replaced_with_the_recovery_code`).
 
 With a TPM, a sealed volume is also checked against a boot counter, so a
 whole copy of the disk put back from an earlier boot opens only with the
@@ -475,7 +485,7 @@ does not open at the next one either. `users` reads the counter again, has
 moves the counter: `users anchored the disk`. A power loss or a TPM that fails
 in between leaves the volume one ahead, which opens, and `users` finishes that
 anchor at a later look, with one more if the disk was written in between. It
-anchors right after a password, the disk's too, or a recovery key is replaced, a one-use code
+anchors right after a password or a recovery key, the disk's too, is replaced, a one-use code
 is spent or an account is removed, and otherwise looks every 10 minutes
 whether anything was written. The counter is in the TPM's NV memory, which
 wears, so there are at most 4 anchors in a row, the last 2 only for those
@@ -605,6 +615,5 @@ and counter and frees their blocks, which stay encrypted, and `rm ~/<file>` eras
 file of the user unlocked; it asks first, and so does `set` before replacing one.
 
 Not done yet: disk slots for users created after the first, a server's disk
-secret that can be changed for another, a disk recovery code that can be
-replaced, a recovery key that can be printed, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
+secret that can be changed for another, a recovery key that can be printed, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
 is not restarted, so its accounts stay closed until a reboot.

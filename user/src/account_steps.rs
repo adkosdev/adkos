@@ -20,17 +20,40 @@ use zeroize::Zeroize;
 
 use crate::account::{self as accounts, Failure, Fault};
 use crate::account_line::{call_for, item_call, item_level};
-use crate::prompt::{Console, ask_new, ask_secret, removal_confirmed};
+use crate::prompt::{Console, ask_new, ask_secret, confirmed, removal_confirmed};
 use crate::{Error, MAX_MESSAGE};
+
+/// What the shell asks for when the disk is locked.
+const LOCKED: &str =
+    "disk locked: type its password or recovery code, or forgot to set a new password";
 
 /// What the shell asks for when the disk is out of step with the boot counter.
 const OUT_OF_STEP: &str = "this disk is not as this machine left it: it is an older copy, it lost \
 what was written, or the tpm was put back. Passwords changed and accounts removed since then are \
 back as they were. To go on with it, type the disk recovery code";
 
+/// What the person types in place of a disk password nobody knows.
+const FORGOT: &str = "forgot";
+
+/// What a new password for a disk whose own was forgotten costs.
+const FORGOTTEN: &str = "a new disk password takes the disk recovery code. Each user then \
+needs their own recovery key: the files of one without it are lost";
+
+/// What the shell asks for when the TPM no longer opens the disk.
+const TPM_CHANGED: &str = "tpm changed: type the disk recovery code; each user may then need \
+their recovery key";
+
 /// What the shell asks for under the recovery code of a new disk.
 const WRITE_IT_DOWN: &str = "write it down: if the tpm fails, only this code opens the disk. \
 To set up the disk, type the last nine characters of the code";
+
+/// What the shell asks for under a new recovery code of a disk in use.
+const REPLACES_THE_OLD: &str = "write it down: it replaces the old one once you type its last nine \
+characters; an empty line keeps the old one";
+
+/// What the shell says once the disk has its new recovery code.
+const RECOVERY_CHANGED: &str = "disk recovery code changed: the old one no longer opens this disk, \
+but it opens a copy made before; if someone else may have both, install again";
 
 /// The users service, and the sessions it answers.
 pub trait Users {
@@ -356,10 +379,9 @@ impl<U: Users> Unlocked<U> {
                 .call::<accounts::DiskResponse>(None, &request, &mut reply, &mut slot);
             match state.map(|answer| answer.state) {
                 Ok(accounts::Disk::New) => self.set_up_disk(console)?,
-                Ok(accounts::Disk::Locked) => {
-                    self.start_disk(console, "disk locked: type its password or recovery code")?;
+                Ok(state @ (accounts::Disk::Locked | accounts::Disk::OutOfStep)) => {
+                    self.start_disk(state, console)?;
                 }
-                Ok(accounts::Disk::OutOfStep) => self.start_disk(console, OUT_OF_STEP)?,
                 Err(fault) => break refused(fault, console),
                 Ok(_) => return Ok(()),
             }
@@ -425,11 +447,22 @@ impl<U: Users> Unlocked<U> {
         }
     }
 
-    /// Opens the locked disk with its password, a server's secret or the
-    /// recovery code, which `asked` asks for.
-    fn start_disk(&self, console: &mut impl Console, asked: &str) -> fmt::Result {
+    /// Opens the disk in `state` with its password, a server's secret or the
+    /// recovery code, or with the last alone when it is out of step. In place
+    /// of a password nobody knows, the person sets a new one.
+    fn start_disk(&self, state: accounts::Disk, console: &mut impl Console) -> fmt::Result {
+        let is_locked = state == accounts::Disk::Locked;
+        let asked = if is_locked { LOCKED } else { OUT_OF_STEP };
         let mut line = Secret::unfilled();
         let secret = ask_secret(console, format_args!("{asked}"), &mut line)?;
+        if is_locked && secret == FORGOT {
+            writeln!(console, "{FORGOTTEN}")?;
+            return if confirmed("set a new disk password", console)? {
+                self.reseal_disk("type the disk recovery code:", console)
+            } else {
+                Ok(())
+            };
+        }
         let request =
             accounts::Request::Start(accounts::StartRequest::default().with_secret(Text(secret)));
         let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
@@ -439,22 +472,17 @@ impl<U: Users> Unlocked<U> {
             .call::<accounts::StartResponse>(None, &request, reply, &mut slot)
         {
             Ok(_) => writeln!(console, "disk open"),
-            Err(Fault::Failed(Failure::Reseal)) => self.reseal_disk(console),
+            Err(Fault::Failed(Failure::Reseal)) => self.reseal_disk(TPM_CHANGED, console),
             Err(fault) => refused(fault, console),
         }
     }
 
-    /// Opens a disk whose TPM no longer releases its secret with the recovery
-    /// code and seals it to this machine again, with a new disk password.
-    fn reseal_disk(&self, console: &mut impl Console) -> fmt::Result {
+    /// Opens a disk whose TPM no longer releases its secret, or whose password
+    /// was forgotten, with the recovery code, which `asked` asks for, and seals
+    /// it to this machine again, with a new disk password.
+    fn reseal_disk(&self, asked: &str, console: &mut impl Console) -> fmt::Result {
         let mut code = Secret::unfilled();
-        let code = ask_secret(
-            console,
-            format_args!(
-                "tpm changed: type the disk recovery code; each user may then need their recovery key"
-            ),
-            &mut code,
-        )?;
+        let code = ask_secret(console, format_args!("{asked}"), &mut code)?;
         let (mut password, mut again) = (Secret::unfilled(), Secret::unfilled());
         let asked = format_args!("new disk password:");
         let Some(password) = ask_new(console, asked, &mut password, &mut again)? else {
@@ -475,7 +503,11 @@ impl<U: Users> Unlocked<U> {
             .call::<accounts::ResealResponse<'_>>(None, &request, reply, &mut slot)
         {
             Ok(_) => writeln!(console, "disk open and sealed again"),
-            Err(fault) => refused(fault, console),
+            Err(Fault::Failed(Failure::BadRequest)) => writeln!(
+                console,
+                "error: without a tpm, open the disk with its recovery code and type set disk password"
+            ),
+            Err(fault) => not_changed(fault, console),
         }
     }
 
@@ -511,22 +543,84 @@ impl<U: Users> Unlocked<U> {
                 console,
                 "disk password changed: the old one no longer opens this disk; no user's password changed"
             ),
-            Err(fault) => {
-                refused(fault, console)?;
-                if may_be_done(fault) {
-                    writeln!(
-                        console,
-                        "if the disk was already being changed, the next boot takes the old password or the new one"
-                    )?;
+            Err(fault) => not_changed(fault, console),
+        }
+    }
+
+    /// Replaces the recovery code of the open disk with a new one, which is
+    /// shown until the person types its end back or an empty line, which
+    /// leaves the one before.
+    pub fn disk_recovery(&self, console: &mut impl Console) -> fmt::Result {
+        let mut proof = Secret::unfilled();
+        let proof = ask_secret(
+            console,
+            format_args!("to change the disk recovery code, the disk password or the code it has:"),
+            &mut proof,
+        )?;
+        let request = accounts::Request::NewDiskCode(
+            accounts::NewDiskCodeRequest::default().with_proof(Text(proof)),
+        );
+        let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
+        let (reply, mut slot) = (buffer.expose_mut(), 0);
+        let made = self
+            .users
+            .call::<accounts::NewDiskCodeResponse<'_>>(None, &request, reply, &mut slot);
+        let code = match made {
+            Ok(made) => made.recovery.0,
+            Err(fault) => return refused(fault, console),
+        };
+        loop {
+            writeln!(
+                console,
+                "new disk recovery code: {code}\n{REPLACES_THE_OLD}"
+            )?;
+            let mut end = Secret::unfilled();
+            let end = console.ask(end.expose_mut(), true)?;
+            if end.is_empty() {
+                return match self.confirm_recovery(proof, end) {
+                    Ok(()) => writeln!(console, "nothing changed"),
+                    Err(fault) => refused(fault, console),
+                };
+            }
+            match self.confirm_recovery(proof, end) {
+                Ok(()) => return writeln!(console, "{RECOVERY_CHANGED}"),
+                Err(Fault::Failed(Failure::WrongCode) | Fault::Channel(Error::BadCall)) => {
+                    refused(Fault::Failed(Failure::WrongCode), console)?;
                 }
-                Ok(())
+                Err(fault) => return not_changed(fault, console),
             }
         }
     }
+
+    /// Has the new recovery code replace the old one, once `end` is its end,
+    /// or has `users` forget it when `end` is empty.
+    fn confirm_recovery(&self, proof: &str, end: &str) -> Result<(), Fault> {
+        let request = accounts::Request::ConfirmDiskCode(
+            accounts::ConfirmDiskCodeRequest::default()
+                .with_proof(Text(proof))
+                .with_end(Text(end)),
+        );
+        let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+        self.users
+            .call::<accounts::ConfirmDiskCodeResponse>(None, &request, &mut reply, &mut slot)
+            .map(drop)
+    }
 }
 
-/// Whether a disk may have the password that a change refused with `fault`
-/// gave it: the refusal is not one made before the disk is written.
+/// Says why the disk was not changed, or that it may have been.
+fn not_changed(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
+    refused(fault, console)?;
+    if may_be_done(fault) {
+        writeln!(
+            console,
+            "if the disk was already being changed, the next boot takes the old one or the new one"
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether a disk may have the password or code that a change refused with
+/// `fault` gave it: the refusal is not one made before the disk is written.
 const fn may_be_done(fault: Fault) -> bool {
     !matches!(
         fault,
@@ -535,6 +629,9 @@ const fn may_be_done(fault: Fault) -> bool {
                 | Failure::TooManyAttempts
                 | Failure::WeakPassword
                 | Failure::OpenedByCode
+                | Failure::Reseal
+                | Failure::TpmChanged
+                | Failure::BootOptions
                 | Failure::Tampered
         ) | Fault::Channel(Error::BadCall)
     )

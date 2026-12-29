@@ -3,6 +3,7 @@
 # An identifier is never reused or renumbered, and its line is never removed,
 # even after its protocol is gone. Identifiers from 0xF000_0000 up are kept for
 # tests and never registered.
+60 accessibility
 8 account
 12 audio
 30 audio_stream

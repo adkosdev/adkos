@@ -4,6 +4,7 @@
 )]
 
 mod accelerators;
+mod accessibility;
 mod buses;
 mod classes;
 mod devices;
