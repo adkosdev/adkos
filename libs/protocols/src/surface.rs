@@ -3,16 +3,20 @@
 //! The program draws pictures in memory that it lends, and each `commit` puts
 //! one in place of the last, whole: nobody sees one half drawn.
 //!
-//! Sizes and places are in units, as large to the eye on every screen, so `scale`
-//! says how many pixels a unit is. A window belongs to no screen: it may move to
-//! another, lie on two or be on none, and the program is told by a new
-//! `Configuration` and never started again for it.
+//! Sizes and places are in pixels, unless said, and `scale` says how many of them
+//! make a unit, which is as large to the eye on every screen. A window belongs to
+//! no screen: it may move to another, lie on two or be on none, and the program
+//! is told by a new `Configuration` and never started again for it.
 //!
 //! The compositor trusts nothing here. It never waits for the program: until a
 //! picture is finished, the last one stays. A program that draws in a picture
 //! that is still shown spoils only its own window. When the channel closes, what
-//! it showed goes away, and its parts and menus with it; the memory is the
-//! client's again once no device can reach it.
+//! it showed goes away, and its parts and menus with it, and each `done` is
+//! raised once its picture is let go. The memory is the client's again when
+//! `take_back` is answered or all those have come.
+//!
+//! A client that opened a lane sends every call the lane takes there and none
+//! on the channel. The others count only the commits that were answered.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -415,8 +419,10 @@ pub struct ChangedEvent;
 
 wire::empty!(ChangedEvent);
 
-/// Shows a frame. One that waits is replaced by the next, unless that one
-/// says `each`.
+/// Shows a frame. Without `each`, once it is `ready` and its `at` came, it
+/// takes the place of all that wait before it, which go on until then. One
+/// that fails leaves its timelines as they are. The answer may wait, so that
+/// one program does not take the time of the others.
 ///
 /// Fails with [`Failure`].
 pub const COMMIT: u32 = 9;
@@ -457,8 +463,8 @@ pub struct CommitResponse;
 
 wire::empty!(CommitResponse);
 
-/// Asks for one `draw`, when it is time to draw the next frame. Nothing comes
-/// while the surface is not visible.
+/// Asks for one `draw`, when it is time to draw the frame after the last one
+/// that was committed. Nothing comes while the surface is not visible.
 pub const PACE: u32 = 10;
 
 /// The request of [`PACE`].
@@ -549,7 +555,8 @@ impl wire::Wire<'_> for SeenEvent {
     }
 }
 
-/// It never was: another took its place, or its timeline failed.
+/// It never was: another took its place, its timeline failed, or the surface
+/// could not be seen.
 pub const UNSEEN: u32 = 13;
 
 /// The event of [`UNSEEN`].
@@ -581,8 +588,8 @@ impl wire::Wire<'_> for UnseenEvent {
     }
 }
 
-/// A surface that is a part of this one, such as a video in a page, over it
-/// and over the parts opened before. What goes past the edge is not seen.
+/// A surface that is a part of this one, such as a video in a page. What goes
+/// past the edge is not seen.
 ///
 /// Fails with [`Failure`].
 pub const PART: u32 = 14;
@@ -624,8 +631,10 @@ impl wire::Wire<'_> for PartResponse {
 }
 
 /// A surface for a short while, which may go past the edge, such as a menu.
-/// Refused if the person did not just act on this one. It ends, with
-/// `close`, when they act elsewhere.
+/// There is one at a time. Refused if the person did not just act on this
+/// surface, or for a passive one is not pointing at it; one of a menu that is
+/// open needs neither. It ends, with `close`, when they act elsewhere, and
+/// that same act opens none.
 ///
 /// Fails with [`Failure`].
 pub const MENU: u32 = 15;
@@ -770,7 +779,7 @@ pub struct SizesResponse;
 wire::empty!(SizesResponse);
 
 /// Asks for a whole screen, or for none. A new configuration tells if it is
-/// so.
+/// so, and it never is for one that the person is not using.
 ///
 /// Fails with [`Failure`].
 pub const FILL: u32 = 18;
@@ -822,12 +831,12 @@ pub struct CloseEvent;
 
 wire::empty!(CloseEvent);
 
-pub const LANE: [u32; 1] = [COMMIT];
+pub const LANE: [u32; 2] = [COMMIT, PACE];
 
 /// Whether calls with this ordinal may travel on the lane.
 #[must_use]
 pub const fn on_lane(method: u32) -> bool {
-    matches!(method, COMMIT)
+    matches!(method, COMMIT | PACE)
 }
 
 /// Every request of this protocol.
@@ -1391,7 +1400,8 @@ mod tests {
                 .with_rectangle(<Rectangle>::default())
                 .with_side(<Side>::default())
                 .with_width(<u32>::default())
-                .with_height(<u32>::default()),
+                .with_height(<u32>::default())
+                .with_passive(<bool>::default()),
             Beside::default()
         );
         assert_eq!(
@@ -1439,9 +1449,11 @@ mod tests {
                 .with_done(<Option<Point>>::default())
                 .with_source(<Rectangle>::default())
                 .with_place(<Rectangle>::default())
+                .with_height(<i16>::default())
                 .with_turn(<Turn>::default())
+                .with_mirror(<bool>::default())
                 .with_blend(<Blend>::default())
-                .with_color(<Color>::default())
+                .with_color(<Option<Color>>::default())
                 .with_damage(<wire::List<Rectangle, MAX_DAMAGE>>::default())
                 .with_when(<When>::default())
                 .with_at(<Option<u64>>::default()),

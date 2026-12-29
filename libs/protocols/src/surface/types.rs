@@ -215,7 +215,7 @@ impl wire::Wire<'_> for Rectangle {
     }
 }
 
-/// How much of each side, in units.
+/// How much of each side.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Edges {
@@ -324,14 +324,14 @@ impl wire::Wire<'_> for Turn {
 pub struct States(pub u16);
 
 impl States {
-    /// Some of it can be seen. Else nothing needs to be drawn.
+    /// Some of it can be seen, or could if it had a picture. Else nothing
+    /// needs to be drawn.
     pub const VISIBLE: Self = Self(1);
     /// What the person types goes to it.
     pub const FOCUSED: Self = Self(2);
     /// It has a whole screen for itself.
     pub const WHOLE: Self = Self(4);
-    /// Its size is that of the place it was given: it draws no shadow nor
-    /// round corners.
+    /// It fills a place it was given, beside others.
     pub const TILED: Self = Self(8);
     /// The person is changing its size.
     pub const RESIZING: Self = Self(16);
@@ -419,8 +419,8 @@ impl wire::Wire<'_> for Inputs {
     }
 }
 
-/// What the screen it is on, or most of it, can show. Rounded, so that it
-/// does not tell one machine from another.
+/// What the screen it is on, or most of it, can show. Of color and light it
+/// is rounded, not to tell one screen from others alike.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Screen {
@@ -499,14 +499,14 @@ impl wire::Wire<'_> for Screen {
 pub struct Configuration {
     /// Which it is, to say in `Frame` that it was followed.
     pub number: u64,
-    /// The size to have, or 0 if the program may choose.
+    /// The size to have, or 0 if the program may choose, as in a part. That
+    /// of a menu is what fitted of the last `place`.
     pub width: u32,
     pub height: u32,
-    /// Pixels in a unit, in 120ths. A side of so many units has
-    /// `units * scale / 120` pixels, rounded to the nearest, a half up.
+    /// Pixels in a unit, in 120ths.
     pub scale: u32,
-    /// How the screen is turned. A picture that comes turned as much can be
-    /// shown without drawing it again.
+    /// The `turn` of a frame that can be shown without drawing it again. The
+    /// size above is that of the window, not turned.
     pub turn: Turn,
     pub states: States,
     /// What the shape of the screen or a bar of the base may hide: nothing
@@ -632,7 +632,7 @@ impl wire::Wire<'_> for Configuration {
     }
 }
 
-/// Sizes to be used at, in units.
+/// Kinds of size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Classes(pub u16);
 
@@ -678,7 +678,7 @@ impl wire::Wire<'_> for Classes {
     }
 }
 
-/// What sizes the window admits. The person may still make it smaller, and
+/// What sizes the window admits, in units. The person may still make it smaller, and
 /// then sees a part.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -795,9 +795,10 @@ impl wire::Wire<'_> for Side {
     }
 }
 
-/// Where a menu goes: beside a rectangle of this surface, such as its button.
-/// If it does not fit there, it goes to the other side, moves along or gets
-/// smaller, in this order.
+/// Where a menu goes: touching a rectangle of this surface, such as its
+/// button, of which only what is seen counts. If it does not fit there, it
+/// goes to the other side, moves along or gets smaller, in this order, and so
+/// it does again when its size changes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Beside {
@@ -805,6 +806,9 @@ pub struct Beside {
     pub side: Side,
     pub width: u32,
     pub height: u32,
+    /// It only tells something, such as what a button does: what the person
+    /// does goes through it to what is under.
+    pub passive: bool,
 }
 
 impl Beside {
@@ -835,6 +839,13 @@ impl Beside {
         self.height = height;
         self
     }
+
+    /// Sets `passive`.
+    #[must_use]
+    pub const fn with_passive(mut self, passive: bool) -> Self {
+        self.passive = passive;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Beside {
@@ -843,6 +854,7 @@ impl wire::Wire<'_> for Beside {
         wire::Wire::encode(&self.side, encoder)?;
         wire::Wire::encode(&self.width, encoder)?;
         wire::Wire::encode(&self.height, encoder)?;
+        wire::Wire::encode(&self.passive, encoder)?;
         Ok(())
     }
 
@@ -852,6 +864,7 @@ impl wire::Wire<'_> for Beside {
             side: wire::Wire::decode(decoder)?,
             width: wire::Wire::decode(decoder)?,
             height: wire::Wire::decode(decoder)?,
+            passive: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -998,8 +1011,8 @@ impl wire::Wire<'_> for Mastering {
     }
 }
 
-/// What the numbers of a picture mean, with the codes of ITU-T H.273. 2 is
-/// unknown, and all of them at 2 is sRGB.
+/// What the numbers of a picture mean, with the codes of ITU-T H.273.
+/// `docs/surfaces.md` lists those that are always taken.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Color {
@@ -1008,10 +1021,12 @@ pub struct Color {
     pub matrix: u8,
     pub full: bool,
     pub siting: u8,
-    /// With `primaries` 2, those are the ones of the picture.
+    /// With `primaries` 2, those are the ones of the picture. Without it, 2
+    /// is `refused`.
     pub mastering: Option<Mastering>,
     /// Candelas for each square metre of plain white, such as that of a page,
-    /// or 0 for what is usual with that transfer.
+    /// or 0 for what is usual with that transfer. In the linear one it is 1,
+    /// and more is brighter.
     pub white: u16,
     /// Its colors are not to be changed to look better on this screen, for
     /// one who judges them.
@@ -1190,13 +1205,17 @@ pub struct When(pub u16);
 
 impl When {
     /// It takes its turn after the last one was shown for a refresh, and does
-    /// not take the place of one that waits.
+    /// not take the place of one that waits. While the surface cannot be
+    /// seen, the turns go on, one a second or more, and the frames are
+    /// `unseen`.
     pub const EACH: Self = Self(1);
     /// It may be shown at once, with a part of the last above it, if it has
-    /// the whole screen.
+    /// the whole screen. With `each`, only if its turn has passed.
     pub const TEAR: Self = Self(2);
-    /// For a part: it waits for the next commit of what it is a part of and
-    /// is shown with it.
+    /// For a part: once it is answered, the next commit of what it is a part
+    /// of takes it along, and the two are one frame: ready when both are,
+    /// lost if either fails, and passed on to the next one if it is
+    /// replaced. Its own `each` and `at` do not count.
     pub const TOGETHER: Self = Self(4);
     /// `seen` or `unseen` tells what became of it.
     pub const TELL: Self = Self(8);
@@ -1251,21 +1270,29 @@ pub struct Frame {
     /// fails, the frame is not shown.
     pub ready: Option<Point>,
     /// Raised once nobody reads the picture for this frame any more, shown
-    /// or not.
+    /// or not, nor for any other of this surface with a lower value of the
+    /// same timeline.
     pub done: Option<Point>,
     /// The part of the picture, with 16 bits after the point. All zeros is
     /// all of it.
     pub source: Rectangle,
-    /// Where that goes: `x` and `y` are for a part, from the corner of what
-    /// it is a part of. A window that must have a size and comes in another
-    /// is cut or has a border.
+    /// Where that goes, scaled to fit: `x` and `y` are for a part, from the
+    /// corner of what it is a part of. One that follows an older
+    /// configuration is scaled to the new one; else a window in a size that is
+    /// not the one to have is cut or has a border.
     pub place: Rectangle,
-    /// How the picture comes turned, clockwise.
+    /// For a part: which is over which, and below 0 under what it is a part
+    /// of. Of two alike the newer is over.
+    pub height: i16,
+    /// How the picture comes turned, clockwise, after `mirror`, which swaps
+    /// left and right.
     pub turn: Turn,
+    pub mirror: bool,
     pub blend: Blend,
-    pub color: Color,
-    /// What changed since the last frame, in pixels of the picture. Empty is
-    /// all of it.
+    /// Absent, it is sRGB in its whole range.
+    pub color: Option<Color>,
+    /// What changed since the last one that was committed, shown or not, in
+    /// pixels of the picture. Empty is all of it.
     pub damage: wire::List<Rectangle, MAX_DAMAGE>,
     pub when: When,
     /// Not before this moment of the `boot` clock, a second ahead at most.
@@ -1322,10 +1349,24 @@ impl Frame {
         self
     }
 
+    /// Sets `height`.
+    #[must_use]
+    pub const fn with_height(mut self, height: i16) -> Self {
+        self.height = height;
+        self
+    }
+
     /// Sets `turn`.
     #[must_use]
     pub const fn with_turn(mut self, turn: Turn) -> Self {
         self.turn = turn;
+        self
+    }
+
+    /// Sets `mirror`.
+    #[must_use]
+    pub const fn with_mirror(mut self, mirror: bool) -> Self {
+        self.mirror = mirror;
         self
     }
 
@@ -1338,7 +1379,7 @@ impl Frame {
 
     /// Sets `color`.
     #[must_use]
-    pub const fn with_color(mut self, color: Color) -> Self {
+    pub const fn with_color(mut self, color: Option<Color>) -> Self {
         self.color = color;
         self
     }
@@ -1374,7 +1415,9 @@ impl wire::Wire<'_> for Frame {
         wire::Wire::encode(&self.done, encoder)?;
         wire::Wire::encode(&self.source, encoder)?;
         wire::Wire::encode(&self.place, encoder)?;
+        wire::Wire::encode(&self.height, encoder)?;
         wire::Wire::encode(&self.turn, encoder)?;
+        wire::Wire::encode(&self.mirror, encoder)?;
         wire::Wire::encode(&self.blend, encoder)?;
         wire::Wire::encode(&self.color, encoder)?;
         wire::Wire::encode(&self.damage, encoder)?;
@@ -1392,7 +1435,9 @@ impl wire::Wire<'_> for Frame {
             done: wire::Wire::decode(decoder)?,
             source: wire::Wire::decode(decoder)?,
             place: wire::Wire::decode(decoder)?,
+            height: wire::Wire::decode(decoder)?,
             turn: wire::Wire::decode(decoder)?,
+            mirror: wire::Wire::decode(decoder)?,
             blend: wire::Wire::decode(decoder)?,
             color: wire::Wire::decode(decoder)?,
             damage: wire::Wire::decode(decoder)?,
@@ -1518,7 +1563,8 @@ pub enum Failure {
     Refused,
     /// A format, a size or a layout that is not taken.
     Unsupported,
-    /// Too many frames wait, or too much is lent or open.
+    /// Too many frames wait, or too many that say `tell` and whose word was
+    /// not taken yet, or too much is lent or open.
     Full,
 }
 

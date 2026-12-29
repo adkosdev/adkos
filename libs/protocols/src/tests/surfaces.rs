@@ -42,7 +42,7 @@ fn the_layers_of_a_picture_are_bounded() {
 fn the_damage_of_a_frame_is_bounded() {
     let shown: Decode = |body| decode_as::<surface::Frame>(body);
     let rectangles = Field {
-        before: 62,
+        before: 57,
         item: 16,
         after: 3,
     };

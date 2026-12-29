@@ -176,15 +176,15 @@ record that the base never requires.
   isolation and the trusted path are security rather than a desktop; the
   desktop itself stays a capsule. The display driver is separate and serves
   the `Display` class.
-- Each capsule opens its windows through [`surfaces`](surfaces.md). Buffers are lent shared memory, so a
-  frame is never copied; when the peer is not local the protocol falls back to
-  copying in pieces of at most 4080 bytes, as every bulk protocol does.
+- Each capsule opens its windows through [`surfaces`](surfaces.md). Buffers are lent
+  shared memory, so a frame is never copied.
 - Only damaged rectangles are composed, at the display's refresh. A hidden
   surface is sent no frame requests, so it does no work. A single full-screen
   surface is scanned out directly, without composition.
 - No global screen or input: input goes only to the focused surface; no
-  capsule draws over another except its parent in the view tree, so there are
-  no overlays; screen capture and accessibility are separate capabilities that
+  capsule draws over another except its parent in the view tree and the
+  [menus](surfaces.md#what-the-base-keeps-to-itself) that the person just opened,
+  so there are no overlays; screen capture and accessibility are separate capabilities that
   the profile or the user grants, with an indicator that stays visible.
 - **Trusted path**: a reserved key combination never reaches a capsule and opens
   the system screen (administration, powerbox, new permissions), which no

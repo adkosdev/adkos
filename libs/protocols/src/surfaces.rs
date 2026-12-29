@@ -225,8 +225,9 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-/// Opens a window, which is seen once its first picture is. The base puts it
-/// where the person or their launcher wants it, and does not say where.
+/// Opens a window, which is seen once it has a picture. The base puts it
+/// where the person or their launcher wants it, and does not say where. The
+/// title is shown beside the name of the program, never alone.
 ///
 /// Fails with [`Failure`].
 pub const OPEN: u32 = 1;

@@ -163,6 +163,7 @@ impl wire::arbitrary::Arbitrary<'_> for Beside {
             side: wire::arbitrary::Arbitrary::arbitrary(source, level),
             width: wire::arbitrary::Arbitrary::arbitrary(source, level),
             height: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            passive: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -245,7 +246,9 @@ impl wire::arbitrary::Arbitrary<'_> for Frame {
             done: wire::arbitrary::Arbitrary::arbitrary(source, level),
             source: wire::arbitrary::Arbitrary::arbitrary(source, level),
             place: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            height: wire::arbitrary::Arbitrary::arbitrary(source, level),
             turn: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            mirror: wire::arbitrary::Arbitrary::arbitrary(source, level),
             blend: wire::arbitrary::Arbitrary::arbitrary(source, level),
             color: wire::arbitrary::Arbitrary::arbitrary(source, level),
             damage: wire::arbitrary::Arbitrary::arbitrary(source, level),
