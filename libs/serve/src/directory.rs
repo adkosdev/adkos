@@ -100,7 +100,11 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
     fn open(&mut self, here: Directory, open: &OpenRequest<'_>) -> Result<OpenResponse, Failure> {
         let (how, rights) = (open.how, open.rights);
         let is_fresh = how.contains(How::FRESH);
-        if (is_fresh && !how.contains(How::MAKE)) || rights.contains(Rights::ARRANGE) {
+        let is_for_file = rights == Rights::READ || rights.contains(Rights::WRITE);
+        if (is_fresh && !how.contains(How::MAKE))
+            || !is_for_file
+            || rights.contains(Rights::ARRANGE)
+        {
             return Err(Failure::BadValue);
         }
         allow(here, rights)?;
