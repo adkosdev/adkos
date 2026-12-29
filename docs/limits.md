@@ -151,6 +151,7 @@ counts in [Known debt](debt.md#known-debt).
 | Levels of a file's extent tree | `libs/fs/src/v7/extents.rs::MAX_LEVEL` | `libs/fs/src/v7/extents/tests.rs::extreme_a_block_past_max_level_or_its_room_is_refused` |
 | Bytes of a file name | `libs/fs/src/v7/directory.rs::MAX_NAME` | `libs/fs/src/v7/directory/tests.rs::extreme_a_name_past_max_name_is_refused` |
 | Channels to directories and files that `files` lends at once | `libs/serve/src/channels.rs::MAX_CHANNELS` | `libs/serve/src/directory_tests.rs::at_most_max_channels_are_lent_and_each_that_closes_leaves_room`, `libs/serve/src/directory_tests.rs::channels_set_apart_come_back_once_the_last_of_them_closes` |
+| Channels that come from one to a directory that was entered without a number | `libs/serve/src/channels.rs::MAX_FROM_ONE` | `libs/serve/src/directory_tests.rs::one_that_was_entered_never_takes_every_channel` |
 | Changed names kept for one that watches a directory | `libs/serve/src/channels.rs::MAX_CHANGED` | `libs/serve/src/directory_tests.rs::a_watch_keeps_max_changed_names_and_then_says_that_it_lost_them` |
 | Bytes one block call moves | `libs/serve/src/block.rs::MAX_BYTES` | `libs/serve/tests/limits.rs::a_block_call_moves_up_to_max_bytes_and_refuses_more` |
 | Disks the files service opens | `user/src/bin/files.rs::MAX_DISKS` | Not tested yet |

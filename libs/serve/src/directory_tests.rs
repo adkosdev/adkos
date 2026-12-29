@@ -25,7 +25,7 @@ use adkos_protocols::directory::{
 };
 use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE, Text, Wire, reply, status};
 
-use crate::channels::{Channels, Directory, MAX_CHANGED, MAX_CHANNELS};
+use crate::channels::{Channels, Directory, MAX_CHANGED, MAX_CHANNELS, MAX_FROM_ONE};
 use crate::directory::{Pairs, Service};
 use crate::tests::{mounted, new_files};
 
@@ -304,7 +304,7 @@ fn nothing_is_done_without_its_right() {
     let all = [READ, WRITE, ARRANGE];
     for has in 0..8 {
         let has = Rights(has);
-        let on = served.enter(HOME, "", has, None).unwrap();
+        let on = served.enter(HOME, "", has, Some(20)).unwrap();
         for asked in all {
             let entered = served.enter(on, "", asked, None);
             assert_eq!(entered.is_ok(), has.contains(asked));
@@ -650,6 +650,40 @@ fn channels_set_apart_come_back_once_the_last_of_them_closes() {
     let again = served.enter(few, "", READ, all).unwrap();
     assert!(!served.channels.has_room(again, all));
     assert!(served.channels.has_room(again, Some(max - 2)));
+}
+
+#[test]
+fn one_that_was_entered_never_takes_every_channel() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let all = few(&mut served);
+    let full = Err(Failure::Full);
+    let one = served.enter(all, "", Rights::ALL, None).unwrap();
+    let inner = served.enter(one, "", Rights::ALL, None).unwrap();
+    let mut opened: Vec<_> = (2..=MAX_FROM_ONE)
+        .map(|_| served.open(inner, "a", How::MAKE, READ).unwrap())
+        .collect();
+    for _ in 0..MAX_FROM_ONE * 10 {
+        assert_eq!(served.open(one, "a", How::MAKE, READ), full);
+        assert_eq!(served.enter(inner, "", READ, None), full);
+    }
+    assert_eq!(served.enter(one, "", READ, Some(u32::MAX)), full);
+    served.channels.close(opened.pop().unwrap());
+    opened.push(served.enter(one, "", READ, Some(0)).unwrap());
+    assert_eq!(served.open(one, "a", How::MAKE, READ), full);
+
+    let other = served.enter(all, "", READ, None).unwrap();
+    for _ in 0..MAX_CHANNELS - MAX_FROM_ONE - 2 {
+        opened.push(served.open(other, "a", How::MAKE, READ).unwrap());
+    }
+    assert_eq!(served.open(other, "a", How::MAKE, READ), full);
+
+    for channel in opened.into_iter().chain([one, other, inner]) {
+        served.channels.close(channel);
+    }
+    let max = u32::try_from(MAX_CHANNELS).unwrap();
+    assert!(served.channels.has_room(all, Some(max - 1)));
+    assert!(!served.channels.has_room(all, Some(max)));
 }
 
 #[test]

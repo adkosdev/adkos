@@ -40,7 +40,7 @@ These are the least that a program may count on. They become
 
 | What | How much | Past it |
 | --- | --- | --- |
-| Channels open at once that come from one to a directory, unless `enter` said another number | 256 | `full` |
+| Channels open at once that come from one to a directory, unless `enter` said another number | [half of those that `files` lends](limits.md), as long as others leave them | `full` |
 | Regions of memory lent by one channel of a file | 8 | `full` |
 | Names that changed and nobody took yet, in a directory that is watched | 64 | `lost`: list it again |
 
@@ -79,9 +79,9 @@ file nobody else sees asks for one with `aside` and never places it.
 
 Until these protocols are offered they may still change. The code that answers
 `directory` does not know `list` nor `aside` yet, and a directory moves only
-within the one it is in. It lends far [fewer channels](limits.md) than the table
-says, since the answers that clients do not read count as messages of `files`:
-those have to count for who does not read them first. Who watches a directory is
+within the one it is in. It lends [few channels](limits.md), since the answers
+that clients do not read count as messages of `files` and not of who leaves them
+unread ([known debt](debt.md#known-debt)). Who watches a directory is
 not told of what is changed through `file`, which also passes over `alone`, until
 nobody uses that. What comes later adds
 calls: copies that share their blocks, older versions of a file, room set apart

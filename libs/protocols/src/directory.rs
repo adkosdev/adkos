@@ -469,7 +469,8 @@ impl wire::Wire<'_> for OpenResponse {
 
 /// A channel to a directory below, or to this same one if the path is empty.
 /// `most` channels may come from it at once, set apart from those of this
-/// one; if absent, they count for this one.
+/// one; if absent, they count for this one, and the service lets only a
+/// part of what it has come from it.
 ///
 /// Fails with [`Failure`].
 pub const ENTER: u32 = 2;

@@ -20,6 +20,10 @@ const FIXED: usize = 4;
 /// reads an answer, it still has messages left for the disk and the rest.
 pub const MAX_CHANNELS: usize = SERVICE_MESSAGES / CHANNEL_DEPTH - FIXED;
 
+/// How many of them may come from one that was entered without saying how
+/// many, so that no program that got one takes them all.
+pub const MAX_FROM_ONE: usize = MAX_CHANNELS / 2;
+
 /// How many changed names a directory that is watched keeps until they are
 /// taken.
 pub const MAX_CHANGED: usize = 64;
@@ -74,8 +78,16 @@ struct Account {
     free: u32,
     /// Its channels, and the accounts set apart from it.
     open: u32,
-    /// The account that it was set apart from, and how much of it.
-    from: Option<(u64, u32)>,
+    from: Option<Origin>,
+}
+
+/// The account that another comes from.
+#[derive(Debug, Clone, Copy)]
+enum Origin {
+    /// So many channels of it were set apart.
+    Apart(u64, u32),
+    /// Each channel is taken from it too.
+    Shared(u64),
 }
 
 /// Every channel open, by its handle.
@@ -109,11 +121,15 @@ impl Channels {
     /// for those that come from it.
     #[must_use]
     pub fn has_room(&self, channel: u64, most: Option<u32>) -> bool {
-        let needed = most.unwrap_or(0).checked_add(1);
-        let account = self.account(channel).and_then(|id| self.accounts.get(&id));
-        needed
-            .zip(account)
-            .is_some_and(|(needed, account)| needed <= account.free)
+        let Some((needed, account)) = most.unwrap_or(0).checked_add(1).zip(self.account(channel))
+        else {
+            return false;
+        };
+        let has_room = |id| {
+            let account = self.accounts.get(&id);
+            account.is_some_and(|account| needed <= account.free)
+        };
+        has_room(account) && self.shared(account).is_none_or(has_room)
     }
 
     /// Adds a channel to a directory that comes from `from`, which has room.
@@ -124,8 +140,12 @@ impl Channels {
         let taken = most.unwrap_or(0).saturating_add(1);
         self.take(parent, taken);
         let account = match most {
-            Some(most) => self.add_account(most, Some((parent, taken))),
-            None => parent,
+            Some(most) => self.add_account(most, Some(Origin::Apart(parent, taken))),
+            None if self.shared(parent).is_some() => parent,
+            None => {
+                let most = u32::try_from(MAX_FROM_ONE).unwrap_or(0);
+                self.add_account(most, Some(Origin::Shared(parent)))
+            }
         };
         self.add_directory(directory, account);
     }
@@ -162,15 +182,23 @@ impl Channels {
     pub fn close(&mut self, channel: u64) {
         let mut closed = self.open.remove(&channel).map(|open| (open.account, 1));
         while let Some((id, given)) = closed {
+            for id in [Some(id), self.shared(id)].into_iter().flatten() {
+                if let Some(account) = self.accounts.get_mut(&id) {
+                    account.free = account.free.saturating_add(given);
+                }
+            }
             let Some(account) = self.accounts.get_mut(&id) else {
                 return;
             };
-            account.free = account.free.saturating_add(given);
             account.open = account.open.saturating_sub(1);
             if account.open > 0 {
                 return;
             }
-            closed = self.accounts.remove(&id).and_then(|account| account.from);
+            closed = match self.accounts.remove(&id).and_then(|account| account.from) {
+                Some(Origin::Apart(id, taken)) => Some((id, taken)),
+                Some(Origin::Shared(id)) => Some((id, 0)),
+                None => None,
+            };
         }
     }
 
@@ -288,7 +316,15 @@ impl Channels {
         self.open.insert(directory.channel, opened);
     }
 
-    fn add_account(&mut self, free: u32, from: Option<(u64, u32)>) -> u64 {
+    /// The account that each channel of this one is taken from too.
+    fn shared(&self, account: u64) -> Option<u64> {
+        match self.accounts.get(&account)?.from {
+            Some(Origin::Shared(from)) => Some(from),
+            _ => None,
+        }
+    }
+
+    fn add_account(&mut self, free: u32, from: Option<Origin>) -> u64 {
         let id = self.next_account;
         self.next_account = id.saturating_add(1);
         self.accounts.insert(
@@ -303,8 +339,12 @@ impl Channels {
     }
 
     fn take(&mut self, account: u64, taken: u32) {
+        for id in [Some(account), self.shared(account)].into_iter().flatten() {
+            if let Some(account) = self.accounts.get_mut(&id) {
+                account.free = account.free.saturating_sub(taken);
+            }
+        }
         if let Some(account) = self.accounts.get_mut(&account) {
-            account.free = account.free.saturating_sub(taken);
             account.open = account.open.saturating_add(1);
         }
     }

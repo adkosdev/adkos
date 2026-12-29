@@ -97,7 +97,8 @@ protocol directory = 53 @since(0) {
     @1 open(path: string<MAX_PATH>, how: How, rights: Rights) -> (file: handle<open_file>) ! Failure;
     /// A channel to a directory below, or to this same one if the path is empty.
     /// `most` channels may come from it at once, set apart from those of this
-    /// one; if absent, they count for this one.
+    /// one; if absent, they count for this one, and the service lets only a
+    /// part of what it has come from it.
     @2 enter(path: string<MAX_PATH>, rights: Rights, most: u32?) -> (directory: handle<directory>) ! Failure;
     /// What comes after a name that was told, there or not any more, or from the
     /// first if it is empty, and whether more follows. The order is the service's
