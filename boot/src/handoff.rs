@@ -89,7 +89,6 @@ pub fn prepare(
     command_line: &'static [u8],
     verified: &Verified,
 ) -> Result<Handoff, BootError> {
-    arch::prepare_cpu().map_err(BootError::CpuUnsupported)?;
     let info = allocate_info(firmware)?;
     let display = firmware.display();
     let (pci, takeover) = prepare_dma_block(firmware, display.is_usable());
