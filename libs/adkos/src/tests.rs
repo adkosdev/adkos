@@ -439,6 +439,31 @@ fn a_directory_is_told_page_by_page_up_to_the_most() {
     assert_eq!(paged(usize::MAX, endless), bad);
 }
 
+#[test]
+fn a_directory_is_removed_only_once_it_is_known_to_be_one() {
+    use crate::files::{Fault, Kind, Refusal, either};
+    use adkos_protocols::directory::Failure;
+    let failed = |failure| Err(Fault::Failed(Refusal::Directory(failure)));
+    let both = [Kind::File, Kind::Directory];
+    for (of_file, result, kinds) in [
+        (Ok(()), Ok(()), &both[..1]),
+        (failed(Failure::IsDirectory), Ok(()), &both),
+        (
+            failed(Failure::Refused),
+            failed(Failure::Refused),
+            &both[..1],
+        ),
+    ] {
+        let asked = std::cell::RefCell::new(std::vec::Vec::new());
+        let removed = either(|kind| {
+            asked.borrow_mut().push(kind);
+            if kind == Kind::File { of_file } else { Ok(()) }
+        });
+        assert_eq!(removed, result);
+        assert_eq!(asked.into_inner(), kinds);
+    }
+}
+
 /// Gives a file of `len` bytes, 1000 at a time.
 fn holding(
     len: usize,

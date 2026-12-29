@@ -27,7 +27,7 @@ use adkos_protocols::directory::{
 };
 use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE, Text, Wire, reply};
 
-use crate::channels::{Channels, Directory, MAX_CHANGED, MAX_CHANNELS, MAX_FROM_ONE};
+use crate::channels::{Channels, Directory, MAX_CHANGED, MAX_CHANNELS, MAX_FROM_ONE, MAX_OF_USERS};
 use crate::directory::{Pairs, Service};
 use crate::open_file::Memories;
 use crate::tests::{files_on, mounted, new_files};
@@ -150,11 +150,16 @@ impl<'d> Served<'d> {
     }
 
     fn lend(&mut self, channel: u64, owner: Owner, most: usize) {
+        self.lend_to((channel, false), owner, most);
+    }
+
+    fn lend_to(&mut self, (channel, is_users): (u64, bool), owner: Owner, most: usize) {
         let rights = Rights::ALL;
         let directory = Directory {
             channel,
             owner,
             rights,
+            is_users,
         };
         let most = u32::try_from(most).unwrap();
         self.channels.lend(directory, most);
@@ -384,6 +389,65 @@ fn nobody_reaches_the_tree_of_the_users_service() {
 }
 
 #[test]
+fn the_users_service_reaches_its_tree_and_nothing_beside_it() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    served.lend_to((2, true), ROOT, 256);
+    let no = Err(Failure::Refused);
+    for path in ["home", "home/a", "new"] {
+        assert_eq!(served.about(2, path).map(drop), no);
+        assert_eq!(served.enter(2, path, READ, None).map(drop), no);
+        assert_eq!(served.open(2, path, How::MAKE, READ).map(drop), no);
+        assert_eq!(served.make(2, path), no);
+        assert_eq!(served.remove(2, path, Kind::Directory), no);
+    }
+    assert_eq!(served.list(2, "").map(drop), no);
+    let same = served.enter(2, "", READ, None).unwrap();
+    assert_eq!(served.about(same, "home").map(drop), no);
+    assert_eq!(served.list(same, "").map(drop), no);
+
+    assert_eq!(served.make(2, "users"), Err(Failure::Exists));
+    served.make(2, "users/ana").unwrap();
+    assert_eq!(served.move_to(2, "users/ana", "ana", false), no);
+    assert_eq!(served.move_to(2, "home", "users/home", false), no);
+    let below = served.enter(2, "users", READ, None).unwrap();
+    assert_eq!(served.names(below), ["ana"]);
+    assert!(served.about(below, "ana").is_ok());
+
+    let (ana, _) = served.files.lookup("/users/ana").unwrap();
+    let next = served.files.next_owner().unwrap();
+    let mut key = [0; FILE_KEY];
+    (key[0], key[1]) = (2, 1);
+    let locked = (ana, &b"key"[..]);
+    let made = served
+        .files
+        .create_with_key(locked, Made::File, (next, key), 0);
+    made.unwrap();
+    let read = served.open(2, "users/ana/key", NONE, READ);
+    assert_eq!(read.map(drop), no);
+    assert_eq!(served.remove(2, "users/ana/key", Kind::File), Ok(()));
+}
+
+#[test]
+fn programs_that_take_every_channel_leave_max_of_users_for_the_users_service() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    served.channels = Channels::of_volume(1, 2);
+    let full = Err(Failure::Full);
+    for (channel, path, most) in [
+        (1, "home", MAX_CHANNELS - MAX_OF_USERS),
+        (2, "users", MAX_OF_USERS),
+    ] {
+        for _ in 0..most {
+            served.enter(channel, path, READ, None).unwrap();
+        }
+        for _ in 0..MAX_CHANNELS * 10 {
+            assert_eq!(served.enter(channel, path, READ, None), full);
+        }
+    }
+}
+
+#[test]
 fn nothing_is_done_without_its_right() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);
@@ -543,6 +607,7 @@ fn removed_while(at: u32, is_damage: bool) -> (bool, bool) {
         channel: HOME,
         owner: ROOT,
         rights: Rights::ALL,
+        is_users: false,
     };
     channels.lend(whole, 1);
     let remove = RemoveRequest::default().with_path(Text("d"));

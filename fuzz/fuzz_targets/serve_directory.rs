@@ -227,6 +227,7 @@ fuzz_target!(|data: &[u8]| {
         channel: HOME,
         owner,
         rights: Rights::ALL,
+        is_users: false,
     };
     channels.lend(home, MOST);
     let mut ends = Ends(HOME);

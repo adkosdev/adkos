@@ -188,19 +188,23 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
             channel,
             owner,
             rights: enter.rights,
+            is_users: here.is_users,
         };
         self.channels.enter(here.channel, entered, enter.most);
         Ok(EnterResponse::default().with_directory(Handle::new(given)))
     }
 
     /// The names that follow in a directory, and whether more do. The tree of
-    /// the users service is not told.
+    /// the users service is not told, nor what is beside it to that one.
     fn list(
         &mut self,
         here: Directory,
         list: &ListRequest<'_>,
     ) -> Result<(Vec<Listed>, bool), Failure> {
         allow(here, Rights::READ)?;
+        if here.is_users && here.owner == ROOT {
+            return Err(Failure::Refused);
+        }
         let most = MAX_ENTRIES.saturating_add(2);
         let after = list.after.0.as_bytes();
         let listed = self.files.list_after(here.owner, after, most);
@@ -258,7 +262,11 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
         let removed = match self.files.lookup_in(place.0, name) {
             Err(Error::Refused(_)) => None,
             found => {
-                let (owner, inode) = in_clear(found)?;
+                let (owner, inode) = if here.is_users {
+                    found.map_err(failure)?
+                } else {
+                    in_clear(found)?
+                };
                 match (inode.kind, remove.kind) {
                     (inode::Kind::Directory, Kind::File) => return Err(Failure::IsDirectory),
                     (kind, Kind::Directory) if kind != inode::Kind::Directory => {
@@ -332,9 +340,9 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
         let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
         let mut directory = here.owner;
         for part in above.split('/').filter(|part| !part.is_empty()) {
-            directory = self.child(not_private((directory, part))?)?.0;
+            directory = self.child(in_reach(here, (directory, part))?)?.0;
         }
-        not_private((directory, name))
+        in_reach(here, (directory, name))
     }
 
     /// What is at a path below `here`, or that directory if it is empty.
@@ -362,13 +370,10 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
     }
 }
 
-/// Refuses the tree of the users service, which serves it itself.
-fn not_private(place: Place<'_>) -> Result<Place<'_>, Failure> {
-    if place == (ROOT, PRIVATE) {
-        Err(Failure::Refused)
-    } else {
-        Ok(place)
-    }
+/// Refuses the tree of the users service to all others, and all else to it.
+fn in_reach(here: Directory, place: Place<'_>) -> Result<Place<'_>, Failure> {
+    let is_theirs = place.0 != ROOT || (place.1 == PRIVATE) == here.is_users;
+    is_theirs.then_some(place).ok_or(Failure::Refused)
 }
 
 /// What was found, unless it has a key of its own.

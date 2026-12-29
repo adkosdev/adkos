@@ -10,7 +10,6 @@ use core::fmt::{self, Write};
 
 use adkos_console::Editor;
 use adkos_crypto::Secret;
-use adkos_protocols::directory::Failure;
 use adkos_shell::Echo;
 use adkos_shell::asked::{Asked, asked};
 use adkos_shell::disk;
@@ -225,18 +224,6 @@ pub fn sorted(
         each(entry(name, about));
     }
     gathered
-}
-
-/// Removes a file or an empty directory with `remove`, which takes the kind of
-/// what is to go. A file is tried first, as what is damaged is one.
-pub fn remove_either(
-    remove: impl Fn(files::Kind) -> Result<(), files::Fault>,
-) -> Result<(), files::Fault> {
-    let is_directory = files::Refusal::Directory(Failure::IsDirectory);
-    match remove(files::Kind::File) {
-        Err(fault) if fault == files::Fault::Failed(is_directory) => remove(files::Kind::Directory),
-        removed => removed,
-    }
 }
 
 /// Why the kernel's namespace did not answer a query.

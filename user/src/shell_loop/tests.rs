@@ -5,6 +5,7 @@ use alloc::string::ToString;
 use core::cell::{Cell, RefCell};
 
 use adkos_console::STOP;
+use adkos_protocols::directory::Failure;
 use adkos_protocols::{account, install, socket};
 use adkos_shell::help::Help;
 use adkos_wire::{Handle, Header, Text, Wire};
@@ -662,33 +663,5 @@ fn a_listing_is_in_order_and_what_was_found_is_told_when_it_fails() {
         let listed = sorted(gather, &mut |entry| names.push(String::from(entry.name)));
         assert_eq!(listed, result);
         assert_eq!(names, ["B", "a", "a.b", "b"]);
-    }
-}
-
-#[test]
-fn a_directory_is_removed_only_once_it_is_known_to_be_one() {
-    let answer = |of_file, asked: &RefCell<Vec<files::Kind>>| {
-        remove_either(|kind| {
-            asked.borrow_mut().push(kind);
-            if kind == files::Kind::File {
-                of_file
-            } else {
-                Ok(())
-            }
-        })
-    };
-    let failed = |failure| Err(files::Fault::Failed(files::Refusal::Directory(failure)));
-    let (file, both) = (
-        files::Kind::File,
-        [files::Kind::File, files::Kind::Directory],
-    );
-    for (of_file, result, kinds) in [
-        (Ok(()), Ok(()), &[file][..]),
-        (failed(Failure::IsDirectory), Ok(()), &both),
-        (failed(Failure::Refused), failed(Failure::Refused), &[file]),
-    ] {
-        let asked = RefCell::default();
-        assert_eq!(answer(of_file, &asked), result);
-        assert_eq!(asked.into_inner(), kinds);
     }
 }

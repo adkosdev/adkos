@@ -85,7 +85,13 @@ block drivers must report and, once the scenario types the disk password,
 
 `files` also holds a channel to `users`. Paths whose first component is
 `users` are served only to `users`, and `users` gets nothing else; any other
-request answers `Denied`.
+request is refused. `users` reaches the records of the accounts through
+`directory` and `open_file` ([files.md](../files.md)), with two channels set apart
+for it, so that programs that hold all the others keep nobody from an account.
+It puts each record in the place of the old one in one step. When the volume has
+no room for a second copy, it writes over the record, which is as long, in one
+call: `files` does a write over all of a file of a block where the block is, whole
+or not at all, so wrong passwords are counted on a full volume too.
 
 On that channel, and on no other, `files` also serves the `sealed` protocol of
 `idl/sealed.adl`, for directories and files with [a key of their

@@ -113,6 +113,21 @@ pub fn remove(directory: u64, path: &str, kind: Kind) -> Result<(), Fault> {
     done(directory, &directory::Request::Remove(remove))
 }
 
+/// Removes a file or an empty directory, whichever is at `path`.
+pub fn remove_any(directory: u64, path: &str) -> Result<(), Fault> {
+    either(|kind| remove(directory, path, kind))
+}
+
+/// Calls `remove` with the kind of what is to go. A file is tried first, as
+/// what is damaged is one.
+pub(super) fn either(remove: impl Fn(Kind) -> Result<(), Fault>) -> Result<(), Fault> {
+    let is_directory = Refusal::Directory(directory::Failure::IsDirectory);
+    match remove(Kind::File) {
+        Err(fault) if fault == Fault::Failed(is_directory) => remove(Kind::Directory),
+        removed => removed,
+    }
+}
+
 /// Moves what is at `path` to `to`, over a file there only if `replace`.
 pub fn move_to(directory: u64, path: &str, to: &str, replace: bool) -> Result<(), Fault> {
     let moved = directory::MoveToRequest::default()

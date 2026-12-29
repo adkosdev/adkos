@@ -426,6 +426,40 @@ fn a_full_disk_tells_no_room() {
 }
 
 #[test]
+fn what_goes_over_all_of_a_small_file_is_written_on_a_full_disk() {
+    let mut disk = Memory::new(1024);
+    let mut served = Served::new(&mut disk);
+    let asked = Asked(READ.union(WRITE).0);
+    let counter = served.open(HOME, "counter", How::MAKE, asked).unwrap();
+    served.write(counter, Some(0), b"0001").unwrap();
+    let file = served.file(WRITE);
+    let region = served.lend_memory(file, MEMORY, vec![1; MAX_MOVED as usize]);
+    let place = (region.unwrap(), 0);
+    let mut len = MAX_MOVED;
+    while len > 0 {
+        if served.write_from(file, None, place, len).is_err() {
+            len /= 2;
+        }
+    }
+    let mut made = 0..;
+    while served
+        .make(HOME, &format!("d{}", made.next().unwrap()))
+        .is_ok()
+    {}
+    let full = Err(Failure::NoRoom);
+    let aside = served.open(HOME, "counter", How::ASIDE, Asked::WRITE);
+    assert_eq!(aside, Err(Refusal::NoRoom));
+    for (offset, data) in [(1, &b"002"[..]), (0, b"000"), (4, b"x")] {
+        assert_eq!(served.write(counter, Some(offset), data), full);
+    }
+    assert_eq!(served.read(counter, 0, 9), Ok(b"0001".to_vec()));
+    for data in [b"0002", b"0003", b"0000"] {
+        assert_eq!(served.write(counter, Some(0), data), Ok(0));
+        assert_eq!(served.read(counter, 0, 9), Ok(data.to_vec()));
+    }
+}
+
+#[test]
 fn a_date_stays_until_the_file_changes_again() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);

@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use adkos_abi::{CHANNEL_DEPTH, SERVICE_MESSAGES};
 use adkos_fs::v7::extents::Owner;
+use adkos_fs::v7::files::ROOT;
 use adkos_protocols::directory::{MAX_ENTRIES, Rights};
 use adkos_protocols::open_file;
 
@@ -27,6 +28,11 @@ const _: () = assert!((MAX_CHANNELS + FIXED) * CHANNEL_DEPTH == SERVICE_MESSAGES
 /// all.
 pub const MAX_FROM_ONE: usize = MAX_CHANNELS / 2;
 
+/// How many of them are set apart for the users service, which has one open at
+/// a time and another that closes meanwhile: programs that take all the rest
+/// never keep anybody from an account.
+pub const MAX_OF_USERS: usize = 2;
+
 /// How many changed names a directory that is watched keeps until they are
 /// taken.
 pub const MAX_CHANGED: usize = 64;
@@ -40,6 +46,9 @@ pub struct Directory {
     pub channel: u64,
     pub owner: Owner,
     pub rights: Rights,
+    /// Whether it is lent to the users service, whose tree is all that it
+    /// reaches and nobody else does.
+    pub is_users: bool,
 }
 
 /// What a channel to a file is for.
@@ -85,6 +94,7 @@ pub type Changes = (Vec<String>, bool, bool);
 struct Channel {
     owner: Owner,
     rights: Rights,
+    is_users: bool,
     account: u64,
     what: What,
 }
@@ -158,6 +168,27 @@ pub struct Channels {
 }
 
 impl Channels {
+    /// The two that `files` starts with, for the whole volume: that of the
+    /// `shell`, but for the tree of the users service, and that of `users`, for
+    /// that tree alone.
+    #[must_use]
+    pub fn of_volume(shell: u64, users: u64) -> Self {
+        let mut channels = Self::default();
+        for (channel, is_users, most) in [
+            (shell, false, MAX_CHANNELS.saturating_sub(MAX_OF_USERS)),
+            (users, true, MAX_OF_USERS),
+        ] {
+            let whole = Directory {
+                channel,
+                owner: ROOT,
+                rights: Rights::ALL,
+                is_users,
+            };
+            channels.lend(whole, u32::try_from(most).unwrap_or(0));
+        }
+        channels
+    }
+
     /// Adds a channel to a directory that comes from no other, from which up to
     /// `most` may.
     pub fn lend(&mut self, directory: Directory, most: u32) {
@@ -178,6 +209,7 @@ impl Channels {
             channel,
             owner: open.owner,
             rights: open.rights,
+            is_users: open.is_users,
         })
     }
 
@@ -241,6 +273,7 @@ impl Channels {
         let opened = Channel {
             owner: file.owner,
             rights: file.rights,
+            is_users: false,
             account,
             what,
         };
@@ -526,6 +559,7 @@ impl Channels {
         let opened = Channel {
             owner: directory.owner,
             rights: directory.rights,
+            is_users: directory.is_users,
             account,
             what: What::Directory(None),
         };

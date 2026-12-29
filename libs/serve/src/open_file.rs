@@ -134,8 +134,17 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
         Ok(WriteResponse::default().with_offset(offset))
     }
 
+    /// Writes `data` at `offset`. When the volume has no room for a copy of it,
+    /// and it goes over all that a small file holds, it is written where that
+    /// was: what counts wrong passwords goes on in a full volume.
     fn put(&mut self, file: File, offset: u64, data: &[u8]) -> Result<(), Failure> {
-        let written = self.files.write(file.owner, offset, data, self.now);
+        let mut written = self.files.write(file.owner, offset, data, self.now);
+        if written == Err(Error::Full) && offset == 0 && file.aside.is_none() {
+            let inode = self.files.open(file.owner).map_err(failure)?;
+            if inode.size <= data.len() as u64 {
+                written = self.files.replace(file.owner, data, self.now);
+            }
+        }
         self.channels.written(file.owner);
         written.map_err(failure)
     }

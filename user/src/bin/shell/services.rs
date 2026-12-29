@@ -91,7 +91,7 @@ impl Files for Storage {
     }
 
     fn remove(&self, path: &str) -> Result<(), Fault> {
-        shell_loop::remove_either(|kind| files::remove(FILES, below(path), kind))
+        files::remove_any(FILES, below(path))
     }
 
     fn rename(&self, path: &str, to: &str, replaces: bool) -> Result<(), Fault> {
