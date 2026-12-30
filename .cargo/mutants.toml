@@ -46,6 +46,7 @@ examine_globs = [
     "libs/secure-boot/src/*.rs",
     "libs/shell/src/steps.rs",
     "libs/shell/src/asked.rs",
+    "libs/tpm/src/endorsement.rs",
     "libs/tpm/src/revocation.rs",
     "libs/vault/src/*.rs",
     "libs/vault/src/account/manage.rs",

@@ -80,13 +80,11 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
     ) -> Result<(adkos_tpm::Primary, Vec<u8>), Failure> {
         let answer = self.call(&adkos_tpm::primary(profile))?;
         let handle = adkos_tpm::handle(&answer).map_err(|_| "refused")?;
-        match adkos_tpm::primary_key(&answer, profile) {
-            Ok(primary) => Ok((primary, answer)),
-            Err(_) => {
-                self.device.flush(handle);
-                Err("bad tpm key")
-            }
-        }
+        let primary = adkos_tpm::primary_key(&answer, profile).map_err(|_| {
+            self.device.flush(handle);
+            "bad tpm key"
+        })?;
+        Ok((primary, answer))
     }
 
     /// The mode the loader measured into PCR 13 in the `hash` bank; a boot

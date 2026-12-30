@@ -13,7 +13,7 @@
 //!
 //! Crypto: wraps adkos-crypto
 //!
-//! Attack: `fuzz tpm_responses`, mutants over the crate, every survivor killed
+//! Attack: `fuzz tpm_responses`, `mutants libs/tpm/src/endorsement.rs`
 
 use alloc::vec::Vec;
 
@@ -143,18 +143,24 @@ impl Certifier {
         let (share, seed) = kdfe(EK_HASH, b"DUPLICATE\0", ephemeral, ek_point)?;
         let public = certifier_public(key, blind);
         let name = name(EK_HASH, &public);
-        let sensitive = Command(Vec::new())
-            .u16(KEYED_HASH)
-            .u16(0)
-            .sized(blind)
-            .sized(key)
-            .0;
+        let len = 32u16.to_be_bytes();
+        let sensitive = Secret::new(
+            [
+                &KEYED_HASH.to_be_bytes()[..],
+                &[0; 2],
+                &len,
+                blind,
+                &len,
+                key,
+            ]
+            .concat(),
+        );
         let secret = Command(Vec::new())
             .sized(&share[..32])
             .sized(&share[32..])
             .0;
         Some(Self {
-            duplicate: wrap(seed.expose(), &name, &sensitive)?,
+            duplicate: wrap(seed.expose(), &name, sensitive.expose())?,
             public,
             secret,
         })
