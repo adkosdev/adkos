@@ -498,10 +498,16 @@ open with its password alone either: the shell says why and asks for the recover
   counter could not be recorded stays.
 - An older copy is out of step all the same: it asks for the code for that first,
   after its own warning, and then for the code to be read.
-- No account opens, since the count of its wrong passwords could not be kept
-  ([known debt](debt.md#known-debt)). The TPM is capped as on any other boot,
-  and its release index is not raised nor its lockout auth set. What a reseal did
-  in it before stays, and the seals it replaced are dropped if the disk took the
+- Accounts open to be read. The count of wrong passwords goes on from the one the
+  volume has, in memory, so the waits are the same during the boot and start from
+  the volume's again on the next. That gives whoever has the recovery code no more
+  tries than putting an older copy back on every boot does. An account
+  whose own password does not open it yet, since it was never unlocked or the
+  disk was sealed again with a new machine secret, stays closed, as every account
+  does after an update that raises the release, since the raise waits for the disk
+  ([known debt](debt.md#known-debt)).
+- The TPM is capped as on any other boot, and its release index is not raised nor
+  its lockout auth set. What a reseal did in it before stays, and the seals it replaced are dropped if the disk took the
   new header.
 - On the next boot the disk opens with its password alone if it takes writes and
   is in step with the counter.

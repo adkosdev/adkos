@@ -509,10 +509,10 @@ impl wire::Wire<'_> for ResealResponse {
 /// Asks whether the opened volume may be served to be read only, since it
 /// cannot record the boot counter: the disk refuses writes, or a newer
 /// release changed the volume. `users` answers once the person at the shell
-/// typed the disk's recovery code, and opens no account. The counter does
-/// not move, and `files` writes nothing more in the volume until the next
-/// boot. With `kept` the disk refused the header it was answered, or was
-/// not given it.
+/// typed the disk's recovery code, and then opens accounts to be read. The
+/// counter does not move, and `files` writes nothing more in the volume
+/// until the next boot. With `kept` the disk refused the header it was
+/// answered, or was not given it.
 ///
 /// Fails with [`Failure`].
 pub const ONLY_READ: u32 = 6;

@@ -82,9 +82,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     }
 
     /// [`Self::remove_replaced_revocation`], once the volume was accepted with
-    /// its machine secret.
+    /// its machine secret, to be written too.
     pub(super) fn remove_old_revocation(&mut self) {
-        if self.machine.is_ok() {
+        if self.machine.is_ok() && self.desk.check_writable().is_ok() {
             self.remove_replaced_revocation();
         }
     }

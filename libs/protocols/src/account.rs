@@ -60,7 +60,7 @@ pub enum Disk {
     OutOfStep,
     /// `start` or `reseal` opened the disk, but it takes no writes, so it
     /// cannot record the boot counter. It waits for the recovery code, as
-    /// one `out_of_step` does, to be read only, without its accounts.
+    /// one `out_of_step` does, to be read only, its accounts too.
     OnlyRead,
 }
 
