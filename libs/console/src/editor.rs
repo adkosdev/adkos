@@ -169,6 +169,8 @@ impl History {
 pub struct Editor {
     line: Line,
     cursor: usize,
+    /// The cell of the cursor and the cells of the line, as echoed.
+    echoed: (usize, usize),
     keys: Keys,
     /// The bytes of a character read so far, wiped once it is whole or the line
     /// ends.
@@ -201,6 +203,7 @@ impl Editor {
         Self {
             line: Line::EMPTY,
             cursor: 0,
+            echoed: (0, 0),
             keys: Keys::Text,
             letter: [0; 4],
             history: History {
@@ -242,7 +245,7 @@ impl Editor {
     /// the echo has moved past its end, and [`finish`](Self::finish) starts
     /// the next one.
     pub fn key(&mut self, key: u8, echo: &mut impl FnMut(&[u8])) -> bool {
-        let (cursor, len) = (self.cell(), self.line.cells(MAX_LINE));
+        let (cursor, (cell, len)) = (self.cursor, self.echoed);
         let mut keys = core::mem::replace(&mut self.keys, Keys::Text);
         if matches!(keys, Keys::Letter(..)) && !continues(key) {
             self.miss(Missed::Character);
@@ -251,7 +254,7 @@ impl Editor {
         }
         match (keys, key) {
             (_, b'\n' | b'\r') => {
-                move_cursor(echo, len.saturating_sub(cursor), b'C');
+                move_cursor(echo, len.saturating_sub(cell), b'C');
                 echo(b"\n");
                 return true;
             }
@@ -272,11 +275,12 @@ impl Editor {
             _ => {}
         }
         if let Some(from) = self.changed.take() {
-            self.redraw(cursor, len, from, echo);
-        } else {
-            let now = self.cell();
-            move_cursor(echo, now.saturating_sub(cursor), b'C');
-            move_cursor(echo, cursor.saturating_sub(now), b'D');
+            self.redraw(from, echo);
+        } else if self.cursor != cursor {
+            let now = self.line.cells(self.cursor);
+            move_cursor(echo, now.saturating_sub(cell), b'C');
+            move_cursor(echo, cell.saturating_sub(now), b'D');
+            self.echoed.0 = now;
         }
         false
     }
@@ -291,6 +295,7 @@ impl Editor {
         self.line.len = 0;
         self.letter.zeroize();
         (self.cursor, self.back, self.keys) = (0, 0, Keys::Text);
+        self.echoed = (0, 0);
         self.missed = None;
     }
 
@@ -309,11 +314,6 @@ impl Editor {
             (b'3', b'~') => self.remove(),
             _ => {}
         }
-    }
-
-    /// The cell that the cursor is at.
-    fn cell(&self) -> usize {
-        self.line.cells(self.cursor)
     }
 
     /// Reads `key` as the byte of a character after its first `held` ones,
@@ -376,21 +376,22 @@ impl Editor {
         self.changed = Some(self.changed.map_or(index, |changed| changed.min(index)));
     }
 
-    /// Redraws the line from the byte `from`, where the text changed, when the
-    /// cursor was at the cell `cursor` in a line of `len` cells: blanks what the old line had past
-    /// the new end and leaves the cursor at its new place.
+    /// Redraws the line from the byte `from`, where the text changed: blanks what the old line
+    /// had past the new end and leaves the cursor at its new place.
     #[expect(
         clippy::indexing_slicing,
         clippy::arithmetic_side_effects,
         reason = "the text changes at or before the old cursor and the new end, the old line is at most MAX_LINE long, and the new cursor is inside the new line"
     )]
-    fn redraw(&self, cursor: usize, len: usize, from: usize, echo: &mut impl FnMut(&[u8])) {
-        let now = self.line.cells(MAX_LINE);
-        move_cursor(echo, cursor - self.line.cells(from), b'D');
+    fn redraw(&mut self, from: usize, echo: &mut impl FnMut(&[u8])) {
+        let (old, len) = self.echoed;
+        let (cell, now) = (self.line.cells(self.cursor), self.line.cells(MAX_LINE));
+        move_cursor(echo, old - self.line.cells(from), b'D');
         echo(&self.line.text()[from..]);
         let blank = len.saturating_sub(now);
         echo(&BLANKS[..blank]);
-        move_cursor(echo, now + blank - self.cell(), b'D');
+        move_cursor(echo, now + blank - cell, b'D');
+        self.echoed = (cell, now);
     }
 }
 
