@@ -141,6 +141,21 @@ fn an_edited_line_stops_at_max_line() {
     assert_eq!((editor.line(), editor.missed()), (&b"c"[..], None));
 }
 
+/// A letter of several bytes that does not fit whole is not cut.
+#[test]
+fn a_letter_past_max_line_is_left_out_whole() {
+    let mut editor = Editor::new();
+    let mut echo = |_: &[u8]| {};
+    let typed = std::format!("a{}", "ñ".repeat(MAX_LINE / 2));
+    for key in typed.bytes() {
+        assert!(!editor.key(key, &mut echo));
+    }
+    let held = &typed.as_bytes()[..MAX_LINE - 1];
+    assert_eq!((editor.line(), editor.missed()), (held, Some(Missed::End)));
+    assert!(!editor.key(b'b', &mut echo));
+    assert_eq!(editor.line().len(), MAX_LINE);
+}
+
 /// The keys read from `ahead` until `later`, those typed once the program
 /// ended, runs out.
 fn read(ahead: &mut Ahead, later: &[u8]) -> Vec<u8> {
