@@ -150,6 +150,11 @@ fn read(ahead: &mut Ahead, later: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+/// Whether a line was lost, when the last one lost ended.
+fn lost(ahead: &mut Ahead) -> bool {
+    ahead.lost(|| Err(()))
+}
+
 fn keep(ahead: &mut Ahead, keys: &[u8]) {
     assert!(!keys.iter().any(|&key| ahead.stops(key)));
 }
@@ -162,20 +167,39 @@ fn keys_typed_ahead_stop_at_max_ahead() {
     full[MAX_AHEAD - 1] = b'\n';
     keep(&mut ahead, &full);
     assert_eq!(read(&mut ahead, b"ls"), [&full[..], b"ls"].concat());
+    assert!(!lost(&mut ahead));
     for count in [MAX_AHEAD, 10 * MAX_AHEAD, millions] {
         let long = std::vec![b'x'; count];
         keep(&mut ahead, b"one\n");
         keep(&mut ahead, &long);
-        assert_eq!(read(&mut ahead, b"xx\nls\n"), b"one\nls\n", "{count}");
-        keep(&mut ahead, b"one\n");
-        keep(&mut ahead, &long);
         keep(&mut ahead, b"\ntwo\n");
-        assert_eq!(read(&mut ahead, b"ls\n"), b"one\ntwo\nls\n", "{count}");
+        assert!(!lost(&mut ahead), "{count}: a line is still kept");
+        assert_eq!(read(&mut ahead, b""), b"one\n", "{count}");
+        assert!(lost(&mut ahead) && !lost(&mut ahead), "{count}");
+        keep(&mut ahead, b"three\n");
+        assert_eq!(read(&mut ahead, b"ls\n"), b"three\nls\n", "{count}");
+        assert!(!lost(&mut ahead), "{count}");
     }
-    keep(&mut ahead, &[b'x'; MAX_AHEAD]);
-    keep(&mut ahead, b"\nls\n");
-    assert_eq!(read(&mut ahead, b""), b"ls\n");
+    for (dropped, later) in [
+        (&b"r"[..], &b"est of it\nls\n"[..]),
+        (b"rest", b" of it\nls\n"),
+        (b"rest\ntw", b"o\nls\n"),
+    ] {
+        keep(&mut ahead, &full);
+        keep(&mut ahead, dropped);
+        assert_eq!(read(&mut ahead, b""), full);
+        let mut later = later.iter().copied();
+        assert!(ahead.lost(|| later.next().ok_or(())));
+        assert!(later.eq(*b"ls\n"), "the line that comes next is whole");
+        keep(&mut ahead, b"ls\n");
+        assert_eq!(read(&mut ahead, b""), b"ls\n");
+    }
+    keep(&mut ahead, &full);
+    keep(&mut ahead, b"\n");
+    assert_eq!(read(&mut ahead, b""), full);
+    assert!(lost(&mut ahead));
     keep(&mut ahead, &[b'x'; MAX_AHEAD + 1]);
     ahead.zeroize();
+    assert!(!lost(&mut ahead));
     assert_eq!(read(&mut ahead, b"ls"), b"ls");
 }

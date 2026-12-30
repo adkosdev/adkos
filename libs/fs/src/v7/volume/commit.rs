@@ -208,14 +208,26 @@ impl<D: Device> Volume<D> {
     /// next call.
     pub fn commit(&mut self) -> Result<(), Error> {
         self.check_writable()?;
+        if self.is_changed() || self.is_logged() || self.half_written {
+            self.commit_always()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// [`Self::commit`], which writes on the disk also when nothing changed, so
+    /// that it answers whether the disk takes writes.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::commit`].
+    pub(in crate::v7) fn commit_always(&mut self) -> Result<(), Error> {
+        self.check_writable()?;
         if self.half_written {
             self.abort();
             return Err(Error::Device);
         }
         let was_logged = self.is_logged();
-        if !self.is_changed() && !was_logged {
-            return Ok(());
-        }
         self.keep();
         let prepared = match self.prepare() {
             Ok(prepared) => prepared,
@@ -364,25 +376,6 @@ impl<D: Device> Volume<D> {
             self.node(level, block).map(copy)
         } else {
             Ok(zeros())
-        }
-    }
-
-    /// Makes the volume read from the disk safe from a power loss: after a commit
-    /// that failed, only the disk's cache may hold it.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Volume::commit`].
-    pub fn secure(&mut self) -> Result<(), Error> {
-        self.recover()?;
-        if self.held.is_none() {
-            return Ok(());
-        }
-        self.check_writable()?;
-        if self.land() {
-            Ok(())
-        } else {
-            Err(Error::Device)
         }
     }
 

@@ -543,6 +543,17 @@ fn a_disk_asks_until_it_is_open() {
 }
 
 #[test]
+fn a_disk_open_only_to_be_read_is_told_from_any_other() {
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        answer(accounts::StartResponse::default().with_only_read(true)),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["right"]);
+    assert_eq!(person.seen, format!("{LOCKED}\n{OPEN_TO_READ}\n"));
+}
+
+#[test]
 fn a_disk_that_takes_no_writes_says_so_before_it_asks_for_the_code() {
     let users = scripted([
         disk(accounts::Disk::Locked),

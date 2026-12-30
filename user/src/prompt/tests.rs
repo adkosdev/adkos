@@ -161,6 +161,10 @@ impl Keys for Desk<'_> {
         self.keys.next().copied()
     }
 
+    fn lost(&mut self) -> bool {
+        false
+    }
+
     fn echo(&mut self, bytes: &[u8]) {
         self.screen.extend_from_slice(bytes);
     }

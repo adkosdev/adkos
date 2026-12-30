@@ -292,3 +292,81 @@ fn the_counter_does_not_move_for_a_disk_without_its_new_seal() {
     assert_eq!(world.chip.borrow().counter, counter);
     assert!(!world.disk.serving.get());
 }
+
+/// No counter tells an older copy apart there, so the code would prove nothing.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn without_a_tpm_a_volume_that_takes_no_writes_is_only_read_unasked() {
+    let world = World::default();
+    let [recovery, ..] = setup(&mut world.boot_without_tpm(), "ana", PASSWORD).unwrap();
+    world.disk.unwritable.set(true);
+    world.disk.writes_left.set(Some(0));
+    for typed in [PASSWORD, &recovery] {
+        let mut desk = world.boot_without_tpm();
+        assert_eq!(start(&mut desk, typed), Ok(()));
+        assert_eq!(state(&mut desk), State::Open);
+        assert_eq!(create(&mut desk, "eva", PASSWORD), Err(ONLY_READ));
+        assert_eq!(unlock(&mut desk), Ok(()));
+        assert_eq!(desk.next_anchor_check(), crate::FOREVER);
+    }
+}
+
+/// The recovery code typed in place of the password, which moves no counter,
+/// is not asked for again.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_volume_only_read_opened_with_its_code_asks_for_it_once() {
+    let (world, recovery) = ready();
+    world.disk.unwritable.set(true);
+    world.chip.borrow_mut().boot[0] = 9;
+    let tpm = kept_by_the_tpm(&world);
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, &recovery), Ok(()));
+    assert_eq!(state(&mut desk), State::Open);
+    assert_eq!(desk.desk.check_writable(), Err(ONLY_READ));
+    assert_eq!(unlock(&mut desk), Err("opened by recovery code"));
+    assert_eq!(kept_by_the_tpm(&world), tpm);
+}
+
+/// Its header was not checked against the boot counter, so the index it does
+/// not name may be the one of the current disk.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn an_older_copy_only_read_with_its_code_deletes_no_index() {
+    let (world, recovery) = ready();
+    let older = world.disk.copies.borrow().clone();
+    let lowest = world.disk.lowest.get();
+    let mut desk = world.boot();
+    start(&mut desk, PASSWORD).unwrap();
+    desk.renew_disk(PASSWORD, OTHER_PASSWORD).unwrap();
+    let current = world.disk.copies.replace(older);
+    let lowest = world.disk.lowest.replace(lowest);
+    let (boot, indexes) = (world.chip.borrow().boot[0], revocations(&world));
+    world.disk.unwritable.set(true);
+    world.chip.borrow_mut().boot[0] = 9;
+    assert_eq!(start(&mut world.boot(), &recovery), Ok(()));
+    assert_eq!(revocations(&world), indexes);
+
+    *world.disk.copies.borrow_mut() = current;
+    world.disk.lowest.set(lowest);
+    world.disk.unwritable.set(false);
+    world.chip.borrow_mut().boot[0] = boot;
+    assert_eq!(start(&mut world.boot(), OTHER_PASSWORD), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn without_a_tpm_a_header_the_disk_refuses_is_not_counted_on() {
+    let world = World::default();
+    setup(&mut world.boot_without_tpm(), "ana", PASSWORD).unwrap();
+    world.disk.copies.borrow_mut().as_mut().unwrap()[0].clear();
+    world.disk.worn.set(true);
+    let mut desk = world.boot_without_tpm();
+    assert_eq!(start(&mut desk, PASSWORD), Ok(()));
+    assert_eq!(desk.desk.check_writable(), Ok(()));
+    let Disk::Open(header) = &desk.disk else {
+        panic!("the disk is not open");
+    };
+    assert_eq!(header.generation(), world.disk.header().generation());
+    assert_eq!(unlock(&mut desk), Ok(()));
+}

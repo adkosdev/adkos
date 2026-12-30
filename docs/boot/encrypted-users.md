@@ -291,7 +291,8 @@ such as one for a post-quantum TPM, needs no new format.
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`new` or `open`, then
 `reseal` when the person has the disk sealed again, and
-`advance` after an `open` checked against the boot counter, below). `users`
+`advance` once the volume recorded the boot, answered 0 when the boot counter
+is not checked, below). `users`
 makes and reads the header, and `files` stores it. A header can take almost
 1 MiB, more than a message, so it goes in shared memory lent for the call
 (`user/src/headers.rs`): the receiver copies it once into its own memory and
@@ -444,7 +445,9 @@ While `files` waits for its answer, `users` serves the shell, which asks
   writes](../volume.md#an-older-disk)), or it refused the header it was sealed
   again with. `files` asks `users` (`only_read` of
   `idl/volume.adl`) instead of asking it to move the counter, and the shell says
-  what that means and asks for the recovery code, as for `out_of_step`. With it
+  what that means and asks for the recovery code, as for `out_of_step`; when the counter is not
+  checked, as without a TPM, it asks for none and the state is `open`, which the
+  shell says is only to be read. Then
   the files can be read, every change answers `read_only`, and accounts
   whose password or recovery key opens them unlock to read their items: `users` then keeps the counts of wrong passwords in
   memory, going on from those on the disk.

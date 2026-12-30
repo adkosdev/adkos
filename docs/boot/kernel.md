@@ -43,9 +43,24 @@ screen's, which never waits, leaves it held.
 ## Current limits
 
 - Only `x86_64` is supported.
-- An exception in the kernel is reported on the serial port, and on the boot
-  screen while it lasts, and stops that CPU;
-  only exceptions in user processes are recovered from.
+- Only exceptions in user processes are recovered from.
+
+## When the kernel fails
+
+On an exception in the kernel, a panic or a machine check, the CPU that failed
+stops the others with a non-maskable interrupt, so that a kernel that no longer
+holds its own rules writes nothing more, and reports the failure on the serial
+port and, while it lasts, on the boot screen, where the addresses of an
+exception are left out. It leaves the report for 2 to 10 seconds and restarts
+the machine (`core/src/stop.rs`): through the reset register of the ACPI FADT, or, when
+there is none or it does nothing, by a triple fault. A failure while it does
+so restarts the machine at once. The disk is left as by a power cut.
+
+In test mode the machine stays stopped and the screen shows the addresses too.
+A non-maskable interrupt from outside, such as a button of some servers, that
+finds a CPU in the kernel counts as a failure. A
+machine the kernel refuses, such as one whose CPU leaves the kernel readable,
+stays stopped in every mode: a restart would only refuse it again.
 
 ## Starting the other CPUs
 
@@ -95,8 +110,8 @@ Exceptions, NMIs and machine checks among them, arrive on a fault stack of the
 CPU instead, because one can land on the first instruction of an entry, with
 the page tables and the stack of user mode still loaded. The stub loads the
 kernel's page tables first. An exception from user mode then moves to the
-kernel stack of its thread and ends its program; one from the kernel is reported and stops
-the CPU, so none returns and they can share the stack.
+kernel stack of its thread and ends its program; one from the kernel, and
+a machine check wherever it lands, makes the [kernel fail](#when-the-kernel-fails), so none returns and they can share the stack.
 
 ## Physical memory zones
 
@@ -424,9 +439,13 @@ a code the program does not know reads as `Unknown`, never as a value.
   `receive` installs it. A sender keeps at most 16 messages queued in
   each direction of a channel, so a peer that reads slowly cannot take its
   sender's whole message quota from the sender's other channels, and a
-  sender flooding an end it shares leaves the others their room; a sender
-  at that depth, a
-  sender out of its message quota or an empty queue answers "would block",
+  sender flooding an end it shares leaves the others their room. It queues a
+  second message or more on a channel only while it may still send more than it
+  has queued on all of them, so peers that read nothing take half of its quota,
+  rounded up, and then one message each: a service that lends no messages, with
+  no more channels than half its quota, always has one for its disk and for each
+  client. A channel it closed counts until its messages are read. A sender at that
+  depth, a sender out of its message quota or an empty queue answers "would block",
   and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
   All processes and channels live in one table behind one lock for now;
