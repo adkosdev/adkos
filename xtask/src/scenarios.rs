@@ -957,6 +957,7 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
 /// never falls back to the legacy configuration ports, sees no PCI device
 /// and starts no driver, and the rest of the system still comes up.
 fn boots_without_acpi(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "stress\n")?;
     let mut session = Machine::new(esp.to_path_buf())
         .iommu(None)
         .option("-machine", "acpi=off")

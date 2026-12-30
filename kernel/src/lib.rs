@@ -63,7 +63,8 @@ const HEAP_CHECK_ITEMS: u64 = if cfg!(miri) { 4_096 } else { 65_536 };
 const IMPOSSIBLE_ALLOCATION: usize = 1 << 43;
 const THREADS: usize = 16;
 const THREAD_CHECK_SECONDS: u64 = 10;
-/// The boot's sleep, which the boot scenarios time against the host's clock.
+/// How long a boot with [`STRESS_OPTION`] or in test mode sleeps, which the
+/// boot scenarios time against the host's clock.
 const SLEEP_MS: u64 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,9 +342,13 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 hardware.timer_hz,
                 hardware.timer_input_hz
             )?;
-            writeln!(platform, "adkos: sleeping {SLEEP_MS} ms")?;
-            let elapsed = sleep(platform, SLEEP_MS);
-            writeln!(platform, "adkos: woke after {elapsed} ms")?;
+            let asked = has_option(boot.command_line, STRESS_OPTION);
+            let stressed = selftest || (asked && testing(mode));
+            if stressed {
+                writeln!(platform, "adkos: sleeping {SLEEP_MS} ms")?;
+                let elapsed = sleep(platform, SLEEP_MS);
+                writeln!(platform, "adkos: woke after {elapsed} ms")?;
+            }
             let deadline = check_deadline(hardware.timer_hz);
             let mut stage = Stage::start(platform);
             let threads = check_threads(platform, hardware.online, deadline)
@@ -356,8 +361,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
             report(platform, "user-mode", user)?;
             stage.done(platform, "user-mode")?;
             log_lock_cycles(platform, "user-mode")?;
-            let asked = options.clone().any(|option| option == STRESS_OPTION);
-            if selftest || (asked && testing(mode)) {
+            if stressed {
                 let stress = stress::check(platform, boot.initrd, deadline, false)
                     .map(|count| format!("processes={count}"));
                 report(platform, "stress", stress)?;
@@ -2416,6 +2420,19 @@ mod tests {
         assert_eq!(platform.console, "adkos: loader to drivers ms=290\n");
     }
 
+    /// `stress` counts only in a build for the boot scenarios.
+    #[test]
+    fn only_a_boot_that_checks_under_load_sleeps() {
+        let sleeps = |command_line| {
+            let mut platform = FakePlatform::new();
+            boot(&mut platform, command_line).unwrap();
+            platform.console.contains("adkos: sleeping 1000 ms\n")
+        };
+        assert!(!sleeps(""));
+        assert!(sleeps("selftest"));
+        assert_eq!(sleeps("stress"), cfg!(feature = "scenarios"));
+    }
+
     #[test]
     fn stage_times_are_in_milliseconds() {
         let mut platform = FakePlatform::new();
@@ -3002,7 +3019,7 @@ mod tests {
     #[test]
     fn start_skips_the_sleep_without_a_timer() {
         let mut platform = FakePlatform::new();
-        boot_with(&mut platform, "", None).unwrap();
+        boot_with(&mut platform, "selftest", None).unwrap();
         assert!(platform.console.contains("adkos: no timer\n"));
         assert_eq!(platform.ticks, 0);
     }
