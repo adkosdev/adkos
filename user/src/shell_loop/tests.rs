@@ -439,6 +439,7 @@ fn each_line_goes_to_the_service_of_its_step() {
         ("get net dns adkos.dev", "net"),
         ("check sys", "machine"),
         ("install disk sda --dry", "machine"),
+        ("erase disk sda", "install"),
         ("ls disk", "install"),
         ("run hello", "spawn hello after > run hello"),
         ("ls sys mem", "kernel /sys/mem"),

@@ -404,12 +404,16 @@ impl<L: Locks> System<L> {
     }
 
     pub(super) fn repay_message(&mut self, message: &Message) {
-        if let Some(sender) = message.sender {
-            let lent = Quota {
-                messages: 1,
-                ..Quota::default()
-            };
-            self.repay(sender, lent);
+        let Some((id, serial)) = message.sender else {
+            return;
+        };
+        if let Some(sender) = self
+            .processes
+            .get_mut(id)
+            .filter(|process| process.serial == serial)
+        {
+            sender.messages = sender.messages.saturating_add(1);
+            sender.unread = sender.unread.saturating_sub(1);
         }
     }
 }
