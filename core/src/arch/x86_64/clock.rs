@@ -53,6 +53,12 @@ pub fn milliseconds() -> Option<u64> {
     Some(LATEST.fetch_max(now, Ordering::Relaxed).max(now))
 }
 
+/// The milliseconds from the reading `start` of the counter to `end`, or `None` before [`start`].
+pub fn milliseconds_between(start: u64, end: u64) -> Option<u64> {
+    let scale = SCALE.load(Ordering::Acquire);
+    (scale != 0).then(|| Scale::milliseconds(scale, end.saturating_sub(start)))
+}
+
 /// The nanoseconds `counts` counts of the counter make, or `None` before [`start`]; meant for
 /// short spans, as the time between two timer ticks.
 pub fn nanoseconds(counts: u64) -> Option<u64> {

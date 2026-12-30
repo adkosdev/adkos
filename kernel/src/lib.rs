@@ -21,6 +21,7 @@ pub mod random;
 mod shares;
 mod soak;
 pub mod speculation;
+mod stage;
 mod stress;
 mod supervisor;
 mod terminal;
@@ -46,6 +47,7 @@ use lock::Locks;
 pub use lock_times::{LockCycles, LockTimes};
 pub use log::logged;
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary, wipe_stack};
+use stage::{Stage, log_since_loader};
 use terminal::KEYBOARD_LINE;
 pub use zones::{FreeFrames, Plan, Use, ZONE_MAPS, Zones};
 
@@ -163,6 +165,8 @@ pub trait Platform: Write + pci::Config {
     fn ticks(&self) -> u64;
     /// Milliseconds of the kernel's clock.
     fn milliseconds(&self) -> u64;
+    /// Milliseconds since the loader started, where the platform can tell.
+    fn since_loader(&self) -> Option<u64>;
     /// What the CPUs saw of the protections against speculation at their
     /// switches between programs, in a boot that counts them.
     fn switches(&self) -> Option<adkos_report::records::Switches> {
@@ -329,6 +333,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     report(platform, "heap", heap)?;
     match boot.hardware {
         Some(hardware) => {
+            log_since_loader(platform, "hardware")?;
             writeln!(
                 platform,
                 "adkos: cpus={} online={} io-apics={} apic={} clock={} timer={} Hz input={} Hz",
@@ -344,7 +349,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
             let elapsed = sleep(platform, SLEEP_MS);
             writeln!(platform, "adkos: woke after {elapsed} ms")?;
             let deadline = check_deadline(hardware.timer_hz);
-            let mut stage = Stage::start(platform, hardware.timer_hz);
+            let mut stage = Stage::start(platform);
             let threads = check_threads(platform, hardware.online, deadline)
                 .map(|cpus| format!("count={THREADS} cpus={cpus}"));
             report(platform, "threads", threads)?;
@@ -375,6 +380,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 return Ok(());
             }
             stage.done(platform, "drivers")?;
+            log_since_loader(platform, "drivers")?;
         }
         None => writeln!(platform, "adkos: no timer")?,
     }
@@ -509,31 +515,6 @@ pub fn window(log: &[u8], offset: u64, len: usize) -> &[u8] {
         .and_then(|offset| log.get(offset..))
         .unwrap_or_default();
     rest.get(..len).unwrap_or(rest)
-}
-
-/// Times the boot stages that run once the timer ticks.
-struct Stage {
-    started: u64,
-    timer_hz: u64,
-}
-
-impl Stage {
-    fn start(platform: &impl Platform, timer_hz: u32) -> Self {
-        Self {
-            started: platform.ticks(),
-            timer_hz: u64::from(timer_hz),
-        }
-    }
-
-    /// Logs `adkos: time <name> ms=<n>`, how long the stage since the last
-    /// one took, and starts the next.
-    fn done(&mut self, platform: &mut impl Platform, name: &str) -> fmt::Result {
-        let now = platform.ticks();
-        let thousandths = now.saturating_sub(self.started).saturating_mul(1000);
-        let ms = thousandths.checked_div(self.timer_hz).unwrap_or(0);
-        self.started = now;
-        writeln!(platform, "adkos: time {name} ms={ms}")
-    }
 }
 
 /// Writes the outcome of the check `name` in the line that `selftest` shows:
@@ -1922,6 +1903,8 @@ mod tests {
         ticks: u64,
         /// How long a tick of its clock is.
         tick_ms: u64,
+        /// How long the loader ran before the clock started, if it said.
+        loader_ms: Option<u64>,
         frames: KeptFrames,
         growing_heap: bool,
         spawned: usize,
@@ -2031,6 +2014,7 @@ mod tests {
             let words = vec![0; FrameAllocator::words(memory)].leak();
             Self {
                 tick_ms: 250,
+                loader_ms: None,
                 frames: KeptFrames(Some(FrameAllocator::new(memory, words, &storage))),
                 ..Self::default()
             }
@@ -2148,6 +2132,11 @@ mod tests {
 
         fn milliseconds(&self) -> u64 {
             self.ticks.saturating_mul(self.tick_ms)
+        }
+
+        fn since_loader(&self) -> Option<u64> {
+            self.loader_ms
+                .map(|before| before.saturating_add(self.milliseconds()))
         }
 
         fn wait_for_interrupt(&mut self) {
@@ -2425,18 +2414,26 @@ mod tests {
     }
 
     #[test]
+    fn times_the_boot_from_the_start_of_the_loader_when_it_is_known() {
+        let mut platform = FakePlatform::new();
+        log_since_loader(&mut platform, "hardware").unwrap();
+        assert_eq!(platform.console, "");
+        platform.loader_ms = Some(40);
+        platform.ticks += 1;
+        log_since_loader(&mut platform, "drivers").unwrap();
+        assert_eq!(platform.console, "adkos: loader to drivers ms=290\n");
+    }
+
+    #[test]
     fn stage_times_are_in_milliseconds() {
         let mut platform = FakePlatform::new();
-        let mut stage = Stage::start(&platform, 4);
+        let mut stage = Stage::start(&platform);
         platform.ticks += 3;
         stage.done(&mut platform, "one").unwrap();
         stage.done(&mut platform, "two").unwrap();
-        let mut unknown_rate = Stage::start(&platform, 0);
-        platform.ticks += 1;
-        unknown_rate.done(&mut platform, "three").unwrap();
         assert_eq!(
             platform.console,
-            "adkos: time one ms=750\nadkos: time two ms=0\nadkos: time three ms=0\n"
+            "adkos: time one ms=750\nadkos: time two ms=0\n"
         );
     }
 
