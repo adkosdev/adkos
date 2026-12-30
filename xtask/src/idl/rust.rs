@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use super::check::Context;
 use super::parse::{
-    Decl, Deprecation, Field, Method, Position, Protocol, Scalar, Size, Type, Variant,
+    Decl, Deprecation, Field, Method, Older, Position, Protocol, Scalar, Size, Type, Variant,
 };
 
 /// A number as Rust source: decimal when short, else hex in groups of four.
@@ -406,9 +406,15 @@ impl Writer<'_> {
             let call = format!("wire::Wire::encode(&self.{}, encoder)?;", field.name);
             match self.later(field.since) {
                 Some(level) => {
+                    let refused = match field.older {
+                        Some(Older::Refuses) => {
+                            format!(" else {{ encoder.leave_out(&self.{})?; }}", field.name)
+                        }
+                        _ => String::new(),
+                    };
                     let _ = writeln!(
                         self.out,
-                        "        if encoder.level() >= {level} {{ {call} }}"
+                        "        if encoder.level() >= {level} {{ {call} }}{refused}"
                     );
                 }
                 None => {

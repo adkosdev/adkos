@@ -337,6 +337,15 @@ impl<'a> Encoder<'a> {
         self.level
     }
 
+    /// Checks that a field which restricts, and which this level lacks, may be
+    /// left out: only while it says nothing.
+    pub const fn leave_out<T>(&self, field: &Option<T>) -> Result<(), Error> {
+        match field {
+            Some(_) => Err(Error::Level),
+            None => Ok(()),
+        }
+    }
+
     /// Bytes and handles written so far.
     #[must_use]
     pub const fn finish(self) -> (usize, usize) {

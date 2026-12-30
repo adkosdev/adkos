@@ -71,10 +71,88 @@ fn errors_name_the_line_and_column() {
 }
 
 #[test]
+fn a_newer_field_says_what_older_levels_do_with_it() {
+    let cases = [
+        (
+            "struct S { a: u8 @since(2); }",
+            "a needs `@restricts` or `@droppable`, as older levels lack it",
+        ),
+        (
+            "@1 go(a: u8 @since(1) @restricts);",
+            "a is in every level, so nothing leaves it out",
+        ),
+        (
+            "struct S { a: u8 @droppable; }",
+            "a is in every level, so nothing leaves it out",
+        ),
+        (
+            "@1 go(a: u8 @since(2) @restricts) @since(2);",
+            "a is in every level, so nothing leaves it out",
+        ),
+        (
+            "struct S { a: handle @since(2) @droppable; }",
+            "a has a handle older levels lack, so it must be optional",
+        ),
+        (
+            "struct In { h: handle; } struct S { a: In @since(2) @droppable; }",
+            "a has a handle older levels lack, so it must be optional",
+        ),
+        (
+            "union U { @1 h: handle; @2 b: u8; } struct S { a: U @since(2) @droppable; }",
+            "a has a handle older levels lack, so it must be optional",
+        ),
+        (
+            "struct In { r: u8? @since(2) @restricts; } struct S { a: vec<In, 2> @since(3) @droppable; }",
+            "a holds a field that restricts, so it needs `@restricts` too",
+        ),
+        (
+            "struct In { r: u8? @since(2) @restricts; } union U { @1 a: u8; @2 i: In; } \
+             struct S { a: U? @since(3) @droppable; }",
+            "a holds a field that restricts, so it needs `@restricts` too",
+        ),
+        (
+            "enum How : u8 { read = 0, write = 1 } struct S { a: How @since(2) @restricts; }",
+            "a restricts, so it must be optional, for a sender that does not say",
+        ),
+        (
+            "@1 go() -> (a: u8? @since(2) @restricts);",
+            "a restricts, which only a request can",
+        ),
+        (
+            "struct S { r: u8? @since(2) @restricts; } @1 event gone(a: vec<S, 2>);",
+            "a restricts, which only a request can",
+        ),
+        (
+            "struct S { a: u8 @since(2) @restricts @droppable; }",
+            "expected `;`, found `@`",
+        ),
+        (
+            "enum E : u8 { a = 1, b = 2 @since(2) @restricts }",
+            "expected `,` or `}`, found `@`",
+        ),
+    ];
+    for (body, expected) in cases {
+        let got = error(&wrap(body));
+        assert!(got.ends_with(expected), "{body}: {got}");
+    }
+    for body in [
+        "struct S { a: u8? @since(2) @deprecated(3) @restricts; }",
+        "struct S { a: f64? @since(2) @restricts; b: handle? @since(3) @restricts; }",
+        "struct In { a: u8? @since(2) @restricts; } struct S { b: In? @since(3) @restricts; }",
+        "struct In { a: u8 @since(2) @droppable; } struct S { b: In? @since(3) @droppable; }",
+        "union U { @1 a: u8; @2 b: handle; } struct S { u: U? @since(2) @restricts; }",
+        "@1 go(a: u8 @since(2)) -> (b: u8 @since(3) @droppable) @since(2);",
+    ] {
+        let result = compile(&wrap(body), "test", false, KNOWN, 0);
+        assert!(result.is_ok(), "{body}");
+    }
+}
+
+#[test]
 fn the_checker_refuses_what_could_break_the_wire() {
     let cases = [
         (
-            "struct S { a: u8 @since(2); b: u8; }",
+            "struct S { a: u8 @since(2) @droppable; b: u8; }",
             "b must come before the fields added at level 2",
         ),
         (
