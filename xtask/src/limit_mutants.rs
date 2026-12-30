@@ -23,10 +23,10 @@
 //! that are new or differ from the merge base's, and the rows whose
 //! constant or tests are in a file the change touches, or whose constant a
 //! file it touches names. Of a file generated from the IDL, or one where the
-//! change reaches only test functions, only the items that changed count:
-//! the rest is as it was, and a change of the generator, which writes every
-//! protocol again, would run them all. A change that touches none runs
-//! nothing.
+//! change reaches only test functions, only the items that changed count: a
+//! change of the generator, which writes every protocol again, would run them
+//! all. The nightly, which runs every row, finds what an unchanged item loses
+//! through a changed one. A change that touches none runs nothing.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,8 +68,7 @@ pub fn run_since(workspace: &Path, since: &str) -> Result {
 /// What a change reaches of a file.
 struct Changed<'a> {
     file: &'a str,
-    /// Its text, or only the items that changed if the rest cannot depend on
-    /// them.
+    /// Its text, or only the items that changed unless `whole`.
     text: String,
     whole: bool,
 }
@@ -81,10 +80,13 @@ impl<'a> Changed<'a> {
         let added = new.iter().filter(|item| !old.contains(item));
         let differ: Vec<&str> = gone.chain(added).copied().collect();
         let is_test = |item: &&str| {
-            item.starts_with("#[test]\n") && item.find("\n}") == item.len().checked_sub(2)
+            item.starts_with("#[test]\n")
+                && item.find("\n}") == item.len().checked_sub(2)
+                && !item.contains("{}\n")
         };
-        let whole = !after.starts_with(crate::idl::MARK)
-            && (differ.is_empty() || !differ.iter().all(is_test));
+        let generated =
+            file.starts_with("libs/protocols/src/") && after.starts_with(crate::idl::MARK);
+        let whole = !generated && (differ.is_empty() || !differ.iter().all(is_test));
         let text = if whole {
             after.to_owned()
         } else {
@@ -127,7 +129,7 @@ fn touched(row: &Row, before: &[Row], changed: &[Changed<'_>]) -> bool {
             || places
                 .iter()
                 .filter(|(file, _)| *file == change.file)
-                .any(|(_, name)| change.whole || change.names(name))
+                .any(|(_, name)| change.whole || change.text.contains(name))
     };
     !before.contains(row) || changed.iter().any(reached)
 }
@@ -572,7 +574,7 @@ mod tests {
     #[test]
     fn a_generated_file_or_a_test_alone_reaches_only_what_changed_in_it() {
         let row = Row {
-            constant: "libs/a/src/lib.rs::MAX_A".to_owned(),
+            constant: "libs/protocols/src/a.rs::MAX_A".to_owned(),
             tests: Some(vec!["libs/a/src/tests.rs::a_is_bounded".to_owned()]),
         };
         let reaches = |file, before: &str, after: &str| {
@@ -583,11 +585,14 @@ mod tests {
         let written = format!("pub const MAX_A: usize = 1;\n\n{bound}");
         let generated = format!("{} from `a`.\n\n{written}", crate::idl::MARK);
         let more = "\npub const FLOOR: u32 = 0;\n";
-        let lib = "libs/a/src/lib.rs";
+        let lib = "libs/protocols/src/a.rs";
         assert!(reaches(lib, &written, &(written.clone() + more)));
         assert!(!reaches(lib, &generated, &(generated.clone() + more)));
         assert!(reaches(lib, &generated, &generated.replace(">=", ">")));
         assert!(reaches(lib, &generated, &generated.replace(bound, "")));
+        let marked = generated.replace("MAX_A", "a_is_bounded");
+        let tests = "libs/a/src/tests.rs";
+        assert!(reaches(tests, &marked, &(marked.clone() + more)));
 
         let test = |name: &str, body: &str| format!("#[test]\nfn {name}() {{\n    {body};\n}}\n");
         let kept = test("a_is_bounded", "full(MAX_A)") + "\n";
@@ -599,6 +604,10 @@ mod tests {
         assert!(reaches(file, &tests, &format!("fn one() {{}}\n\n{tests}")));
         let helped = tests.clone() + "fn one() {}\n";
         assert!(reaches(file, &tests, &helped));
+        let glued = kept.clone() + "#[test]\nfn other() {}\nfn one() {\n    two();\n}\n";
+        assert!(reaches(file, &glued, &glued.replace("two", "three")));
+        let sibling = kept.clone() + &test("a_is_bounded_again", "one()");
+        assert!(reaches(file, &sibling, &sibling.replace("one", "two")));
     }
 
     #[test]
