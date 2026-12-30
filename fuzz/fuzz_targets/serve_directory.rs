@@ -176,7 +176,7 @@ fn ask_file(
             transaction: 1,
         };
         let mut handles = [0; MAX_HANDLES];
-        let answered = service.answer_file((on, &header), request, (bytes, &mut handles));
+        let answered = service.answer_file((on, &header), request, (open_file::SINCE, bytes, &mut handles));
         let (len, count) = answered.expect("every answer fits");
         let (header, _) = Header::decode(bytes).expect("the answer has a header");
         let is_done = header.kind == Sort::Response;
