@@ -228,7 +228,8 @@ fn a_program_holds_max_ends_channels_to_an_item() {
     for _ in 0..10 * MAX_ENDS {
         assert_eq!(set_aside(&shell, item, FIRST), full);
     }
-    for _ in 0..1_000_000 {
+    let absurd = if cfg!(miri) { 1_000 } else { 1_000_000 };
+    for _ in 0..absurd {
         let lent = item.lend(&&shell, For::Aside(copied(b"")));
         assert_eq!(lent, Err(Failure::Full));
     }
