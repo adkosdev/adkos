@@ -6,6 +6,7 @@
 #[macro_use]
 extern crate alloc;
 
+mod boots;
 pub mod clock;
 pub mod cores;
 pub mod cpu_time;
@@ -240,6 +241,8 @@ pub trait Platform: Write + pci::Config {
     /// Stops this CPU for good, once the kernel has said why; the others
     /// idle with nothing to run. Returns only on a test platform.
     fn stop(&mut self);
+    /// Restarts the machine. Returns only on a test platform.
+    fn restart(&mut self);
 }
 
 /// A message interrupt: the device writes `data` to `address`, and the kernel
@@ -334,6 +337,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     report(platform, "memory", frames)?;
     let heap = check_heap(platform).map(|mapped| format!("mapped={} KiB", mapped / 1024));
     report(platform, "heap", heap)?;
+    let mut looping = false;
     match boot.hardware {
         Some(hardware) => {
             log_since_loader(platform, "hardware")?;
@@ -388,6 +392,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 stage.done(platform, "long")?;
                 log_switches(platform)?;
             }
+            looping = boots::watch(platform, boot.command_line, mode)?;
             if !drivers(platform, &boot, mode)? {
                 return Ok(());
             }
@@ -397,7 +402,11 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         None => writeln!(platform, "adkos: no timer")?,
     }
     options::take_the_rest(platform, boot.command_line, mode)?;
-    writeln!(platform, "adkos: idle")
+    writeln!(platform, "adkos: idle")?;
+    if looping {
+        boots::restart(platform)?;
+    }
+    Ok(())
 }
 
 /// Starts the drivers and services and says how it went: `false` once the
@@ -1897,6 +1906,7 @@ mod tests {
     #[derive(Default)]
     struct FakePlatform {
         lock_cycles: Option<LockCycles>,
+        yields: u32,
         console: String,
         memory: HashMap<u64, Box<[u8; FRAME_SIZE]>>,
         forgetful: bool,
@@ -1937,6 +1947,8 @@ mod tests {
         bypassing: Vec<process::Pci>,
         /// Whether the kernel stopped the machine.
         stopped: bool,
+        /// How many times the kernel restarted the machine.
+        restarts: u32,
     }
 
     /// The legacy interrupt lines: not routed, routed, or routed on a machine
@@ -1970,6 +1982,8 @@ mod tests {
         Hung,
         /// No process exits, so the handles boot granted stay held.
         Running,
+        /// `selftest` asks for the next boot of a run.
+        Restarting,
     }
 
     const MEMORY: [MemoryRegion; 1] = [MemoryRegion {
@@ -2076,6 +2090,8 @@ mod tests {
         /// hangs on how busy the host is.
         fn yield_now(&mut self) {
             self.ticks = self.ticks.saturating_add(1);
+            self.yields = self.yields.saturating_add(1);
+            assert!(self.yields < 1_000_000, "a wait never ends");
             let start = std::time::Instant::now();
             while !self
                 .running
@@ -2167,6 +2183,9 @@ mod tests {
             };
             let outcome = match (id, argument) {
                 _ if self.user_flaw == Some(UserFlaw::Wrong(id)) => UserOutcome::Exited(1),
+                (SELFTEST, _) if self.user_flaw == Some(UserFlaw::Restarting) => {
+                    UserOutcome::Exited(adkos_report::RESTART)
+                }
                 (_, 1) => killed("page-fault", 5, Some(KERNEL_ADDRESS)),
                 (_, 2 | 4) => killed("general-protection", 0, None),
                 (_, 3) => killed("page-fault", 7, Some(code.saturating_add(0x14e))),
@@ -2286,6 +2305,10 @@ mod tests {
 
         fn stop(&mut self) {
             self.stopped = true;
+        }
+
+        fn restart(&mut self) {
+            self.restarts = self.restarts.saturating_add(1);
         }
 
         fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u32> {
@@ -3019,6 +3042,44 @@ mod tests {
                 .contains("adkos: unknown boot option long=0\n")
         );
         assert!(absurd.log_kept.is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "boots six machines, which takes minutes under Miri")]
+    fn a_boot_of_a_run_restarts_the_machine_only_when_selftest_asks() {
+        let restarts = |command_line, flaw| {
+            let mut platform = FakePlatform::new();
+            platform.user_flaw = flaw;
+            boot(&mut platform, command_line).unwrap();
+            (platform.restarts, platform.console)
+        };
+        let asking = Some(UserFlaw::Restarting);
+        let (count, console) = restarts("selftest loop=3", asking);
+        assert_eq!(count, 1);
+        let before_the_drivers = console
+            .find("adkos: loop boots=3\n")
+            .zip(console.find("adkos: drivers started"))
+            .is_some_and(|(line, drivers)| line < drivers);
+        assert!(before_the_drivers, "{console}");
+        assert!(!console.contains("unknown boot option"));
+
+        let ended = Some(UserFlaw::Wrong(SELFTEST));
+        for flaw in [None, ended] {
+            let (count, console) = restarts("selftest loop=3", flaw);
+            assert_eq!(count, 0);
+            let code = u64::from(flaw.is_some());
+            let how = format!("exited code={code}");
+            let ended = console.lines().rev().take(2).collect::<Vec<_>>();
+            assert!(matches!(ended[..], ["adkos: loop ended", line] if line.contains(&how)));
+        }
+        for command_line in ["selftest", "selftest loop=0"] {
+            let (count, console) = restarts(command_line, asking);
+            assert_eq!(count, 0);
+            assert!(!console.contains("adkos: loop boots="));
+        }
+        let (count, console) = restarts("loop=3", asking);
+        assert_eq!(count, 0);
+        assert!(console.contains("adkos: loop=3 needs test mode\n"));
     }
 
     #[test]

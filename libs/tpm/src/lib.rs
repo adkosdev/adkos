@@ -468,6 +468,14 @@ pub fn startup() -> Vec<u8> {
     Command::new(false, 0x144).u16(CLEAR).finish()
 }
 
+/// Tells the TPM that the machine restarts and nothing else uses it before: a
+/// TPM that starts again without it may count a wrong guess towards its
+/// lockout. Any command after it takes it back.
+#[must_use]
+pub fn shutdown() -> Vec<u8> {
+    Command::new(false, 0x145).u16(CLEAR).finish()
+}
+
 #[must_use]
 pub fn random(count: u16) -> Vec<u8> {
     Command::new(false, 0x17b).u16(count).finish()

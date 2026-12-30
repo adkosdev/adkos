@@ -458,6 +458,8 @@ port, test mode included.
 | `stress` | Sleep a second to check the clock, and run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, in the `scenarios` image only, for the boot scenarios and `cargo xtask bench net` to test the network (see [Network](services.md#network)); without it no service listens on the network |
 | `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no `files` or `users` starts and no disk is served (see [Self-test](self-test.md#self-test)) |
+| `long=<minutes>` | With `selftest`, repeat its checks for that long (see [A long test](self-test.md#a-long-test)) |
+| `loop=<boots>` | With `selftest`, restart the machine until it has booted that many times (see [A run of boots](self-test.md#a-run-of-boots)) |
 
 Install mode is not a boot option: the loader reports in the boot information
 that the disk it booted a slot from has no data partition, the install image

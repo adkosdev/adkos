@@ -86,7 +86,7 @@ build), `arch`, `mode`, and `machine`, `board`, `cpu`, `firmware-clock` and
 `secure-boot`, taken from the first of the kernel's own lines that give
 them, never from a line a program wrote. `[checks]` gives each check as
 `ok`, `failed` or `missing`, and `[totals]` gives `checks`, `failed` and
-`time-ms`. `[verdict]` says whether the machine meets the
+`time-ms`. `[boots]` is only in a [run of boots](#a-run-of-boots). `[verdict]` says whether the machine meets the
 [minimums](../FOUNDATIONS.md#hardware-target) of the `strict` install mode, of `no-iommu` and of
 `unproven-tpm` (`strict=yes|no`, `no-iommu=yes|no`, `unproven-tpm=yes|no`), then each one it misses, keyed
 `iommu`, `interrupt-remapping` or `tpm`, with how to fix it, such as
@@ -490,6 +490,48 @@ heap it leaves larger counts in the report's `free-kib` and `base-used-kib`:
 compare a long boot only with another. The
 `repeats_the_checks_without_losing_memory_in_a_long_test` scenario runs one
 minute of it.
+
+### A run of boots
+
+With `loop=<boots>` besides `selftest`, from 1 to 5,000, the machine restarts
+by itself until it has booted that many times, to see overnight whether every
+boot goes as well as the first and how long each takes. The kernel logs
+`adkos: loop boots=<n>`. After the checks `selftest` lets the shell start at
+once, waits for its `shell ready` line (60 seconds at most) and saves a report
+with the `[header]`, `[checks]` and `[totals]` sections and `[boots]`: `boot`
+(`3/10` for the third of ten), how many boots had a `failed` check and how many
+were `not-ready`, this boot's `ready-ms`, on the kernel's clock, which leaves
+out the firmware and the loader, and the `fastest-ms`, `mean-ms` and
+`slowest-ms` of the run so far, whose sum is `total-ready`. Only the
+first ten boots that went wrong add their logs, so that the zone holds the run. It reads no TPM, forges nothing and crashes nothing,
+so such a boot proves less than one without the option.
+
+Each boot adds itself to what the newest report on the stick says, so that one
+report tells the whole run wherever it ends. A run goes on only from a report
+of the same build and machine that asks for as many boots and has some left:
+turning the machine off in the middle leaves the rest for the next time, and
+after the last boot, which leaves the machine on, only a person's restart begins
+another run. A failed check does not stop a run. A report that cannot be saved
+and read again does, since the count is on the stick. So does a boot that never gets to
+save its own: a kernel that fails [stays stopped](kernel.md#when-the-kernel-fails)
+with its report on the screen, and one that hangs stays hung, and the count of
+the stick then says at which boot; the boot that follows is counted in its place,
+as is the one after a machine that reset by itself, which no report tells
+([debt](../debt/run-of-boots-misses-a-reset.md)). A base slot on trial is not
+confirmed in test mode and spends a try in each boot, so a run belongs on a
+confirmed slot or on a stick without slots.
+
+`selftest` asks for the restart by ending with a code of its own
+(`adkos_report::RESTART`). The kernel heeds it only in a boot with the option,
+stops the other CPUs and uses the reset register of the ACPI FADT, or a triple
+fault, as after a failure. Before, `selftest` sends the TPM a
+`TPM2_Shutdown`, the only command of test mode that does not read: without it
+the TPM would count each boot as a wrong guess towards its lockout
+([debt](../debt/tpm-shutdown.md)). When the TPM does not take it,
+or the firmware lists one that the kernel does not drive, the run ends.
+Without `selftest` the option does nothing but log `needs test mode`. The
+`boots_over_and_over_in_test_mode` scenario runs ten boots and keeps the last
+report as `target/reports/loop.txt`.
 
 ### Reports on the stick
 

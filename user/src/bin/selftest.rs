@@ -21,6 +21,10 @@
 //! brought the driver back each of the ten times it is crashed; the first
 //! stays when it did not. It also times how long a service of its own, which
 //! drives nothing, takes to answer again after a crash.
+//! In a boot of a run (the `loop=` option) it does none of that after the
+//! checks: it tells the shell at once, times until the shell is ready, adds a
+//! report with the run so far, tells the TPM that the machine restarts and ends with `adkos_report::RESTART`, on which
+//! the kernel restarts the machine, while boots are left.
 //!
 //! Attack: pending LF-9, test programs leave the release image
 #![no_std]
@@ -32,11 +36,12 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use adkos_crypto::{Secret, Xts};
 use adkos_gpt::BLOCK;
-use adkos_report::{CRASH_FOLLOWS, NOT_FORGED, NOT_SAVED, Section, Summary};
+use adkos_report::{CRASH_FOLLOWS, NOT_FORGED, NOT_SAVED, RESTART, Run, Section, Summary};
 
 use adkos_secure_boot::replay;
 use adkos_tpm::probe;
@@ -107,7 +112,8 @@ fn run_checks(argument: u64) -> u64 {
     let shell = argument & FIELD;
     let reports = REPORTS..REPORTS.saturating_add(argument >> REPORTS_SHIFT & FIELD);
     let tpm_argument = argument >> TPM_SHIFT;
-    let event_log = reports.end.saturating_add(tpm::handle_count(tpm_argument));
+    let reports_end = reports.end;
+    let event_log = reports_end.saturating_add(tpm::handle_count(tpm_argument));
     let screen = event_log.saturating_add(1);
     let mut tally = Tally {
         checks: 0,
@@ -139,7 +145,11 @@ fn run_checks(argument: u64) -> u64 {
             tally.checks, tally.failed
         ),
     );
-    let (mut tpm, pcrs) = read_tpm(tpm_argument, reports.end, event_log);
+    if let Some(boots) = adkos_report::boots_in_log(&String::from_utf8_lossy(&log)) {
+        let code = boot_of_a_run(boots, &log, &tally, time, (shell, reports));
+        return shut_the_tpm_down(tpm_argument, reports_end, code, (&log, screen));
+    }
+    let (mut tpm, pcrs) = read_tpm(tpm_argument, reports_end, event_log);
     let verdict = adkos_report::verdict(
         &String::from_utf8_lossy(&log),
         tpm_started(&tpm),
@@ -175,7 +185,7 @@ fn run_checks(argument: u64) -> u64 {
     let crashing = crashing(stick.as_ref(), described);
     let mut summary = boot.summary(&Shown::nothing(crashing.err().unwrap_or(CRASH_FOLLOWS)));
     let saved = match &quiet {
-        Ok(quiet) => save(&summary, quiet, shell, stick, marks.as_ref()),
+        Ok(quiet) => save(&summary, quiet, shell, stick.as_mut(), marks.as_ref()),
         Err(_) => Err(Saving::Log),
     };
     show(screen, outcome(&saved));
@@ -183,23 +193,134 @@ fn run_checks(argument: u64) -> u64 {
         (Ok(saved), Ok(served)) => {
             print_summary(&summary);
             show(screen, "crashing the USB driver to see it come back");
-            let crash = crash(served, saved, described);
+            let mut crash = crash(served, saved, described);
             show(screen, &format!("restart {}", boot.restart(&crash.shown)));
             summary = boot.summary(&crash.shown);
             let log = [described, &crash.log].concat();
-            let saved = save(&summary, &log, shell, crash.stick, marks.as_ref());
+            let saved = save(&summary, &log, shell, crash.stick.as_mut(), marks.as_ref());
             show(screen, &format!("after the crash: {}", outcome(&saved)));
         }
         (Err(_), Ok(_)) => summary = boot.summary(&Shown::nothing(NOT_SAVED)),
         (_, Err(_)) => {}
     }
     print_summary(&summary);
+    tell_the_shell();
+    0
+}
+
+/// The code to end with, `code` unless the TPM the kernel describes in
+/// `argument`, with its first handle at `first`, does not take that the
+/// machine restarts, or the firmware lists one that the kernel does not drive: a run would then use up the tries of its lockout.
+fn shut_the_tpm_down(argument: u64, first: u64, code: u64, (log, screen): (&[u8], u64)) -> u64 {
+    let told = if tpm::handle_count(argument) > 0 {
+        tpm::ReadOnly::open(argument, tpm_handles(first)).and_then(tpm::ReadOnly::shut_down)
+    } else if adkos_report::lists_no_tpm(&String::from_utf8_lossy(log)) {
+        Ok(())
+    } else {
+        Err("the kernel does not drive it")
+    };
+    match told {
+        Ok(()) => code,
+        Err(step) => {
+            show(screen, &format!("loop stopped: tpm shutdown: {step}"));
+            0
+        }
+    }
+}
+
+/// Tells the shell, which waits for it, that the checks are done.
+fn tell_the_shell() {
     #[expect(
         clippy::let_underscore_must_use,
         reason = "a shell that stopped waiting has nothing left to start"
     )]
     let _ = send(DONE, b"done", None);
-    0
+}
+
+/// One boot of a run of `boots`: lets the shell start at once, waits until it
+/// is ready and saves how this boot and the run so far went. Returns the code
+/// that has the kernel restart the machine while boots are left; a boot whose
+/// report is not saved, or that cannot read the one before or its
+/// own again, ends the run, which
+/// would never end otherwise.
+fn boot_of_a_run(
+    boots: u64,
+    log: &[u8],
+    tally: &Tally,
+    time: u64,
+    (shell, reports): (u64, Range<u64>),
+) -> u64 {
+    tell_the_shell();
+    let ready = shell_ready(shell, log.len());
+    let mut summary = checked(log, tally, time);
+    let (mut stick, newest) = match newest_report(reports) {
+        Ok(found) => found,
+        Err(saving) => {
+            show(tally.screen, outcome(&Err(saving)));
+            return 0;
+        }
+    };
+    let named = report::scrub(summary.text().as_bytes());
+    let named = String::from_utf8_lossy(&named);
+    let mut run = Run::before(boots, newest.as_deref(), &named);
+    let passed = tally.failed == 0;
+    run.add(passed, ready);
+    let fields = run.fields(ready);
+    let told: Vec<String> = fields
+        .iter()
+        .map(|(key, value)| format!(" {key}={value}"))
+        .collect();
+    show(tally.screen, &format!("loop{}", told.concat()));
+    add(&mut summary, Section::Boots, fields);
+    let whole = if run.keeps_the_log(passed && ready.is_some()) {
+        read_all(LOG).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let summary = report::scrub(summary.text().as_bytes());
+    let saved = save(&summary, &whole, shell, Some(&mut stick), None);
+    show(tally.screen, outcome(&saved));
+    if saved.is_err() || !run.more() {
+        return 0;
+    }
+    match report::newest(&mut stick) {
+        Ok(Some(newest)) if newest.starts_with(&summary) => RESTART,
+        _ => {
+            show(
+                tally.screen,
+                "loop stopped: the stick did not keep the report",
+            );
+            0
+        }
+    }
+}
+
+/// The first stick with a reports zone among those served on `reports`, and
+/// the start of its newest report.
+fn newest_report(reports: Range<u64>) -> Result<(Stick, Option<String>), Saving> {
+    let mut stick = reports
+        .enumerate()
+        .find_map(|(index, channel)| stick(index, channel))
+        .ok_or(Saving::NoStick)?;
+    let newest = report::newest(&mut stick).map_err(Saving::Report)?;
+    let newest = newest.map(|text| String::from(String::from_utf8_lossy(&text)));
+    Ok((stick, newest))
+}
+
+/// How many milliseconds after the boot the shell said it was ready, in the
+/// log past `before`; `None` when it does not for [`MOST`] milliseconds.
+fn shell_ready(shell: u64, before: usize) -> Option<u64> {
+    let mut patience = Patience::new(MOST);
+    loop {
+        let log = read_from(LOG, before).unwrap_or_default();
+        if adkos_report::shell_ready(&String::from_utf8_lossy(&log), shell) {
+            return Some(clock());
+        }
+        if patience.ran_out() {
+            return None;
+        }
+        sleep(RETURN_POLL);
+    }
 }
 
 /// Report fields, by key.
@@ -416,28 +537,7 @@ fn summary(boot: &Boot<'_>, shown: &Shown) -> String {
         ref crypto,
         ref handles,
     } = *boot;
-    let mut summary = Summary::new();
-    open(&mut summary, Section::Header);
-    let build = [
-        ("commit", COMMIT.unwrap_or("unknown")),
-        ("tree", TREE.unwrap_or("unknown")),
-        ("arch", ARCH),
-        ("mode", "test"),
-    ];
-    for (key, value) in build {
-        put(&mut summary, key, value);
-    }
-    for (key, value) in adkos_report::header_from_log(log) {
-        put(&mut summary, key, &value);
-    }
-    open(&mut summary, Section::Checks);
-    for (name, outcome) in &tally.outcomes {
-        put(&mut summary, name, outcome);
-    }
-    open(&mut summary, Section::Totals);
-    put(&mut summary, "checks", &format!("{}", tally.checks));
-    put(&mut summary, "failed", &format!("{}", tally.failed));
-    put(&mut summary, "time-ms", &format!("{time}"));
+    let mut summary = checked(log, tally, time);
     open(&mut summary, Section::Verdict);
     for (key, value) in verdict {
         put(&mut summary, key, value);
@@ -470,6 +570,34 @@ fn summary(boot: &Boot<'_>, shown: &Shown) -> String {
     );
     devices(&mut summary, &log);
     String::from(summary.text())
+}
+
+/// The start of a summary, given the boot `log`: the header, each check and
+/// the totals.
+fn checked(log: &[u8], tally: &Tally, time: u64) -> Summary {
+    let mut summary = Summary::new();
+    open(&mut summary, Section::Header);
+    let build = [
+        ("commit", COMMIT.unwrap_or("unknown")),
+        ("tree", TREE.unwrap_or("unknown")),
+        ("arch", ARCH),
+        ("mode", "test"),
+    ];
+    for (key, value) in build {
+        put(&mut summary, key, value);
+    }
+    for (key, value) in adkos_report::header_from_log(log) {
+        put(&mut summary, key, &value);
+    }
+    open(&mut summary, Section::Checks);
+    for (name, outcome) in &tally.outcomes {
+        put(&mut summary, name, outcome);
+    }
+    open(&mut summary, Section::Totals);
+    put(&mut summary, "checks", &format!("{}", tally.checks));
+    put(&mut summary, "failed", &format!("{}", tally.failed));
+    put(&mut summary, "time-ms", &format!("{time}"));
+    summary
 }
 
 /// How long the USB driver took to come back from its first crash and, when
@@ -519,6 +647,15 @@ fn show_verdict(screen: u64, verdict: &[(&'static str, String)]) {
     }
 }
 
+/// The TPM's handles, the first of them `first`.
+const fn tpm_handles(first: u64) -> tpm::Handles {
+    tpm::Handles {
+        registers: first,
+        command: first.saturating_add(1),
+        response: first.saturating_add(2),
+    }
+}
+
 /// What the TPM the kernel described in `argument`, with its pages granted
 /// from handle `first`, answers to the report's questions, and whether the
 /// event log at handle `event_log` replays to its PCRs 0 to 7, with the
@@ -530,13 +667,8 @@ fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPc
     if tpm::handle_count(argument) == 0 {
         return (Vec::new(), None);
     }
-    let handles = tpm::Handles {
-        registers: first,
-        command: first.saturating_add(1),
-        response: first.saturating_add(2),
-    };
     let log = read_all(event_log).unwrap_or_default();
-    let mut tpm = match tpm::ReadOnly::open(argument, handles) {
+    let mut tpm = match tpm::ReadOnly::open(argument, tpm_handles(first)) {
         Ok(tpm) => tpm,
         Err(step) => return (unreachable(step, &log), None),
     };
@@ -779,7 +911,7 @@ fn save(
     summary: &[u8],
     log: &[u8],
     shell: u64,
-    stick: Option<Stick>,
+    stick: Option<&mut Stick>,
     marks: Option<&Marks>,
 ) -> Result<Saved, Saving> {
     let log = report::leave_out(log, shell);
@@ -787,8 +919,8 @@ fn save(
     text.extend_from_slice(adkos_report::LOG.as_bytes());
     text.push(b'\n');
     text.extend_from_slice(&report::scrub(&log));
-    let mut stick = stick.ok_or(Saving::NoStick)?;
-    let sector = report::append_marked(&mut stick, &text, marks).map_err(Saving::Report)?;
+    let stick = stick.ok_or(Saving::NoStick)?;
+    let sector = report::append_marked(stick, &text, marks).map_err(Saving::Report)?;
     Ok(Saved {
         sector,
         length: text.len(),

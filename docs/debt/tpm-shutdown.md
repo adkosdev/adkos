@@ -1,6 +1,6 @@
 # TPM shutdown
 
-The TPM is never told of a shutdown (no TPM2_Shutdown), so each boot after a power off, or after the kernel failed, counts as one wrong guess towards its lockout until 10 minutes pass.
+The TPM is told of a shutdown (TPM2_Shutdown) only before the restarts of a run of boots in test mode, so each boot after a power off, or after the kernel failed, counts as one wrong guess towards its lockout until 10 minutes pass.
 
 - Class: Minor
 - Why: It only narrows the 32 guesses the lockout allows; nothing opens with fewer factors

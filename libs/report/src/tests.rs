@@ -147,6 +147,10 @@ fn a_time_within_the_margin_or_a_fixed_check_is_not_worse() {
     assert!(!change("totals", "time-ms", "1000", "1250").is_worse());
     assert!(!change("checks", "heap", "failed", "ok").is_worse());
     assert!(!change("totals", "failed", "2", "1").is_worse());
+    assert!(change("boots", "failed", "0", "1").is_worse());
+    assert!(change("boots", "not-ready", "1", "2").is_worse());
+    assert!(!change("boots", "not-ready", "2", "2").is_worse());
+    assert!(!change("boots", "total-ready", "1", "9").is_worse());
     assert!(!change("header", "commit", "1", "999").is_worse());
 }
 
@@ -1408,4 +1412,18 @@ fn only_an_install_mode_that_was_allowed_can_be_lost() {
     assert!(!worse("strict=no", "strict=yes"));
     assert!(!worse("no-iommu=no", "strict=no"));
     assert!(!worse("strict=yes", "no-iommu=yes"));
+}
+
+#[test]
+fn only_the_kernels_last_tpm_line_says_that_the_firmware_lists_none() {
+    let none = "adkos: tpm interface=none table=no";
+    assert!(lists_no_tpm(&format!("adkos: idle\n{none}\nadkos: idle\n")));
+    assert!(!lists_no_tpm(&format!(
+        "{none}\nadkos: tpm interface=fifo control=0x1\n"
+    )));
+    assert!(!lists_no_tpm(
+        "adkos: tpm interface=none table=unreadable\n"
+    ));
+    assert!(!lists_no_tpm(&format!("adkos: process 9 says {none}\n")));
+    assert!(!lists_no_tpm(""));
 }

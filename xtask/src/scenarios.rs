@@ -50,6 +50,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "boots_after_an_interrupted_variable_write",
         boots_after_an_interrupted_variable_write,
     ),
+    (
+        "boots_over_and_over_in_test_mode",
+        boots_over_and_over_in_test_mode,
+    ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("boots_the_install_image", boots_the_install_image),
     ("boots_the_kernel_on_aarch64", boots_the_kernel_on_aarch64),
@@ -3973,6 +3977,103 @@ fn repeats_the_checks_without_losing_memory_in_a_long_test(esp: &Path) -> Result
     session.expect("adkos: process 19 says ok   long")?;
     session.expect("adkos: process 19 says selftest done checks=9 failed=0")?;
     session.expect("says shell ready").map(drop)
+}
+
+/// How many boots the run of the scenario below asks for.
+const RUN: usize = 10;
+
+/// With `loop=10` besides `selftest`, the machine restarts by itself until it
+/// booted ten times, each boot's report on the stick tells the run so far, the
+/// TPM learns of every restart, and the last boot leaves the machine on with the shell ready.
+fn boots_over_and_over_in_test_mode(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    fs::write(
+        esp.join(COMMAND_LINE_PATH),
+        format!("selftest loop={RUN}\n"),
+    )?;
+    let [log, stick] = ["tpm.log", "stick.img"].map(|name| esp.with_extension(name));
+    fs::write(&stick, reports_stick()?)?;
+    let mut session = Machine::new(esp.to_path_buf())
+        .cpus(2)
+        .crb_tpm()
+        .tpm_log(log.clone())
+        .stick(stick.clone())
+        .restarts()
+        .boot()?;
+    session.allow(Duration::from_mins(3));
+    for boot in 1..=RUN {
+        session.expect("adkos-boot: kernel at")?;
+        session.expect(&format!("adkos: loop boots={RUN}"))?;
+        session.expect("adkos: process 9 says shell ready")?;
+        session.expect(&format!("adkos: process 19 says loop boot={boot}/{RUN}"))?;
+        session.expect("adkos: process 19 says report saved")?;
+        if boot < RUN {
+            session.expect("adkos: restarting the machine")?;
+        }
+    }
+    session.expect("adkos: loop ended")?;
+    session.press_keys("get sys mem free\n")?;
+    session.expect("adkos: process 9 says > get sys mem free")?;
+    if session.triple_faulted() {
+        return Err("the reset register does not restart the machine".into());
+    }
+    tells_the_tpm_of_each_restart(&fs::read_to_string(&log)?)?;
+    let image = fs::read(&stick)?;
+    let reports = saved_reports(&image[REPORTS_ZONE.start * adkos_gpt::BLOCK..])?;
+    if reports.len() != RUN {
+        return Err(format!("the stick holds {} reports, not {RUN}", reports.len()).into());
+    }
+    let last = reports.last().ok_or("no report")?;
+    if !tells_the_whole_run(last) {
+        return Err(format!("the last report does not tell the run:\n{last}").into());
+    }
+    let kept = build::target_directory().join("reports");
+    fs::create_dir_all(&kept)?;
+    fs::write(kept.join("loop.txt"), last.as_bytes())?;
+    Ok(())
+}
+
+/// Whether in `log`, the TPM's, the last command of each boot says that the
+/// machine restarts, so that no boot counts towards the TPM's lockout.
+fn tells_the_tpm_of_each_restart(log: &str) -> Result {
+    let commands = crate::firmware_update::commands(log);
+    let [startup, shutdown] = [adkos_tpm::startup(), adkos_tpm::shutdown()];
+    let told = commands.iter().filter(|command| **command == shutdown);
+    let last = commands
+        .windows(2)
+        .filter(|pair| pair[0] == shutdown)
+        .all(|pair| pair[1] == startup);
+    if told.count() != RUN || !last || commands.last() != Some(&shutdown) {
+        return Err("a boot of the run ends without a TPM shutdown as its last command".into());
+    }
+    Ok(())
+}
+
+/// Whether `report` tells a run of [`RUN`] boots that were all ready with no
+/// failed check, and how long the fastest, the mean and the slowest took.
+fn tells_the_whole_run(report: &str) -> bool {
+    let Some(parsed) = adkos_report::parse(report) else {
+        return false;
+    };
+    let fields: BTreeMap<&str, &str> = parsed
+        .sections
+        .iter()
+        .filter(|(name, _)| *name == "boots")
+        .flat_map(|(_, fields)| fields.iter().copied())
+        .collect();
+    let time = |key| fields.get(key)?.parse::<u64>().ok();
+    let times = ["fastest-ms", "mean-ms", "slowest-ms"].map(time);
+    adkos_report::BOOTS_KEYS
+        .iter()
+        .all(|key| fields.contains_key(key))
+        && fields.get("boot") == Some(&format!("{RUN}/{RUN}").as_str())
+        && fields.get("failed") == Some(&"0")
+        && fields.get("not-ready") == Some(&"0")
+        && times.is_sorted()
+        && times[0] > Some(0)
+        && parsed.log.is_empty()
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,

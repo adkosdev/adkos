@@ -203,7 +203,7 @@ fn extended(log: &Path) -> Result<Extended> {
 
 /// The commands the TPM read, each shown as a line that says so and then the
 /// bytes in lines of their own.
-fn commands(log: &str) -> Vec<Vec<u8>> {
+pub(crate) fn commands(log: &str) -> Vec<Vec<u8>> {
     let mut commands = Vec::new();
     let mut lines = log.lines().peekable();
     while let Some(line) = lines.next() {
