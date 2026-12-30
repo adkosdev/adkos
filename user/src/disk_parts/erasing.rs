@@ -138,17 +138,18 @@ fn volume_in<C: Driver>(part: &mut Span<C>) -> Option<bool> {
 /// and answers whether the disk took them all.
 fn clear_headers<C: Driver>(part: &Span<C>) -> bool {
     let len = part.len.min(HEADERS);
-    let refused = (0..len)
-        .step_by(PIECE / BLOCK)
+    let pieces = (0..len).step_by(PIECE / BLOCK);
+    let written = pieces
+        .clone()
         .filter(|&at| {
             let bytes = usize::try_from(len.saturating_sub(at))
                 .map_or(PIECE, |left| left.saturating_mul(BLOCK).min(PIECE));
-            !ZEROS
+            ZEROS
                 .get(..bytes)
                 .is_some_and(|zeros| part.write_from(at, zeros))
         })
         .count();
-    part.client.flush() && refused == 0
+    part.client.flush() && written == pieces.count()
 }
 
 #[cfg(test)]
