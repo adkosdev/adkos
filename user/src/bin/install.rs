@@ -4,8 +4,9 @@
 //! disks and the token of the base slot the loader booted, as for `files`,
 //! 0 when it booted the ESP files. It finds its own disk, the one holding
 //! that slot, and answers the shell's `install` protocol: `disks` lists
-//! every disk attached, and `install` checks the confirmation, writes the
-//! installed disk and answers where its partitions went.
+//! every disk attached, `install` checks the confirmation, writes the
+//! installed disk and answers where its partitions went, and `erase` erases
+//! one.
 //!
 //! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
 //! mutants
@@ -21,14 +22,15 @@ use core::fmt::Write;
 use adkos_gpt::installed::{self, Mode, PARTITIONS, unique};
 use adkos_gpt::{BLOCK, ESP, Partition, TABLE_BUFFER, Table};
 use adkos_protocols::install::{
-    self, DisksResponse, Failure, InstallRequest, InstallResponse, Request,
+    self, Contents, DisksResponse, EraseRequest, EraseResponse, Failure, InstallRequest,
+    InstallResponse, Request,
 };
 use adkos_secure_boot::staging;
 use adkos_serve::block::bus_name;
 use adkos_user::block::{MAX_BYTES, MAX_SECTORS, SECTOR};
-use adkos_user::install::{Found, KINDS, confirms, layout, mode, parts, sole};
+use adkos_user::install::{Found, KINDS, choose, confirms, layout, mode, parts, sole};
 use adkos_user::protocol::{self, patience};
-use adkos_user::{MAX_MESSAGE, Text, block, entropy};
+use adkos_user::{MAX_MESSAGE, Text, block, disk_parts, entropy};
 use adkos_vault::header::disk;
 use adkos_wire::{self as wire, List, status};
 
@@ -63,6 +65,10 @@ struct Attached {
     image: Option<Image>,
 }
 
+/// A disk that answered: its client, its sectors, its identity, and what
+/// [`image_on`] says of it.
+type Looked = (block::Client, u64, block::Identity, (bool, Option<Image>));
+
 fn main(argument: u64) -> u64 {
     serve(&find(argument & 0xff, argument >> 8))
 }
@@ -77,7 +83,9 @@ fn find(count: u64, token: u64) -> Attached {
     let mut images = Vec::new();
     for index in 0..count.min(MAX_DISKS) {
         let look = || look_at(index, token, found.len());
-        let Some((client, sectors, identity, own)) = protocol::within(patience::LOOK, look) else {
+        let Some((client, sectors, identity, (own, image))) =
+            protocol::within(patience::LOOK, look)
+        else {
             continue;
         };
         let order = found
@@ -88,12 +96,12 @@ fn find(count: u64, token: u64) -> Attached {
         if write!(name, "{}{order}", bus_name(identity.bus)).is_err() {
             continue;
         }
-        images.push(own);
+        images.push(image);
         found.push(Found {
             name,
             sectors,
             identity,
-            own: own.is_some(),
+            own,
         });
         clients.push(client);
     }
@@ -106,11 +114,7 @@ fn find(count: u64, token: u64) -> Attached {
 
 /// The disk at `index`, when it answers, and the install image on it as that
 /// of the disk at `place` among those found.
-fn look_at(
-    index: u64,
-    token: u64,
-    place: usize,
-) -> Option<(block::Client, u64, block::Identity, Option<Image>)> {
+fn look_at(index: u64, token: u64, place: usize) -> Option<Looked> {
     let client = block::Client::open(FIRST_DISK.saturating_add(index)).ok()?;
     let (sectors, identity) = (client.sectors()?, client.identity()?);
     let own = image_on(&client, sectors, token, place);
@@ -143,6 +147,12 @@ fn serve(attached: &Attached) -> u64 {
                 let work = || install(&request, attached);
                 let answer = protocol::within(patience::COPY, work);
                 answer_install(&header, answer.as_ref(), level)
+            }
+            Ok(Request::Erase(request)) => {
+                let answer = protocol::within(patience::COPY, || erase(&request, attached));
+                let answer = answer.map(|held| EraseResponse::default().with_held(held));
+                let answer = answer.as_ref().map_err(|failure| failure.value());
+                protocol::answer(SHELL, &header, answer, level)
             }
             Ok(_) | Err(wire::Error::Method) => {
                 protocol::answer::<u32>(SHELL, &header, Err(status::UNKNOWN_METHOD), level)
@@ -185,23 +195,15 @@ fn install(
     request: &InstallRequest<'_>,
     attached: &Attached,
 ) -> Result<[(u64, u64); KINDS.len()], Failure> {
-    let (index, disk) = attached
-        .disks
-        .iter()
-        .enumerate()
-        .find(|(_, disk)| disk.name.as_bytes() == request.name.0.as_bytes())
-        .ok_or(Failure::NotFound)?;
-    if disk.own {
-        return Err(Failure::Own);
-    }
-    let image = attached.image.ok_or(Failure::Failed)?;
+    let (index, expected) = choose(&attached.disks, request.name.0)?;
+    let disk = attached.disks.get(index).ok_or(Failure::NotFound)?;
+    let image = attached.image.ok_or(Failure::NoImage)?;
     let mode = mode(request.mode).ok_or(Failure::Failed)?;
     let (esp, slot) = (image.esp.sectors, image.slot.sectors);
     let blank = parts(disk.sectors, esp, slot, [[0; 16]; PARTITIONS], mode);
     let planned = blank
         .and_then(|blank| layout(&blank, &mut [0; installed::TABLE]))
         .ok_or(Failure::TooSmall)?;
-    let expected = disk.confirmation(&attached.disks).ok_or(Failure::Alike)?;
     if request.dry {
         return Ok(planned);
     }
@@ -217,11 +219,33 @@ fn install(
     write(from, to, disk.sectors, image, mode).ok_or(Failure::Failed)
 }
 
+/// Erases the disk `request` names once it is confirmed, and answers what it
+/// held; with `dry`, only that.
+fn erase(request: &EraseRequest<'_>, attached: &Attached) -> Result<Contents, Failure> {
+    let (index, expected) = choose(&attached.disks, request.name.0)?;
+    let (Some(disk), Some(client)) = (attached.disks.get(index), attached.clients.get(index))
+    else {
+        return Err(Failure::Failed);
+    };
+    if !request.dry && !confirms(expected, request.confirmation.0) {
+        return Err(Failure::Unconfirmed);
+    }
+    if disk.sectors < 2 * installed::ENDS {
+        return Err(Failure::TooSmall);
+    }
+    if request.dry {
+        return Ok(disk_parts::contents(client, disk.sectors));
+    }
+    let mut guid = [0; 16];
+    entropy(&mut guid).map_err(|_| Failure::Failed)?;
+    disk_parts::erase(client, disk.sectors, unique(guid)).ok_or(Failure::Failed)
+}
+
 /// Writes an installed disk on `to`, of `sectors`, from the install image
 /// on `from`, and answers where its partitions went. It first erases the
-/// GPT at both ends and writes the new one last, so a disk cut off midway
-/// holds no partition: it is installed again. The data partition names
-/// `mode`.
+/// volumes on it, and then its table, and writes the new table last, so a disk
+/// cut off midway holds no partition: it is installed again. The data partition
+/// names `mode`.
 fn write(
     from: &block::Client,
     to: &block::Client,
@@ -237,11 +261,8 @@ fn write(
     let mut entries = [0; installed::TABLE];
     let written = layout(&installed, &mut entries)?;
     let [esp, slot_a, slot_b, staging, data] = written;
-    let erased = clear(to, 0, installed::ENDS)
-        && clear(to, sectors.checked_sub(installed::ENDS)?, installed::ENDS)
-        && to.flush();
-    let copied = erased
-        && copy(from, image.esp, to, esp.0)
+    disk_parts::erase(to, sectors, guid)?;
+    let copied = copy(from, image.esp, to, esp.0)
         && copy(from, image.slot, to, slot_a.0)
         && clear(to, slot_b.0, 1)
         && clear(to, staging.0, STAGING_HEADERS)
@@ -364,20 +385,31 @@ fn text(bytes: &[u8]) -> &str {
     core::str::from_utf8(bytes).unwrap_or_default()
 }
 
-/// The install image on the disk behind `client`, the `disk`th found, if
-/// its GPT lists the base slot whose token is `token` and a sole ESP, which
-/// makes it the install image's own disk. No slot has the token 0.
-fn image_on(client: &block::Client, sectors: u64, token: u64, disk: usize) -> Option<Image> {
+/// Whether the disk behind `client`, the `disk`th found, is the install image's
+/// own, whose GPT lists the base slot with the token `token`, and the image on
+/// it, if it also has a sole ESP. No slot has the token 0.
+fn image_on(
+    client: &block::Client,
+    sectors: u64,
+    token: u64,
+    disk: usize,
+) -> (bool, Option<Image>) {
     let mut buffer = alloc::vec![0; TABLE_BUFFER];
     let mut whole = Whole { client, sectors };
-    let table = Table::load(&mut whole, &mut buffer)?;
-    let (_, slot) = table.slots().find(|(_, slot)| slot.token() == token)?;
-    let esp = table.sole(ESP)?;
-    Some(Image {
-        disk,
-        esp: extent(&esp)?,
-        slot: extent(&slot)?,
-    })
+    let Some(table) = Table::load(&mut whole, &mut buffer) else {
+        return (false, None);
+    };
+    let Some((_, slot)) = table.slots().find(|(_, slot)| slot.token() == token) else {
+        return (false, None);
+    };
+    let image = || {
+        Some(Image {
+            disk,
+            esp: extent(&table.sole(ESP)?)?,
+            slot: extent(&slot)?,
+        })
+    };
+    (true, image())
 }
 
 fn extent(partition: &Partition) -> Option<Extent> {

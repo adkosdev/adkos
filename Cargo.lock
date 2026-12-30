@@ -61,6 +61,7 @@ version = "0.1.0"
 name = "adkos-console"
 version = "0.1.0"
 dependencies = [
+ "unicode-normalization",
  "zeroize",
 ]
 
