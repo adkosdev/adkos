@@ -72,6 +72,8 @@ pub(super) struct Disk {
     key: RefCell<Vec<u8>>,
     /// It cannot store a header it is given.
     pub(super) worn: Cell<bool>,
+    /// Its volume cannot record the boot counter.
+    pub(super) unwritable: Cell<bool>,
     /// It says that it stored a header it did not.
     pub(super) forgets: Cell<bool>,
     /// The headers it stored after the setup's.
@@ -198,7 +200,7 @@ impl Disk {
         let next = epoch.checked_add(1).unwrap();
         let recorded = self.epoch.get();
         if epoch == 0 || adopt || [epoch, next].contains(&recorded) {
-            self.go_on(header, epoch);
+            self.go_on(header, epoch, adopt);
         } else {
             *self.held.borrow_mut() = Some((header, epoch));
             let adopt = volume::AdoptRequest::default();
@@ -206,17 +208,23 @@ impl Disk {
         }
     }
 
-    /// Stores `header` and records the epoch after the counter's value `epoch`.
-    fn go_on(&self, header: Option<(u8, Vec<u8>)>, epoch: u64) {
+    /// Stores `header` and records the epoch after the counter's value `epoch`,
+    /// which the volume first `adopts` if it was out of step.
+    fn go_on(&self, header: Option<(u8, Vec<u8>)>, epoch: u64, adopts: bool) {
         let mut kept = false;
         if let Some((place, stored)) = header {
-            kept = self.worn.get();
+            kept = self.worn.get() || (adopts && self.unwritable.get());
             if !kept {
                 self.store(usize::from(place), stored);
             }
         }
         if epoch == 0 {
             self.serving.set(true);
+            return;
+        }
+        if self.unwritable.get() {
+            let read = volume::OnlyReadRequest::default().with_kept(kept);
+            self.ask(&volume::Request::OnlyRead(read));
             return;
         }
         self.epoch.set(epoch.checked_add(1).unwrap());
@@ -363,9 +371,10 @@ impl Client for &Disk {
                     self.ask(&volume::Request::Adopt(volume::AdoptRequest::default()));
                 } else {
                     let (header, epoch) = self.held.take().unwrap();
-                    self.go_on(header, epoch);
+                    self.go_on(header, epoch, true);
                 }
             }
+            volume::ONLY_READ => self.serving.set(true),
             _ => {
                 let answer: volume::AdvanceResponse =
                     wire::decode(body, handles, volume::SINCE).unwrap();

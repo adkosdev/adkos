@@ -134,6 +134,9 @@ pub enum Failure {
     IsDirectory,
     TooLarge,
     Denied,
+    /// Neither the file nor, on a disk that takes no writes, any other can
+    /// be changed.
+    OnlyRead,
 }
 
 impl Failure {
@@ -152,6 +155,7 @@ impl Failure {
             Self::IsDirectory => 9,
             Self::TooLarge => 10,
             Self::Denied => 11,
+            Self::OnlyRead => 12,
         }
     }
 
@@ -170,6 +174,7 @@ impl Failure {
             9 => Some(Self::IsDirectory),
             10 => Some(Self::TooLarge),
             11 => Some(Self::Denied),
+            12 => Some(Self::OnlyRead),
             _ => None,
         }
     }
@@ -866,6 +871,7 @@ mod tests {
             round_trip!(Failure::IsDirectory, level);
             round_trip!(Failure::TooLarge, level);
             round_trip!(Failure::Denied, level);
+            round_trip!(Failure::OnlyRead, level);
             round_trip!(ListRequest::default(), level);
             round_trip!(ListResponse::default(), level);
             round_trip!(GetRequest::default(), level);

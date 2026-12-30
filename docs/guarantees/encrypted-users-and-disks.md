@@ -53,6 +53,17 @@ Part of the [guarantees](../guarantees.md).
   is sealed again, so it costs no account its recovery key:
   `user/src/volume_mount/tests.rs::a_header_older_than_its_volume_is_refused`,
   `user/src/volume_desk/tests.rs::sealing_an_older_header_again_changes_nothing_in_the_tpm`.
+- A volume checked against the boot counter that cannot record its next value is
+  served only with the recovery code, after a warning, and from then on nothing is
+  written in it nor is the counter moved: an older copy is still found out, and
+  changes that a copy put back would undo are refused. Accounts open only to be
+  read, and wrong passwords make them wait: `user/src/volume_mount/tests.rs::a_disk_that_refuses_writes_is_only_read_once_the_person_agrees`,
+  `user/src/volume_mount/tests.rs::an_older_copy_is_no_less_out_of_step_on_a_disk_that_refuses_writes`,
+  `user/src/volume_desk/tests/only_read.rs::a_volume_that_cannot_record_the_counter_is_only_read_with_the_recovery_code`,
+  `user/src/volume_desk/tests/only_read.rs::a_password_replaced_on_a_volume_only_read_no_longer_opens_an_older_header`,
+  `user/src/volume_desk/tests/only_read.rs::an_account_of_a_volume_only_read_shows_what_it_has_and_changes_nothing`,
+  `user/src/volume_desk/tests/only_read.rs::wrong_passwords_wait_on_a_volume_only_read_too`,
+  `scenario reads_a_disk_that_takes_no_writes_with_a_tpm`.
 - With a TPM, a new disk password ends the one before, also on an older copy
   of the disk, and a power loss while it changes leaves one of the two and the
   recovery code (the console says when the TPM fails to forget the old one, and

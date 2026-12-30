@@ -334,6 +334,7 @@ fn every_file_failure_says_what_to_do() {
         Failure::IsDirectory,
         Failure::TooLarge,
         Failure::Denied,
+        Failure::OnlyRead,
     ];
     let texts: std::vec::Vec<&str> = all.iter().map(|&failure| explain(failure)).collect();
     for (index, text) in texts.iter().enumerate() {

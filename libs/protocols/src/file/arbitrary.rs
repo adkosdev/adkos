@@ -32,7 +32,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Entry<'a> {
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true, true, true, true, true,
         ]) {
             1 => Self::Corrupt,
             2 => Self::NotFound,
@@ -44,6 +44,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             8 => Self::IsDirectory,
             9 => Self::TooLarge,
             10 => Self::Denied,
+            11 => Self::OnlyRead,
             _ => Self::Device,
         }
     }

@@ -507,6 +507,42 @@ fn a_disk_asks_until_it_is_open() {
 }
 
 #[test]
+fn a_disk_that_takes_no_writes_says_so_before_it_asks_for_the_code() {
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::OnlyRead),
+        disk(accounts::Disk::OnlyRead),
+        answer(accounts::StartResponse::default()),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["pass", "forgot"]);
+    let reason = accounts::reason(Failure::OnlyRead);
+    assert!(reason.starts_with("the disk takes no writes"));
+    assert_eq!(
+        person.seen,
+        format!("{LOCKED}\nerror: {reason}\n{ONLY_READ}\ndisk open\n")
+    );
+    let start =
+        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text("forgot")));
+    assert_eq!(users.calls.borrow()[3], (None, format!("{start:?}")));
+}
+
+#[test]
+fn only_a_reseal_may_have_changed_a_disk_only_read() {
+    let fault = Fault::Failed(Failure::OnlyRead);
+    assert!(!may_be_done(fault));
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::OnlyRead),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["forgot", "yes", "code", "new", "new"]);
+    let reason = accounts::reason(Failure::OnlyRead);
+    let told = format!("error: {reason}\n{OLD_OR_NEW}\n");
+    assert!(person.seen.ends_with(&told), "{}", person.seen);
+}
+
+#[test]
 fn a_disk_out_of_step_says_what_going_on_with_it_means() {
     let users = scripted([
         disk(accounts::Disk::Locked),
