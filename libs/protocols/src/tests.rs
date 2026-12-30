@@ -365,12 +365,15 @@ fn events_have_no_transaction_and_their_own_level() {
 
 #[test]
 fn a_named_protocol_is_served_only_to_a_hello_with_its_name() {
-    use adkos_wire::control::{Accepted, HELLO, Hello, Session, Speaks, Welcome};
+    use adkos_wire::control::{Accepted, HELLO, Hello, Session, Welcome};
 
-    let speaks = Speaks {
-        name: Some(greeter::NAME),
-        ..Speaks::levels(greeter::SINCE, greeter::SINCE)
-    };
+    let speaks = greeter::speaks(greeter::SINCE);
+    assert_eq!(speaks.name, Some(greeter::NAME));
+    let newer = sample::speaks(3);
+    assert_eq!(
+        (newer.first, newer.floor, newer.max, newer.name),
+        (1, 2, 3, None)
+    );
     let hello = Hello {
         min: greeter::SINCE,
         max: greeter::SINCE,

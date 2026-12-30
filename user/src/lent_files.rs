@@ -14,7 +14,7 @@ use adkos_serve::directory::{Pairs, Service};
 use adkos_serve::open_file::Memories;
 use adkos_wire::{self as wire, Header, status};
 
-use crate::protocol::{self, Session, Speaks};
+use crate::protocol::{self, Session};
 use crate::{Error, MAX_MESSAGE, Shared, release, send};
 
 /// A message from a client: its header, its body and its handle.
@@ -81,13 +81,12 @@ impl LentFiles {
         (header, body, moved): Message<'_>,
     ) -> Result<(), Error> {
         let is_file = self.channels.file(channel).is_some();
-        let since = if is_file {
-            open_file::SINCE
+        let speaks = if is_file {
+            open_file::speaks(open_file::SINCE)
         } else {
-            directory::SINCE
+            directory::speaks(directory::SINCE)
         };
         let session = self.sessions.entry(channel).or_default();
-        let speaks = Speaks::levels(since, since);
         let accepted = if header.kind == wire::Kind::Request {
             protocol::accept(channel, session, header, body, speaks)
         } else {

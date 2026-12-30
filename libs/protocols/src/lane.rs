@@ -22,6 +22,19 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 10;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `max`.
+#[must_use]
+pub const fn speaks(max: u32) -> wire::control::Speaks<'static> {
+    wire::control::Speaks {
+        first: SINCE,
+        floor: FLOOR,
+        max,
+        name: None,
+    }
+}
 
 /// Lends the memory that holds both rings, the client's first; sent once.
 pub const OPEN: u32 = 0;

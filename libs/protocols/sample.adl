@@ -1,5 +1,5 @@
 /// Every feature of the IDL, for the tests of the generated code.
-protocol sample = 0xF000_0000 @since(1) {
+protocol sample = 0xF000_0000 @since(1) @floor(2) {
     const MAX_NAME = 8;
     const MAX_ITEMS = 3;
 

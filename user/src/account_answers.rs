@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use adkos_crypto::Secret;
 use adkos_protocols::account::Request;
-use adkos_wire::control::{Accepted, Session, Speaks};
+use adkos_wire::control::{Accepted, Session};
 use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, Text, Wire, status};
 
 use crate::account::{
@@ -57,7 +57,7 @@ pub fn answer_message(
     if header.kind != Kind::Request {
         return Ok(());
     }
-    let levels = Speaks::levels(account::SINCE, account::SINCE);
+    let levels = account::speaks(account::SINCE);
     let level = match session.accept(header.method, body, levels) {
         Accepted::Serve(level) => level,
         Accepted::Hello(agreed) => {

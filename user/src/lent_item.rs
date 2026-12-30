@@ -8,7 +8,7 @@ use core::fmt;
 
 use adkos_crypto::Secret;
 use adkos_protocols::open_file::{self as file, Failure, Request, Rights};
-use adkos_wire::control::{Accepted, Session, Speaks};
+use adkos_wire::control::{Accepted, Session};
 use adkos_wire::{Bytes, Handle, Header, Kind, Text, Wire};
 
 use crate::account::{self as accounts, GetRequest, MAX_ITEM, SetRequest, WriteRequest};
@@ -123,7 +123,7 @@ impl<'g> LentItem<'g> {
             channel,
             is_wanted: header.transaction != 0,
         };
-        let speaks = Speaks::levels(file::SINCE, file::SINCE);
+        let speaks = file::speaks(file::SINCE);
         let accepted = self
             .ends
             .get_mut(at)

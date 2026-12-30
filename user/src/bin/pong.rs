@@ -10,7 +10,7 @@ use alloc::format;
 
 use adkos_protocols::echo::{self, LendRequest, PingResponse, Request};
 use adkos_user::{Ring, Shared, kernel_entries, measure, protocol, write};
-use adkos_wire::control::{Accepted, HELLO, Session, Speaks};
+use adkos_wire::control::{Accepted, HELLO, Session};
 use adkos_wire::{Header, Kind, MAX_MESSAGE, Text, message};
 
 adkos_user::entry!(main);
@@ -57,7 +57,7 @@ fn hello(buffer: &mut [u8; MAX_MESSAGE]) -> Option<u32> {
     if header.kind != Kind::Request || header.protocol != echo::PROTOCOL || header.method != HELLO {
         return None;
     }
-    let levels = Speaks::levels(echo::SINCE, echo::SINCE);
+    let levels = echo::speaks(echo::SINCE);
     let Accepted::Hello(agreed) = Session::default().accept(HELLO, body, levels) else {
         return None;
     };

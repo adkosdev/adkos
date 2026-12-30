@@ -71,6 +71,24 @@ fn errors_name_the_line_and_column() {
 }
 
 #[test]
+fn a_floor_is_a_level_the_protocol_has() {
+    let floor = |level: u64| {
+        format!(
+            "protocol demo = 3 @since(1) @floor({level}) {{ struct S {{ a: u8; b: u8 @since(3); }} }}"
+        )
+    };
+    for level in 1..=3 {
+        let compiled = compile(&floor(level), "test", false, KNOWN, 0).unwrap();
+        let line = format!("pub const FLOOR: u32 = {level};");
+        assert!(compiled.code.contains(&line));
+    }
+    assert!(error(&floor(0)).ends_with("level 0 is before the protocol's 1"));
+    assert!(error(&floor(4)).ends_with("the floor is past the last level"));
+    let compiled = compile(&wrap("@1 go();"), "test", false, KNOWN, 0).unwrap();
+    assert!(compiled.code.contains("pub const FLOOR: u32 = 1;"));
+}
+
+#[test]
 fn the_checker_refuses_what_could_break_the_wire() {
     let cases = [
         (

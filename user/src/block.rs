@@ -528,16 +528,13 @@ impl Server {
         };
         let channel = self.peer.channel;
         let level = if carried {
-            self.session.speak(protocol::Speaks::levels(SINCE, SINCE))
+            self.session
+                .speak(speaks(SINCE))
+                .inspect_err(|code| self.peer.reply::<u32>(&header, carried, Err(*code)))
+                .ok()
         } else {
-            protocol::accept(
-                channel,
-                &mut self.session,
-                &header,
-                body,
-                protocol::Speaks::levels(SINCE, SINCE),
-            )
-            .unwrap_or(None)
+            protocol::accept(channel, &mut self.session, &header, body, speaks(SINCE))
+                .unwrap_or(None)
         };
         let Some(level) = level else {
             return drop_moved();

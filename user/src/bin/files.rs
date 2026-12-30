@@ -413,7 +413,7 @@ fn reply_sealed(
     if header.kind != wire::Kind::Request {
         return Ok(());
     }
-    let levels = protocol::Speaks::levels(sealed::SINCE, sealed::SINCE);
+    let levels = sealed::speaks(sealed::SINCE);
     let Some(level) = protocol::accept(client, session, header, body, levels)? else {
         return Ok(());
     };

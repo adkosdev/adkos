@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use adkos_protocols::program;
 use adkos_shell::run::Grant;
-use adkos_wire::control::{Accepted, Session, Speaks};
+use adkos_wire::control::{Accepted, Session};
 use adkos_wire::{self as wire, Handle, Header, Kind, Wire, status};
 
 use crate::account as accounts;
@@ -136,12 +136,12 @@ impl<'g, L: Lender> Lent<'g, L> {
         if header.kind != Kind::Request {
             return;
         }
-        let (session, since) = match header.protocol {
-            program::PROTOCOL => (&mut self.program, program::SINCE),
-            socket::PROTOCOL => (&mut self.sockets, socket::SINCE),
+        let (session, speaks) = match header.protocol {
+            program::PROTOCOL => (&mut self.program, program::speaks(program::SINCE)),
+            socket::PROTOCOL => (&mut self.sockets, socket::speaks(socket::SINCE)),
             _ => return,
         };
-        match session.accept(header.method, body, Speaks::levels(since, since)) {
+        match session.accept(header.method, body, speaks) {
             Accepted::Hello(agreed) => {
                 self.tell(&header, agreed.as_ref().map_err(|code| *code), 0);
             }

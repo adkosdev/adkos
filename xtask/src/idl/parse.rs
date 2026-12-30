@@ -194,6 +194,8 @@ pub struct Protocol {
     /// then `NAMED`.
     pub named: Option<String>,
     pub since: u64,
+    /// `@floor(N)`: the lowest level still safe to serve.
+    pub floor: Option<u64>,
     pub decls: Vec<Decl>,
     pub at: Position,
 }
@@ -462,6 +464,14 @@ impl Parser {
         let since = self
             .since()?
             .ok_or_else(|| self.unexpected("`@since(<level>)` on the protocol"))?;
+        let floor = if self.attribute("floor") {
+            self.expect("(")?;
+            let level = self.number()?;
+            self.expect(")")?;
+            Some(level)
+        } else {
+            None
+        };
         self.expect("{")?;
         let mut decls = Vec::new();
         while !self.eat("}") {
@@ -473,6 +483,7 @@ impl Parser {
             id,
             named,
             since,
+            floor,
             decls,
             at,
         })

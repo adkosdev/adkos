@@ -193,25 +193,18 @@ pub mod control {
         pub level: u32,
     }
 
-    /// What a server speaks: the levels `min` to `max` and, for a
-    /// third-party protocol, its name.
+    /// What a server speaks: the levels `floor` to `max` and, for a
+    /// third-party protocol, its name. `speaks` of each generated protocol
+    /// makes it.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Speaks<'n> {
-        pub min: u32,
+        /// The protocol's first level, which a client that sends no `hello`
+        /// speaks.
+        pub first: u32,
+        /// The lowest level still safe to serve.
+        pub floor: u32,
         pub max: u32,
         pub name: Option<&'n str>,
-    }
-
-    impl Speaks<'static> {
-        /// A protocol of the registry, at the levels `min` to `max`.
-        #[must_use]
-        pub const fn levels(min: u32, max: u32) -> Self {
-            Self {
-                min,
-                max,
-                name: None,
-            }
-        }
     }
 
     impl Hello<'_> {
@@ -224,9 +217,10 @@ pub mod control {
     }
 
     /// The level of one channel, which its first request fixes for good:
-    /// `hello` negotiates it, any other request speaks the server's lowest
-    /// level, except on a third-party protocol, which needs a `hello` with
-    /// its name first. A `hello` that fails fixes nothing.
+    /// `hello` negotiates it, and any other request speaks the protocol's
+    /// first level. It is refused if the server's floor is above that, or on a
+    /// third-party protocol, which needs a `hello` with its name first. What
+    /// is refused fixes nothing.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Session {
         level: Option<u32>,
@@ -236,8 +230,7 @@ pub mod control {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Accepted {
         /// Answer the request with this level or error code: a `hello`, or
-        /// on a third-party protocol a request that came before its `hello`
-        /// (`WRONG_PROTOCOL`).
+        /// a request that needed one first ([`Session::speak`]).
         Hello(Result<Welcome, u32>),
         /// Serve the request at this level.
         Serve(u32),
@@ -248,10 +241,10 @@ pub mod control {
         /// server that speaks `speaks`.
         pub fn accept(&mut self, method: u32, body: &[u8], speaks: Speaks<'_>) -> Accepted {
             if method != HELLO {
-                return self.speak(speaks).map_or(
-                    Accepted::Hello(Err(status::WRONG_PROTOCOL)),
-                    Accepted::Serve,
-                );
+                return match self.speak(speaks) {
+                    Ok(level) => Accepted::Serve(level),
+                    Err(code) => Accepted::Hello(Err(code)),
+                };
             }
             if self.level.is_some() {
                 return Accepted::Hello(Err(status::LATE_HELLO));
@@ -263,21 +256,31 @@ pub mod control {
                         return Err(status::WRONG_PROTOCOL);
                     }
                     hello
-                        .agree(speaks.min, speaks.max)
+                        .agree(speaks.floor, speaks.max)
                         .ok_or(status::UNSUPPORTED)
                 });
             self.level = agreed.ok().map(|welcome| welcome.level);
             Accepted::Hello(agreed)
         }
 
-        /// The channel's level, fixing it at the lowest level of `speaks` if
-        /// no request came yet, or `None` on a third-party protocol before a
-        /// `hello` with its name.
-        pub fn speak(&mut self, speaks: Speaks<'_>) -> Option<u32> {
-            if self.level.is_none() && speaks.name.is_some() {
-                return None;
+        /// The channel's level, fixing it at the protocol's first level if no
+        /// request came yet.
+        ///
+        /// # Errors
+        ///
+        /// Before a `hello`, `WRONG_PROTOCOL` on a third-party protocol, and
+        /// `UNSUPPORTED` if the first level is below the floor.
+        pub fn speak(&mut self, speaks: Speaks<'_>) -> Result<u32, u32> {
+            if let Some(level) = self.level {
+                return Ok(level);
             }
-            Some(*self.level.get_or_insert(speaks.min))
+            if speaks.name.is_some() {
+                return Err(status::WRONG_PROTOCOL);
+            }
+            if speaks.first < speaks.floor {
+                return Err(status::UNSUPPORTED);
+            }
+            Ok(*self.level.insert(speaks.first))
         }
     }
 

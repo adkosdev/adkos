@@ -99,6 +99,13 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   `adkos_wire::control::Session`, which the `adkos` library's
   `protocol::accept` uses with the `Speaks` (levels and name) of the
   server.
+- **Security floor.** A level kept for old clients also keeps its old
+  mistakes, so a client could ask for one on purpose. When a level turns out
+  unsafe, `@floor(N)` after the `@since` of the protocol raises the lowest one
+  that servers answer: a `hello` that reaches no higher gets `0xFFFF_0002`,
+  and so does any request of a client that sent none, if the first level is
+  below the floor. A server takes its floor from the generated
+  `speaks(<highest level it knows>)`.
 - **Layout by level.** Fields are only ever added at the end of a struct or a
   parameter list, with a higher `@since`. At level L a field from a later
   level is left out when encoding and takes its default value when decoding.
