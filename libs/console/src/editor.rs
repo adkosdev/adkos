@@ -36,6 +36,9 @@ pub enum Missed {
     Character,
     /// What did not fit in [`MAX_LINE`].
     End,
+    /// All of it, typed while a program ran after the most keys that
+    /// [`Ahead`](crate::Ahead) keeps.
+    Ahead,
 }
 
 /// Where the editor is inside a VT sequence: `Sequence` carries its one
