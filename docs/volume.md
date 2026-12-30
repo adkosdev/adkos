@@ -505,7 +505,8 @@ seal.
 - Accounts open to be read. The count of wrong passwords goes on from the one the
   volume has, in memory, so the waits are the same during the boot and start from
   the volume's again on the next. That gives whoever has the recovery code no more
-  tries than putting an older copy back on every boot does. After the disk was
+  tries than putting an older copy back on every boot does, nor whoever has the
+  password without a TPM, where an older copy needs no code. After the disk was
   sealed again with a new machine secret no password opens its account, and the
   account's recovery key does, without a new password, since nothing can be
   stored. An account never unlocked stays closed, as every account does after an
@@ -519,8 +520,9 @@ seal.
   so it needs the new one again, or the password it had, unless the header reached
   the disk after all.
 - Without a TPM, or with the recovery code typed in place of the password, no
-  counter is checked: the volume opens without that warning, and each change
-  fails while the disk refuses it ([known debt](debt.md#known-debt)).
+  counter is checked, so a code would prove nothing more: `files` writes the
+  superblock on each boot all the same, and a volume that does not take it is only
+  read without asking for one.
 
 **What a rewritten TPM still gets.** Someone who can rewrite the flash chip a
 firmware TPM keeps its state in returns its count of wrong tries to zero, and

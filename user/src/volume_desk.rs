@@ -917,7 +917,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let mut locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
             Disk::Locked(locked) => locked,
             Disk::Waiting(held) if !held.shows_secret() => {
-                return self.go_on(held, typed).map(|_| Answer::Done);
+                return self.go_on(held, typed).map(|_| self.opened());
             }
             other => {
                 self.disk = other;
@@ -1112,7 +1112,14 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             secret: None,
             adopted: false,
         })
-        .map(|_| Answer::Done)
+        .map(|_| self.opened())
+    }
+
+    /// What a disk that just opened answers.
+    fn opened(&self) -> Answer {
+        Answer::Opened {
+            only_read: self.desk.check_writable().is_err(),
+        }
     }
 
     /// The value of the boot counter, 0 without a TPM.
