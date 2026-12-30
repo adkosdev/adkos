@@ -448,7 +448,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   what that means and asks for the recovery code, as for `out_of_step`; when the counter is not
   checked, as without a TPM, it asks for none and the state is `open`, which the
   shell says is only to be read. Then
-  the files can be read, every change answers `only_read`, and accounts
+  the files can be read, every change answers `read_only`, and accounts
   whose password or recovery key opens them unlock to read their items: `users` then keeps the counts of wrong passwords in
   memory, going on from those on the disk.
 - `failed`: the disk could not be set up or opened (a refused volume, a TPM

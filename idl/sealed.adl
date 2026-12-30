@@ -64,7 +64,7 @@ protocol sealed = 41 @since(0) {
     @0 open(path: string<MAX_PATH>) -> (directory: File, key: bytes<KEY>) ! Failure;
     /// Makes the directory that `open` finds, with its `key` wrapped for
     /// `file`, the answer of `next`. Its own directory has no key, so once
-    /// empty it goes with `remove` of the `file` protocol, by its path.
+    /// empty it goes with `remove` of a `directory`, by its path.
     @1 make(path: string<MAX_PATH>, file: File, key: bytes<KEY>) -> () ! Failure;
     /// What the next file made will be, which its key has to be wrapped for.
     @2 next() -> (file: File) ! Failure;

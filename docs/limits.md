@@ -285,10 +285,6 @@ counts in [Known debt](debt.md#known-debt).
 | Sensors in one answer | `libs/protocols/src/sensor.rs::MAX_SENSORS` | `libs/protocols/src/tests/classes.rs::the_sensors_of_a_device_are_bounded` |
 | Values of one sensor sample | `libs/protocols/src/sensor.rs::MAX_VALUES` | `libs/protocols/src/tests/classes.rs::the_values_of_a_sample_are_bounded` |
 | Sensor samples taken at once | `libs/protocols/src/sensor.rs::MAX_SAMPLES` | `libs/protocols/src/tests/classes.rs::the_samples_taken_at_once_are_bounded` |
-| Bytes of a path | `libs/protocols/src/file.rs::MAX_PATH` | Not tested yet |
-| Bytes of a file name in a message | `libs/protocols/src/file.rs::MAX_NAME` | Not tested yet |
-| Bytes of file data in one message | `libs/protocols/src/file.rs::MAX_DATA` | Not tested yet |
-| Directory entries in one answer | `libs/protocols/src/file.rs::MAX_ENTRIES` | Not tested yet |
 | Bytes of the path of a directory with a key | `libs/protocols/src/sealed.rs::MAX_PATH` | `libs/protocols/src/tests/sealed.rs::the_path_of_a_sealed_directory_is_bounded` |
 | Bytes of an encrypted name in a message | `libs/protocols/src/sealed.rs::MAX_NAME` | `libs/protocols/src/tests/sealed.rs::a_sealed_name_is_bounded` |
 | Encrypted entries in one answer | `libs/protocols/src/sealed.rs::MAX_ENTRIES` | `libs/protocols/src/tests/sealed.rs::the_entries_of_a_sealed_page_are_bounded`, `libs/serve/src/sealed_tests.rs::a_page_lists_max_entries_and_says_whether_more_follow` |
