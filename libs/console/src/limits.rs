@@ -180,10 +180,13 @@ fn keys_typed_ahead_stop_at_max_ahead() {
         assert_eq!(read(&mut ahead, b"ls\n"), b"three\nls\n", "{count}");
         assert!(!lost(&mut ahead), "{count}");
     }
-    for (kept, later) in [(&b""[..], &b"st of it\nls\n"[..]), (b"\ntw", b"o\nls\n")] {
+    for (dropped, later) in [
+        (&b"r"[..], &b"est of it\nls\n"[..]),
+        (b"rest", b" of it\nls\n"),
+        (b"rest\ntw", b"o\nls\n"),
+    ] {
         keep(&mut ahead, &full);
-        keep(&mut ahead, b"re");
-        keep(&mut ahead, kept);
+        keep(&mut ahead, dropped);
         assert_eq!(read(&mut ahead, b""), full);
         let mut later = later.iter().copied();
         assert!(ahead.lost(|| later.next().ok_or(())));
