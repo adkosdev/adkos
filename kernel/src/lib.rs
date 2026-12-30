@@ -392,7 +392,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 writeln!(platform, "adkos: injecting {option}")?;
                 platform.inject(fault);
             }
-            None => writeln!(platform, "adkos: unknown boot option {option}")?,
+            None => writeln!(platform, "adkos: unknown boot option {option:.64}")?,
         }
     }
     writeln!(platform, "adkos: idle")
@@ -2048,7 +2048,8 @@ mod tests {
     impl Write for FakePlatform {
         fn write_str(&mut self, text: &str) -> fmt::Result {
             self.console.write_str(text)?;
-            let line = self.console.rsplit('\n').next().unwrap();
+            let ended = self.console.trim_end_matches('\n');
+            let line = ended.rsplit('\n').next().unwrap();
             assert!(line.len() < MAX_LINE, "too long to write whole: {line}");
             Ok(())
         }

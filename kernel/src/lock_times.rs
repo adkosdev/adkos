@@ -181,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_line_is_written_whole() {
+    fn a_line_with_the_largest_numbers_is_written_whole() {
         let most = u64::MAX;
         let spread = Some(Spread {
             min: most,
@@ -202,7 +202,7 @@ mod tests {
             wake_elsewhere: spread,
         };
         let line = cycles.line("user-mode");
-        assert!(line.len() + 100 < crate::MAX_LINE, "{line}");
+        assert!(line.len() < crate::MAX_LINE, "{line}");
     }
 
     #[test]
