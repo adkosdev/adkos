@@ -29,7 +29,7 @@ log and a mount do. In short, on blocks of 4 KiB:
   a write error cannot roll the volume back. While the disk refuses writes, files are still read and every change
   answers `Device`; while it refuses reads, they answer `Device` too. A disk
   that already refuses writes when the machine starts is served [to be read
-  only](../volume.md#an-older-disk) on a machine with a TPM, once the person gives
+  only](../volume.md#an-older-disk), on a machine with a TPM once the person gives
   the recovery code, and every change then answers `read_only`.
 - A damaged file or directory is its own loss: a mount counts what it had to
   leave out, `files` says how many (`lost=`), a listing shows a damaged entry

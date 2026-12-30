@@ -38,6 +38,10 @@ damaged, or a newer release changed it. What it has can be read, but nothing can
 it takes them again. Each user's own may be read too, with their recovery key if the disk was sealed \
 again. Copy what you need. To read it, type the disk recovery code";
 
+/// What the shell says of a disk that opened only to be read.
+const OPEN_TO_READ: &str = "disk open, only to be read on this boot: it may be worn out or \
+damaged, or a newer release changed it. Copy what you need";
+
 /// What the person types in place of a disk password nobody knows.
 const FORGOT: &str = "forgot";
 
@@ -508,6 +512,7 @@ impl<U: Users> Unlocked<U> {
             .users
             .call::<accounts::StartResponse>(None, &request, reply, &mut slot)
         {
+            Ok(answer) if answer.only_read => writeln!(console, "{OPEN_TO_READ}"),
             Ok(_) => writeln!(console, "disk open"),
             Err(Fault::Failed(Failure::Reseal)) => self.reseal_disk(TPM_CHANGED, console),
             Err(fault) => refused(fault, console),

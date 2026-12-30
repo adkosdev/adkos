@@ -118,7 +118,7 @@ impl<D: Device> Files<D> {
     }
 
     /// Writes nothing more to the disk until the next mount, for a volume that
-    /// could not record the boot counter: a change is answered
+    /// could not record a boot: a change is answered
     /// [`Error::ReadOnly`].
     pub fn only_read(&mut self) {
         self.abort();
@@ -132,23 +132,25 @@ impl<D: Device> Files<D> {
     }
 
     /// Records the `epoch` of the boot counter and the lowest generation of the
-    /// header that is taken, in one commit, unless the volume has both. Once it
-    /// answers they are safe from a power loss.
+    /// header that is taken, in one commit, also when the volume has both
+    /// already. Once it answers they are safe from a power loss, and the disk
+    /// took a write.
     ///
     /// # Errors
     ///
     /// Those of [`Volume::commit`], with nothing recorded.
     pub fn record_boot(&mut self, epoch: u64, header_generation: u64) -> Result<(), Error> {
         let before = *self.superblock()?;
-        if (before.epoch, before.header_generation) == (epoch, header_generation) {
-            return self.volume.secure();
-        }
         self.finish()?;
+        let was_written = self.is_written;
         let superblock = self.volume.superblock_mut()?;
         (superblock.epoch, superblock.header_generation) = (epoch, header_generation);
-        let recorded = self.commit_blocks();
+        let recorded = self.commit_blocks_with(Volume::commit_always);
         match recorded {
-            Ok(()) => self.is_written = before.epoch == epoch,
+            Ok(()) => {
+                let is_new = before.header_generation != header_generation;
+                self.is_written = before.epoch == epoch && (was_written || is_new);
+            }
             Err(_) => self.abort(),
         }
         recorded
@@ -182,9 +184,19 @@ impl<D: Device> Files<D> {
     /// Puts the changes since the last commit and those of the log in the volume
     /// itself.
     fn commit_blocks(&mut self) -> Result<(), Error> {
+        self.commit_blocks_with(Volume::commit)
+    }
+
+    /// [`Self::commit_blocks`] with `commit`, one of the volume's.
+    fn commit_blocks_with(
+        &mut self,
+        commit: impl FnOnce(&mut Volume<D>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         self.is_written = true;
         self.to_discard.extend(self.freed.keys());
-        let done = self.list_freed_inodes().and_then(|()| self.volume.commit());
+        let done = self
+            .list_freed_inodes()
+            .and_then(|()| commit(&mut self.volume));
         if done.is_err() {
             self.abort();
             return done;
