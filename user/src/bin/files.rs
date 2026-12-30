@@ -16,6 +16,7 @@ use adkos_protocols::file::{self, Request};
 use adkos_protocols::{directory, sealed};
 use adkos_serve::file::{self as serve, Reply};
 use adkos_serve::sealed::SealedMemory;
+use adkos_user::driver::{Failure, Step, report};
 use adkos_user::lent_files::LentFiles;
 use adkos_user::protocol::{self, Beside, patience};
 use adkos_user::volume_mount::{
@@ -38,6 +39,8 @@ const MAX_DISKS: u64 = 4;
 const TELL_AGAIN: u64 = 100;
 type Disk = disk_parts::Span<block::Client>;
 type Staging = disk_parts::Staging<block::Client>;
+/// A disk that holds something, by its place.
+type Look = (u64, Disk, Option<Staging>, Held);
 
 /// The users service on `channel`, served `staging` while it decides on a
 /// volume it opens, as it reads what it staged there
@@ -190,12 +193,21 @@ fn main(argument: u64) -> u64 {
 
 /// The disk at `index` that holds something, with its staging partition and
 /// what it holds, once a trial base slot on it is confirmed.
-fn look_at(index: u64, token: u64) -> Option<(u64, Disk, Option<Staging>, Held)> {
-    let client = block::Client::open(FIRST_DISK.saturating_add(index)).ok()?;
-    let sectors = client.sectors()?;
-    let (mut disk, staging) = disk_parts::split(client, sectors, token, &Kernel);
-    let held = disk::find(&mut disk)?;
-    Some((index, disk, staging, held))
+///
+/// # Errors
+///
+/// When there is no memory to look, which says nothing of what is on it.
+fn look_at(index: u64, token: u64) -> Result<Option<Look>, Failure> {
+    let client = match block::Client::open(FIRST_DISK.saturating_add(index)) {
+        Err(error @ adkos_user::Error::NoMemory) => return Err(error).step("memory"),
+        client => client.ok(),
+    };
+    let known = client.and_then(|client| client.sectors().map(|sectors| (client, sectors)));
+    Ok(known.and_then(|(client, sectors)| {
+        let (mut disk, staging) = disk_parts::split(client, sectors, token, &Kernel);
+        let held = disk::find(&mut disk)?;
+        Some((index, disk, staging, held))
+    }))
 }
 
 /// Mounts the first disk with an encrypted volume, after confirming a trial
@@ -212,7 +224,8 @@ fn mount_first(
 ) -> Result<Option<Mounted>, ()> {
     let mut found = Vec::new();
     for index in 0..disks.min(MAX_DISKS) {
-        found.extend(protocol::within(patience::LOOK, || look_at(index, token)));
+        let look = protocol::within(patience::LOOK, || look_at(index, token));
+        found.extend(look.map_err(|failure| report(CONSOLE, "files", failure))?);
     }
     for (index, disk, staging, mut held) in found {
         if held.is_unfinished(disk.bytes()) {

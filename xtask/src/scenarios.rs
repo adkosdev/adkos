@@ -2937,6 +2937,11 @@ const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
 /// What the kernel says when `files` asks for more than its share of the
 /// memory: without it `files` ends as it begins, before it serves the volume.
 const FILES_OUT_OF_MEMORY: &str = "adkos: audit process 14 exceeded its memory budget";
+/// How every line of `files` begins.
+const FILES_SAY: &str = "adkos: process 14 says files ";
+/// What `files` says when it had no memory to look at a disk, instead of that
+/// the disk holds nothing.
+const FILES_LACK_MEMORY: &str = "adkos: process 14 says files failed at memory: NoMemory";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is [`LEAST_MEMORY_HEADROOM_MIB`]
@@ -3117,13 +3122,14 @@ fn stays_closed(session: &mut Session, short_allowed: bool) -> Result {
 }
 
 /// After `users` said it has no storage, which only a machine short of
-/// memory may: the disk's driver said it had no memory or `files` went past
-/// its share and gave no other reason, the shell still starts, and nothing
-/// panics or faults.
+/// memory may: the disk's driver said it had no memory, or `files` said so or
+/// went past its share and gave no other reason, the shell still starts, and
+/// nothing panics or faults.
 fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     let cause = session
         .saw(DISK_DRIVER_OUT_OF_MEMORY)
         .or_else(|| session.saw(FILES_OUT_OF_MEMORY))
+        .or_else(|| session.saw(FILES_LACK_MEMORY))
         .ok_or("users has no storage, and neither the disk's driver nor files lacked memory")?;
     if !short_allowed {
         return Err(format!(
@@ -3133,7 +3139,9 @@ fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     }
     session.sees(&format!("{SHELL_SAYS}shell ready"))?;
     session.settle()?;
-    session.reject("adkos: process 14 says files")?;
+    if session.saw(FILES_LACK_MEMORY).is_none() {
+        session.reject(FILES_SAY)?;
+    }
     no_panic_or_exception(session)
 }
 
