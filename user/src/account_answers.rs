@@ -14,7 +14,7 @@ use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, Text, Wire, status};
 use crate::account::{
     self, ClaimResponse, ConfirmResponse, CreateResponse, DiskResponse, GetResponse,
     NewDiskCodeResponse, PasswordResponse, RenewRecoveryResponse, ResealResponse, SetResponse,
-    SetupResponse, UnlockResponse,
+    SetupResponse, StartResponse, UnlockResponse,
 };
 use crate::client::{self, Client};
 use crate::{Error, refusal};
@@ -29,6 +29,10 @@ type Failure = &'static str;
 )]
 pub enum Answer {
     Done,
+    /// The disk is open; whether only to be read.
+    Opened {
+        only_read: bool,
+    },
     Pending(Secret<String>),
     Claimed(Secret<String>, u64),
     Session(u64),
@@ -95,6 +99,10 @@ fn reply(
     };
     match answer {
         Answer::Done => send(client, request, Ok(&PasswordResponse::default())),
+        Answer::Opened { only_read } => {
+            let response = StartResponse::default().with_only_read(*only_read);
+            send(client, request, Ok(&response))
+        }
         Answer::Pending(code) => {
             let response = CreateResponse::default().with_code(Text(code.expose()));
             send(client, request, Ok(&response))

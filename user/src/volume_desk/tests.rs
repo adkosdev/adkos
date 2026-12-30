@@ -62,7 +62,10 @@ fn setup(desk: &mut Service<'_>, name: &str, password: &str) -> Result<[String; 
 fn start(desk: &mut Service<'_>, secret: &str) -> Result<(), Failure> {
     let request = StartRequest::default().with_secret(Text(secret));
     match desk.handle(&Request::Start(request))? {
-        Answer::Done => Ok(()),
+        Answer::Opened { only_read } => {
+            assert_eq!(only_read, desk.desk.check_writable().is_err());
+            Ok(())
+        }
         _ => panic!("not what a start answers"),
     }
 }

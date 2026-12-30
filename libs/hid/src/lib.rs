@@ -4,9 +4,11 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod keys;
 pub mod xhci;
 
 use adkos_bytes::{Fields, be, le};
+pub use keys::{pressed, sent, usage_of};
 
 pub const REPORT: usize = 8;
 const INTERFACE: u8 = 4;
@@ -16,29 +18,6 @@ const BOOT: u8 = 1;
 const KEYBOARD: u8 = 1;
 const INTERRUPT: u8 = 3;
 const IN: u8 = 0x80;
-const SHIFTS: u8 = 0x22;
-const CONTROLS: u8 = 0x11;
-const C: u8 = 0x06;
-/// What Ctrl+C sends, as a serial terminal sends it.
-const STOP: u8 = 0x03;
-const FIRST_LETTER: u8 = 0x04;
-const LETTERS: &[u8; 26] = b"abcdefghijklmnopqrstuvwxyz";
-const FIRST_DIGIT: u8 = 0x1e;
-const DIGITS: &[u8; 10] = b"1234567890";
-const SHIFTED_DIGITS: &[u8; 10] = b"!@#$%^&*()";
-const SYMBOLS: [(u8, u8, u8); 11] = [
-    (0x2d, b'-', b'_'),
-    (0x2e, b'=', b'+'),
-    (0x2f, b'[', b'{'),
-    (0x30, b']', b'}'),
-    (0x31, b'\\', b'|'),
-    (0x33, b';', b':'),
-    (0x34, b'\'', b'"'),
-    (0x35, b'`', b'~'),
-    (0x36, b',', b'<'),
-    (0x37, b'.', b'>'),
-    (0x38, b'/', b'?'),
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Keyboard {
@@ -88,74 +67,6 @@ pub fn find_keyboard(descriptors: &[u8]) -> Option<Keyboard> {
     }
     None
 }
-
-#[must_use]
-pub fn translate(usage: u8, shifted: bool) -> Option<u8> {
-    let pick = |plain: u8, shift: u8| if shifted { shift } else { plain };
-    if let Some(letter) = entry(LETTERS, FIRST_LETTER, usage) {
-        return Some(pick(letter, letter.to_ascii_uppercase()));
-    }
-    if let (Some(digit), Some(symbol)) = (
-        entry(DIGITS, FIRST_DIGIT, usage),
-        entry(SHIFTED_DIGITS, FIRST_DIGIT, usage),
-    ) {
-        return Some(pick(digit, symbol));
-    }
-    match usage {
-        0x28 => Some(b'\n'),
-        0x2a => Some(0x08),
-        0x2c => Some(b' '),
-        _ => SYMBOLS
-            .iter()
-            .find(|entry| entry.0 == usage)
-            .map(|&(_, plain, shift)| pick(plain, shift)),
-    }
-}
-
-/// The byte of `table` for `usage`, when `table` lists usages from `first`.
-fn entry(table: &[u8], first: u8, usage: u8) -> Option<u8> {
-    table.get(usize::from(usage.checked_sub(first)?)).copied()
-}
-
-/// The VT sequence an editing key sends, as a serial terminal sends it: the
-/// arrows, home, end and delete.
-fn editing(usage: u8) -> Option<&'static [u8]> {
-    EDITING
-        .iter()
-        .find(|&&(code, _)| code == usage)
-        .map(|&(_, bytes)| bytes)
-}
-
-/// Passes to `key` the bytes of the keys pressed in `report` and not in
-/// `previous`. With Ctrl held, only C sends one, 3.
-pub fn pressed(previous: &[u8; REPORT], report: &[u8; REPORT], mut key: impl FnMut(u8)) {
-    let shifted = report[0] & SHIFTS != 0;
-    let controlled = report[0] & CONTROLS != 0;
-    for &usage in &report[2..] {
-        if usage <= 3 || previous[2..].contains(&usage) {
-            continue;
-        }
-        if controlled {
-            if usage == C {
-                key(STOP);
-            }
-        } else if let Some(byte) = translate(usage, shifted) {
-            key(byte);
-        } else if let Some(bytes) = editing(usage) {
-            bytes.iter().copied().for_each(&mut key);
-        }
-    }
-}
-
-const EDITING: [(u8, &[u8]); 7] = [
-    (0x4a, b"\x1b[H"),
-    (0x4c, b"\x1b[3~"),
-    (0x4d, b"\x1b[F"),
-    (0x4f, b"\x1b[C"),
-    (0x50, b"\x1b[D"),
-    (0x51, b"\x1b[B"),
-    (0x52, b"\x1b[A"),
-];
 
 const STORAGE: u8 = 8;
 const SCSI: u8 = 6;
