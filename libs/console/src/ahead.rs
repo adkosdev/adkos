@@ -21,7 +21,10 @@ pub const STOP: u8 = 3;
 pub struct Ahead {
     keys: [u8; MAX_AHEAD],
     len: usize,
+    /// Whether what was typed after the keys kept was lost.
     cut: bool,
+    /// Whether the last line lost has not ended.
+    open: bool,
 }
 
 impl Default for Ahead {
@@ -37,6 +40,7 @@ impl Ahead {
             keys: [0; MAX_AHEAD],
             len: 0,
             cut: false,
+            open: false,
         }
     }
 
@@ -53,9 +57,17 @@ impl Ahead {
     }
 
     /// Whether what was typed after the keys kept, all taken by now, was
-    /// lost, which it tells once.
-    pub fn lost(&mut self) -> bool {
-        self.len == 0 && core::mem::take(&mut self.cut)
+    /// lost, which it tells once. If the last line lost has not ended,
+    /// `receive` waits for the rest of it first, which is lost too: it would
+    /// make a line of its own.
+    pub fn lost<E>(&mut self, mut receive: impl FnMut() -> Result<u8, E>) -> bool {
+        if self.len > 0 || !core::mem::take(&mut self.cut) {
+            return false;
+        }
+        while core::mem::take(&mut self.open) {
+            self.open = receive().is_ok_and(|key| key != b'\n');
+        }
+        true
     }
 
     /// The next key: the first one kept, or else one that `receive` waits
@@ -69,6 +81,7 @@ impl Ahead {
     /// are taken: a line may need what the one before it did.
     fn push(&mut self, key: u8) {
         if self.cut {
+            self.open = key != b'\n';
             return;
         }
         if let Some(slot) = self.keys.get_mut(self.len) {
@@ -83,6 +96,7 @@ impl Ahead {
             .skip(self.len)
             .for_each(Zeroize::zeroize);
         self.cut = true;
+        self.open = key != b'\n';
     }
 
     /// Takes the key typed first.
@@ -101,5 +115,6 @@ impl Zeroize for Ahead {
         self.keys.zeroize();
         self.len = 0;
         self.cut = false;
+        self.open = false;
     }
 }

@@ -139,6 +139,9 @@ pub fn type_line(
     shown: bool,
 ) -> Option<Result<(), Missed>> {
     if keys.lost() {
+        if shown {
+            keys.echo(b"\n");
+        }
         return Some(Err(Missed::Ahead));
     }
     let mut echo = Secret::new(Vec::with_capacity(4 * MAX_LINE));

@@ -201,31 +201,57 @@ fn keys_typed_while_a_program_runs_come_before_the_others_or_are_dropped() {
     assert_eq!(typed(true), [None; 3]);
 }
 
-/// The lines kept are typed first. In place of the one lost comes an error,
-/// and what is typed after it with no pause does not run either.
-#[test]
-fn a_line_lost_while_a_program_ran_is_told_in_its_place() {
-    let mut terminal = typing(b"st of it\rpassword\r");
-    terminal.device.later.borrow_mut().extend(b"ls\r");
+/// A terminal where a program ran while `cd notes` and more than the keys
+/// kept were typed, and the person ended the last line once it had ended.
+fn overrun() -> Terminal<Desk> {
+    let mut terminal = typing(b"the rest of it\nword\n");
+    terminal.device.later.borrow_mut().extend(b"ls\n");
     let mut lines = Vec::from(*b"cd notes\n");
     lines.extend([b'x'; MAX_AHEAD]);
-    lines.extend(b"\nrm b\n");
+    lines.extend(b"\nrm b\nrm ");
     let mut busy = Busy(VecDeque::from(lines));
     terminal.follow(&mut busy, &mut [0; MAX_MESSAGE]);
+    let mut line = [0; MAX_LINE];
+    assert_eq!(terminal.ask(&mut line, true), Ok("cd notes"));
+    terminal
+}
+
+/// The lines kept are typed first. In place of those lost comes an error on
+/// a row of its own, and no part of them makes another line.
+#[test]
+fn lines_lost_while_a_program_ran_are_told_in_their_place() {
+    let mut terminal = overrun();
     let mut editor = Editor::new();
-    let mut read = |terminal: &mut Terminal<Desk>| {
-        let read = prompt::type_line(terminal, &mut editor, true);
-        let line = Vec::from(editor.line());
-        editor.finish(false);
-        (read, line)
-    };
-    let kept = (Some(Ok(())), Vec::from(*b"cd notes"));
-    assert_eq!(read(&mut terminal), kept);
-    let lost = (Some(Err(Missed::Ahead)), Vec::new());
-    assert_eq!(read(&mut terminal), lost);
-    terminal.refuse(Missed::Ahead).unwrap();
-    assert!(terminal.seen().0.contains("were lost"));
-    assert_eq!(read(&mut terminal), (Some(Ok(())), Vec::from(*b"ls")));
+    let lost = prompt::type_line(&mut terminal, &mut editor, true);
+    assert_eq!(lost, Some(Err(Missed::Ahead)));
+    assert_eq!(editor.line(), b"");
+    assert!(terminal.seen().1.ends_with("cd notes\n\n"));
+    let left = terminal
+        .device
+        .keys
+        .borrow()
+        .iter()
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(left, b"word\n");
+}
+
+/// A password that was lost is asked for again, not taken from what comes
+/// after it.
+#[test]
+fn a_secret_lost_while_a_program_ran_is_asked_for_again() {
+    let mut terminal = overrun();
+    let mut line = [0; MAX_LINE];
+    assert_eq!(terminal.ask(&mut line, false), Ok("ls"));
+    let (log, screen) = terminal.seen();
+    assert!(
+        log.contains("were lost") && log.ends_with("type it again:|"),
+        "{log}"
+    );
+    assert!(
+        !screen.contains("\n\nerror") && !screen.contains("ls"),
+        "{screen}"
+    );
 }
 
 #[test]

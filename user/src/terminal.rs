@@ -110,7 +110,8 @@ impl<D: Device> Keys for Terminal<D> {
     }
 
     fn lost(&mut self) -> bool {
-        self.ahead.expose_mut().lost()
+        let device = &self.device;
+        self.ahead.expose_mut().lost(|| device.key())
     }
 
     fn echo(&mut self, bytes: &[u8]) {
