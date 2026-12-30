@@ -197,6 +197,10 @@ fn a_string_of_a_client_says_whether_it_is_a_name() {
     let named = wrap("@1 go(a: string<4> @name, b: string<4> @text, c: bytes<4> @name);");
     let code = compile(&named, "test", false, KNOWN, 0).unwrap().code;
     assert_eq!(code.matches("looked up with only the reach").count(), 2);
+}
+
+#[test]
+fn the_checker_refuses_what_could_break_the_wire() {
     let cases = [
         (
             "struct S { a: u8 @since(2) @droppable; b: u8; }",
