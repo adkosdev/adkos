@@ -1,6 +1,6 @@
 //! `ls`, `get` and `help` on the kinds that hold records: `proc`, `sys` and
 //! `dev`, which the kernel answers through the shell's namespace handle, and
-//! `ls disk`, which the install service does
+//! `ls disk` and `ls user`, which the install service and `users` do
 //! ([docs/shell/status.md](../../../docs/shell/status.md#status)).
 //!
 //! The kernel holds two levels under each kind: the kind's records and one
@@ -19,16 +19,19 @@ use crate::records::{self, Form, View};
 use crate::{Error, MAX_RECORDS};
 
 /// The kinds with records and their branch: of the kernel's namespace, or
-/// [`DISKS`].
+/// [`DISKS`] or [`USERS`].
 const BRANCHES: &[(Kind, &str)] = &[
     (Kind::Proc, "/proc"),
     (Kind::Sys, "/sys"),
     (Kind::Dev, "/dev"),
     (Kind::Disk, DISKS),
+    (Kind::User, USERS),
 ];
 
 /// The branch of the disks, which the kernel does not hold.
 const DISKS: &str = "/disk";
+/// The branch of the accounts, which the kernel does not hold either.
+const USERS: &str = "/user";
 
 /// What a line asks of the kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,8 +122,8 @@ fn checked<'a>(
         Ask::One => words.next(),
         Ask::List | Ask::Fields => None,
     };
-    if branch == DISKS && (ask != Ask::List || name.is_some()) {
-        return Err(Refused::NotHere("get, or a disk's name,"));
+    if [DISKS, USERS].contains(&branch) && (ask != Ask::List || name.is_some()) {
+        return Err(Refused::NotHere("get, or a name,"));
     }
     if let Some(extra) = words.next() {
         return Err(Refused::Extra(extra));
@@ -232,6 +235,12 @@ impl<'a> Query<'a> {
     #[must_use]
     pub fn on_disks(&self) -> bool {
         self.branch == DISKS
+    }
+
+    /// Whether the records are those of the accounts and not the kernel's at [`path`](Self::path).
+    #[must_use]
+    pub fn on_users(&self) -> bool {
+        self.branch == USERS
     }
 
     /// The path the kernel's namespace answers: `/proc` or `/sys/mem`.

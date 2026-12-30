@@ -5242,6 +5242,11 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.expect(&says(line))?;
     }
     let first = shown_code(session, &says("first unlock code "), 49)?;
+    session.type_serial("ls user --json\r")?;
+    for (name, state) in [("ana", "unlocked"), ("bob", "first-unlock")] {
+        let record = format!("{{\"name\":\"{name}\",\"state\":\"{state}\"}}");
+        session.expect(&says(&record))?;
+    }
     let recovery = claims_a_new_account(session, &first)?;
     renews_the_recovery_key(session, &recovery)?;
     session.type_serial("get ~/plans\rrun shout with ~/plans\r")?;

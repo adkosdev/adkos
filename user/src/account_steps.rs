@@ -14,7 +14,7 @@ use adkos_shell::danger::{Care, Level};
 use adkos_shell::home::{self, Action};
 use adkos_shell::run::Grant;
 use adkos_shell::steps::{Asks, allowed};
-use adkos_shell::{Account, Request};
+use adkos_shell::{Account, MAX_RECORDS, Request};
 use adkos_wire::{Text, Wire};
 use zeroize::Zeroize;
 
@@ -223,6 +223,34 @@ impl<U: Users> Unlocked<U> {
             }
             Err(fault) => refused(fault, console),
         }
+    }
+
+    /// The records of `ls user`, one per account. A page that promises more and
+    /// goes no further is a fault, not the end of the list.
+    pub fn accounts(&self) -> Result<String, Fault> {
+        let mut records = String::new();
+        let mut after = String::new();
+        while records.lines().count() <= MAX_RECORDS {
+            let list = accounts::ListRequest::default().with_after(Text(&after));
+            let call = accounts::Request::List(list);
+            let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+            let page: accounts::ListResponse<'_> =
+                self.users.call(None, &call, &mut reply, &mut slot)?;
+            for account in page.accounts.as_slice() {
+                let (name, state) = (account.name.0, word_of(account.state));
+                records.extend(["name=", name, " state=", state, "\n"]);
+            }
+            if !page.more {
+                break;
+            }
+            let end = page.accounts.as_slice().last();
+            let end = end.map_or("", |account| account.name.0);
+            if end <= after.as_str() {
+                return Err(Fault::Channel(Error::Unknown));
+            }
+            after = String::from(end);
+        }
+        Ok(records)
     }
 
     /// Runs `request`, a line on a file of the user unlocked, as its `--dry`
@@ -653,6 +681,17 @@ impl<U: Users> Unlocked<U> {
     }
 }
 
+/// The word `ls user` shows for `state`.
+const fn word_of(state: accounts::State) -> &'static str {
+    match state {
+        accounts::State::FirstUnlock => "first-unlock",
+        accounts::State::Locked => "locked",
+        accounts::State::Unlocked => "unlocked",
+        accounts::State::Unread => "unread",
+        _ => "broken",
+    }
+}
+
 /// Says why the disk was not changed, or that it may have been.
 fn not_changed(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
     refused(fault, console)?;
@@ -684,7 +723,7 @@ const fn may_be_done(fault: Fault) -> bool {
 
 /// Prints why `users` refused a request. A field past its maximum does not
 /// encode, so `BadCall` from the channel means a value was too long.
-fn refused(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
+pub fn refused(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
     match fault {
         Fault::Failed(failure) => {
             writeln!(console, "error: {}", accounts::reason(failure))
