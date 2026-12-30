@@ -63,7 +63,8 @@ const GUESSES: Recorded = (
 
 const OWNER: u32 = 0x4000_0001;
 const CREATE: u32 = 0x153;
-const ACTIVATE: u32 = 0x147;
+const CERTIFY_CREATION: u32 = 0x14a;
+const IMPORT: u32 = 0x156;
 const UNSEAL: u32 = 0x15e;
 const READ_RELEASE: Command = (0x14e, OWNER);
 const TEST_PARMS: u32 = 0x18a;
@@ -102,6 +103,8 @@ const DISPENSABLE: [Command; 7] = [
 ];
 /// Refused by a TPM that makes no endorsement key, which is judged as such.
 const CREATE_ENDORSEMENT_KEY: Command = (0x131, 0x4000_000b);
+/// Under the endorsement key; only the handle of what it loaded is read.
+const LOAD_CERTIFIER: Command = (LOAD, FIRST_LOADED + 1);
 /// The session is not salted, so its nonce is not read.
 const START_ENDORSEMENT_SESSION: Command = (0x176, 0x4000_0007);
 /// Refused by a TPM with no certificate for that key, which is judged too.
@@ -695,6 +698,7 @@ fn an_answer_cut_after_its_handle_ends_what_reads_the_rest() {
     let unread = [
         CREATE_ENDORSEMENT_KEY,
         (LOAD, FIRST_LOADED),
+        LOAD_CERTIFIER,
         START_ENDORSEMENT_SESSION,
     ];
     assert_eq!(outlived(&ends), unread.into());
@@ -722,9 +726,16 @@ fn a_session_with_an_empty_nonce_is_not_used() {
 
 #[test]
 #[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
-fn a_tpm_that_does_not_open_the_credential_is_not_genuine() {
-    for how in [Break::OtherCredential, Break::Failed] {
-        let ends = break_each(how, |command, _| told_apart(command).0 == ACTIVATE);
+fn a_tpm_that_does_not_certify_the_primary_is_not_genuine() {
+    let certifies: fn(&[u8], &[u8]) -> bool =
+        |command, _| told_apart(command).0 == CERTIFY_CREATION;
+    let imports: fn(&[u8], &[u8]) -> bool = |command, _| told_apart(command).0 == IMPORT;
+    for (how, picked) in [
+        (Break::OtherStatement, certifies),
+        (Break::Failed, certifies),
+        (Break::Failed, imports),
+    ] {
+        let ends = break_each(how, picked);
         assert!(!ends.is_empty());
         for end in ends {
             assert_eq!(end.outcome, Err("tpm not genuine"));

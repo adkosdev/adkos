@@ -208,14 +208,24 @@ closes in item 11 in two steps:
    first seal (whenever `users` seals to a TPM that does not hold the
    release index the header records, and so makes a new writer), `users`
    creates the endorsement key (EK) from the TCG EK Credential Profile's
-   ECC P-256 template (L-2), makes a random credential for it bound to the
-   storage primary's name (`TPM2_MakeCredential`, computed by `users`, with
-   the AES-128 the template fixes, which wraps only that one-use credential), and
-   asks the TPM to give it back with `TPM2_ActivateCredential`, the EK
-   authorized by `PolicySecret` with the endorsement hierarchy's empty auth
-   value. Only a TPM that holds both the EK's private key and an object of
-   that name can. When the credential comes back different or the TPM
-   refuses, nothing is sealed: `users unavailable reason=tpm not genuine`.
+   ECC P-256 template (L-2), draws an HMAC key for this one
+   proof, wraps it to the EK (with the AES-128 the template fixes, which
+   protects only that one-use key), and has the TPM import and load it under
+   the EK (`TPM2_Import`, `TPM2_Load`), the EK authorized by `PolicySecret`
+   with the endorsement hierarchy's empty auth value. With that key, which
+   signs only what the TPM itself states, the TPM then signs that it created
+   the storage primary (`TPM2_CertifyCreation`, against the ticket the
+   creation gave). Only a TPM that holds the EK's private key can sign it,
+   and only for an object it made. When the statement is of another kind,
+   names another object or does not check, or the TPM refuses, nothing is
+   sealed: `users unavailable reason=tpm not genuine`. This is the exchange
+   the TCG gives in *EK-Based Key Attestation with TPM Firmware Version*. It
+   takes the place of `TPM2_ActivateCredential`, which on a TPM whose
+   firmware lacks the fix for
+   [CVE-2026-6726](https://www.kb.cert.org/vuls/id/431093) can vouch for a
+   key that is not in the TPM, as `TPM2_Certify` can; the ticket of
+   `TPM2_CertifyCreation` holds on those TPMs too, so `users` asks for no
+   firmware version.
    A TPM that will not create the EK cannot be checked: a firmware TPM is
    sealed with `users tpm unverified chip=no reason=no endorsement key`,
    and one that may be a chip is judged as in step 2.
@@ -225,7 +235,7 @@ closes in item 11 in two steps:
    confirmed on real TPMs* ([debt](debt.md)). The proof above means nothing
    unless the EK's certificate is checked against its manufacturer's CA,
    since a device answering for the whole TPM can make an EK of its own and
-   answer the credential with it. Before the credential, `users`
+   answer the proof with it. Before the proof, `users`
    (`Tpm::check_endorsement`) reads the certificate from the TPM's NV index
    in pieces (`adkos_tpm::certificate`) and checks its chain
    (`adkos_tpm::genuine`) against the store of the manufacturers' CAs
@@ -316,7 +326,7 @@ closes in item 11 in two steps:
    (`users release raised keys=K floor=F`). Done for encrypted disks sealed
    from now on; what is left is the TPM bus row of
    [Known debt](debt.md#known-debt).
-5. Before the first seal, the proof with `TPM2_ActivateCredential` that the
+5. Before the first seal, the proof with `TPM2_CertifyCreation` that the
    storage primary lives in the TPM of the endorsement key
    ([The TPM bus](#the-tpm-bus), step 1). (done)
 6. The endorsement key's certificate checked against its manufacturer's CA

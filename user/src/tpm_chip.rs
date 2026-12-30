@@ -70,12 +70,23 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
     }
 
     fn primary(&mut self, profile: Profile) -> Result<adkos_tpm::Primary, Failure> {
+        self.created_primary(profile).map(|(primary, _)| primary)
+    }
+
+    /// The storage primary of `profile`, and the TPM's answer that gave it.
+    fn created_primary(
+        &mut self,
+        profile: Profile,
+    ) -> Result<(adkos_tpm::Primary, Vec<u8>), Failure> {
         let answer = self.call(&adkos_tpm::primary(profile))?;
         let handle = adkos_tpm::handle(&answer).map_err(|_| "refused")?;
-        adkos_tpm::primary_key(&answer, profile).map_err(|_| {
-            self.device.flush(handle);
-            "bad tpm key"
-        })
+        match adkos_tpm::primary_key(&answer, profile) {
+            Ok(primary) => Ok((primary, answer)),
+            Err(_) => {
+                self.device.flush(handle);
+                Err("bad tpm key")
+            }
+        }
     }
 
     /// The mode the loader measured into PCR 13 in the `hash` bank; a boot
