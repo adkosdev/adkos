@@ -39,9 +39,13 @@ const ID: u32 = 0x20;
 const INTERRUPT_COMMAND: u32 = 0x300;
 const INTERRUPT_COMMAND_HIGH: u32 = 0x310;
 const DELIVERY_PENDING: u32 = 1 << 12;
+/// How many reads a message gets to leave: far more than any takes, so that a broken APIC does not
+/// keep a kernel that failed from restarting the machine.
+const DELIVERY_READS: u32 = 1 << 20;
 pub const INIT: u32 = 0x4500;
 pub const STARTUP: u32 = 0x4600;
 const ASSERT: u32 = 1 << 14;
+const NON_MASKABLE: u32 = 0b100 << 8;
 const NO_ID: u32 = u32::MAX;
 const SOFTWARE_ENABLE: u32 = 1 << 8;
 const MASKED: u32 = 1 << 16;
@@ -157,7 +161,7 @@ pub fn start_local_timer() {
 fn prepare() {
     write(SPURIOUS, SOFTWARE_ENABLE | u32::from(SPURIOUS_VECTOR));
     if let Some(slot) = IDS.get(cpu()) {
-        slot.store(id(), Ordering::Relaxed);
+        slot.store(id(), Ordering::SeqCst);
     }
     write(DIVIDE, DIVIDE_BY_16);
     write(TIMER, MASKED);
@@ -241,7 +245,10 @@ pub fn send(destination: u32, command: u32) {
     } else {
         write(INTERRUPT_COMMAND_HIGH, destination << 24);
         write(INTERRUPT_COMMAND, command);
-        while read(INTERRUPT_COMMAND) & DELIVERY_PENDING != 0 {
+        for _ in 0..DELIVERY_READS {
+            if read(INTERRUPT_COMMAND) & DELIVERY_PENDING == 0 {
+                break;
+            }
             core::hint::spin_loop();
         }
     }
@@ -257,6 +264,18 @@ pub fn kick(cpu: usize) {
         .filter(|&id| id != NO_ID)
     {
         send(id, ASSERT | u32::from(RESCHEDULE_VECTOR));
+    }
+}
+
+/// Sends a non-maskable interrupt to every other CPU whose local APIC the
+/// layer has prepared. A CPU it misses, still starting, sees why once it
+/// prepared its own: the ID and what it checks then are in one order.
+pub fn interrupt_others() {
+    let others = IDS.iter().enumerate().filter(|&(other, _)| other != cpu());
+    for id in others.map(|(_, id)| id.load(Ordering::SeqCst)) {
+        if id != NO_ID {
+            send(id, ASSERT | NON_MASKABLE);
+        }
     }
 }
 
@@ -282,8 +301,7 @@ fn enable(physical_offset: u64) -> Result<&'static str, &'static str> {
 }
 
 fn calibrate_with_pm_timer(timer: PmTimer) -> Option<u32> {
-    // SAFETY: the port comes from the ACPI FADT and only the PM timer is read from it.
-    let port = unsafe { Port::new(timer.port) };
+    let port = Port::of_firmware(timer.port);
     let mask = if timer.wide { u32::MAX } else { PM_NARROW_MASK };
     let start = port.read_wide();
     (0..PM_STUCK_READS).find(|_| port.read_wide() != start)?;

@@ -441,7 +441,7 @@ port, test mode included.
 
 | Option | Effect |
 |---|---|
-| `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow`, `fault=nmi-in-entry` | Raise that fault after boot, to check memory protection and exception reporting |
+| `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow`, `fault=nmi-in-entry` | Raise that fault after boot, to check memory protection, exception reporting and, in the `scenarios` image, the restart that follows |
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, in the `scenarios` image only, for the boot scenarios and `cargo xtask bench net` to test the network (see [Network](services.md#network)); without it no service listens on the network |
 | `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no `files` or `users` starts and no disk is served (see [Self-test](self-test.md#self-test)) |

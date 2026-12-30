@@ -2,6 +2,7 @@
 
 use core::arch::asm;
 
+use adkos_acpi::FadtPort;
 use adkos_bytes::le;
 
 #[derive(Debug, Clone, Copy)]
@@ -10,6 +11,12 @@ pub struct Port(u16);
 impl Port {
     pub const unsafe fn new(number: u16) -> Self {
         Self(number)
+    }
+
+    /// The port of a register that the machine's FADT names.
+    pub fn of_firmware(port: FadtPort) -> Self {
+        // SAFETY: the firmware gives this port to the register the kernel uses it as.
+        unsafe { Self::new(port.number()) }
     }
 
     pub fn write(self, value: u8) {

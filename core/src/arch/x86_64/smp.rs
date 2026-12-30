@@ -294,6 +294,7 @@ extern "sysv64" fn processor_main(cpu: usize) -> ! {
         super::halt();
     }
     apic::start_local_timer();
+    crate::stop::halt_if_another_stops();
     ARRIVED.store(cpu, Ordering::Release);
     let start = apic::cpu_ticks(cpu);
     while apic::cpu_ticks(cpu).saturating_sub(start) < READY_TICKS {

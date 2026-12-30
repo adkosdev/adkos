@@ -17,7 +17,7 @@ use crate::console::{self, Serial};
 #[cfg(kasan)]
 use crate::kasan;
 use crate::user::{self, System};
-use crate::{entropy, fadt, heap, iommu, log, pci, scheduler, screen, sync};
+use crate::{entropy, fadt, heap, iommu, log, pci, scheduler, screen, stop, sync};
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, Buses, MemoryRegion};
 use adkos_kernel::Message;
@@ -744,6 +744,9 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
         say!(machine, "adkos: boot options are not UTF-8, ignoring them");
         ""
     });
+    if adkos_kernel::selftest(command_line) {
+        stop::stay_stopped();
+    }
     if !start_frames(&mut machine, memory) {
         say!(
             machine,
@@ -806,8 +809,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
-    say!(Serial::console(), "adkos: panic: {info}");
-    Arch::halt()
+    stop::after(|| say!(Serial::console(), "adkos: panic: {info}"))
 }
 
 /// Logs the kernel's checks of its own page tables, of its image and of its
