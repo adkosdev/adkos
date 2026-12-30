@@ -195,6 +195,9 @@ counts in [Known debt](debt.md#known-debt).
 | Limit | Constant | Tests |
 | --- | --- | --- |
 | Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 4 MiB above what was measured; `opens_the_disk_with_the_least_memory` boots at it in the merge queue and 2 MiB below it anywhere else, so that programs that grow fail there first, and `lacks_memory_cleanly_below_the_least` boots below what was measured, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
+| Bytes of a signed envelope | `libs/signed/src/lib.rs::MAX_ENVELOPE` | `libs/signed/src/tests.rs::envelopes_take_their_limits_and_refuse_ten_times_them` |
+| Bytes of a signed envelope's root record | `libs/signed/src/lib.rs::MAX_ROOT` | `libs/signed/src/tests.rs::envelopes_take_their_limits_and_refuse_ten_times_them` |
+| Signatures on one signed envelope | `libs/signed/src/lib.rs::MAX_SIGNATURES` | `libs/signed/src/tests.rs::envelopes_take_their_limits_and_refuse_ten_times_them` |
 | Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
 | Pending keys dropped in one call before a question | `libs/adkos/src/input.rs::MAX_DROPPED` | Not tested yet |
 | Entries the shell reads for one line, of a directory or of all below it | `libs/shell/src/steps.rs::MAX_LISTED` | `libs/shell/src/steps/tests.rs::a_directory_with_too_many_entries_is_refused_whole`, `libs/shell/src/steps/tests.rs::a_walk_ends_at_the_most_entries_whatever_their_depth` |
@@ -397,6 +400,8 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
 - `user/src/bin/block.rs::CAPACITY`: the offset of the disk's size in its virtio configuration.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.
+- `libs/signed/src/lib.rs::MAX_DOMAIN`: the longest of the fixed signature domains, a buffer size, not something a caller can push.
+- `libs/signed/src/lib.rs::MAX_MESSAGE`: the size of the buffer a signed message takes, the sum of fixed sizes, not something a caller can push.
 - `libs/wire/src/lib.rs::MAX_BODY`: `MAX_MESSAGE` less the header; the code holds a message to `MAX_MESSAGE`, whose row covers it.
 - `libs/protocols/src/sample_document_1.rs::MAX_NAME`: a format built only for the tests of the generated code.
 - `libs/protocols/src/sample_document_1.rs::MAX_PAGES`: a format built only for the tests of the generated code.

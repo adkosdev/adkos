@@ -147,7 +147,7 @@ so its size is bounded by its entries, not by one message. Both carry an API
 level, and new fields are added at the end with a higher `@since`. A list
 that could overflow one body is a reference to records of its own. Every
 signed record of a capsule, profile, catalog or script travels in one signed
-envelope, `adkos-signed-1`, with a kind; only the signed formats checked
+envelope, `adkos-signed-1`, with a kind ([below](#signed-documents)); only the signed formats checked
 before any wire decoder runs (`adkos-boot-3`, `adkos-keys-2`, `adkos-slot-2`
 and `adkos-program-1`) keep their own, with the same signature suites and a
 domain string of their own before the signed bytes
@@ -155,6 +155,70 @@ domain string of their own before the signed bytes
 formats are not signed records and are outside this rule. What a
 store shows about a capsule (icon, screenshots, categories) is an optional
 record that the base never requires.
+
+## Signed documents
+
+Every signed document the base reads after boot (a package, a profile, the
+roles of a store's index, a key's lineage, an advisory and a script) travels
+in one envelope, `adkos-signed-1`, which `libs/signed` reads. All integers
+are little-endian:
+
+| Bytes | Field |
+|---|---|
+| 0..14 | `adkos-signed-1` |
+| 14..16 | kind, `u16`: 1 package, 2 profile, 4 to 7 the index's root, targets, snapshot and timestamp, 8 lineage, 9 advisory, 10 script; 3 was withdrawn and is never given again |
+| 16..20 | level of the document's records, `u32` |
+| 20..24 | length of the root record, `u32`, at most 4080 |
+| then | the root record |
+| 1 byte | number of signatures, 1 to 16 |
+| per signature | suite `u16`, key identifier (64 bytes), length `u32`, then the signatures of the suite's algorithms in the order Ed25519, ML-DSA-65, SLH-DSA |
+
+- **Identity.** A document's identity is the digest of its root record
+  ([records](wire.md#records)), so another document can name it by `ref`. It
+  says the format, the struct and the level of the root record, which names
+  everything else by digest at that same level. The envelope's own hash is not
+  an identity, since signatures differ each time.
+- **Domains.** A signature covers `domain ‖ 0x00 ‖ key identifier ‖ identity`,
+  the domain being the kind's: `adkos-package-1`, `adkos-profile-1`,
+  `adkos-index-root-1`, `adkos-index-targets-1`, `adkos-index-snapshot-1`,
+  `adkos-index-timestamp-1`, `adkos-lineage-1`, `adkos-advisory-1` and
+  `adkos-script-1`. A reader asks for the struct it expects, which has one
+  kind, so a document is never taken for another, and a signature never counts
+  for another kind, format, struct or level, nor for another key: signatures
+  of two signers do not make one of a third key that has a part of each. It
+  does not cover the envelope's own number: another layout may carry the same
+  signatures.
+- **Levels.** A base refuses a document at a level it does not know. The
+  index's roles, a key's lineage and advisories are what an old base needs to
+  update, so they stay at the lowest level that every base still supported
+  reads.
+- **Suites.** 1 is Ed25519 and ML-DSA-65 with context `adkos`, as boot and
+  programs; 2 adds SLH-DSA-SHAKE-192s, for root keys. Every algorithm of a
+  suite must verify. A key is named by the SHA-512 of
+  `adkos-key-1 ‖ 0x00 ‖ key record`, the key record being its suite (`u16`)
+  and the public keys of its algorithms, in the same order.
+- **Rules.** The envelope is refused whole when anything is missing or left
+  over, when it is larger than 1 MiB (three times what sixteen
+  signatures of suite 2 take, for later and larger suites),
+  when its signatures are not in ascending byte order of key identifier or
+  repeat one, or when
+  a signature of a known suite has another length. A signature of an unknown
+  suite is skipped and never counts, so a new suite can be added beside the
+  current ones. A signature counts only for the key its identifier names, in
+  that key's own suite, so a root key is never accepted with fewer
+  algorithms, and only for keys the policy names (a role, the owners, the
+  publisher); each counts once towards a threshold. A policy whose keys share
+  the key of any algorithm is refused, since otherwise one signer would
+  count twice, with a root key and a hybrid key made of its hybrid part. The
+  document is handed over only once the policy's threshold is met; one that
+  names its own keys, as the index's root, is read apart and by name
+  (`unverified`) before that.
+
+The loader and the kernel verify the boot image, the key list, base slots and
+programs before any wire decoder runs, so those keep their own fixed layouts,
+with the same suites and domains of their own (`adkos-boot-3`, which a slot's
+signature uses too, `adkos-keys-2` and `adkos-program-1`), followed by the
+same 0.
 
 ## Session and launcher
 
