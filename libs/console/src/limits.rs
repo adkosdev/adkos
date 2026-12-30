@@ -162,20 +162,25 @@ fn keys_typed_ahead_stop_at_max_ahead() {
     full[MAX_AHEAD - 1] = b'\n';
     keep(&mut ahead, &full);
     assert_eq!(read(&mut ahead, b"ls"), [&full[..], b"ls"].concat());
+    assert!(!ahead.lost());
     for count in [MAX_AHEAD, 10 * MAX_AHEAD, millions] {
         let long = std::vec![b'x'; count];
         keep(&mut ahead, b"one\n");
         keep(&mut ahead, &long);
-        assert_eq!(read(&mut ahead, b"xx\nls\n"), b"one\nls\n", "{count}");
-        keep(&mut ahead, b"one\n");
-        keep(&mut ahead, &long);
         keep(&mut ahead, b"\ntwo\n");
-        assert_eq!(read(&mut ahead, b"ls\n"), b"one\ntwo\nls\n", "{count}");
+        assert!(!ahead.lost(), "{count}: a line is still kept");
+        assert_eq!(read(&mut ahead, b""), b"one\n", "{count}");
+        assert!(ahead.lost() && !ahead.lost(), "{count}");
+        keep(&mut ahead, b"three\n");
+        assert_eq!(read(&mut ahead, b"ls\n"), b"three\nls\n", "{count}");
+        assert!(!ahead.lost(), "{count}");
     }
-    keep(&mut ahead, &[b'x'; MAX_AHEAD]);
-    keep(&mut ahead, b"\nls\n");
-    assert_eq!(read(&mut ahead, b""), b"ls\n");
+    keep(&mut ahead, &full);
+    keep(&mut ahead, b"\n");
+    assert_eq!(read(&mut ahead, b""), full);
+    assert!(ahead.lost());
     keep(&mut ahead, &[b'x'; MAX_AHEAD + 1]);
     ahead.zeroize();
+    assert!(!ahead.lost());
     assert_eq!(read(&mut ahead, b"ls"), b"ls");
 }

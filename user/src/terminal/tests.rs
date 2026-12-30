@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+use adkos_console::MAX_AHEAD;
 use adkos_protocols::directory::Failure;
 use adkos_shell::steps::{Asks, Person};
 
@@ -198,6 +199,33 @@ fn keys_typed_while_a_program_runs_come_before_the_others_or_are_dropped() {
     };
     assert_eq!(typed(false), [Some(b'a'), Some(b'b'), None]);
     assert_eq!(typed(true), [None; 3]);
+}
+
+/// The lines kept are typed first. In place of the one lost comes an error,
+/// and what is typed after it with no pause does not run either.
+#[test]
+fn a_line_lost_while_a_program_ran_is_told_in_its_place() {
+    let mut terminal = typing(b"st of it\rpassword\r");
+    terminal.device.later.borrow_mut().extend(b"ls\r");
+    let mut lines = Vec::from(*b"cd notes\n");
+    lines.extend([b'x'; MAX_AHEAD]);
+    lines.extend(b"\nrm b\n");
+    let mut busy = Busy(VecDeque::from(lines));
+    terminal.follow(&mut busy, &mut [0; MAX_MESSAGE]);
+    let mut editor = Editor::new();
+    let mut read = |terminal: &mut Terminal<Desk>| {
+        let read = prompt::type_line(terminal, &mut editor, true);
+        let line = Vec::from(editor.line());
+        editor.finish(false);
+        (read, line)
+    };
+    let kept = (Some(Ok(())), Vec::from(*b"cd notes"));
+    assert_eq!(read(&mut terminal), kept);
+    let lost = (Some(Err(Missed::Ahead)), Vec::new());
+    assert_eq!(read(&mut terminal), lost);
+    terminal.refuse(Missed::Ahead).unwrap();
+    assert!(terminal.seen().0.contains("were lost"));
+    assert_eq!(read(&mut terminal), (Some(Ok(())), Vec::from(*b"ls")));
 }
 
 #[test]

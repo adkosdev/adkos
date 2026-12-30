@@ -52,24 +52,23 @@ impl Ahead {
         stops
     }
 
+    /// Whether what was typed after the keys kept, all taken by now, was
+    /// lost, which it tells once.
+    pub fn lost(&mut self) -> bool {
+        self.len == 0 && core::mem::take(&mut self.cut)
+    }
+
     /// The next key: the first one kept, or else one that `receive` waits
     /// for.
-    pub fn next_key<E>(&mut self, mut receive: impl FnMut() -> Result<u8, E>) -> Result<u8, E> {
-        if let Some(key) = self.take() {
-            return Ok(key);
-        }
-        loop {
-            let key = receive()?;
-            if !self.skips(key) {
-                return Ok(key);
-            }
-        }
+    pub fn next_key<E>(&mut self, receive: impl FnOnce() -> Result<u8, E>) -> Result<u8, E> {
+        self.take().map_or_else(receive, Ok)
     }
 
     /// Keeps `key` after the others. When [`MAX_AHEAD`] wait, the line it
-    /// belongs to is dropped whole, up to its enter.
+    /// belongs to is dropped whole, and so is what is typed until those kept
+    /// are taken: a line may need what the one before it did.
     fn push(&mut self, key: u8) {
-        if self.skips(key) {
+        if self.cut {
             return;
         }
         if let Some(slot) = self.keys.get_mut(self.len) {
@@ -83,14 +82,7 @@ impl Ahead {
             .iter_mut()
             .skip(self.len)
             .for_each(Zeroize::zeroize);
-        self.cut = key != b'\n';
-    }
-
-    /// Whether `key` ends or continues a line already dropped.
-    const fn skips(&mut self, key: u8) -> bool {
-        let skipped = self.cut;
-        self.cut = skipped && key != b'\n';
-        skipped
+        self.cut = true;
     }
 
     /// Takes the key typed first.
