@@ -31,8 +31,7 @@ protocol sample = 0xF000_0000 @since(1) {
         size: u64 @deprecated(3);
         /// Added at level 2.
         weight: f32 @since(2) @droppable;
-        /// Refused at level 1, which would take the entry without it.
-        origin: Point? @since(2) @restricts;
+        origin: Point? @since(2) @droppable;
     }
 
     union Target {
@@ -48,7 +47,7 @@ protocol sample = 0xF000_0000 @since(1) {
     @1 list(path: string<MAX_NAME>, limit: u8) -> (entries: vec<Entry, MAX_ITEMS>) ! Failure;
     @2 lend(memory: handle<memory>, spare: handle<sample>?, other: handle<echo>);
     @3 close() @deprecated(3);
-    @4 aim(target: Target, shape: Shape, scale: f64, ok: bool, small: i8, mid: i16, big: i64, tiny: u16 @deprecated(3), only: bool @since(3) @restricts) -> () @since(2) @deprecated(3, list);
+    @4 aim(target: Target, shape: Shape, scale: f64, ok: bool, small: i8, mid: i16, big: i64, tiny: u16 @deprecated(3), only: bool? @since(3) @restricts) -> () @since(2) @deprecated(3, list);
     @5 event moved(to: Point);
     @6 event renamed(name: string<MAX_NAME>) @since(3) @deprecated(3, moved);
 }

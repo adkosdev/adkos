@@ -132,7 +132,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for AimRequest<'a> {
             only: if level >= 3 {
                 wire::arbitrary::Arbitrary::arbitrary(source, level)
             } else {
-                <bool>::default()
+                <Option<bool>>::default()
             },
         }
     }

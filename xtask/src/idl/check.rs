@@ -575,6 +575,9 @@ fn older(protocol: &Protocol, start: u64, field: &Field) -> Result<(), Error> {
     let problem = match (newer, field.older) {
         (false, Some(_)) => "is in every level, so nothing leaves it out",
         (true, None) => "needs `@restricts` or `@droppable`, as older levels lack it",
+        (true, Some(Older::Refuses)) if !matches!(field.ty, Type::Optional(_)) => {
+            "restricts, so it must be optional, for a sender that does not say"
+        }
         (true, Some(_)) if defaults_to_handle(protocol, &field.ty) => {
             "has a handle older levels lack, so it must be optional"
         }
@@ -603,15 +606,20 @@ fn defaults_to_handle(protocol: &Protocol, ty: &Type) -> bool {
     }
 }
 
+/// Whether `field` is, or holds, one that an older level refuses.
+fn restricts_in(protocol: &Protocol, field: &Field) -> bool {
+    field.older == Some(Older::Refuses) || restricts(protocol, &field.ty)
+}
+
 /// Whether a value of `ty` can hold a field that restricts.
 fn restricts(protocol: &Protocol, ty: &Type) -> bool {
     match ty {
         Type::Handle(_) | Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) => false,
         Type::List(item, _) | Type::Optional(item) => restricts(protocol, item),
         Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
-            Decl::Struct { name, fields, .. } if name == n => fields
-                .iter()
-                .any(|field| field.older == Some(Older::Refuses) || restricts(protocol, &field.ty)),
+            Decl::Struct { name, fields, .. } if name == n => {
+                fields.iter().any(|field| restricts_in(protocol, field))
+            }
             Decl::Union { name, variants, .. } if name == n => variants
                 .iter()
                 .any(|variant| restricts(protocol, &variant.ty)),
@@ -699,6 +707,18 @@ fn method(protocol: &Protocol, context: &Context, method: &Method) -> Result<(),
     }
     let start = method.since.unwrap_or(protocol.since);
     fields(protocol, context, start, &method.params)?;
+    let told = if method.event {
+        Some(&method.params)
+    } else {
+        method.reply.as_ref()
+    };
+    let mut told = told.into_iter().flatten();
+    if let Some(field) = told.find(|field| restricts_in(protocol, field)) {
+        return Err(Error::at(
+            field.at,
+            format!("{} restricts, which only a request can", field.name),
+        ));
+    }
     if let Some(reply) = &method.reply {
         fields(protocol, context, start, reply)?;
     }

@@ -103,11 +103,16 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   parameter list, with a higher `@since`, and then `@restricts` or
   `@droppable`, which the generator demands. At level L a field from a later
   level takes its default value when decoding, so that value must mean what
-  messages meant without the field: `false`, or a first enum value that
-  restricts nothing. A handle has no such value, so it is added as optional. When encoding, one that is `@droppable` is
-  left out; one that `@restricts`, such as `read_only`, is left out only while
-  it has its default, and otherwise the message is refused with `Level`:
-  a service that passes a request on at an older level never widens it.
+  messages meant without the field. A handle has no such value, so it is added
+  as optional. When encoding, one that is `@droppable` is left out. One that
+  `@restricts`, such as `read_only`, must be optional: `None` says that the
+  sender asks for no such limit, and any other value, `false` and `0` included,
+  is refused with `Level` where it cannot be sent, so nobody widens it unseen.
+  Only a request can restrict: the handles that an answer or an event brings
+  hold their own rights, and one that could not be sent would leave its caller
+  waiting. The level is all this checks: a service that decodes a message and
+  builds another names every field it knows, and offers no level whose fields
+  it does not handle.
   Values, bits, variants and methods from a later level are refused at L.
 - **Deprecation.** A method, event, field, value, bit or variant marked
   `@deprecated(N)` or `@deprecated(N, other)`, before or after its

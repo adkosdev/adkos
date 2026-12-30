@@ -210,7 +210,6 @@ pub struct Entry<'a> {
     pub size: u64,
     /// Added at level 2.
     pub weight: f32,
-    /// Refused at level 1, which would take the entry without it.
     pub origin: Option<Point>,
 }
 
@@ -270,8 +269,6 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
         }
         if encoder.level() >= 2 {
             wire::Wire::encode(&self.origin, encoder)?;
-        } else {
-            encoder.leave_out(&self.origin)?;
         }
         Ok(())
     }
@@ -521,7 +518,7 @@ pub struct AimRequest<'a> {
     pub big: i64,
     #[deprecated(note = "since level 3: kept only for older programs")]
     pub tiny: u16,
-    pub only: bool,
+    pub only: Option<bool>,
 }
 
 impl<'a> AimRequest<'a> {
@@ -584,7 +581,7 @@ impl<'a> AimRequest<'a> {
 
     /// Sets `only`.
     #[must_use]
-    pub const fn with_only(mut self, only: bool) -> Self {
+    pub const fn with_only(mut self, only: Option<bool>) -> Self {
         self.only = only;
         self
     }
@@ -621,7 +618,7 @@ impl<'a> wire::Wire<'a> for AimRequest<'a> {
             only: if decoder.level() >= 3 {
                 wire::Wire::decode(decoder)?
             } else {
-                <bool>::default()
+                <Option<bool>>::default()
             },
         })
     }
@@ -1109,7 +1106,7 @@ mod tests {
                 .with_mid(<i16>::default())
                 .with_big(<i64>::default())
                 .with_tiny(<u16>::default())
-                .with_only(<bool>::default()),
+                .with_only(<Option<bool>>::default()),
             AimRequest::default()
         );
         assert_eq!(
