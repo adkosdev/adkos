@@ -47,14 +47,14 @@ pub enum Missed {
 }
 
 /// Where the editor is inside a VT sequence: `Sequence` carries its one
-/// digit, 0 for none or [`OTHER`]. `Letter` carries the bytes read so far of a
-/// character with several.
+/// digit, 0 for none or [`OTHER`]. `Letter` carries how many bytes were read
+/// of a character with several.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Keys {
     Text,
     Escape,
     Sequence(u8),
-    Letter([u8; 4], usize),
+    Letter(usize),
 }
 
 /// A line of at most [`MAX_LINE`] bytes of UTF-8. Every byte past `len` is zero, so
@@ -170,6 +170,8 @@ pub struct Editor {
     line: Line,
     cursor: usize,
     keys: Keys,
+    /// The bytes of a character read so far, zero past them.
+    letter: [u8; 4],
     history: History,
     back: usize,
     changed: Option<usize>,
@@ -180,6 +182,7 @@ pub struct Editor {
 impl Drop for Editor {
     fn drop(&mut self) {
         self.line.bytes.zeroize();
+        self.letter.zeroize();
         for line in &mut self.history.lines {
             line.bytes.zeroize();
         }
@@ -199,6 +202,7 @@ impl Editor {
             line: Line::EMPTY,
             cursor: 0,
             keys: Keys::Text,
+            letter: [0; 4],
             history: History {
                 lines: [Line::EMPTY; HISTORY],
                 kept: 0,
@@ -223,13 +227,14 @@ impl Editor {
         self.missed
     }
 
-    /// Every byte the editor holds: the line being typed, then each past
-    /// line, in full.
+    /// Every byte the editor holds: the line being typed, each past line, in
+    /// full, and the character read so far.
     #[cfg(test)]
     pub(crate) fn held(&self) -> impl Iterator<Item = &[u8]> {
         core::iter::once(&self.line)
             .chain(&self.history.lines)
             .map(|line| &line.bytes[..])
+            .chain([&self.letter[..]])
     }
 
     /// Reads one key and passes to `echo` the bytes that show its effect at
@@ -241,6 +246,7 @@ impl Editor {
         let mut keys = core::mem::replace(&mut self.keys, Keys::Text);
         if matches!(keys, Keys::Letter(..)) && !continues(key) {
             self.miss(Missed::Character);
+            self.letter.zeroize();
             keys = Keys::Text;
         }
         match (keys, key) {
@@ -260,8 +266,8 @@ impl Editor {
                     self.remove();
                 }
             }
-            (Keys::Text, b' '..=b'~' | 0x80..) => self.read([0; 4], 0, key),
-            (Keys::Letter(bytes, held), _) => self.read(bytes, held, key),
+            (Keys::Text, b' '..=b'~' | 0x80..) => self.read(0, key),
+            (Keys::Letter(held), _) => self.read(held, key),
             (_, b'\t' | 0x80..) | (Keys::Escape, b' '..=b'~') => self.miss(Missed::Character),
             _ => {}
         }
@@ -283,6 +289,7 @@ impl Editor {
         }
         self.line.bytes.zeroize();
         self.line.len = 0;
+        self.letter.zeroize();
         (self.cursor, self.back, self.keys) = (0, 0, Keys::Text);
         self.missed = None;
     }
@@ -311,23 +318,32 @@ impl Editor {
 
     /// Reads `key` as the byte of a character after its first `held` ones,
     /// and inserts the character once it is whole.
-    fn read(&mut self, mut bytes: [u8; 4], held: usize, key: u8) {
-        if let Some(slot) = bytes.get_mut(held) {
+    fn read(&mut self, held: usize, key: u8) {
+        if let Some(slot) = self.letter.get_mut(held) {
             *slot = key;
         }
         let held = held.saturating_add(1);
-        let read = core::str::from_utf8(bytes.get(..held).unwrap_or_default());
-        match read {
-            Ok(letter) if letter.chars().all(typable) => self.insert(letter),
-            Err(cut) if cut.error_len().is_none() => self.keys = Keys::Letter(bytes, held),
-            _ => self.miss(Missed::Character),
+        let read = core::str::from_utf8(self.letter.get(..held).unwrap_or_default());
+        if read.is_err_and(|cut| cut.error_len().is_none()) {
+            self.keys = Keys::Letter(held);
+            return;
         }
+        let letter = read.ok().and_then(|read| read.chars().next());
+        match letter.filter(|&letter| typable(letter)) {
+            Some(letter) => self.insert(letter),
+            None => self.miss(Missed::Character),
+        }
+        self.letter.zeroize();
     }
 
-    fn insert(&mut self, letter: &str) {
-        if self.line.insert(self.cursor, letter) {
+    fn insert(&mut self, letter: char) {
+        let mut bytes = [0; 4];
+        if self
+            .line
+            .insert(self.cursor, letter.encode_utf8(&mut bytes))
+        {
             self.mark(self.cursor);
-            self.cursor = self.cursor.saturating_add(letter.len());
+            self.cursor = self.cursor.saturating_add(letter.len_utf8());
         } else {
             self.miss(Missed::End);
         }

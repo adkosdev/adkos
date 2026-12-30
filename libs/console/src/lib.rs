@@ -108,16 +108,14 @@ pub fn glyph(character: char) -> u8 {
     u8::try_from(index).unwrap_or_default()
 }
 
-/// Whether a line can have `character`: the font draws it, and it is not the
-/// soft hyphen, which a terminal may not show. None of them combines with another, so
-/// a line is always in Unicode normalization form C, as the names of files
+/// Whether a line can have `character`: printable ASCII, the letters and
+/// signs of Latin-1 but the soft hyphen, which a terminal may not show, and
+/// the euro. The font draws them all, and none combines with another, so a
+/// line is always in Unicode normalization form C, as the names of new files
 /// are.
 #[must_use]
-pub fn typable(character: char) -> bool {
-    character != '\u{ad}'
-        && font::GLYPHS
-            .binary_search_by_key(&character, |&(drawn, _)| drawn)
-            .is_ok()
+pub const fn typable(character: char) -> bool {
+    matches!(character, ' '..='~' | '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{ff}' | '\u{20ac}')
 }
 
 /// How much pixel `x`, `y` of `glyph`, drawn `scale` times as large, is

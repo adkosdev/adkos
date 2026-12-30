@@ -220,7 +220,6 @@ fn a_line_fills_at_most_its_buffer() {
 fn a_line_that_lost_something_is_told_and_forgotten() {
     let long = "a".repeat(MAX_LINE + 1);
     for (typed, missed) in [
-        ("contraseña", Missed::Secret),
         ("contrasen\u{303}a", Missed::Character),
         ("pass\tword", Missed::Character),
         (&long, Missed::End),

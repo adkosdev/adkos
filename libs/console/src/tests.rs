@@ -295,6 +295,11 @@ fn a_letter_cut_short_is_missed() {
     let mut editor = super::Editor::new();
     assert!(type_keys(&mut editor, b"a\xc3\n", 20).1);
     assert_eq!(editor.missed(), Some(super::Missed::Character));
+    assert!(!holds(&editor, b"\xc3"));
+    type_keys(&mut editor, b"\xf0\x9f\x94", 20);
+    assert!(holds(&editor, b"\xf0\x9f\x94"));
+    editor.finish(false);
+    assert!(!holds(&editor, b"\xf0"), "nothing of a secret is left");
 }
 
 #[test]
@@ -342,17 +347,18 @@ fn any_keys_leave_a_line_that_the_screen_shows() {
 /// one.
 #[test]
 fn a_line_is_in_normalization_form_c() {
-    use unicode_normalization::char::is_combining_mark;
-    use unicode_normalization::{UnicodeNormalization, is_nfc};
-    let typed = (char::MIN..=char::MAX).filter(|&typed| super::typable(typed));
-    let mut count = 0;
-    for letter in typed {
-        count += 1;
-        assert!(is_nfc(letter.encode_utf8(&mut [0; 4])), "{letter:?}");
-        assert!(!is_combining_mark(letter), "{letter:?}");
-        assert_eq!([letter].into_iter().nfc().next(), Some(letter));
+    let typed: Vec<char> = (char::MIN..=char::MAX)
+        .filter(|&typed| super::typable(typed))
+        .collect();
+    let firsts = if cfg!(miri) { &typed[..1] } else { &typed };
+    for first in firsts {
+        for second in &typed {
+            let pair = std::format!("{first}{second}");
+            assert!(unicode_normalization::is_nfc(&pair), "{pair}");
+        }
     }
-    assert_eq!(count, super::font::GLYPHS.len() - 1);
+    let drawn = |letter: &char| glyph(*letter) != glyph('?') || *letter == '?';
+    assert!(typed.iter().all(drawn) && typed.contains(&'\u{f1}'));
 }
 
 #[test]

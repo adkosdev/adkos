@@ -6413,16 +6413,17 @@ const A_DAY: &[(&str, &[&str])] = &[
     ("rm /srv/año.txt --force", &["audit: --force", "ok"]),
 ];
 
-/// `text` as the kernel logs it, with a `?` for each byte that is not ASCII.
+/// `text` as the shell logs it, with what is not ASCII as `\u{f1}`.
 fn logged(text: &str) -> String {
-    let shown = |byte: u8| {
-        if byte.is_ascii() {
-            char::from(byte)
+    let mut line = String::new();
+    for letter in text.chars() {
+        if letter.is_ascii() {
+            line.push(letter);
         } else {
-            '?'
+            line.extend(letter.escape_unicode());
         }
-    };
-    text.bytes().map(shown).collect()
+    }
+    line
 }
 
 /// The lines of [`A_DAY`], typed one by one, are answered as written there.
