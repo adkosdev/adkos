@@ -60,7 +60,7 @@ fn clients_that_read_nothing_leave_a_service_a_message_for_each_channel() {
 
 #[test]
 fn one_program_with_every_message_unread_ends_in_a_refusal_that_reading_lifts() {
-    let (mut system, mut user, ends) = serving(MESSAGES - 6);
+    let (mut system, mut user, ends) = serving(CHANNELS + CHANNELS / CHANNEL_DEPTH);
     for &end in &ends {
         answers(&mut system, &mut user, end);
     }
