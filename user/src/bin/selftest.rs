@@ -18,7 +18,9 @@
 //! was seen to block its stray DMA, it has that driver forge an interrupt
 //! (`adkos_user::driver::FORGE`) and then crash (`CRASH`), and adds a second
 //! report that says whether the IOMMU blocked the interrupt and the kernel
-//! brought the driver back; the first stays when it did not.
+//! brought the driver back each of the ten times it is crashed; the first
+//! stays when it did not. It also times how long a service of its own, which
+//! drives nothing, takes to answer again after a crash.
 //!
 //! Attack: pending LF-9, test programs leave the release image
 #![no_std]
@@ -43,7 +45,8 @@ use adkos_user::checks::{self, EXPECTED};
 use adkos_user::protocol::{self, patience};
 use adkos_user::report::{self, BootPcrs, Fault, Marks};
 use adkos_user::{
-    ARCH, Error, MAX_MESSAGE, Patience, clock, entropy, log, read_record, screen, send, sleep,
+    ARCH, Error, MAX_MESSAGE, Patience, clock, deadline, entropy, log, read_record, receive,
+    screen, send, sleep, wait_any,
 };
 use adkos_user::{driver, handles, measure, tpm, vectors};
 
@@ -52,9 +55,11 @@ adkos_user::entry!(main);
 const CONSOLE: u64 = 0;
 const LOG: u64 = 1;
 const DONE: u64 = 2;
+/// The channel of the service it crashes, `fault` with nothing to drive.
+const SERVICE: u64 = 3;
 /// The first reports channel; the TPM's pages come after the last, then the
 /// TPM event log and the screen's channel.
-const REPORTS: u64 = 3;
+const REPORTS: u64 = 4;
 const REPORTS_SHIFT: u32 = 16;
 const FIELD: u64 = 0xffff;
 const TPM_SHIFT: u32 = 32;
@@ -64,8 +69,13 @@ const QUIET: u64 = 3000;
 /// driver to come back.
 const MOST: u64 = 60_000;
 /// The longest boot log after which a crash is still followed in it: the
-/// kernel keeps 256 KiB, and a driver's start takes a few.
-const FOLLOWED: usize = 192 * 1024;
+/// kernel keeps 256 KiB, and each of the driver's starts takes a few.
+const FOLLOWED: usize = 128 * 1024;
+/// How many times the driver and the service are crashed; the kernel starts
+/// them again a few more times than that in test mode.
+const CRASHES: usize = measure::REPETITIONS;
+/// The longest a crashed service may take to answer.
+const ANSWER_WAIT: u64 = 5000;
 /// The longest `selftest` waits for the driver to forge an interrupt: more
 /// than three times the second its request may take and the wait for the
 /// IOMMU's log.
@@ -137,7 +147,9 @@ fn run_checks(argument: u64) -> u64 {
     );
     show_verdict(screen, &verdict);
     show(screen, "saving the report");
-    let quiet = quiet_log();
+    let settled = quiet_log();
+    let measured = measure();
+    let quiet = settled.and_then(|_| read_all(LOG));
     let described = quiet.as_deref().unwrap_or(&log);
     let mut stick = reports
         .enumerate()
@@ -155,7 +167,7 @@ fn run_checks(argument: u64) -> u64 {
         time,
         tpm,
         verdict: &verdict,
-        measured: measure(),
+        measured,
         crypto: vectors::proof(),
         handles: handles::proof(),
     };
@@ -172,7 +184,7 @@ fn run_checks(argument: u64) -> u64 {
             print_summary(&summary);
             show(screen, "crashing the USB driver to see it come back");
             let crash = crash(served, saved, described);
-            show(screen, &format!("restart {}", crash.shown.restart));
+            show(screen, &format!("restart {}", boot.restart(&crash.shown)));
             summary = boot.summary(&crash.shown);
             let log = [described, &crash.log].concat();
             let saved = save(&summary, &log, shell, crash.stick, marks.as_ref());
@@ -225,8 +237,9 @@ struct Shown {
     restart: String,
     /// The report's `interrupts` proof.
     interrupts: &'static str,
-    /// How long the crashed driver took to serve its reports zone again.
-    milliseconds: Option<u64>,
+    /// How long the crashed driver took to serve its reports zone again,
+    /// each time it did.
+    milliseconds: Vec<u64>,
 }
 
 impl Shown {
@@ -235,12 +248,12 @@ impl Shown {
         Self {
             restart: String::from(restart),
             interrupts: NOT_FORGED,
-            milliseconds: None,
+            milliseconds: Vec::new(),
         }
     }
 }
 
-/// How the USB driver went through the forged interrupt and its crash.
+/// How the USB driver went through the forged interrupt and its crashes.
 struct Crash {
     shown: Shown,
     /// The log from the forged interrupt on.
@@ -300,43 +313,56 @@ fn forge(served: Served<'_>, log: &[u8], before: usize) -> &'static str {
 }
 
 /// Has the USB driver `served` forge an interrupt, given the boot `log`,
-/// and then crash, waits until the log says it is back, and looks there for
-/// the report `saved` before. A
-/// driver that does not come back is not asked for the zone, since the
-/// answer would never come.
+/// and then crash [`CRASHES`] times, and looks each time it is back for the
+/// report `saved` before, until one crash goes wrong.
 fn crash(served: Served<'_>, saved: Saved, log: &[u8]) -> Crash {
-    let Served {
-        process,
-        index,
-        channel,
-    } = served;
     let before = read_all(LOG).map_or(0, |log| log.len());
     let interrupts = forge(served, log, before);
-    let since = || read_from(LOG, before).unwrap_or_default();
-    let back = |log: &[u8]| adkos_report::came_back(&String::from_utf8_lossy(log), process);
-    let asked = clock();
-    let sent = send(channel, driver::CRASH, None).is_ok();
-    let mut log = since();
-    while sent && !back(&log) && clock().saturating_sub(asked) < MOST {
-        sleep(RETURN_POLL);
-        log = since();
+    let mut milliseconds = Vec::with_capacity(CRASHES);
+    let mut asked = 0_usize;
+    let mut stick = None;
+    let mut read_again = true;
+    while read_again && asked < CRASHES {
+        asked = asked.saturating_add(1);
+        let back = crash_once(served, before, asked);
+        milliseconds.extend(back.as_ref().map(|(taken, _)| *taken));
+        stick = back.map(|(_, stick)| stick);
+        read_again = stick
+            .as_mut()
+            .is_some_and(|stick| report::record(stick, saved.sector) == Ok(Some(saved.length)));
     }
-    let taken = clock().saturating_sub(asked);
-    let mut stick = back(&log).then(|| stick(index, channel)).flatten();
-    let milliseconds = stick.is_some().then_some(taken);
-    let read_again = stick
-        .as_mut()
-        .is_some_and(|stick| report::record(stick, saved.sector) == Ok(Some(saved.length)));
-    let log = since();
+    let log = read_from(LOG, before).unwrap_or_default();
+    let text = String::from_utf8_lossy(&log);
     Crash {
         shown: Shown {
-            restart: adkos_report::crash(&String::from_utf8_lossy(&log), process, read_again),
+            restart: adkos_report::crash(&text, served.process, asked, read_again),
             interrupts,
             milliseconds,
         },
         log,
         stick,
     }
+}
+
+/// Has the USB driver `served` crash for the `times`th time since the log
+/// was `before` bytes long, and waits until the log says it is back: the
+/// milliseconds it took and its reports zone. A driver that does not come
+/// back is not asked for the zone, since the answer would never come.
+fn crash_once(served: Served<'_>, before: usize, times: usize) -> Option<(u64, Stick)> {
+    let back = || {
+        let log = read_from(LOG, before).unwrap_or_default();
+        adkos_report::came_back(&String::from_utf8_lossy(&log), served.process, times)
+    };
+    let asked = clock();
+    send(served.channel, driver::CRASH, None).ok()?;
+    while !back() {
+        if clock().saturating_sub(asked) >= MOST {
+            return None;
+        }
+        sleep(RETURN_POLL);
+    }
+    let taken = clock().saturating_sub(asked);
+    Some((taken, stick(served.index, served.channel)?))
 }
 
 /// What the reports of this boot are written from.
@@ -358,6 +384,20 @@ impl Boot<'_> {
     /// driver showed.
     fn summary(&self, shown: &Shown) -> Vec<u8> {
         report::scrub(summary(self, shown).as_bytes())
+    }
+
+    /// The `restart` proof, given what the USB driver showed: a failure when
+    /// the service did not come back from its crashes.
+    fn restart<'a>(&self, shown: &'a Shown) -> &'a str {
+        let lost = self
+            .measured
+            .iter()
+            .any(|(key, value)| *key == SERVICE_RESTART && value == NOT_TIMED);
+        if lost {
+            adkos_report::SERVICE_LOST
+        } else {
+            &shown.restart
+        }
     }
 }
 
@@ -409,7 +449,7 @@ fn summary(boot: &Boot<'_>, shown: &Shown) -> String {
         adkos_report::proofs(
             &log,
             tpm,
-            [&shown.restart, crypto, handles, shown.interrupts],
+            [boot.restart(shown), crypto, handles, shown.interrupts],
         ),
     );
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
@@ -418,11 +458,7 @@ fn summary(boot: &Boot<'_>, shown: &Shown) -> String {
         .chain(adkos_report::round_trips(&log))
         .chain([adkos_report::dma_map(&log)])
         .chain(measured.iter().cloned())
-        .chain(
-            shown
-                .milliseconds
-                .map(|taken| ("xhci-restart-ms", format!("{taken}"))),
-        );
+        .chain(restarts(&shown.milliseconds));
     add(&mut summary, Section::Timing, timing.collect());
     add(&mut summary, Section::Memory, adkos_report::memory(&log));
     let interface = adkos_report::tpm_interface(&log).map(|interface| ("interface", interface));
@@ -433,6 +469,22 @@ fn summary(boot: &Boot<'_>, shown: &Shown) -> String {
     );
     devices(&mut summary, &log);
     String::from(summary.text())
+}
+
+/// How long the USB driver took to come back from its first crash and, when
+/// it came back from all [`CRASHES`], how that spread.
+fn restarts(milliseconds: &[u64]) -> Fields {
+    let first = milliseconds.first();
+    let mut fields: Fields = first
+        .map(|taken| ("xhci-restart-ms", format!("{taken}")))
+        .into_iter()
+        .collect();
+    if milliseconds.len() == CRASHES
+        && let Some(spread) = measure::Spread::of(&mut milliseconds.to_vec())
+    {
+        fields.push(("xhci-restarts-ms", format!("{spread}")));
+    }
+    fields
 }
 
 /// What the TPM said in `fields` about whether the firmware started it.
@@ -553,6 +605,11 @@ fn replay_fields(log: &[u8], read: Option<&BootPcrs>) -> Vec<(&'static str, Stri
     ])
 }
 
+/// The key of how long the crashed service took to answer again, and its value
+/// when it did not once.
+const SERVICE_RESTART: &str = "service-restart-ns";
+const NOT_TIMED: &str = "none";
+
 /// How many times each measurement runs its operation.
 const TRIES: usize = 10_000;
 
@@ -566,8 +623,8 @@ const MAPS: usize = 1_000;
 const UNLOCKS: usize = 10;
 
 /// The cycle counter's rate and how long an empty system call, encrypting
-/// 4 KiB as a disk's blocks are, mapping and unmapping a page and an account
-/// unlock take, in nanoseconds; nothing on an architecture without a counter.
+/// 4 KiB as a disk's blocks are, mapping and unmapping a page, an account
+/// unlock and a crashed service's return take, in nanoseconds; nothing on an architecture without a counter.
 fn measure() -> Fields {
     let Some(rate) = measure::cycles_per_microsecond() else {
         return Vec::new();
@@ -593,7 +650,32 @@ fn measure() -> Fields {
     if let Some(unlock) = unlock() {
         fields.push(("unlock-ns", format!("{}", unlock.nanoseconds(rate))));
     }
+    let back = service_return().map_or_else(
+        || String::from(NOT_TIMED),
+        |back| format!("{}", back.nanoseconds(rate)),
+    );
+    fields.push((SERVICE_RESTART, back));
     fields
+}
+
+/// Times how long the service takes, once told to crash, to answer the
+/// message that waits for it, [`CRASHES`] times; nothing when it did not
+/// answer once.
+fn service_return() -> Option<measure::Spread> {
+    let mut answers = answered();
+    let spread = measure::cycles_of(CRASHES, || {
+        answers = answers && send(SERVICE, driver::CRASH, None).is_ok() && answered();
+    })?;
+    answers.then_some(spread)
+}
+
+/// Whether the service sends back what it is sent, within [`ANSWER_WAIT`].
+fn answered() -> bool {
+    const QUESTION: &[u8] = b"there?";
+    let mut answer = [0; MAX_MESSAGE];
+    send(SERVICE, QUESTION, None).is_ok()
+        && wait_any(&[SERVICE], deadline(ANSWER_WAIT)).is_ok()
+        && receive(SERVICE, &mut answer).is_ok_and(|(len, _)| answer.get(..len) == Some(QUESTION))
 }
 
 /// Times mapping a page of shared memory and unmapping it, [`MAPS`] times;

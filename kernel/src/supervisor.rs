@@ -4,16 +4,24 @@
 //! Attack: none, the kernel's own list of what it starts
 
 use crate::lock::Locks;
-use crate::{Driven, USERS, process};
+use crate::{ANSWERS, Driven, Mode, USERS, is_usb, process};
 
 pub const DRIVER_RESTARTS: u8 = 3;
+/// In test mode `selftest` crashes an `xhci` and the service [`ANSWERS`] ten
+/// times each, to time how long they take to come back.
+const TEST_RESTARTS: u8 = 13;
+const _: () = assert!(TEST_RESTARTS as usize >= adkos_report::REPETITIONS);
 
 /// How many times the kernel restarts `id` after it is killed. `users`
 /// counts wrong disk secrets and owner proofs in its memory, so a restart
 /// would give back the attempts a crash made it forget: it is never
 /// restarted, and its accounts stay closed until the next boot.
-pub const fn restarts(id: u32) -> u8 {
-    if id == USERS { 0 } else { DRIVER_RESTARTS }
+fn restarts(id: u32, mode: Mode) -> u8 {
+    match mode {
+        _ if id == USERS => 0,
+        Mode::SelfTest if id == ANSWERS || is_usb(id) => TEST_RESTARTS,
+        _ => DRIVER_RESTARTS,
+    }
 }
 
 /// Has every driver and service started again when it is killed, with bus
@@ -22,20 +30,21 @@ pub fn supervise<L: Locks>(
     system: &mut process::System<L>,
     drivers: &[(u32, &str)],
     hardware: &[Driven],
+    mode: Mode,
 ) {
     for &(id, _) in drivers {
         let device = hardware
             .iter()
             .find(|entry| entry.0 == id)
             .map(|entry| entry.2);
-        system.supervise(id, device, restarts(id));
+        system.supervise(id, device, restarts(id, mode));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FILES, SERVICE, USB, lock};
+    use crate::{FILES, MORE_USB, SERVICE, USB, lock};
 
     #[test]
     fn a_killed_users_is_not_restarted_but_drivers_with_their_device_and_services_are() {
@@ -53,7 +62,7 @@ mod tests {
             system.create(id, SERVICE);
         }
         let hardware = [(USB, process::Object::Console, controller)];
-        supervise(&mut system, &started, &hardware);
+        supervise(&mut system, &started, &hardware, Mode::Normal);
         for (id, restarted, device) in [
             (USERS, None, None),
             (FILES, Some((1, DRIVER_RESTARTS)), None),
@@ -62,5 +71,13 @@ mod tests {
             assert_eq!(system.device(id), device);
             assert_eq!(system.restart(id, true), restarted);
         }
+        supervise(&mut system, &started, &hardware, Mode::SelfTest);
+        assert_eq!(system.restart(USB, true), Some((1, TEST_RESTARTS)));
+        assert_eq!(system.restart(FILES, true), Some((1, DRIVER_RESTARTS)));
+        for id in [ANSWERS, MORE_USB.start] {
+            assert_eq!(restarts(id, Mode::SelfTest), TEST_RESTARTS);
+            assert_eq!(restarts(id, Mode::Normal), DRIVER_RESTARTS);
+        }
+        assert_eq!(system.restart(USERS, true), None);
     }
 }

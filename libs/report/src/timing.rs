@@ -47,6 +47,8 @@ pub const TIMING_KEYS: &[&str] = &[
     "memory-map-ns",
     "dma-map-cycles",
     "xhci-restart-ms",
+    "xhci-restarts-ms",
+    "service-restart-ns",
     "xts-4k-ns",
     "ipc-rtt-ns",
     "ipc-busy-rtt-ns",

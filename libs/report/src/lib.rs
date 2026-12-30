@@ -38,7 +38,9 @@ mod usb;
 mod verdict;
 
 pub use cpu::{CPU_KEYS, cpu};
-pub use crash::{CRASH_FOLLOWS, LOG_FULL, NOT_CRASHED, NOT_SAVED, came_back, crash, crashable};
+pub use crash::{
+    CRASH_FOLLOWS, LOG_FULL, NOT_CRASHED, NOT_SAVED, SERVICE_LOST, came_back, crash, crashable,
+};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
 pub use evidence::{NOT_FORGED, PROOF_KEYS, interrupts, proofs, remaps_interrupts};
@@ -383,7 +385,7 @@ impl Change<'_> {
     /// a boot proved that a later one left untested, one that newly failed, more failed
     /// checks, or a time in milliseconds (a key
     /// ending in `-ms`) or the memory the base uses (`base-used-kib`) more
-    /// than `SLOWER_PERCENT` larger.
+    /// than `SLOWER_PERCENT` larger. How a time spread is only shown.
     #[must_use]
     pub fn is_worse(&self) -> bool {
         let number = |value: Option<&str>| value.and_then(|value| value.parse::<u64>().ok());
