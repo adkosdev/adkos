@@ -225,10 +225,11 @@ fn a_program_holds_max_ends_channels_to_an_item() {
         set_aside(&shell, item, FIRST).unwrap();
     }
     let full = Err(Failure::Full.value());
-    for _ in 0..10 * MAX_ENDS {
+    let past = if cfg!(miri) { 1 } else { 10 };
+    for _ in 0..past * MAX_ENDS {
         assert_eq!(set_aside(&shell, item, FIRST), full);
     }
-    let absurd = if cfg!(miri) { 1_000 } else { 1_000_000 };
+    let absurd = if cfg!(miri) { 100 } else { 1_000_000 };
     for _ in 0..absurd {
         let lent = item.lend(&&shell, For::Aside(copied(b"")));
         assert_eq!(lent, Err(Failure::Full));
@@ -256,13 +257,15 @@ fn a_channel_that_does_not_reach_the_program_is_closed() {
 fn the_account_says_why_an_item_is_not_there() {
     let shell = with_item(b"words");
     let item = &mut opened(&shell);
-    for (why, told) in [
+    let all = [
         (accounts::Failure::NotFound, Failure::Gone),
         (accounts::Failure::Locked, Failure::Refused),
         (accounts::Failure::StorageFull, Failure::NoRoom),
         (accounts::Failure::OnlyRead, Failure::ReadOnly),
         (accounts::Failure::Tampered, Failure::Failed),
-    ] {
+    ];
+    let checked = if cfg!(miri) { &all[..2] } else { &all };
+    for &(why, told) in checked {
         let told = told.value();
         shell.fails.set(Some(why));
         assert_eq!(write(&shell, item, FIRST, (None, b"!")), Err(told));
@@ -328,7 +331,8 @@ fn a_program_that_replaces_its_item_again_and_again_always_finds_room() {
     let shell = with_item(b"words");
     let item = &mut opened(&shell);
     let mut closed = None;
-    for round in 0..10 {
+    let rounds = if cfg!(miri) { 4 } else { 10 };
+    for round in 0..rounds {
         let first = item.channels().next();
         if let Some(closed) = closed.take() {
             assert_eq!(
@@ -344,7 +348,7 @@ fn a_program_that_replaces_its_item_again_and_again_always_finds_room() {
         place(&shell, item, aside).unwrap();
         closed = Some(aside);
     }
-    assert_eq!(*shell.item.borrow(), b"9");
+    assert_eq!(*shell.item.borrow(), format!("{}", rounds - 1).as_bytes());
 }
 
 #[test]
