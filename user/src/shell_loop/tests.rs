@@ -12,6 +12,7 @@ use adkos_wire::{Handle, Text, Wire};
 
 use super::*;
 use crate::client::Client;
+use crate::keys::Typed;
 use crate::lending::Lender;
 use crate::run_steps::Next;
 use crate::{Cause, Ended, Killed, Options};
@@ -186,8 +187,12 @@ impl Files for Services {
 }
 
 impl Device for Services {
-    fn key(&self) -> Result<u8, Error> {
-        self.keys.borrow_mut().pop_front().ok_or(GONE)
+    fn key(&self) -> Result<Typed, Error> {
+        self.keys
+            .borrow_mut()
+            .pop_front()
+            .map(Typed::Byte)
+            .ok_or(GONE)
     }
 
     fn drop_keys(&self) -> Result<(), Error> {
@@ -296,7 +301,7 @@ impl Program for Services {
             self.note(String::from("waits for its end"));
         }
         if self.stops.take() {
-            return Ok(Next::Key(Some(STOP)));
+            return Ok(Next::Key(Some(Typed::Byte(STOP))));
         }
         let ended = self.sends.borrow().is_empty();
         assert!(!self.waits.replace(!ended), "a message is never received");
