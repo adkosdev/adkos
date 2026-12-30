@@ -20,7 +20,8 @@ compile-time check refuses the build. A pull request runs it too
 (`limits-mutants --since`), for the rows it adds or changes and the rows
 whose constant or tests are in a file it touches, or whose constant a
 source file it touches names, so a limit whose tests do not see it is found
-before the change merges.
+before the change merges. Of a file generated from the IDL, or one where only
+test functions change, only the items that changed count.
 
 `cargo xtask limits`, part of `ci-fast`, fails when:
 
