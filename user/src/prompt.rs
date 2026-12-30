@@ -120,11 +120,16 @@ pub trait Keys {
 pub const fn refusal(missed: Missed) -> &'static str {
     match missed {
         Missed::Character => {
-            "nothing was done: the line has a tab, a character that is not ASCII, such as an accented letter, or one typed after Escape or with Alt, and none of them can be typed here yet"
+            "nothing was done: the line has a tab, a character that this console does not draw, or one typed after Escape or with Alt, and none of them can be typed here"
         }
-        Missed::End => "nothing was done: the line is longer than the 160 characters it can have",
+        Missed::End => {
+            "nothing was done: the line is longer than the 160 bytes it can have, one for a plain letter and two or three for others"
+        }
         Missed::Ahead => {
             "nothing was done: this line and what was typed after it were lost, since only 640 keys are kept while a program runs"
+        }
+        Missed::Secret => {
+            "nothing was done: a secret can only have plain characters, with no accents, so that every keyboard can type it"
         }
     }
 }
@@ -159,7 +164,8 @@ pub fn type_line(
             keys.echo(b"\n");
         }
         if done {
-            let missed = editor.missed();
+            let plain = shown || editor.line().is_ascii();
+            let missed = editor.missed().or((!plain).then_some(Missed::Secret));
             if missed.is_some() {
                 editor.finish(false);
             }

@@ -6407,6 +6407,13 @@ const A_DAY: &[(&str, &[&str])] = &[
     ("cd", &[]),
     ("rm /srv/web/site.conf --dry", &["/srv/web/site.conf"]),
     ("get /srv/web/site.conf", &["port 80"]),
+    ("new /srv/año.txt text=\"café, 5 €\"", &["ok"]),
+    ("get /srv/año.txt", &["café, 5 €"]),
+    (
+        "ls /srv | where name = añ* | pick name",
+        &["name", "año.txt"],
+    ),
+    ("rm /srv/año.txt --force", &["audit: --force", "ok"]),
 ];
 
 /// The lines of [`A_DAY`], typed one by one, are answered as written there.
@@ -6425,8 +6432,8 @@ fn answers_what_a_day_asks(esp: &Path) -> Result {
         }
     }
     for lost in [
-        "unlock user anaé\rhunter2\r",
-        "rm /srv/web/site.confé --force\r",
+        "unlock user ana日\rhunter2\r",
+        "rm /srv/web/site.confe\u{301} --force\r",
     ] {
         session.type_serial(lost)?;
         session.expect(&format!(

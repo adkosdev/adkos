@@ -580,7 +580,7 @@ fn a_secret_typed_on_a_line_reaches_neither_the_log_nor_the_history() {
 #[test]
 fn a_line_that_lost_a_letter_or_its_end_does_nothing_and_is_not_recalled() {
     let long = format!("rm /caf{}", " ".repeat(MAX_LINE));
-    for typed in ["rm /café", "rm /caf\tx", &long] {
+    for typed in ["rm /cafe\u{301}", "rm /caf\tx", &long] {
         let desk = desk(&[typed, "\x1b[A"]);
         desk.files
             .borrow_mut()

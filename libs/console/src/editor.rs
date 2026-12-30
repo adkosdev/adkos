@@ -1,8 +1,8 @@
 //! A line editor: the keys of a terminal turned into a line of text and the
 //! echo that shows it, with a history of past lines.
 //!
-//! Keys arrive as bytes, as a serial terminal sends them: printable ASCII,
-//! `\n` or `\r` for enter, 8 or 127 for backspace, and the VT sequences of
+//! Keys arrive as bytes, as a serial terminal sends them: the UTF-8 of the
+//! characters that are [`typable`], each a cell wide, `\n` or `\r` for enter, 8 or 127 for backspace, and the VT sequences of
 //! the arrows (`ESC [ A` to `ESC [ D`), home (`ESC [ H`), end (`ESC [ F`) and
 //! delete (`ESC [ 3 ~`); `ESC O` starts the same sequences. Other keys and
 //! sequences, `ESC [ 1 ; 5 C` among them, are ignored whole. Text that the
@@ -15,7 +15,9 @@
 
 use zeroize::Zeroize;
 
-/// The longest line an [`Editor`] holds; one with more is [`Missed::End`].
+use crate::typable;
+
+/// The longest line an [`Editor`] holds, in bytes; one with more is [`Missed::End`].
 pub const MAX_LINE: usize = 160;
 /// How many past lines an [`Editor`] remembers.
 pub const HISTORY: usize = 32;
@@ -31,26 +33,31 @@ const BLANKS: [u8; MAX_LINE] = [b' '; MAX_LINE];
 /// What was typed on a line and is not in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Missed {
-    /// A tab, a character that is not ASCII, or one typed after Escape, which
-    /// a terminal also sends for one typed with Alt.
+    /// A tab, a character that is not [`typable`], or one typed after Escape,
+    /// which a terminal also sends for one typed with Alt.
     Character,
     /// What did not fit in [`MAX_LINE`].
     End,
     /// All of it, typed while a program ran after the most keys that
     /// [`Ahead`](crate::Ahead) keeps.
     Ahead,
+    /// None of it, but it is a secret with a character that is not ASCII,
+    /// which not every keyboard has.
+    Secret,
 }
 
 /// Where the editor is inside a VT sequence: `Sequence` carries its one
-/// digit, 0 for none or [`OTHER`].
+/// digit, 0 for none or [`OTHER`]. `Letter` carries the bytes read so far of a
+/// character with several.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Keys {
     Text,
     Escape,
     Sequence(u8),
+    Letter([u8; 4], usize),
 }
 
-/// A line of at most [`MAX_LINE`] bytes. Every byte past `len` is zero, so
+/// A line of at most [`MAX_LINE`] bytes of UTF-8. Every byte past `len` is zero, so
 /// that copying or wiping a line never keeps text that was deleted.
 #[derive(Clone, Copy)]
 struct Line {
@@ -66,38 +73,65 @@ impl Line {
 
     #[expect(
         clippy::indexing_slicing,
-        reason = "len is at most MAX_LINE: insert refuses a full line"
+        reason = "len is at most MAX_LINE: insert refuses what does not fit"
     )]
     fn text(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
 
-    /// Inserts `byte` at `at`; refuses when the line is full.
-    fn insert(&mut self, at: usize, byte: u8) -> bool {
-        let Some(moved) = self.bytes.get_mut(at..=self.len) else {
+    /// The cells that the first `end` bytes take: one for each character.
+    fn cells(&self, end: usize) -> usize {
+        let text = self.text().iter().take(end);
+        text.filter(|&&byte| !continues(byte)).count()
+    }
+
+    /// Where the character before `at` starts, or `at` at the start.
+    fn before(&self, at: usize) -> usize {
+        let text = self.text().get(..at).unwrap_or_default();
+        text.iter()
+            .rposition(|&byte| !continues(byte))
+            .unwrap_or(at)
+    }
+
+    /// Where the character at `at` ends, or `at` at the end.
+    fn after(&self, at: usize) -> usize {
+        let rest = self.text().iter().skip(at);
+        let end = |rest: usize| at.saturating_add(rest).saturating_add(1);
+        let next = rest.skip(1).position(|&byte| !continues(byte));
+        next.map_or(self.len, end)
+    }
+
+    /// Inserts `letter` at `at`; refuses when it does not fit.
+    fn insert(&mut self, at: usize, letter: &str) -> bool {
+        let end = self.len.saturating_add(letter.len());
+        let Some(moved) = self.bytes.get_mut(at..end) else {
             return false;
         };
-        let mut carried = byte;
-        for slot in moved {
-            carried = core::mem::replace(slot, carried);
+        moved.rotate_right(letter.len());
+        for (slot, byte) in moved.iter_mut().zip(letter.bytes()) {
+            *slot = byte;
         }
-        self.len = self.len.saturating_add(1);
+        self.len = end;
         true
     }
 
-    /// Removes the byte at `at`, leaving a zero where the last byte was;
+    /// Removes the character at `at`, leaving zeros where the last bytes were;
     /// refuses when there is none.
     fn remove(&mut self, at: usize) -> bool {
+        let width = self.after(at).saturating_sub(at);
         let Some(rest @ [_, ..]) = self.bytes.get_mut(at..self.len) else {
             return false;
         };
-        rest.rotate_left(1);
-        if let Some(last) = rest.last_mut() {
-            *last = 0;
-        }
-        self.len = self.len.saturating_sub(1);
+        rest.rotate_left(width);
+        rest.iter_mut().rev().take(width).for_each(|byte| *byte = 0);
+        self.len = self.len.saturating_sub(width);
         true
     }
+}
+
+/// Whether `byte` goes on with a character of UTF-8.
+const fn continues(byte: u8) -> bool {
+    matches!(byte, 0x80..=0xbf)
 }
 
 /// The lines typed before, newest first.
@@ -203,8 +237,12 @@ impl Editor {
     /// the echo has moved past its end, and [`finish`](Self::finish) starts
     /// the next one.
     pub fn key(&mut self, key: u8, echo: &mut impl FnMut(&[u8])) -> bool {
-        let (cursor, len) = (self.cursor, self.line.len);
-        let keys = core::mem::replace(&mut self.keys, Keys::Text);
+        let (cursor, len) = (self.cell(), self.line.cells(MAX_LINE));
+        let mut keys = core::mem::replace(&mut self.keys, Keys::Text);
+        if matches!(keys, Keys::Letter(..)) && !continues(key) {
+            self.miss(Missed::Character);
+            keys = Keys::Text;
+        }
         match (keys, key) {
             (_, b'\n' | b'\r') => {
                 move_cursor(echo, len.saturating_sub(cursor), b'C');
@@ -217,20 +255,21 @@ impl Editor {
             (Keys::Sequence(_), b' '..=b'?') => self.keys = Keys::Sequence(OTHER),
             (Keys::Sequence(number), b'@'..=b'~') => self.sequence(number, key),
             (Keys::Text, BACKSPACE | DELETE) => {
-                if let Some(left) = cursor.checked_sub(1) {
-                    self.cursor = left;
+                if self.cursor > 0 {
+                    self.cursor = self.line.before(self.cursor);
                     self.remove();
                 }
             }
-            (Keys::Text, b' '..=b'~') => self.insert(key),
+            (Keys::Text, b' '..=b'~' | 0x80..) => self.read([0; 4], 0, key),
+            (Keys::Letter(bytes, held), _) => self.read(bytes, held, key),
             (_, b'\t' | 0x80..) | (Keys::Escape, b' '..=b'~') => self.miss(Missed::Character),
             _ => {}
         }
         if let Some(from) = self.changed.take() {
             self.redraw(cursor, len, from, echo);
         } else {
-            let direction = if self.cursor > cursor { b'C' } else { b'D' };
-            move_cursor(echo, self.cursor.abs_diff(cursor), direction);
+            let direction = if self.cell() > cursor { b'C' } else { b'D' };
+            move_cursor(echo, self.cell().abs_diff(cursor), direction);
         }
         false
     }
@@ -255,8 +294,8 @@ impl Editor {
                     self.recall(newer);
                 }
             }
-            (0, b'C') => self.cursor = self.cursor.saturating_add(1).min(self.line.len),
-            (0, b'D') => self.cursor = self.cursor.saturating_sub(1),
+            (0, b'C') => self.cursor = self.line.after(self.cursor),
+            (0, b'D') => self.cursor = self.line.before(self.cursor),
             (0, b'H') | (b'1', b'~') => self.cursor = 0,
             (0, b'F') | (b'4', b'~') => self.cursor = self.line.len,
             (b'3', b'~') => self.remove(),
@@ -264,10 +303,30 @@ impl Editor {
         }
     }
 
-    fn insert(&mut self, key: u8) {
-        if self.line.insert(self.cursor, key) {
+    /// The cell that the cursor is at.
+    fn cell(&self) -> usize {
+        self.line.cells(self.cursor)
+    }
+
+    /// Reads `key` as the byte of a character after its first `held` ones,
+    /// and inserts the character once it is whole.
+    fn read(&mut self, mut bytes: [u8; 4], held: usize, key: u8) {
+        if let Some(slot) = bytes.get_mut(held) {
+            *slot = key;
+        }
+        let held = held.saturating_add(1);
+        let read = core::str::from_utf8(bytes.get(..held).unwrap_or_default());
+        match read {
+            Ok(letter) if letter.chars().all(typable) => self.insert(letter),
+            Err(cut) if cut.error_len().is_none() => self.keys = Keys::Letter(bytes, held),
+            _ => self.miss(Missed::Character),
+        }
+    }
+
+    fn insert(&mut self, letter: &str) {
+        if self.line.insert(self.cursor, letter) {
             self.mark(self.cursor);
-            self.cursor = self.cursor.saturating_add(1);
+            self.cursor = self.cursor.saturating_add(letter.len());
         } else {
             self.miss(Missed::End);
         }
@@ -277,7 +336,7 @@ impl Editor {
         self.missed = self.missed.or(Some(missed));
     }
 
-    /// Removes the byte at the cursor, if there is one.
+    /// Removes the character at the cursor, if there is one.
     fn remove(&mut self) {
         if self.line.remove(self.cursor) {
             self.mark(self.cursor);
@@ -300,8 +359,8 @@ impl Editor {
         self.changed = Some(self.changed.map_or(index, |changed| changed.min(index)));
     }
 
-    /// Redraws the line from `from`, where the text changed, when the cursor
-    /// was at `cursor` in a line `len` long: blanks what the old line had past
+    /// Redraws the line from the byte `from`, where the text changed, when the
+    /// cursor was at the cell `cursor` in a line of `len` cells: blanks what the old line had past
     /// the new end and leaves the cursor at its new place.
     #[expect(
         clippy::indexing_slicing,
@@ -309,11 +368,12 @@ impl Editor {
         reason = "the text changes at or before the old cursor and the new end, the old line is at most MAX_LINE long, and the new cursor is inside the new line"
     )]
     fn redraw(&self, cursor: usize, len: usize, from: usize, echo: &mut impl FnMut(&[u8])) {
-        move_cursor(echo, cursor - from, b'D');
+        let now = self.line.cells(MAX_LINE);
+        move_cursor(echo, cursor - self.line.cells(from), b'D');
         echo(&self.line.text()[from..]);
-        let blank = len.saturating_sub(self.line.len);
+        let blank = len.saturating_sub(now);
         echo(&BLANKS[..blank]);
-        move_cursor(echo, self.line.len + blank - self.cursor, b'D');
+        move_cursor(echo, now + blank - self.cell(), b'D');
     }
 }
 
