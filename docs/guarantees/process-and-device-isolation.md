@@ -22,6 +22,8 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/process/proofs.rs::duplicate_never_widens_rights_or_passes_the_limit`,
   `kernel/src/process/proofs.rs::narrow_never_widens_rights_or_changes_the_object`,
   `kernel/src/process/proofs.rs::expire_removes_exactly_the_handles_past_their_deadline`,
+  `kernel/src/process/proofs.rs::a_handle_that_debugs_is_never_copied_or_moved`,
+  `kernel/src/process/tests.rs::a_right_to_debug_a_process_is_neither_asked_for_nor_passed_on`,
   `kernel/src/process/tests.rs::duplicates_only_narrow_rights_and_denials_are_audited`,
   `kernel/src/process/tests.rs::a_handle_without_the_duplicate_right_is_not_copied`,
   `kernel/src/process/tests.rs::a_channel_end_is_never_copied_whatever_its_rights`,
