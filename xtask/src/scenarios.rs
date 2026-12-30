@@ -259,6 +259,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "raises_the_release_index_with_the_persistent_tpm_key",
         raises_the_release_index_with_the_persistent_tpm_key,
     ),
+    (
+        "reads_a_disk_that_takes_no_writes_with_a_tpm",
+        reads_a_disk_that_takes_no_writes_with_a_tpm,
+    ),
     ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
     (
         "reads_usb_storage_behind_a_hub",
@@ -1709,7 +1713,7 @@ fn opens_a_disk_with_a_worn_header_copy(esp: &Path) -> Result {
         fs::write(&disk, image)?;
         let error = qemu::DiskError {
             write: true,
-            sector,
+            sector: Some(sector),
             once: false,
         };
         let machine = Machine::new(esp.to_path_buf()).kept_disk();
@@ -1746,7 +1750,7 @@ pub fn survives_a_disk_error(machine: Machine, write: bool, once: bool, pick: u6
     let sector = failing_sector(&fs::read(image)?, pick)?;
     let error = qemu::DiskError {
         write,
-        sector,
+        sector: Some(sector),
         once,
     };
     writes_and_reads_through(machine.clone().kept_disk().disk_error(error))
@@ -4634,7 +4638,7 @@ fn raises_no_release_a_worn_header_copy_does_not_take(esp: &Path) -> Result {
     slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
     let worn = qemu::DiskError {
         write: true,
-        sector: slots::header_sector(&disk, 1)?,
+        sector: Some(slots::header_sector(&disk, 1)?),
         once: false,
     };
     let mut session = machine().kept_disk().disk_error(worn).boot()?;
@@ -5281,6 +5285,63 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     keeps_the_seal_from_another_loader_and_options(esp)?;
     refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;
     reseals_to_a_new_tpm(esp, code, &dan, key)
+}
+
+/// A disk that starts to refuse every write opens to be read, once the person
+/// types its recovery code: the files are there, an account's too, nothing
+/// changes them, nor a program that they are lent to, and the boot counter
+/// stays, so the disk opens with its password alone once it takes writes again.
+fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let new = Machine::new(esp.to_path_buf()).tpm();
+    let machine = new.clone().kept_disk();
+    let mut first = new.boot()?;
+    let (_, code) = sets_up_the_disk(&mut first)?;
+    first.expect(SHELL_READY)?;
+    first.type_serial("set /note text=kept\rget /note\r")?;
+    first.expect(&format!("{SHELL_SAYS}kept"))?;
+    unlocks_the_first_user(&mut first)?;
+    first.type_serial("set ~/note text=hers\rget ~/note\r")?;
+    first.expect(&format!("{SHELL_SAYS}hers"))?;
+    drop(first);
+    let error = qemu::DiskError {
+        write: true,
+        sector: None,
+        once: false,
+    };
+    let mut worn = machine.clone().disk_error(error).boot()?;
+    opens_the_disk(&mut worn, DISK_PASSWORD)?;
+    worn.expect("adkos: process 9 says this disk takes no writes")?;
+    worn.sees("adkos: process 14 says files cannot record the boot counter in the volume")?;
+    worn.reject("files ok")?;
+    worn.type_serial(&format!("{code}\r"))?;
+    worn.expect("adkos: process 9 says disk open")?;
+    worn.sees("adkos: process 14 says files serves the volume to be read only")?;
+    worn.sees("adkos: process 18 says users ok tpm=yes")?;
+    worn.expect(SHELL_READY)?;
+    worn.type_serial("get /note\rset /new text=lost\r")?;
+    worn.expect(&format!("{SHELL_SAYS}kept"))?;
+    worn.expect("the volume takes no changes")?;
+    unlocks_the_first_user(&mut worn)?;
+    worn.type_serial("get ~/note\rset ~/new text=lost\r")?;
+    worn.expect(&format!("{SHELL_SAYS}hers"))?;
+    worn.expect("on this boot it can only be read")?;
+    for (place, kept) in [("/note", "kept"), ("~/note", "hers")] {
+        worn.type_serial(&format!("run shout with {place}\rget {place}\r"))?;
+        worn.expect("shout could not write")?;
+        worn.expect(&format!("{SHELL_SAYS}{kept}"))?;
+    }
+    drop(worn);
+    let mut again = machine.boot()?;
+    opens_the_disk(&mut again, DISK_PASSWORD)?;
+    again.expect("adkos: process 9 says disk open")?;
+    again.sees("adkos: process 18 says users ok tpm=yes")?;
+    again.expect(SHELL_READY)?;
+    again.type_serial("get /note\r")?;
+    again.expect(&format!("{SHELL_SAYS}kept"))?;
+    unlocks_the_first_user(&mut again)
 }
 
 /// On OVMF's Secure Boot firmware in setup mode, the first boot stages the

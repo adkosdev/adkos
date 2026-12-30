@@ -27,9 +27,10 @@ log and a mount do. In short, on blocks of 4 KiB:
   reads from the disk what is in force: the operation landed whole or not at
   all. Only what was in force before or what that operation made is taken, so
   a write error cannot roll the volume back. While the disk refuses writes, files are still read and every change
-  answers `Device`; while it refuses reads, they answer `Device` too, and a
-  volume whose journal cannot be written in place does not mount
-  ([Known debt](../debt.md#known-debt)).
+  answers `Device`; while it refuses reads, they answer `Device` too. A disk
+  that already refuses writes when the machine starts is served [to be read
+  only](../volume.md#an-older-disk) on a machine with a TPM, once the person gives
+  the recovery code, and every change then answers `read_only`.
 - A damaged file or directory is its own loss: a mount counts what it had to
   leave out, `files` says how many (`lost=`), a listing shows a damaged entry
   as an empty file, which can only be removed, and the rest of the volume
@@ -38,10 +39,10 @@ log and a mount do. In short, on blocks of 4 KiB:
 A whole volume put back to an older state still mounts: the superblock keeps
 the boot counter's epoch and the lowest generation of the header that `files`
 takes with it, both checked before anything is served
-([users](encrypted-users.md#encrypted-users-and-the-tpm)). The journal is
-carried out while the volume mounts, before that check, so a volume out of
-step with the counter is left at its last commit; `files` serves nothing from
-it until the person gives the recovery code. A disk
+([users](encrypted-users.md#encrypted-users-and-the-tpm)). A mount
+writes nothing: what a power loss cut short is read from the journal, and the
+first change puts it in place. So a volume out of step with the counter stays as
+it was, and `files` serves nothing from it until the person gives the recovery code. A disk
 that holds an older format is refused, and has to be set up again.
 
 `files` keeps up to 1 MiB of tree nodes already checked, and every read of

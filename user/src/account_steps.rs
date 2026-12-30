@@ -32,6 +32,12 @@ const OUT_OF_STEP: &str = "this disk is not as this machine left it: it is an ol
 what was written, or the tpm was put back. Passwords changed and accounts removed since then are \
 back as they were. To go on with it, type the disk recovery code";
 
+/// What the shell asks for when the disk takes no writes.
+const ONLY_READ: &str = "this disk takes no writes: it may be worn out or damaged, or a newer \
+release changed it. What it has can be read, each user's own too if their password opens it, but \
+nothing can be changed until it takes them again. Copy what you need. To read it, type the disk \
+recovery code";
+
 /// What the person types in place of a disk password nobody knows.
 const FORGOT: &str = "forgot";
 
@@ -54,6 +60,10 @@ characters; an empty line keeps the old one";
 /// What the shell says once the disk has its new recovery code.
 const RECOVERY_CHANGED: &str = "disk recovery code changed: the old one no longer opens this disk, \
 but it opens a copy made before; if someone else may have both, install again";
+
+/// What the shell says when a disk may have what a change refused gave it.
+const OLD_OR_NEW: &str =
+    "if the disk was already being changed, the next boot takes the old one or the new one";
 
 /// The users service, and the sessions it answers.
 pub trait Users {
@@ -379,9 +389,9 @@ impl<U: Users> Unlocked<U> {
                 .call::<accounts::DiskResponse>(None, &request, &mut reply, &mut slot);
             match state.map(|answer| answer.state) {
                 Ok(accounts::Disk::New) => self.set_up_disk(console)?,
-                Ok(state @ (accounts::Disk::Locked | accounts::Disk::OutOfStep)) => {
-                    self.start_disk(state, console)?;
-                }
+                Ok(accounts::Disk::Locked) => self.start_disk(LOCKED, true, console)?,
+                Ok(accounts::Disk::OutOfStep) => self.start_disk(OUT_OF_STEP, false, console)?,
+                Ok(accounts::Disk::OnlyRead) => self.start_disk(ONLY_READ, false, console)?,
                 Err(fault) => break refused(fault, console),
                 Ok(_) => return Ok(()),
             }
@@ -447,12 +457,10 @@ impl<U: Users> Unlocked<U> {
         }
     }
 
-    /// Opens the disk in `state` with its password, a server's secret or the
-    /// recovery code, or with the last alone when it is out of step. In place
-    /// of a password nobody knows, the person sets a new one.
-    fn start_disk(&self, state: accounts::Disk, console: &mut impl Console) -> fmt::Result {
-        let is_locked = state == accounts::Disk::Locked;
-        let asked = if is_locked { LOCKED } else { OUT_OF_STEP };
+    /// Opens the disk with what `asked` asks for: when it `is_locked` its
+    /// password, a server's secret or the recovery code, or else the last alone.
+    /// In place of a password nobody knows, the person sets a new one.
+    fn start_disk(&self, asked: &str, is_locked: bool, console: &mut impl Console) -> fmt::Result {
         let mut line = Secret::unfilled();
         let secret = ask_secret(console, format_args!("{asked}"), &mut line)?;
         if is_locked && secret == FORGOT {
@@ -507,6 +515,10 @@ impl<U: Users> Unlocked<U> {
                 console,
                 "error: without a tpm, open the disk with its recovery code and type set disk password"
             ),
+            Err(fault @ Fault::Failed(Failure::OnlyRead)) => {
+                refused(fault, console)?;
+                writeln!(console, "{OLD_OR_NEW}")
+            }
             Err(fault) => not_changed(fault, console),
         }
     }
@@ -611,10 +623,7 @@ impl<U: Users> Unlocked<U> {
 fn not_changed(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
     refused(fault, console)?;
     if may_be_done(fault) {
-        writeln!(
-            console,
-            "if the disk was already being changed, the next boot takes the old one or the new one"
-        )?;
+        writeln!(console, "{OLD_OR_NEW}")?;
     }
     Ok(())
 }
@@ -629,6 +638,7 @@ const fn may_be_done(fault: Fault) -> bool {
                 | Failure::TooManyAttempts
                 | Failure::WeakPassword
                 | Failure::OpenedByCode
+                | Failure::OnlyRead
                 | Failure::Reseal
                 | Failure::TpmChanged
                 | Failure::BootOptions

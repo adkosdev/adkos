@@ -684,3 +684,18 @@ fn each_channel_serves_only_its_own_requests() {
     assert_eq!(refused(office.on_item("ana", &disk)), "bad request");
     assert_eq!(refused(office.ask(&set("note", "x"))), "bad name");
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn an_account_never_unlocked_is_not_claimed_on_a_volume_only_read() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    let code = pending(office.ask(&create("ana", ROOT_PASSWORD)));
+    office.desk.only_read();
+    assert_eq!(office.unlock("ana", "guess"), Err("wrong password"));
+    assert_eq!(office.unlock("ana", &code), Err(ONLY_READ));
+    assert_eq!(
+        refused(office.ask(&claim("ana", &code, PASSWORD))),
+        ONLY_READ
+    );
+}

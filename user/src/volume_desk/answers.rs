@@ -113,6 +113,15 @@ pub(super) fn answer_adopt(files: &impl Storage, request: &Header) -> Result<(),
     answer(files, request, &volume::AdoptResponse::default())
 }
 
+/// Answers the `request` of `files` that the volume may be read only.
+///
+/// # Errors
+///
+/// That `files` got no answer.
+pub(super) fn answer_only_read(files: &impl Storage, request: &Header) -> Result<(), Failure> {
+    answer(files, request, &volume::OnlyReadResponse::default())
+}
+
 /// Refuses the `request` of `files`.
 pub(super) fn refuse(files: &impl Storage, request: &Header) {
     let refused = volume::Failure::Refused.value();

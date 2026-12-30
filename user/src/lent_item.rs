@@ -393,6 +393,7 @@ const fn failure(fault: accounts::Fault) -> Failure {
         accounts::Fault::Failed(accounts::Failure::NotFound) => Failure::Gone,
         accounts::Fault::Failed(accounts::Failure::Locked) => Failure::Refused,
         accounts::Fault::Failed(accounts::Failure::StorageFull) => Failure::NoRoom,
+        accounts::Fault::Failed(accounts::Failure::OnlyRead) => Failure::ReadOnly,
         _ => Failure::Failed,
     }
 }

@@ -475,9 +475,8 @@ asks for the recovery code. With it the volume adopts the counter's value and
 goes on as it is, accounts included, so whoever restores a copy on purpose, or has a disk that failed,
 loses nothing but what the disk lost. Whoever only puts an older disk in the
 machine gets it in use only if the owner types the code after that warning.
-Until then no epoch or header is recorded and the boot counter does not move;
-the volume's own journal was carried out when it mounted. Without the code it
-does not open.
+Until then nothing is written in the volume or its header and the boot counter
+does not move. Without the code it does not open.
 
 - A copy from before the disk was last sealed again also needs what that
   asks for: the recovery code and a new password first, and each account's
@@ -485,6 +484,36 @@ does not open.
 - A header older than its file system is refused, whatever is typed: only the
   header was put back, and the current one opens ([known
   debt](debt.md#known-debt) when the disk lost that one).
+
+**A disk that takes no writes.** A worn-out disk may refuse every write, and a
+newer release may have changed the volume in a way that lets this one only read
+it. When such a volume cannot record the boot counter's next value, it does not
+open with its password alone either: the shell says why and asks for the recovery code, and
+`files` then serves it to be read only.
+
+- The boot counter does not move, and from then on `files` writes nothing in the
+  volume or its header until the next boot, even if the disk takes writes again: a
+  copy made before would match the counter too, and putting it back would undo
+  them unseen. A header that `users` answered and the disk took before the
+  counter could not be recorded stays.
+- An older copy is out of step all the same: it asks for the code for that first,
+  after its own warning, and then for the code to be read.
+- Accounts open to be read. The count of wrong passwords goes on from the one the
+  volume has, in memory, so the waits are the same during the boot and start from
+  the volume's again on the next. That gives whoever has the recovery code no more
+  tries than putting an older copy back on every boot does. An account
+  whose own password does not open it yet, since it was never unlocked or the
+  disk was sealed again with a new machine secret, stays closed, as every account
+  does after an update that raises the release, since the raise waits for the disk
+  ([known debt](debt.md#known-debt)).
+- The TPM is capped as on any other boot, and its release index is not raised nor
+  its lockout auth set. What a reseal did in it before stays, and the seals it replaced are dropped if the disk took the
+  new header.
+- On the next boot the disk opens with its password alone if it takes writes and
+  is in step with the counter.
+- Without a TPM, or with the recovery code typed in place of the password, no
+  counter is checked: the volume opens without that warning, and each change
+  fails while the disk refuses it ([known debt](debt.md#known-debt)).
 
 **What a rewritten TPM still gets.** Someone who can rewrite the flash chip a
 firmware TPM keeps its state in returns its count of wrong tries to zero, and

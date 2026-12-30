@@ -4,15 +4,17 @@
 //!
 //! Attack: `mutants user/src/account_desk.rs`
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use core::fmt;
 
 use adkos_crypto::{Cost, Secret};
 use adkos_protocols::account::Request;
 use adkos_vault::Key;
 use adkos_vault::account::manage::{Accounts, Homes, Owner, owner_may_remove};
-use adkos_vault::account::{self as records, Attempt, NO_MEMORY, Record, valid};
+use adkos_vault::account::{self as records, Attempt, NO_MEMORY, Record, Store, valid};
 use adkos_vault::attempts::Attempts;
 use adkos_vault::disk_secret::strong_pin;
 use adkos_vault::file_key::Class;
@@ -28,6 +30,8 @@ use crate::protocol::Session;
 type Failure = &'static str;
 
 const BAD_REQUEST: Failure = "bad request";
+/// Nothing is written in the volume on this boot.
+pub(crate) const ONLY_READ: Failure = "only read";
 
 /// The accounts' files: their records, and their items.
 pub trait Files: Homes {
@@ -55,6 +59,30 @@ pub struct UserSession {
     pub wire: Session,
 }
 
+/// The counts of wrong passwords of a volume that is only read, each under the
+/// path of the file that would hold it. They go on from what the volume has.
+type Counts = RefCell<BTreeMap<String, Vec<u8>>>;
+
+/// The accounts' files on a volume that is only read: a write stays in memory,
+/// for [`records::check`], which writes nothing but its counts.
+struct Counted<'a, F> {
+    files: &'a F,
+    counts: &'a Counts,
+}
+
+impl<F: Store> Store for Counted<'_, F> {
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        let count = self.counts.borrow().get(path).cloned();
+        count.map_or_else(|| self.files.read(path), Ok)
+    }
+
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+        let mut counts = self.counts.borrow_mut();
+        counts.insert(String::from(path), Vec::from(data));
+        Ok(())
+    }
+}
+
 /// The accounts, the keys of the unlocked ones and their sessions.
 #[expect(
     missing_debug_implementations,
@@ -70,6 +98,8 @@ pub struct Desk<F, S> {
     sessions: Vec<UserSession>,
     /// Whether a way into an account was taken away, or may have been.
     revoked: bool,
+    /// The counts of wrong passwords, once the volume is only read.
+    only_read: Option<Counts>,
 }
 
 /// Says that a secret went unchecked for want of memory, which is neither
@@ -92,7 +122,23 @@ impl<F: Files, S: System> Desk<F, S> {
             revoked: false,
             attempts,
             sessions: Vec::new(),
+            only_read: None,
         }
+    }
+
+    /// Only reads the volume from here on: accounts still unlock, to read their
+    /// items, and any other request is refused.
+    pub fn only_read(&mut self) {
+        self.only_read = Some(Counts::default());
+    }
+
+    /// Refuses what would write in a volume that is only read.
+    ///
+    /// # Errors
+    ///
+    /// That it is.
+    pub fn check_writable(&self) -> Result<(), Failure> {
+        self.only_read.as_ref().map_or(Ok(()), |_| Err(ONLY_READ))
     }
 
     /// The accounts on the disk, with new keys and codes from `random`.
@@ -132,6 +178,9 @@ impl<F: Files, S: System> Desk<F, S> {
         if !valid(name) {
             return Err(records::BAD_NAME);
         }
+        if !matches!(request, Request::Unlock(_)) {
+            self.check_writable()?;
+        }
         let owner = |password| Owner {
             name,
             password,
@@ -147,6 +196,7 @@ impl<F: Files, S: System> Desk<F, S> {
             }
             Request::Unlock(unlock) if self.accounts(random).is_pending(name)? => {
                 self.check(owner(unlock.password.0), Record::Pending)?;
+                self.check_writable()?;
                 Err("first unlock")
             }
             Request::Unlock(unlock) => {
@@ -221,6 +271,9 @@ impl<F: Files, S: System> Desk<F, S> {
         (suite, volume): (Suite, [u8; 32]),
         random: Random<'_>,
     ) -> Result<Answer, Failure> {
+        if !matches!(request, Request::Get(_)) {
+            self.check_writable()?;
+        }
         let home = Home {
             store: self.files.items(),
             suite,
@@ -263,13 +316,14 @@ impl<F: Files, S: System> Desk<F, S> {
             password: owner.password.as_bytes(),
             machine: owner.machine,
         };
-        check(
-            &self.files,
-            &self.system,
-            &mut self.attempts,
-            attempt,
-            self.cost,
-        )
+        let (system, attempts, cost) = (&self.system, &mut self.attempts, self.cost);
+        match &self.only_read {
+            Some(counts) => {
+                let files = &self.files;
+                check(&Counted { files, counts }, system, attempts, attempt, cost)
+            }
+            None => check(&self.files, system, attempts, attempt, cost),
+        }
     }
 
     /// The first unlock of the pending account `owner`, which `code` proves.
@@ -412,7 +466,7 @@ fn check_new(password: &str) -> Result<(), Failure> {
 /// The key `attempt` opens, told apart in the log when there was no memory to
 /// try it.
 fn check(
-    files: &impl Files,
+    files: &impl Store,
     system: &impl System,
     attempts: &mut Attempts,
     attempt: Attempt<'_>,
