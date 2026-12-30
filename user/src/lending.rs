@@ -142,7 +142,6 @@ impl<'g, L: Lender> Lent<'g, L> {
             _ => return,
         };
         match session.accept(header.method, body, speaks) {
-            Accepted::Hello(_) if header.transaction == 0 => {}
             Accepted::Hello(agreed) => {
                 self.tell(&header, agreed.as_ref().map_err(|code| *code), 0);
             }
@@ -215,18 +214,11 @@ impl<'g, L: Lender> Lent<'g, L> {
         match lent {
             Ok(handle) => {
                 let response = response(Handle::new(handle));
-                if header.transaction == 0 || self.answer(header, Ok(&response), level).is_err() {
+                if self.answer(header, Ok(&response), level).is_err() {
                     self.lender.release(handle);
                 }
             }
-            Err(code) => self.refuse(header, code),
-        }
-    }
-
-    /// Answers with the error `code`, unless the request wants no answer.
-    fn refuse(&self, header: &Header, code: u32) {
-        if header.transaction != 0 {
-            self.tell::<u32>(header, Err(code), 0);
+            Err(code) => self.tell::<u32>(header, Err(code), 0),
         }
     }
 

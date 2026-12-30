@@ -54,7 +54,8 @@ fn hello(buffer: &mut [u8; MAX_MESSAGE]) -> Option<u32> {
     let (header, body, None) = protocol::wait_message(CHANNEL, buffer).ok()? else {
         return None;
     };
-    if header.kind != Kind::Request || header.protocol != echo::PROTOCOL || header.method != HELLO {
+    let asked = (header.kind, header.protocol, header.method);
+    if asked != (Kind::Request, echo::PROTOCOL, HELLO) || header.transaction == 0 {
         return None;
     }
     let levels = echo::speaks::<{ echo::SINCE }>();

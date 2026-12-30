@@ -57,18 +57,14 @@ pub struct LentItem<'g> {
     ends: Vec<End>,
 }
 
-/// Answers on a channel to the item, if the request wants one.
+/// Answers on a channel to the item.
 struct Reply<'l, L> {
     lender: &'l L,
     channel: u64,
-    is_wanted: bool,
 }
 
 impl<L: Lender> Client for Reply<'_, L> {
     fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
-        if !self.is_wanted {
-            return Err(Error::BadCall);
-        }
         self.lender.answer_on(self.channel, message, handle)
     }
 
@@ -118,11 +114,7 @@ impl<'g> LentItem<'g> {
         if (header.kind, header.protocol) != (Kind::Request, file::PROTOCOL) {
             return;
         }
-        let reply = Reply {
-            lender,
-            channel,
-            is_wanted: header.transaction != 0,
-        };
+        let reply = Reply { lender, channel };
         let speaks = file::speaks::<{ file::SINCE }>();
         let accepted = self
             .ends
