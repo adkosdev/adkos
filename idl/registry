@@ -3,6 +3,7 @@
 # An identifier is never reused or renumbered, and its line is never removed,
 # even after its protocol is gone. Identifiers from 0xF000_0000 up are kept for
 # tests and never registered.
+60 accessibility
 8 account
 12 audio
 30 audio_stream
@@ -34,6 +35,7 @@
 47 launch_program
 31 network
 32 network_queue
+62 offer
 54 open_file
 43 output_aid
 59 pointer
@@ -52,6 +54,7 @@
 51 tcp_listener
 44 terminal
 55 time
+61 transfer
 52 udp
 42 usb_c
 20 usb_device

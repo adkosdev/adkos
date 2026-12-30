@@ -38,7 +38,7 @@ pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
 pub const SECOND_ROOT: &str = "pxb-pcie,id=root2,bus=pcie.0,bus_nr=64";
 /// The password that opens the scratch disk's encrypted volume, and that
 /// the scenarios which set up a disk give its first user.
-pub const DISK_PASSWORD: &str = "hunter42";
+pub const DISK_PASSWORD: &str = "basalt42fennel";
 /// The label `files` derives a volume's seal key under.
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
@@ -220,6 +220,10 @@ pub struct Machine {
     /// Boots OVMF's Secure Boot build, which starts in setup mode with a
     /// new variable store.
     secure_boot: bool,
+    /// The firmware's code, when it is not the build that is installed.
+    firmware: Option<PathBuf>,
+    /// Where swtpm writes every command of a boot.
+    tpm_log: Option<PathBuf>,
     /// A second disk the machine has besides the one it boots.
     other_disk: Option<(PathBuf, Attached)>,
     /// An error the scratch disk returns, as QEMU's `blkdebug` serves it.
@@ -261,6 +265,8 @@ impl Machine {
             installed: false,
             kept: false,
             secure_boot: false,
+            firmware: None,
+            tpm_log: None,
             other_disk: None,
             disk_error: None,
             served_disk: None,
@@ -487,6 +493,23 @@ impl Machine {
         }
     }
 
+    /// Boots the firmware whose code is at `code`.
+    pub fn firmware(self, code: PathBuf) -> Self {
+        Self {
+            firmware: Some(code),
+            ..self
+        }
+    }
+
+    /// Has the TPM write every command of the boot to `log`, a new one each
+    /// time.
+    pub fn tpm_log(self, log: PathBuf) -> Self {
+        Self {
+            tpm_log: Some(log),
+            ..self
+        }
+    }
+
     /// A CRB TPM with only the SHA-256 PCR bank, as many PC TPMs have.
     pub fn crb_tpm(self) -> Self {
         Self {
@@ -516,7 +539,12 @@ impl Machine {
 
     pub fn boot(self) -> Result<Session> {
         let tpm = match self.tpm {
-            Some(tpm) => Some(start_tpm(&self.esp, tpm.banks, self.tpm_issuer)?),
+            Some(tpm) => Some(start_tpm(
+                &self.esp,
+                tpm.banks,
+                self.tpm_issuer,
+                self.tpm_log.as_deref(),
+            )?),
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
@@ -673,7 +701,9 @@ impl Machine {
     /// [`Session::echo_port`] and [`Session::stream_port`] ask it which.
     fn command(&self, serial: &str, display: &str) -> Result<Command> {
         let firmware = Firmware::locate()?;
-        let code = if self.secure_boot {
+        let code = if let Some(code) = &self.firmware {
+            code.clone()
+        } else if self.secure_boot {
             firmware
                 .secure_code()
                 .ok_or("OVMF's Secure Boot build not found: set ADKOS_OVMF_SECURE_CODE")?
@@ -769,31 +799,33 @@ impl Machine {
     }
 }
 
-/// An input/output error a disk returns for every read or every write that
-/// touches one sector: once, as a disk that recovers on a retry, or every
+/// An input/output error a disk returns for every read or every write, or only
+/// for those that touch one sector: once, as a disk that recovers on a retry, or every
 /// time, as a bad sector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskError {
     pub write: bool,
-    pub sector: u64,
+    pub sector: Option<u64>,
     pub once: bool,
 }
 
 impl DiskError {
     /// The `blkdebug` rules that make the error.
     fn rules(self) -> String {
+        let sector = self
+            .sector
+            .map_or_else(String::new, |sector| format!("sector = \"{sector}\"\n"));
         format!(
-            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\nsector = \"{}\"\nerrno = \"5\"\nonce = \"{}\"\n",
+            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\n{sector}errno = \"5\"\nonce = \"{}\"\n",
             if self.write { "write" } else { "read" },
-            self.sector,
             if self.once { "on" } else { "off" },
         )
     }
 }
 
 /// Starts swtpm on the TPM state the machine kept, or on a new TPM with
-/// `banks` allocated.
-fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
+/// `banks` allocated. It writes its commands to `log`, if there is one.
+fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>, log: Option<&Path>) -> Result<Child> {
     let state = sibling(esp, "tpm");
     let socket = socket(esp, "tpm.sock")?;
     if !state.exists() {
@@ -812,6 +844,7 @@ fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
         .arg(format!("dir={}", state.display()))
         .arg("--ctrl")
         .arg(format!("type=unixio,path={}", socket.display()))
+        .args(log.map(|log| format!("--log=file={},level=20,truncate", log.display())))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
@@ -1102,6 +1135,11 @@ fn parse_version(text: &str) -> Option<(u32, u32)> {
         .split('.')
         .map(|part| part.parse().ok());
     Some((numbers.next()??, numbers.next()??))
+}
+
+/// Where the installed firmware's code is.
+pub fn firmware_code() -> Result<PathBuf> {
+    Firmware::locate().map(|firmware| firmware.code)
 }
 
 /// Whether OVMF's Secure Boot build is installed.
@@ -1905,7 +1943,7 @@ fn volume_header(key: &adkos_vault::Key, len: u64) -> Result<Vec<u8>> {
     header.state = State::Ready;
     let password = Password {
         hint: NO_ACCOUNT,
-        policy: 1,
+        policy: 2,
         cost: COST_FLOOR,
     };
     let random = crate::build::random::<SLOT_RANDOM>()?;

@@ -4,6 +4,7 @@
 )]
 
 mod accelerators;
+mod accessibility;
 mod buses;
 mod classes;
 mod devices;
@@ -17,6 +18,7 @@ mod sealed;
 mod surfaces;
 mod terminals;
 mod time;
+mod transfer;
 mod videos;
 
 extern crate std;

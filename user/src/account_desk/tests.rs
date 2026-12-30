@@ -25,6 +25,8 @@ const MACHINE: [u8; 32] = [3; 32];
 const VOLUME: (Suite, [u8; 32]) = (Suite::AesXts, [5; 32]);
 const HOME: &str = "/users/ana/home";
 const ROOT_PASSWORD: &str = "the owner's";
+const PASSWORD: &str = "opal7hinge";
+const NEW: &str = "tern4gravel";
 const BOOT: u64 = 1_000_000;
 
 /// Files and directories in memory, the latter without content.
@@ -298,20 +300,23 @@ fn an_account_is_created_by_the_owner_and_claimed_once() {
 
     assert_eq!(office.unlock("ana", "guess"), Err("wrong password"));
     assert_eq!(office.unlock("ana", &code), Err("first unlock"));
-    assert_eq!(refused(office.ask(&claim("ana", &code, ""))), "bad request");
+    for weak in ["", "short7", "Password1"] {
+        let claimed = office.ask(&claim("ana", &code, weak));
+        assert_eq!(refused(claimed), "weak password");
+    }
     assert_eq!(
-        refused(office.ask(&claim("ana", "no", "pw"))),
+        refused(office.ask(&claim("ana", "no", PASSWORD))),
         "wrong password"
     );
     assert!(office.channels().is_empty());
 
-    let Ok(Answer::Claimed(_, session)) = office.ask(&claim("ana", &code, "pw")) else {
+    let Ok(Answer::Claimed(_, session)) = office.ask(&claim("ana", &code, PASSWORD)) else {
         panic!("not claimed");
     };
     assert_eq!(*system.released.borrow(), [10, 11]);
     assert_eq!((office.channels(), session), (vec![12], 13));
-    assert_eq!(refused(office.ask(&claim("ana", &code, "x"))), "exists");
-    assert_eq!(office.unlock("ana", "pw"), Ok(17));
+    assert_eq!(refused(office.ask(&claim("ana", &code, NEW))), "exists");
+    assert_eq!(office.unlock("ana", PASSWORD), Ok(17));
 }
 
 #[test]
@@ -319,14 +324,14 @@ fn an_account_is_created_by_the_owner_and_claimed_once() {
 fn unlocking_again_ends_the_session_before() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
-    office.with("bob", "pw");
+    office.with("ana", PASSWORD);
+    office.with("bob", PASSWORD);
     assert_eq!(office.channels(), [10, 12]);
-    assert_eq!(office.unlock("ana", "pw"), Ok(15));
+    assert_eq!(office.unlock("ana", PASSWORD), Ok(15));
     assert_eq!(office.channels(), [12, 14]);
     assert_eq!(*system.released.borrow(), [10]);
     assert_eq!(office.unlock("ana", "guess"), Err("wrong password"));
-    assert_eq!(office.unlock("eve", "pw"), Err("not found"));
+    assert_eq!(office.unlock("eve", PASSWORD), Err("not found"));
     assert_eq!(office.channels(), [12, 14]);
 }
 
@@ -336,7 +341,7 @@ fn a_session_that_ends_locks_its_account_and_no_other() {
     let system = fake();
     let mut office = Office::open(&system);
     for name in ["ana", "bob"] {
-        office.with(name, "pw");
+        office.with(name, PASSWORD);
         office.on_item(name, &set("note", name)).ok().unwrap();
         office.on_item(name, &keep("late", name)).ok().unwrap();
     }
@@ -355,10 +360,10 @@ fn a_session_that_ends_locks_its_account_and_no_other() {
 fn a_session_without_a_channel_leaves_the_account_locked() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
+    office.with("ana", PASSWORD);
     office.on_item("ana", &set("note", "x")).ok().unwrap();
     system.full.set(true);
-    assert_eq!(office.unlock("ana", "pw"), Err("no memory"));
+    assert_eq!(office.unlock("ana", PASSWORD), Err("no memory"));
     assert!(office.channels().is_empty());
     assert_eq!(office.get("ana", "note"), Err("locked"));
 }
@@ -369,9 +374,12 @@ fn a_claim_without_a_channel_can_be_made_again() {
     let mut office = Office::open(&system);
     let code = pending(office.ask(&create("ana", ROOT_PASSWORD)));
     system.full.set(true);
-    assert_eq!(refused(office.ask(&claim("ana", &code, "pw"))), "no memory");
+    assert_eq!(
+        refused(office.ask(&claim("ana", &code, PASSWORD))),
+        "no memory"
+    );
     system.full.set(false);
-    assert!(office.ask(&claim("ana", &code, "pw")).is_ok());
+    assert!(office.ask(&claim("ana", &code, PASSWORD)).is_ok());
 }
 
 #[test]
@@ -380,17 +388,17 @@ fn an_account_too_many_is_refused_before_its_records_change() {
     let system = fake();
     let mut office = Office::open(&system);
     for number in 0..MAX_UNLOCKED {
-        office.with(&format!("user{number}"), "pw");
+        office.with(&format!("user{number}"), PASSWORD);
     }
     let full = "too many unlocked";
     let code = pending(office.ask(&create("ana", ROOT_PASSWORD)));
-    assert_eq!(refused(office.ask(&claim("ana", &code, "pw"))), full);
+    assert_eq!(refused(office.ask(&claim("ana", &code, PASSWORD))), full);
     assert_eq!(office.unlock("ana", &code), Err("first unlock"));
     // Both ends of the channel its session would have had.
     assert_eq!(system.released.borrow().len(), 2);
 
-    office.ask(&remove("user0", "pw")).ok().unwrap();
-    assert!(office.ask(&claim("ana", &code, "pw")).is_ok());
+    office.ask(&remove("user0", PASSWORD)).ok().unwrap();
+    assert!(office.ask(&claim("ana", &code, PASSWORD)).is_ok());
 }
 
 #[test]
@@ -398,17 +406,17 @@ fn an_account_too_many_is_refused_before_its_records_change() {
 fn an_account_too_many_is_not_recovered() {
     let system = fake();
     let mut office = Office::open(&system);
-    let (recovery, _) = office.with("ana", "pw");
+    let (recovery, _) = office.with("ana", PASSWORD);
     // A new start of the service, which keeps no key.
     let files = core::mem::take(&mut office.desk.files);
     office.desk = Desk::new(files, &system, CHEAP);
     for number in 0..MAX_UNLOCKED {
-        office.with(&format!("user{number}"), "pw");
+        office.with(&format!("user{number}"), PASSWORD);
     }
-    let recovered = office.ask(&recover("ana", &recovery, "new"));
+    let recovered = office.ask(&recover("ana", &recovery, NEW));
     assert_eq!(refused(recovered), "too many unlocked");
-    office.ask(&remove("user0", "pw")).ok().unwrap();
-    assert!(office.unlock("ana", "pw").is_ok());
+    office.ask(&remove("user0", PASSWORD)).ok().unwrap();
+    assert!(office.unlock("ana", PASSWORD).is_ok());
 }
 
 #[test]
@@ -416,11 +424,11 @@ fn an_account_too_many_is_not_recovered() {
 fn a_secret_not_tried_for_want_of_memory_is_no_attempt() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
+    office.with("ana", PASSWORD);
     office.owner_asked = 0;
     system.said.borrow_mut().clear();
     office.desk.cost.memory_kib = u32::MAX;
-    assert_eq!(office.unlock("ana", "pw"), Err("no memory"));
+    assert_eq!(office.unlock("ana", PASSWORD), Err("no memory"));
     let line = "users had no memory to check the secret; it counts as no attempt, try again";
     assert_eq!(*system.said.borrow(), [line]);
     assert_eq!(refused(office.ask(&remove("ana", "guess"))), "no memory");
@@ -432,8 +440,8 @@ fn a_secret_not_tried_for_want_of_memory_is_no_attempt() {
 fn each_session_keeps_the_level_agreed_on_it() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
-    office.with("bob", "pw");
+    office.with("ana", PASSWORD);
+    office.with("bob", PASSWORD);
     let mut agreed = Session::default();
     agreed.speak(crate::protocol::Speaks::levels(0, 0));
     office.desk.agree(12, agreed);
@@ -446,19 +454,19 @@ fn each_session_keeps_the_level_agreed_on_it() {
 fn a_password_changes_only_with_the_old_one() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
-    let wrong = office.ask(&password("ana", "guess", "new"));
+    office.with("ana", PASSWORD);
+    let wrong = office.ask(&password("ana", "guess", NEW));
     assert_eq!(refused(wrong), "wrong password");
     assert_eq!(
-        refused(office.ask(&password("ana", "pw", ""))),
-        "bad request"
+        refused(office.ask(&password("ana", PASSWORD, "Password1"))),
+        "weak password"
     );
     assert!(matches!(
-        office.ask(&password("ana", "pw", "new")),
+        office.ask(&password("ana", PASSWORD, NEW)),
         Ok(Answer::Done)
     ));
-    assert_eq!(office.unlock("ana", "pw"), Err("wrong password"));
-    assert!(office.unlock("ana", "new").is_ok());
+    assert_eq!(office.unlock("ana", PASSWORD), Err("wrong password"));
+    assert!(office.unlock("ana", NEW).is_ok());
 }
 
 #[test]
@@ -466,11 +474,11 @@ fn a_password_changes_only_with_the_old_one() {
 fn a_recovery_code_gives_the_account_back_until_it_is_renewed() {
     let system = fake();
     let mut office = Office::open(&system);
-    let (first, _) = office.with("ana", "pw");
+    let (first, _) = office.with("ana", PASSWORD);
     office.on_item("ana", &set("note", "kept")).ok().unwrap();
     assert_eq!(
-        refused(office.ask(&recover("ana", &first, ""))),
-        "bad request"
+        refused(office.ask(&recover("ana", &first, "Password1"))),
+        "weak password"
     );
 
     let renew = |typed| {
@@ -481,18 +489,18 @@ fn a_recovery_code_gives_the_account_back_until_it_is_renewed() {
         )
     };
     assert_eq!(refused(office.ask(&renew("guess"))), "wrong password");
-    let Ok(Answer::Renewed(second)) = office.ask(&renew("pw")) else {
+    let Ok(Answer::Renewed(second)) = office.ask(&renew(PASSWORD)) else {
         panic!("not renewed");
     };
-    let old = office.ask(&recover("ana", &first, "new"));
+    let old = office.ask(&recover("ana", &first, NEW));
     assert_eq!(refused(old), "wrong password");
 
-    let elsewhere = office.ask_with(&unlock("ana", "pw"), &[4; 32]);
+    let elsewhere = office.ask_with(&unlock("ana", PASSWORD), &[4; 32]);
     assert_eq!(refused(elsewhere), "tpm changed");
-    let recovered = office.ask_with(&recover("ana", second.expose(), "new"), &[4; 32]);
+    let recovered = office.ask_with(&recover("ana", second.expose(), NEW), &[4; 32]);
     assert!(session(recovered).is_ok());
     assert_eq!(office.get("ana", "note").as_deref(), Ok(&b"kept"[..]));
-    let again = office.ask_with(&unlock("ana", "new"), &[4; 32]);
+    let again = office.ask_with(&unlock("ana", NEW), &[4; 32]);
     assert!(session(again).is_ok());
 }
 
@@ -501,8 +509,8 @@ fn a_recovery_code_gives_the_account_back_until_it_is_renewed() {
 fn an_account_is_removed_by_itself_or_by_the_owner() {
     let system = fake();
     let mut office = Office::open(&system);
-    for (proof, asked) in [("pw", 0), (ROOT_PASSWORD, 1)] {
-        office.with("ana", "pw");
+    for (proof, asked) in [(PASSWORD, 0), (ROOT_PASSWORD, 1)] {
+        office.with("ana", PASSWORD);
         office.on_item("ana", &keep("late", "x")).ok().unwrap();
         office.owner_asked = 0;
         assert_eq!(
@@ -535,10 +543,10 @@ fn an_account_is_removed_by_itself_or_by_the_owner() {
 fn removing_an_account_forgets_the_keys_it_kept() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
+    office.with("ana", PASSWORD);
     office.on_item("ana", &keep("late", "x")).ok().unwrap();
     let kept = office.desk.files.items.clone();
-    office.ask(&remove("ana", "pw")).ok().unwrap();
+    office.ask(&remove("ana", PASSWORD)).ok().unwrap();
     office.desk.files.items = kept;
     assert_eq!(office.get("ana", "late"), Err("locked"));
 }
@@ -548,9 +556,12 @@ fn removing_an_account_forgets_the_keys_it_kept() {
 fn the_owner_removes_an_account_whose_attempts_wait() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
+    office.with("ana", PASSWORD);
     while office.unlock("ana", "guess") == Err("wrong password") {}
-    assert_eq!(office.unlock("ana", "pw"), Err("too many attempts, wait"));
+    assert_eq!(
+        office.unlock("ana", PASSWORD),
+        Err("too many attempts, wait")
+    );
     let owned = office.ask(&remove("ana", ROOT_PASSWORD));
     assert!(matches!(owned, Ok(Answer::Done)));
 }
@@ -560,16 +571,19 @@ fn the_owner_removes_an_account_whose_attempts_wait() {
 fn attempts_wait_by_the_systems_clock() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
+    office.with("ana", PASSWORD);
     let mut wrong = 0;
     while office.unlock("ana", "guess") == Err("wrong password") {
         wrong += 1;
     }
     let ready = BOOT.checked_add(delay(wrong)).unwrap();
     system.now.set(ready.checked_sub(1).unwrap());
-    assert_eq!(office.unlock("ana", "pw"), Err("too many attempts, wait"));
+    assert_eq!(
+        office.unlock("ana", PASSWORD),
+        Err("too many attempts, wait")
+    );
     system.now.set(ready);
-    assert!(office.unlock("ana", "pw").is_ok());
+    assert!(office.unlock("ana", PASSWORD).is_ok());
 }
 
 #[test]
@@ -577,7 +591,7 @@ fn attempts_wait_by_the_systems_clock() {
 fn a_session_reads_and_changes_its_items() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
+    office.with("ana", PASSWORD);
     let Ok(Answer::Sealed(size)) = office.on_item("ana", &set("note", "words")) else {
         panic!("not stored");
     };
@@ -611,7 +625,7 @@ fn a_session_reads_and_changes_its_items() {
 fn nothing_is_stored_without_fresh_randomness() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
+    office.with("ana", PASSWORD);
     office.drawn = u8::MAX;
     assert_eq!(refused(office.on_item("ana", &set("note", "x"))), "entropy");
     assert_eq!(office.get("ana", "note"), Err("not found"));
@@ -627,12 +641,12 @@ fn nothing_is_stored_without_fresh_randomness() {
 fn an_item_is_erased_only_while_its_account_is_unlocked() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
+    office.with("ana", PASSWORD);
     office.on_item("ana", &set("note", "words")).ok().unwrap();
     office.desk.end_session(10);
     let erase = Request::Erase(EraseRequest::default().with_item(Text("note")));
     assert_eq!(refused(office.on_item("ana", &erase)), "locked");
-    office.unlock("ana", "pw").unwrap();
+    office.unlock("ana", PASSWORD).unwrap();
     assert_eq!(office.get("ana", "note").as_deref(), Ok(&b"words"[..]));
 }
 
@@ -640,11 +654,11 @@ fn an_item_is_erased_only_while_its_account_is_unlocked() {
 fn a_name_that_could_leave_its_home_is_refused() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
+    office.with("ana", PASSWORD);
     for name in ["", "../ana", "a/b"] {
         for request in [
             create(name, ROOT_PASSWORD),
-            unlock(name, "pw"),
+            unlock(name, PASSWORD),
             remove(name, ROOT_PASSWORD),
         ] {
             assert_eq!(refused(office.ask(&request)), "bad name");
@@ -661,12 +675,72 @@ fn a_name_that_could_leave_its_home_is_refused() {
 fn each_channel_serves_only_its_own_requests() {
     let system = fake();
     let mut office = Office::open(&system);
-    office.with("ana", "pw");
+    office.with("ana", PASSWORD);
     let disk = Request::Disk(DiskRequest::default());
     assert_eq!(
-        refused(office.on_item("ana", &unlock("ana", "pw"))),
+        refused(office.on_item("ana", &unlock("ana", PASSWORD))),
         "bad request"
     );
     assert_eq!(refused(office.on_item("ana", &disk)), "bad request");
     assert_eq!(refused(office.ask(&set("note", "x"))), "bad name");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn an_account_never_unlocked_is_not_claimed_on_a_volume_only_read() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    let code = pending(office.ask(&create("ana", ROOT_PASSWORD)));
+    office.desk.only_read();
+    assert_eq!(office.unlock("ana", "guess"), Err("wrong password"));
+    assert_eq!(office.unlock("ana", &code), Err(ONLY_READ));
+    assert_eq!(
+        refused(office.ask(&claim("ana", &code, PASSWORD))),
+        ONLY_READ
+    );
+}
+
+/// The machine secret is another one, as after the disk is sealed again.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_recovery_key_opens_an_account_of_a_volume_only_read_and_changes_nothing() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    let (recovery, _) = office.with("ana", PASSWORD);
+    office.on_item("ana", &set("note", "kept")).ok().unwrap();
+    let machine = [4; 32];
+    for _ in 0..4 {
+        let empty = office.ask_with(&recover("ana", "guess", ""), &machine);
+        assert_eq!(
+            refused(empty),
+            "weak password",
+            "not tried: it takes writes"
+        );
+    }
+    assert!(office.unlock("ana", PASSWORD).is_ok(), "nor counted");
+
+    let files = core::mem::take(&mut office.desk.files);
+    office.desk = Desk::new(files, &system, CHEAP);
+    office.desk.only_read();
+    let by_password = office.ask_with(&unlock("ana", PASSWORD), &machine);
+    assert_eq!(refused(by_password), "tpm changed");
+    let changes = office.ask_with(&recover("ana", &recovery, NEW), &machine);
+    assert_eq!(refused(changes), ONLY_READ);
+    let recovered = office.ask_with(&recover("ana", &recovery, ""), &machine);
+    assert!(session(recovered).is_ok());
+    assert_eq!(office.get("ana", "note").unwrap(), b"kept");
+    let set = office.on_item("ana", &set("note", "lost"));
+    assert_eq!(refused(set), ONLY_READ);
+    assert!(!office.desk.take_revoked());
+
+    for _ in 0..3 {
+        let wrong = office.ask_with(&recover("ana", "guess", ""), &machine);
+        assert_eq!(refused(wrong), "wrong password");
+    }
+    let waits = office.ask_with(&recover("ana", &recovery, ""), &machine);
+    assert_eq!(refused(waits), records::WAIT);
+
+    let files = core::mem::take(&mut office.desk.files);
+    office.desk = Desk::new(files, &system, CHEAP);
+    assert!(office.unlock("ana", PASSWORD).is_ok(), "nothing was bound");
 }

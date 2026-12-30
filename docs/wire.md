@@ -6,12 +6,12 @@ Every system protocol is described once, in an `.adl` file under `idl/`, and
 language that reads and writes these bytes can talk to the system, without
 Rust and without a runtime of ours.
 
-`echo`, `file`, `sealed`, `account`, `volume`, `install`, `screen`, `input`,
+`echo`, `directory`, `open_file`, `program`, `sealed`, `account`, `volume`, `install`, `screen`, `input`,
 `socket`, `block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format, and every protocol served today runs on it. The
 others (`device`, the buses, the unserved device classes, `health`, `firmware`,
-`terminal`, `launch`, `program`, `byte_stream`, `internet` and its
-sockets, `directory`, `open_file`, `time`, `surfaces`, `surface`, `window_input` and `pointer`) are defined in the IDL and are served on it when their servers come.
+`terminal`, `launch`, `byte_stream`, `internet` and its
+sockets, `time`, `surfaces`, `surface`, `window_input`, `pointer`, `accessibility`, `transfer` and `offer`) are defined in the IDL and are served on it when their servers come.
 
 ## Messages
 
@@ -209,7 +209,8 @@ header. Text and bytes are borrowed from the message and lists are kept
 inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
 A module that would pass the line limit of a source file has its types in
-`<name>/types.rs`.
+`<name>/types.rs`, and if that would pass it too, the enums and bits in
+`<name>/enums.rs`.
 A deprecated item, and the variant of `Request` or `Event` of a deprecated
 method, carries `#[deprecated]` with a note that names the level and the Rust
 item to use instead, so code built against it is warned; a server that still
@@ -227,12 +228,14 @@ header, the body and the handle that came with it. `user/src/bin/ping.rs` and
 and calls answered by transaction. `call` sends a request and waits for its
 answer, `ask` also decodes the answer or its typed failure, `answer`
 replies to a request, and `accept` answers a `hello` or returns the level
-of the channel a request is served at. `adkos::file`
-wraps the `file` protocol in one function per method,
+of the channel a request is served at. `adkos::files` calls `directory` and `open_file`,
 `adkos_user::account` gives `account` calls their failure reasons, and
 `adkos::socket` calls `socket` on the channel or, with `ask_lane`
 underneath, on a lane, and `adkos_user::block` does the same for `block`,
-with the sectors inside the messages or, once `buffer` lends a page, in that page. `adkos::screen` and `adkos::input` send and
+with the sectors inside the messages or, once `buffer` lends a page, in that page.
+A call on a lane whose bell cannot ring fails and leaves nothing in the ring;
+one whose answer does not come ends the use of the lane, as its peer may
+still be at work on it. `adkos::screen` and `adkos::input` send and
 receive on the one-way channels of the text console, waiting while a channel
 is full; a text gives up after `patience::SCREEN`, and in test mode, where the
 USB driver also serves a stick, so does a key from it after `patience::KEYS`.

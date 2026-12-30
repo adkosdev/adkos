@@ -59,7 +59,7 @@ takes two places on the screen and shifts the columns after it.
 
 When a step fails, the shell says why in words and, where it can, what to
 type instead (`error: the directory is not empty; rm what it holds first`).
-The texts come from one `explain` per service: `libs/adkos/src/file.rs` for
+The texts come from one `explain` per service: `libs/adkos/src/files/steps.rs` for
 `files`, `libs/adkos/src/socket.rs` for the network, `user/src/install.rs` for
 disks, and the `Display` of the grammar's `Error` for a line the shell
 cannot read; a line that a step does not take is answered with how to
@@ -74,8 +74,7 @@ text), `set <file> text=<text>`, `mv <from> <to>` and `rm <path>`. A path
 starts at the root with `/` and at the current directory otherwise, `.` and
 `..` are resolved by the shell, and `..` at the root stays there; `cd`
 alone goes to the root, and `cd` to a path that is no directory, or is
-missing, says so. `new <file> text=<text>` creates the file and then
-writes it, so a write that fails leaves the file empty. `ls` takes every
+missing, says so. `ls` takes every
 filter. A file's text is shown
 with its control characters escaped. `cp <from> <to>` copies a file, and
 `mv` and `cp` put it inside `<to>` when that is a directory. `> file` after
@@ -86,8 +85,9 @@ replace a file: the shell shows the path, drops whatever was typed before
 it asks, and goes ahead only when the person types `yes`. `--force` skips
 the question and writes `audit: --force` and the path to the console log;
 `--dry` shows the path and changes nothing, on `new`, `set`, `rm`, `mv`,
-`cp` and after `>`. `cp` and `>` write a replacing file beside the old
-one first, so a write that fails leaves the old one as it was; `mv` and
+`cp` and after `>`. `new`, `set`, `cp` and `>` put what they write in its
+place in one step, so a write that fails, or a loss of power, leaves all as it
+was, but for `--append`, which may leave a part of it; `mv` and
 `cp` onto the file itself, or over a directory, are refused before asking. A `*` in
 the last name of a path is a pattern: `ls logs/*.log` lists the entries it
 matches, as `| where name like *.log` would, and `rm`, `cp` and `mv` show
@@ -105,9 +105,10 @@ file, of the files of a directory, of those a `*` pattern matches or, with
 over a line that is not UTF-8, and refuses an answer of more than 4096 lines
 or 1 MiB and files that hold over 64 MiB in all. A listing or
 a search that meets more than 4096 entries is refused as a whole; what it
-cannot read below its start, such as the `users` directory, which is closed to
-the shell, a damaged file or, for `grep`, one over 1 MiB, is left out, and a
-last line says how many. A directory is listed with size 0. `ls --json` writes the entries as JSON,
+cannot read below its start, such as a file with a key of its own, a damaged
+one or, for `grep`, one over 1 MiB, is left out, and a
+last line says how many. The names of a directory come in the order of their
+bytes; the tree of the users service is not among them. A directory is listed with size 0. `ls --json` writes the entries as JSON,
 as on `proc`. Not built yet: `cp` of a directory,
 `--all`,
 readable sizes and times in the table, `edit`, the levels of other
@@ -147,12 +148,17 @@ secret is changed only with the recovery code. On a machine with a TPM, a boot
 that the recovery code opened cannot change it: the TPM still keeps what the
 password releases. If nobody knows the password, `forgot` in its place at the
 disk prompt asks for the recovery code and a new one; each user then needs
-their own recovery key, which the shell says before it goes on. The line takes no other word, and the
-shell never shows, logs or repeats one typed after `disk password`.
+their own recovery key, which the shell says before it goes on.
+`new disk recovery` takes the disk password or the code the disk has, shows a
+new recovery code and replaces the old one once the person types its last
+group back; an empty line leaves the old one. A copy of the disk made before
+still opens with the old code. Neither line takes another word, and the shell
+never shows, logs or repeats one typed after them.
 Accounts follow the grammar: `new user <name>` creates an encrypted user,
 `unlock user <name>` and `lock user <name>` open and close it, `set user
 <name> password` changes its password, `unlock user <name> recovery` opens
-it with its recovery key and sets a new password, `new user <name>
+it with its recovery key and sets a new password (on a disk only read it
+only opens it), `new user <name>
 recovery` takes the user's password and shows a new recovery key, after
 which the old one no longer works, and `rm user <name>` removes it. `rm
 user` is irreversible: the shell asks the person to type the name back,

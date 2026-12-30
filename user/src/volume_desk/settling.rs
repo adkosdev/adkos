@@ -1,16 +1,21 @@
 //! From the answer that opens the volume until `files` serves it: the boot
-//! counter moves on, or the volume is out of step with it and waits for the
-//! recovery code to go on as it is.
+//! counter moves on, or the volume waits for the recovery code: one out of step
+//! with the counter, to go on as it is, and one that cannot record it, to be
+//! read only.
 //!
 //! Attack: `mutants user/src/volume_desk/settling.rs`
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use adkos_crypto::Secret;
 use adkos_vault::header::{Header, SECRET, Secret32};
 use adkos_wire as wire;
 
-use super::{Disk, Failure, Machine, NO_STORAGE, Storage, VolumeDesk, answers, release};
+use super::{
+    Disk, Failure, Machine, NO_STORAGE, NOT_RAISED, Storage, VolumeDesk, answers, release,
+};
+use crate::account_desk::ONLY_READ;
 use crate::chip::{Chip, MachineSecret};
 use crate::{MAX_MESSAGE, seal as sealing, volume};
 
@@ -44,14 +49,29 @@ pub(super) struct Pending {
     pub adopted: bool,
 }
 
-/// A volume out of step with the boot counter, with the request of `files`
-/// that waits for the recovery code.
-pub(super) struct OutOfStep {
+/// A volume that waits for the recovery code, with the request of `files` for
+/// what it is to be served as.
+pub(super) struct Waiting {
     request: wire::Header,
     pending: Pending,
+    awaits: Awaits,
 }
 
-impl OutOfStep {
+/// What a volume waits for the recovery code to be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Awaits {
+    /// In step with the boot counter again.
+    Step,
+    /// Only read; whether the disk kept its header before.
+    Reading { kept: bool },
+}
+
+impl Waiting {
+    /// Whether the volume can only be read.
+    pub(super) const fn is_only_read(&self) -> bool {
+        matches!(self.awaits, Awaits::Reading { .. })
+    }
+
     /// Whether a server's secret waits to be shown.
     pub(super) const fn shows_secret(&self) -> bool {
         self.pending.secret.is_some()
@@ -62,14 +82,14 @@ impl OutOfStep {
 enum Next {
     /// The boot counter moved; whether the disk kept its header before.
     Moved { kept: bool },
-    /// To adopt the counter's value.
-    Adopt(wire::Header),
+    /// What only the person at the shell may agree to.
+    Agree(wire::Header, Awaits),
 }
 
 impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// Moves the boot counter on once `files` asks, and opens the disk once
     /// it serves the volume; answers the server's secret to show. A volume out
-    /// of step waits for [`Self::adopt`].
+    /// of step, or that can only be read, waits for [`Self::go_on`].
     pub(super) fn settle(
         &mut self,
         mut pending: Pending,
@@ -88,39 +108,87 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 }
                 Err(failure) => self.fail(failure),
             },
-            Ok(Next::Adopt(request)) if !pending.adopted => {
-                self.disk = Disk::OutOfStep(OutOfStep { request, pending });
-                Err(OUT_OF_STEP)
-            }
-            Ok(Next::Adopt(request)) => {
+            Ok(Next::Agree(request, Awaits::Step)) if pending.adopted => {
                 answers::refuse(&self.desk.files, &request);
                 self.fail(OUT_OF_STEP)
+            }
+            Ok(Next::Agree(request, awaits)) => {
+                let failure = match awaits {
+                    Awaits::Step => OUT_OF_STEP,
+                    Awaits::Reading { kept } => {
+                        pending.secret = pending.secret.filter(|_| !kept);
+                        ONLY_READ
+                    }
+                };
+                self.disk = Disk::Waiting(Waiting {
+                    request,
+                    pending,
+                    awaits,
+                });
+                Err(failure)
             }
             Err(failure) => self.fail(failure),
         }
     }
 
-    /// Goes on with the volume `held` as it is, once `typed` is its recovery
-    /// code: `files` records the boot counter's value in it.
-    pub(super) fn adopt(
+    /// Goes on with the volume `held`, once `typed` is its recovery code: as it
+    /// is, with the boot counter's value recorded in it, or to be read only.
+    pub(super) fn go_on(
         &mut self,
-        held: OutOfStep,
+        held: Waiting,
         typed: &str,
     ) -> Result<Option<Secret<String>>, Failure> {
         let opened = self.open_by_code(|code| held.pending.before.recover(code), typed);
         if let Err(failure) = opened {
-            self.disk = Disk::OutOfStep(held);
+            self.disk = Disk::Waiting(held);
             return Err(failure);
         }
-        let OutOfStep {
+        let Waiting {
             request,
             mut pending,
+            awaits,
         } = held;
+        if let Awaits::Reading { kept } = awaits {
+            return self.serve_to_read(&request, pending, kept);
+        }
         pending.adopted = true;
         match answers::answer_adopt(&self.desk.files, &request) {
             Ok(()) => self.settle(pending),
             Err(failure) => self.fail(failure),
         }
+    }
+
+    /// Answers the `request` of `files` to serve the volume to be read only, and
+    /// opens the disk so. Accounts open in it to be read, but under a release
+    /// whose raise it leaves for another boot. The TPM is capped as on any
+    /// other, and drops the seals that a header the disk took replaced.
+    fn serve_to_read(
+        &mut self,
+        request: &wire::Header,
+        pending: Pending,
+        kept: bool,
+    ) -> Result<Option<Secret<String>>, Failure> {
+        let served = answers::answer_only_read(&self.desk.files, request)
+            .and_then(|()| self.desk.files.serving());
+        if let Err(failure) = served {
+            return self.fail(failure);
+        }
+        let sealed = seal_of(&pending.header);
+        let auth = pending.auth.as_ref().map_or(&[][..], |auth| auth.expose());
+        let machine = pending
+            .machine
+            .and_then(|machine| self.cap(&sealed, auth).map(|()| machine));
+        let machine = match pending.raise {
+            Some(_) => machine.and(Err(NOT_RAISED)),
+            None => release::unless_older(pending.older, machine),
+        };
+        self.desk.only_read();
+        let header = if kept { pending.before } else { pending.header };
+        self.finish(Disk::Open(header), machine);
+        if !kept && !pending.older {
+            self.remove_replaced_revocation();
+        }
+        Ok(pending.secret)
     }
 
     /// Opens the disk, whose header is the one before when `files` `kept` it.
@@ -141,7 +209,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             self.release_lags |= raise.take().is_some();
             lockout = lockout.filter(|(_, written)| !written);
         }
-        let sealed = sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref());
+        let sealed = seal_of(&header);
         let auth = auth.as_ref().map_or(&[][..], |auth| auth.expose());
         let machine = release::unless_older(older, self.mounted(&sealed, auth, machine));
         if machine.is_ok() {
@@ -153,14 +221,18 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     }
 
     /// Answers the next request of `files`: to move the boot counter on,
-    /// refused when it kept its header before and may not. One to adopt the
-    /// counter's value is left to the caller.
+    /// refused when it kept its header before and may not. One that needs the
+    /// person is left to the caller.
     fn next_step(&mut self, may_keep: bool) -> Result<Next, Failure> {
         let mut buffer = [0; MAX_MESSAGE];
         let (header, body) = self.receive(&mut buffer)?;
         let request = volume::Request::decode(&header, body, &[], volume::SINCE);
         let (kept, epoch) = match request {
-            Ok(volume::Request::Adopt(_)) => return Ok(Next::Adopt(header)),
+            Ok(volume::Request::Adopt(_)) => return Ok(Next::Agree(header, Awaits::Step)),
+            Ok(volume::Request::OnlyRead(asked)) => {
+                let kept = asked.kept;
+                return Ok(Next::Agree(header, Awaits::Reading { kept }));
+            }
             Ok(volume::Request::Advance(advance)) if advance.kept && !may_keep => {
                 (true, Err("disk header not stored"))
             }
@@ -176,4 +248,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         answers::answer_advance(&self.desk.files, &header, epoch)?;
         Ok(Next::Moved { kept })
     }
+}
+
+/// The seal of the disk prompt's slot of `header`.
+fn seal_of(header: &Header) -> Vec<u8> {
+    sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref())
 }

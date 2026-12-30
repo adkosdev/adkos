@@ -79,6 +79,13 @@ impl Header {
         key.ok_or(Refused::Wrong)
     }
 
+    /// Removes every recovery slot.
+    pub fn remove_recovery_slots(&mut self) {
+        for slot in self.slots(Kind::Recovery) {
+            self.remove_slot(slot.id());
+        }
+    }
+
     /// Removes every password slot, with the records of their auth values.
     pub fn remove_password_slots(&mut self) {
         for kind in [Kind::TpmPassword, Kind::Password] {
@@ -196,6 +203,16 @@ mod tests {
         assert_eq!(refused.err(), Some(Refused::Wrong));
         assert_eq!(header.recover(&CODE).unwrap().expose(), &KEY);
         assert!(header.recover(&[6; SECRET]).is_none());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Argon2id takes too long")]
+    fn without_its_recovery_slots_only_the_password_opens_a_volume() {
+        let mut header = header();
+        header.remove_recovery_slots();
+        assert!(header.recover(&CODE).is_none());
+        let key = header.owner_key(TYPED, &machine()).ok().unwrap();
+        assert_eq!(key.expose(), &KEY);
     }
 
     #[test]

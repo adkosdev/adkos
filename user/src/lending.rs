@@ -5,16 +5,16 @@
 
 use alloc::vec::Vec;
 
-use adkos_crypto::Secret;
+use adkos_protocols::program;
 use adkos_shell::run::Grant;
 use adkos_wire::control::{Accepted, Session, Speaks};
-use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, Text, Wire, status};
+use adkos_wire::{self as wire, Handle, Header, Kind, Wire, status};
 
-use crate::account::{self as accounts, GetRequest, SetRequest, WriteRequest};
+use crate::account as accounts;
+use crate::app::LENT;
 use crate::client::{self, Client};
-use crate::{Error, MAX_MESSAGE, file, socket};
-
-const DENIED: u32 = file::Failure::Denied.value();
+use crate::lent_item::LentItem;
+use crate::{Error, MAX_MESSAGE, socket};
 
 /// The program's channel, and the services the shell reaches for it.
 pub trait Lender: Client {
@@ -27,38 +27,54 @@ pub trait Lender: Client {
         reply: &'b mut [u8; MAX_MESSAGE],
         slot: &'b mut u64,
     ) -> Result<T, accounts::Fault>;
-    /// Sends `request`, with the handle in it, to the files service and gives
-    /// its answer as it came: header, body and handle. The handle in it is
-    /// still the shell's when this fails before the request is sent.
-    fn files<'b>(
-        &self,
-        request: &file::Request<'_>,
-        reply: &'b mut [u8; MAX_MESSAGE],
-    ) -> Result<(Header, &'b [u8], Option<u64>), Error>;
+    /// The program's channel to the shell.
+    fn own(&self) -> u64;
+    /// Both ends of a new channel.
+    fn channel(&self) -> Option<(u64, u64)>;
+    /// As [`Client::answer`], on another `channel` that the program holds.
+    fn answer_on(&self, channel: u64, message: &[u8], handle: Option<u64>) -> Result<(), Error>;
     /// A new channel to the network service, with a share of the shell's.
     fn network(&self) -> Option<u64>;
+}
+
+/// What the line lends the program.
+#[derive(Debug)]
+enum Loan<'g> {
+    /// The channel to an open file, until the program takes it.
+    File(Option<u64>),
+    /// An item, and whether the program took it.
+    Item(LentItem<'g>, bool),
+    Network,
 }
 
 /// What one program was lent, and what it agreed to speak with each service.
 #[derive(Debug)]
 pub struct Lent<'g, L> {
     lender: L,
-    grant: Option<Grant<'g>>,
-    /// The session of the account `grant` names, while it is unlocked.
-    user: Option<u64>,
-    files: Session,
+    /// The program's channel to the shell, until it closes it.
+    own: Option<u64>,
+    loan: Option<Loan<'g>>,
+    program: Session,
     sockets: Session,
 }
 
 impl<'g, L: Lender> Lent<'g, L> {
-    /// Nothing asked yet by a program lent `grant`, whose item, if it is
-    /// one, is reached through the account's session `user`.
-    pub fn new(lender: L, grant: Option<Grant<'g>>, user: Option<u64>) -> Self {
+    /// Nothing asked yet by a program lent `grant`: the open `file`, or an
+    /// item reached through the account's session `user`, if it is unlocked.
+    pub fn new(lender: L, grant: Option<&Grant<'g>>, file: Option<u64>, user: Option<u64>) -> Self {
+        let loan = match (grant, user) {
+            (Some(Grant::File(_)), _) => Some(Loan::File(file)),
+            (Some(Grant::Item(name)), Some(user)) => {
+                Some(Loan::Item(LentItem::new(name, user), false))
+            }
+            (Some(Grant::Network), _) => Some(Loan::Network),
+            (Some(Grant::Item(_)), None) | (None, _) => None,
+        };
         Self {
+            own: Some(lender.own()),
             lender,
-            grant,
-            user,
-            files: Session::default(),
+            loan,
+            program: Session::default(),
             sockets: Session::default(),
         }
     }
@@ -68,156 +84,107 @@ impl<'g, L: Lender> Lent<'g, L> {
         &self.lender
     }
 
-    /// Answers `message` from the program with no more than its grant
-    /// allows. The handle `moved` that came with it goes on to the files
-    /// service with a `map` that succeeds, and is closed otherwise.
-    pub fn serve(&mut self, message: &[u8], moved: Option<u64>) {
-        let passed_on = self.served(message, moved);
-        if let Some(moved) = moved.filter(|_| !passed_on) {
-            self.lender.release(moved);
+    /// The channels that the program asks on: its own, and those of an item.
+    pub fn channels(&self) -> Vec<u64> {
+        let item = match &self.loan {
+            Some(Loan::Item(item, _)) => Some(item.channels()),
+            _ => None,
+        };
+        self.own
+            .into_iter()
+            .chain(item.into_iter().flatten())
+            .collect()
+    }
+
+    /// Closes what the program did not take, and what it was served here.
+    pub fn close(&mut self) {
+        match self.loan.take() {
+            Some(Loan::File(Some(file))) => self.lender.release(file),
+            Some(Loan::Item(item, _)) => item.channels().for_each(|end| self.lender.release(end)),
+            _ => {}
         }
     }
 
-    /// Answers `message` and says whether `moved` went on to the files
-    /// service.
-    fn served(&mut self, message: &[u8], moved: Option<u64>) -> bool {
+    /// Forgets one of [`Self::channels`], which the program closed.
+    pub fn closed(&mut self, channel: u64) {
+        if self.own == Some(channel) {
+            self.own = None;
+        } else if let Some(Loan::Item(item, _)) = &mut self.loan {
+            item.close(&self.lender, channel);
+        }
+    }
+
+    /// Answers `message`, which came on one of [`Self::channels`], with no more
+    /// than the program's grant allows. No request brings a handle, so `moved`
+    /// is closed.
+    pub fn serve(&mut self, channel: u64, message: &[u8], moved: Option<u64>) {
+        if let Some(moved) = moved {
+            self.lender.release(moved);
+        }
+        if self.own == Some(channel) {
+            self.serve_own(message);
+        } else if let Some(Loan::Item(item, _)) = &mut self.loan {
+            item.serve(&self.lender, channel, message);
+        }
+    }
+
+    /// Answers `message` on the program's own channel.
+    fn serve_own(&mut self, message: &[u8]) {
         let Ok((header, body)) = Header::decode(message) else {
-            return false;
+            return;
         };
         if header.kind != Kind::Request {
-            return false;
+            return;
         }
         let (session, since) = match header.protocol {
-            file::PROTOCOL => (&mut self.files, file::SINCE),
+            program::PROTOCOL => (&mut self.program, program::SINCE),
             socket::PROTOCOL => (&mut self.sockets, socket::SINCE),
-            _ => return false,
+            _ => return,
         };
         match session.accept(header.method, body, Speaks::levels(since, since)) {
             Accepted::Hello(agreed) => {
                 self.tell(&header, agreed.as_ref().map_err(|code| *code), 0);
-                false
             }
-            Accepted::Serve(level) if header.protocol == file::PROTOCOL => {
-                self.serve_file(&header, body, level, moved)
+            Accepted::Serve(level) if header.protocol == program::PROTOCOL => {
+                self.serve_program(&header, body, level);
             }
-            Accepted::Serve(level) => {
-                self.serve_socket(&header, body, level);
-                false
-            }
+            Accepted::Serve(level) => self.serve_socket(&header, body, level),
         }
     }
 
-    /// Answers a file request, and says whether `moved` went on to the files
-    /// service.
-    fn serve_file(&self, header: &Header, body: &[u8], level: u32, moved: Option<u64>) -> bool {
-        let request = file::Request::decode(header, body, moved.as_slice(), level);
-        let maps = matches!(request, Ok(file::Request::Map(_)));
-        let served = request
-            .map_err(undecoded)
-            .and_then(|request| self.on_grant(header, request));
-        if let Err(code) = served {
-            self.refuse(header, code);
-        }
-        maps && served.is_ok()
-    }
-
-    /// Does `request` on what the launch lent: `~/<name>` through
-    /// the account's session, another file through the files service.
-    fn on_grant(&self, header: &Header, request: file::Request<'_>) -> Result<(), u32> {
-        if !adkos_serve::file::path(&request).is_empty() {
-            return Err(DENIED);
-        }
-        match (self.grant, self.user) {
-            (Some(Grant::File(place)), _) => self.forward(header, place.as_str(), request),
-            (Some(Grant::Item(item)), Some(session)) => {
-                self.on_item(header, session, item, &request)
+    /// Hands the program what it was lent, or says that it has none.
+    fn serve_program(&mut self, header: &Header, body: &[u8], level: u32) {
+        let absent = Err(program::Failure::Absent.value());
+        let lent = match program::Request::decode(header, body, &[], level) {
+            Ok(program::Request::Lent(lent)) if lent.name.0 == LENT => {
+                self.take().map_err(program::Failure::value)
             }
-            _ => Err(DENIED),
-        }
-    }
-
-    /// Reads, sets or writes an account's `item`, which the program sees as
-    /// a file, through the account's `session`.
-    fn on_item(
-        &self,
-        header: &Header,
-        session: u64,
-        item: &str,
-        request: &file::Request<'_>,
-    ) -> Result<(), u32> {
-        let item = Text(item);
-        let call = match request {
-            file::Request::Get(get) => return self.get_item(header, session, item, get.offset),
-            file::Request::Set(set) => accounts::Request::Set(
-                SetRequest::default()
-                    .with_item(item)
-                    .with_text(text(set.data.0)?),
-            ),
-            file::Request::Write(write) => accounts::Request::Write(
-                WriteRequest::default()
-                    .with_item(item)
-                    .with_offset(write.offset)
-                    .with_text(text(write.data.0)?),
-            ),
-            _ => return Err(DENIED),
+            Ok(
+                program::Request::Lent(_)
+                | program::Request::Directory(_)
+                | program::Request::Stream(_)
+                | program::Request::Time(_),
+            ) => absent,
+            Ok(_) => Err(status::UNKNOWN_METHOD),
+            Err(error) => Err(undecoded(error)),
         };
-        let mut reply: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
-        self.lender
-            .account::<accounts::SetResponse>(session, &call, reply.expose_mut(), &mut 0)
-            .map_err(|_| DENIED)?;
-        self.answer_file(header, &file::SetResponse::default())
+        self.hand(header, lent, |object| {
+            program::LentResponse::default().with_object(object)
+        });
     }
 
-    /// Answers with the bytes of an account's `item` from `offset` on.
-    fn get_item(
-        &self,
-        header: &Header,
-        session: u64,
-        item: Text<'_, { accounts::MAX_NAME }>,
-        offset: u64,
-    ) -> Result<(), u32> {
-        let call = accounts::Request::Get(GetRequest::default().with_item(item));
-        let mut reply: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
-        let mut slot = 0;
-        let got: accounts::GetResponse<'_> = self
-            .lender
-            .account(session, &call, reply.expose_mut(), &mut slot)
-            .map_err(|_| DENIED)?;
-        let rest = usize::try_from(offset)
-            .ok()
-            .and_then(|start| got.data.0.get(start..))
-            .ok_or(file::Failure::TooLarge.value())?;
-        let response = file::GetResponse::default().with_data(Bytes(rest));
-        self.answer_file(header, &response)
-    }
-
-    /// Passes `request` on to the files service with the lent `path` in place
-    /// of its empty one, and its answer back with the program's transaction.
-    fn forward(&self, header: &Header, path: &str, request: file::Request<'_>) -> Result<(), u32> {
-        let path = Text(path);
-        let request = match request {
-            file::Request::Get(get) => file::Request::Get(get.with_path(path)),
-            file::Request::Set(set) => file::Request::Set(set.with_path(path)),
-            file::Request::Write(write) => file::Request::Write(write.with_path(path)),
-            file::Request::Map(map) => file::Request::Map(map.with_path(path)),
-            _ => return Err(DENIED),
-        };
-        let mut reply: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
-        let (answer, body, handle) = self
-            .lender
-            .files(&request, reply.expose_mut())
-            .map_err(|_| file::Failure::Device.value())?;
-        let relayed = Header {
-            transaction: header.transaction,
-            ..answer
-        };
-        let mut message = Secret::new(Vec::from(relayed.encode()));
-        message.expose_mut().extend_from_slice(body);
-        let sent = header.transaction != 0 && self.lender.answer(message.expose(), handle).is_ok();
-        if let Some(handle) = handle.filter(|_| !sent) {
-            self.lender.release(handle);
+    /// The program's channel to the file or the item it was lent.
+    fn take(&mut self) -> Result<u64, program::Failure> {
+        match &mut self.loan {
+            Some(Loan::File(file)) => file.take().ok_or(program::Failure::Taken),
+            Some(Loan::Item(_, true)) => Err(program::Failure::Taken),
+            Some(Loan::Item(item, is_taken)) => {
+                let given = item.open(&self.lender).ok_or(program::Failure::Absent)?;
+                *is_taken = true;
+                Ok(given)
+            }
+            Some(Loan::Network) | None => Err(program::Failure::Absent),
         }
-        Ok(())
     }
 
     /// Answers a `socket` request: `network` gets a channel of its own to
@@ -225,33 +192,34 @@ impl<'g, L: Lender> Lent<'g, L> {
     fn serve_socket(&self, header: &Header, body: &[u8], level: u32) {
         let refused = socket::Failure::Refused.value();
         let lent = match socket::Request::decode(header, body, &[], level) {
-            Ok(socket::Request::Network(_)) if self.grant == Some(Grant::Network) => {
+            Ok(socket::Request::Network(_)) if matches!(self.loan, Some(Loan::Network)) => {
                 self.lender.network().ok_or(refused)
             }
             Ok(_) => Err(refused),
             Err(error) => Err(undecoded(error)),
         };
+        self.hand(header, lent, |channel| {
+            socket::NetworkResponse::default().with_channel(channel)
+        });
+    }
+
+    /// Answers with the handle `lent` in what `response` makes of it, and
+    /// closes the handle if it does not reach the program.
+    fn hand<'a, T: Wire<'a>, H>(
+        &self,
+        header: &Header,
+        lent: Result<u64, u32>,
+        response: impl FnOnce(Handle<H>) -> T,
+    ) {
         match lent {
-            Ok(channel) => {
-                let response =
-                    socket::NetworkResponse::default().with_channel(Handle::new(channel));
-                if header.transaction == 0
-                    || self.answer(header, Ok(&response), socket::SINCE).is_err()
-                {
-                    self.lender.release(channel);
+            Ok(handle) => {
+                let response = response(Handle::new(handle));
+                if header.transaction == 0 || self.answer(header, Ok(&response), 0).is_err() {
+                    self.lender.release(handle);
                 }
             }
             Err(code) => self.refuse(header, code),
         }
-    }
-
-    /// Answers a file request that got `response`, unless it wants no answer.
-    fn answer_file<'a, T: Wire<'a>>(&self, header: &Header, response: &T) -> Result<(), u32> {
-        if header.transaction == 0 {
-            return Ok(());
-        }
-        self.answer(header, Ok(response), file::SINCE)
-            .map_err(|_| DENIED)
     }
 
     /// Answers with the error `code`, unless the request wants no answer.
@@ -284,21 +252,12 @@ impl<'g, L: Lender> Lent<'g, L> {
 }
 
 /// The status that answers a request that did not decode.
-const fn undecoded(error: wire::Error) -> u32 {
+pub(crate) const fn undecoded(error: wire::Error) -> u32 {
     match error {
         wire::Error::Method => status::UNKNOWN_METHOD,
         _ => status::BAD_MESSAGE,
     }
 }
 
-/// Text a program writes to an account's item: UTF-8 without NUL bytes.
-fn text<const N: usize>(data: &[u8]) -> Result<Text<'_, N>, u32> {
-    core::str::from_utf8(data)
-        .ok()
-        .filter(|text| !text.contains('\0'))
-        .map(Text)
-        .ok_or(DENIED)
-}
-
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

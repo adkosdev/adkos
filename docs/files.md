@@ -1,8 +1,10 @@
 # The files that programs reach
 
-Two protocols, defined and not served yet. Until they are, programs use
-[`file`](../idl/file.adl), where a path names one lent file or, for the shell,
-anything of the volume ([writing programs](programs.md)).
+Two protocols that `files` answers on the channel of the shell, for the whole
+volume but what belongs to `users`, and on those that come from it. The shell
+uses them for the files that a person names, and `users` for the records of the
+accounts. A program that it runs is given a channel to the one file that its line
+lends ([writing programs](programs.md)), and no directory yet.
 
 - [`directory`](../idl/directory.adl): a directory and what is below it.
 - [`open_file`](../idl/open_file.adl): one file.
@@ -25,7 +27,8 @@ There is no owner, group or mode to check: who holds the channel may.
 | Anything to a file made with `aside`, also `sync` | Nothing of it is there until `place` |
 
 A service may put more on the disk than it promises, and today's does: each call
-that it answers is there. A disk that says that it
+that it answers is there. A `write` over all that a small file holds goes on when
+the disk has no room left. A disk that says that it
 wrote and did not is out of what the base can promise
 ([known debt](debt.md#known-debt)).
 
@@ -35,12 +38,13 @@ told again, because what a later one says holds nothing for what was lost.
 ## How much a program may have open
 
 These are the least that a program may count on. They become
-[limits](limits.md) with tests when they are served.
+[limits](limits.md) with tests, and are so already where they are answered.
 
 | What | How much | Past it |
 | --- | --- | --- |
-| Channels open at once that come from one to a directory, unless `enter` said another number | 256 | `full` |
+| Channels open at once that come from one to a directory, unless `enter` said another number | [half of those that `files` lends](limits.md), as long as others leave them | `full` |
 | Regions of memory lent by one channel of a file | 8 | `full` |
+| Bytes that `read_into` or `write_from` moves in a call | 1 MiB | Fewer are read; `bad_value` to write |
 | Names that changed and nobody took yet, in a directory that is watched | 64 | `lost`: list it again |
 
 ## `std`
@@ -76,12 +80,14 @@ file nobody else sees asks for one with `aside` and never places it.
 
 ## Left open
 
-Until these protocols are served they may still change. What comes later adds
-calls: copies that share their blocks, older versions of a file, room set apart
-before it is written, holes, reading past the cache, and moving a file from one
-directory that was lent to another.
+Until they are frozen these protocols may still change. The code that
+answers them does not know `stream` yet. It is not given the time, so that a file
+that is written or placed has the date 0 until `date` sets another, and it lends
+[few channels](limits.md), since the answers that clients do not read count as
+messages of `files` and not of who leaves them unread ([known
+debt](debt.md#known-debt)). What comes later adds calls: copies that share their blocks, older versions of a
+file, room set apart before it is written, holes, reading past the cache, and
+moving a file from one directory that was lent to another.
 
-The file system must first learn to keep files aside from one call to the next:
-today it keeps one, within a call. Whether one that reads a file goes on with the
-old bytes after it is replaced or removed depends on the copies that share
-blocks.
+Whether one that reads a file goes on with the old bytes after it is replaced or
+removed depends on the copies that share blocks.

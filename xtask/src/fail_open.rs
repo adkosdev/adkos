@@ -25,6 +25,11 @@ const TEST_ONLY: &[&str] = &[
 /// of the site (see [`fail_open_sites`]), and why.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
+        "libs/vault/src/common.rs",
+        "(Some(first), Some(last)) = (first, last) else",
+        "`true` refuses the password: one without a letter is as easy to guess as a common one",
+    ),
+    (
         "user/src/volume_desk/release.rs",
         "(Some(_), None) => true,",
         "`true` withholds the machine secret: a volume that recorded a release, opened by one whose values are unknown, fails closed",

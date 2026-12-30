@@ -14,8 +14,7 @@ log and a mount do. In short, on blocks of 4 KiB:
   version reads as corrupt. A tag of zeros marks a block never written, so
   making a volume writes only the blocks it fills.
 - Every operation is whole or absent after a power loss: a file made or
-  replaced with its content (`set`) is never found empty, and `rename` is
-  atomic. A small operation is one entry of the log in the journal, written
+  replaced with its content is never found empty, and a move is atomic. A small operation is one entry of the log in the journal, written
   after its data and before one flush; a larger one is a block commit, which
   writes its blocks to the journal, flushes, and writes them in place. A
   mount carries out what the journal holds.
@@ -28,9 +27,10 @@ log and a mount do. In short, on blocks of 4 KiB:
   reads from the disk what is in force: the operation landed whole or not at
   all. Only what was in force before or what that operation made is taken, so
   a write error cannot roll the volume back. While the disk refuses writes, files are still read and every change
-  answers `Device`; while it refuses reads, they answer `Device` too, and a
-  volume whose journal cannot be written in place does not mount
-  ([Known debt](../debt.md#known-debt)).
+  answers `Device`; while it refuses reads, they answer `Device` too. A disk
+  that already refuses writes when the machine starts is served [to be read
+  only](../volume.md#an-older-disk) on a machine with a TPM, once the person gives
+  the recovery code, and every change then answers `read_only`.
 - A damaged file or directory is its own loss: a mount counts what it had to
   leave out, `files` says how many (`lost=`), a listing shows a damaged entry
   as an empty file, which can only be removed, and the rest of the volume
@@ -39,10 +39,10 @@ log and a mount do. In short, on blocks of 4 KiB:
 A whole volume put back to an older state still mounts: the superblock keeps
 the boot counter's epoch and the lowest generation of the header that `files`
 takes with it, both checked before anything is served
-([users](encrypted-users.md#encrypted-users-and-the-tpm)). The journal is
-carried out while the volume mounts, before that check, so a volume out of
-step with the counter is left at its last commit; `files` serves nothing from
-it until the person gives the recovery code. A disk
+([users](encrypted-users.md#encrypted-users-and-the-tpm)). A mount
+writes nothing: what a power loss cut short is read from the journal, and the
+first change puts it in place. So a volume out of step with the counter stays as
+it was, and `files` serves nothing from it until the person gives the recovery code. A disk
 that holds an older format is refused, and has to be set up again.
 
 `files` keeps up to 1 MiB of tree nodes already checked, and every read of
@@ -61,23 +61,10 @@ for the volume too (`protocol::ask_beside`), as `users` reads what it staged
 before it offers a reseal ([Secure Boot](../secure-boot.md#enrolment)). It mounts
 the first disk with a file system, and formats one only when the first sector
 it serves starts with `adkos-scratch`, so a real disk is never written by
-accident. It serves the `file` protocol of `idl/file.adl` over the [wire
-format](../wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
-`rename`, `write` and `map`, each with a path from the volume's root. `list`
-answers a page of at most twelve entries from a given index, and whether more
-follow, so a directory of any size is listed in pages; a file lists as itself.
-`get` answers up to 3 KiB of content from an offset, so larger files are read
-in pieces. `write` takes an offset, at most the file's size, and up to 3 KiB
-to write there, so larger files are written in pieces. `map` takes a handle to
-shared memory the reader made, and so pays for, lent with the write right;
-`files` writes the file into it through `fill`, as far as it fits, closes the
-handle and answers with the file's size, so a reader whose memory was too
-small asks again with enough (up to 1 MiB, 256 shared pages). The copy is a
-snapshot: later writes do not change it. The shell forwards `map`, with the
-handle, for a file lent with `with <file>` only. A failure answers with the `Failure`
-code of the file system error, which the shell prints by name; a request that
-does not decode answers with a common status code, and `files` goes on
-serving.
+accident. It serves the `directory` and `open_file` protocols
+([files.md](../files.md)) over the [wire format](../wire.md) to the shell, to
+`users` and to whoever got a channel from them. A request that does not decode
+answers with a common status code, and `files` goes on serving.
 
 The boot scenarios attach a 10 MiB scratch disk next to the boot disk: both
 block drivers must report and, once the scenario types the disk password,
@@ -85,7 +72,13 @@ block drivers must report and, once the scenario types the disk password,
 
 `files` also holds a channel to `users`. Paths whose first component is
 `users` are served only to `users`, and `users` gets nothing else; any other
-request answers `Denied`.
+request is refused. `users` reaches the records of the accounts through
+`directory` and `open_file` ([files.md](../files.md)), with two channels set apart
+for it, so that programs that hold all the others keep nobody from an account.
+It puts each record in the place of the old one in one step. When the volume has
+no room for a second copy, it writes over the record, which is as long, in one
+call: `files` does a write over all of a file of a block where the block is, whole
+or not at all, so wrong passwords are counted on a full volume too.
 
 On that channel, and on no other, `files` also serves the `sealed` protocol of
 `idl/sealed.adl`, for directories and files with [a key of their

@@ -166,6 +166,13 @@ impl Keys for Desk<'_> {
     }
 }
 
+/// The line that the keys of `desk` type.
+fn read(desk: &mut Desk<'_>, shown: bool) -> Option<Vec<u8>> {
+    let mut editor = Editor::new();
+    assert_eq!(type_line(desk, &mut editor, shown)?, Ok(()));
+    Some(Vec::from(editor.line()))
+}
+
 fn desk(keys: &[u8]) -> Desk<'_> {
     Desk {
         keys: keys.iter(),
@@ -176,8 +183,7 @@ fn desk(keys: &[u8]) -> Desk<'_> {
 #[test]
 fn a_line_is_read_up_to_its_enter_and_shown_as_typed() {
     let mut desk = desk(b"ls\nrest");
-    let mut line = [0; MAX_LINE];
-    assert_eq!(read_line(&mut desk, &mut line, true), Some(&b"ls"[..]));
+    assert_eq!(read(&mut desk, true).unwrap(), b"ls");
     assert_eq!(desk.screen, b"ls\n");
     assert_eq!(desk.keys.as_slice(), b"rest");
 }
@@ -185,8 +191,7 @@ fn a_line_is_read_up_to_its_enter_and_shown_as_typed() {
 #[test]
 fn a_hidden_line_shows_only_that_it_ended() {
     let mut desk = desk(b"pasx\x7fs\n");
-    let mut line = [0; MAX_LINE];
-    assert_eq!(read_line(&mut desk, &mut line, false), Some(&b"pass"[..]));
+    assert_eq!(read(&mut desk, false).unwrap(), b"pass");
     assert_eq!(desk.screen, b"\n");
 }
 
@@ -194,18 +199,34 @@ fn a_hidden_line_shows_only_that_it_ended() {
 fn keys_that_end_before_the_enter_give_no_line() {
     for shown in [true, false] {
         let mut desk = desk(b"half");
-        assert_eq!(read_line(&mut desk, &mut [0; MAX_LINE], shown), None);
+        assert_eq!(read(&mut desk, shown), None);
         assert_eq!(desk.screen.is_empty(), !shown);
     }
 }
 
 #[test]
 fn a_line_fills_at_most_its_buffer() {
-    let typed = [&[b'a'; 2 * MAX_LINE][..], b"\n"].concat();
-    let mut line = [0; MAX_LINE];
-    let read = read_line(&mut desk(&typed), &mut line, false).unwrap();
+    let typed = [&[b'a'; MAX_LINE][..], b"\n"].concat();
+    let read = read(&mut desk(&typed), false).unwrap();
     assert!(read.iter().all(|&key| key == b'a'));
     assert_eq!(read.len(), MAX_LINE);
+}
+
+#[test]
+fn a_line_that_lost_something_is_told_and_forgotten() {
+    let long = "a".repeat(MAX_LINE + 1);
+    for (typed, missed) in [
+        ("contraseña", Missed::Character),
+        ("pass\tword", Missed::Character),
+        (&long, Missed::End),
+    ] {
+        let typed = format!("{typed}\n");
+        let mut editor = Editor::new();
+        let read = type_line(&mut desk(typed.as_bytes()), &mut editor, false);
+        assert_eq!(read, Some(Err(missed)));
+        assert!(editor.line().is_empty());
+    }
+    assert!(refusal(Missed::End).contains(&format!("{MAX_LINE} ")));
 }
 
 /// The lines `texts` print, one after the other.

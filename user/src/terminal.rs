@@ -4,14 +4,14 @@
 
 use core::fmt::{self, Write};
 
-use adkos_console::{Ahead, MAX_LINE};
+use adkos_console::{Ahead, Editor, MAX_LINE, Missed};
 use adkos_crypto::Secret;
 use adkos_shell::steps;
 use zeroize::Zeroize;
 
 use crate::prompt::{self, Console, Keys, MAX_PRINTED, Printed, confirmed};
 use crate::run_steps::{Followed, Running, follow};
-use crate::{Error, FOREVER, MAX_MESSAGE, Text, file, protocol};
+use crate::{Error, FOREVER, MAX_MESSAGE, Text, files, protocol};
 
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 
@@ -55,6 +55,18 @@ impl<D: Device> Terminal<D> {
     pub fn prompt(&mut self) -> bool {
         self.screen = self.screen && self.device.show(PROMPT).is_ok();
         self.screen
+    }
+
+    /// Says why a line that lost what `missed` tells is refused, and drops the
+    /// keys typed after it, however many: they may be a password or a yes for
+    /// what it did not get to ask.
+    pub fn refuse(&mut self, missed: Missed) -> fmt::Result {
+        while let Err(error) = self.drop_pending() {
+            if error != Error::TimedOut {
+                return Err(fmt::Error);
+            }
+        }
+        writeln!(self, "error: {}", prompt::refusal(missed))
     }
 
     /// Serves `program` until it ends or Ctrl+C kills it, and keeps the other
@@ -113,8 +125,15 @@ impl<D: Device> Console for Terminal<D> {
         line: &'l mut [u8; MAX_LINE],
         shown: bool,
     ) -> Result<&'l str, fmt::Error> {
-        let typed = prompt::read_line(self, line, shown).ok_or(fmt::Error)?;
-        Ok(core::str::from_utf8(typed).unwrap_or_default().trim())
+        let mut editor = Editor::new();
+        while let Err(missed) = prompt::type_line(self, &mut editor, shown).ok_or(fmt::Error)? {
+            self.refuse(missed)?;
+            writeln!(self, "type it again:")?;
+        }
+        let typed = editor.line();
+        let copied = line.get_mut(..typed.len()).ok_or(fmt::Error)?;
+        copied.copy_from_slice(typed);
+        Ok(core::str::from_utf8(copied).unwrap_or_default().trim())
     }
 }
 
@@ -131,19 +150,19 @@ impl<D: Device> steps::Asks for Terminal<D> {
     }
 }
 
-impl<D: Device> steps::Person<file::Fault> for Terminal<D> {
-    fn fault(&mut self, fault: file::Fault) -> fmt::Result {
+impl<D: Device> steps::Person<files::Fault> for Terminal<D> {
+    fn fault(&mut self, fault: files::Fault) -> fmt::Result {
         write!(self, "error: ")?;
         match fault {
-            file::Fault::Failed(failure) => writeln!(self, "{}", file::explain(failure)),
-            file::Fault::Status(code) => {
+            files::Fault::Failed(failure) => writeln!(self, "{}", files::explain(failure)),
+            files::Fault::Status(code) => {
                 writeln!(self, "the files service answered status {code:#x}")
             }
-            file::Fault::Channel(Error::PeerClosed) => writeln!(
+            files::Fault::Channel(Error::PeerClosed) => writeln!(
                 self,
                 "no storage: the files service has ended; its last line says why"
             ),
-            file::Fault::Channel(error) => {
+            files::Fault::Channel(error) => {
                 writeln!(self, "the files service did not answer: {error:?}")
             }
         }

@@ -15,9 +15,12 @@ to one release, its bundle checked against its SHA-256 before setup unpacks it,
 and its cache is keyed by that release alone, so a new Rust toolchain does not
 send every merge queue run back to the download. A server that answers
 slowly fails nothing, so the fetch of the QEMU packages, the largest from apt,
-is stopped after three minutes a try and resumed by the next one, and
-`apt-get update` after two; a slow
-mirror once took 25 of a job's 30 minutes.
+is stopped after three minutes a try and `apt-get update` after two. Both run
+through `.github/scripts/apt.sh`, which after a failed try moves the mirror it
+asked to the end of the runner's list, so the next try resumes from another one:
+four tries at the same slow mirror once failed a job, and one took 25 of a
+job's 30 minutes. apt checks every mirror's packages against the same signed
+index.
 
 Some runners give their VM no IBRS or IBPB, so a KVM guest there cannot be
 kept from reading its kernel and adkos stops before its first program. On
@@ -137,7 +140,8 @@ more than 30 minutes, so one test that hangs under Miri cannot use up its
 runner's 45-minute job. A new test that needs more than 40 seconds under
 Miri gets its line in `xtask/miri-times.txt` in the same pull request,
 and none may list more than 600 seconds, a third of that cap, or it
-shrinks its cases under `cfg(miri)`. The run also warns, naming the test,
+shrinks its cases under `cfg(miri)`; `cargo xtask miri --added origin/main` times
+only the tests a branch adds. The run also warns, naming the test,
 when a test takes more than twice its listed time (counted as at least 100
 seconds), or more than 100 seconds if the file does not list it, so the
 change that slows a test can record its new time from that run's report.

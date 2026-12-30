@@ -32,6 +32,12 @@ const OUT_OF_STEP: &str = "this disk is not as this machine left it: it is an ol
 what was written, or the tpm was put back. Passwords changed and accounts removed since then are \
 back as they were. To go on with it, type the disk recovery code";
 
+/// What the shell asks for when the disk takes no writes, or not its new seal.
+const ONLY_READ: &str = "this disk takes no writes, or refused its new seal: it may be worn out or \
+damaged, or a newer release changed it. What it has can be read, but nothing can be changed until \
+it takes them again. Each user's own may be read too, with their recovery key if the disk was sealed \
+again. Copy what you need. To read it, type the disk recovery code";
+
 /// What the person types in place of a disk password nobody knows.
 const FORGOT: &str = "forgot";
 
@@ -46,6 +52,18 @@ their recovery key";
 /// What the shell asks for under the recovery code of a new disk.
 const WRITE_IT_DOWN: &str = "write it down: if the tpm fails, only this code opens the disk. \
 To set up the disk, type the last nine characters of the code";
+
+/// What the shell asks for under a new recovery code of a disk in use.
+const REPLACES_THE_OLD: &str = "write it down: it replaces the old one once you type its last nine \
+characters; an empty line keeps the old one";
+
+/// What the shell says once the disk has its new recovery code.
+const RECOVERY_CHANGED: &str = "disk recovery code changed: the old one no longer opens this disk, \
+but it opens a copy made before; if someone else may have both, install again";
+
+/// What the shell says when a disk may have what a change refused gave it.
+const OLD_OR_NEW: &str =
+    "if the disk was already being changed, the next boot takes the old one or the new one";
 
 /// The users service, and the sessions it answers.
 pub trait Users {
@@ -165,6 +183,18 @@ impl<U: Users> Unlocked<U> {
             )?,
             Account::Lock => "",
         };
+        if request.action == Account::Recover {
+            let opened = self.recover_to_read(name, old, reply);
+            if !matches!(opened, Err(Fault::Failed(Failure::WeakPassword))) {
+                if console.drop_pending().is_err() {
+                    writeln!(console, "error: the keys typed before could not be dropped")?;
+                }
+                return match opened {
+                    Ok(()) => writeln!(console, "unlocked {name} to read, password unchanged"),
+                    Err(fault) => refused(fault, console),
+                };
+            }
+        }
         let new = match request.action {
             Account::Password | Account::Recover => {
                 let asked = format_args!("new password for {name}:");
@@ -262,6 +292,23 @@ impl<U: Users> Unlocked<U> {
                 writeln!(console, "erased {item}")
             }
         })
+    }
+
+    /// Unlocks `name` with its recovery key `code` alone, which `users` does on
+    /// a disk that is only read: any other needs a new password too, and answers
+    /// so before it tries the key.
+    fn recover_to_read(
+        &mut self,
+        name: &str,
+        code: &str,
+        reply: &mut [u8; MAX_MESSAGE],
+    ) -> Result<(), Fault> {
+        let recover = accounts::RecoverRequest::default().with_name(Text(name));
+        let call = accounts::Request::Recover(recover.with_code(Text(code)));
+        let mut slot = 0;
+        let unlocked: accounts::RecoverResponse = self.users.call(None, &call, reply, &mut slot)?;
+        self.start(name, unlocked.session.raw());
+        Ok(())
     }
 
     /// The first unlock of an account the owner created: `code` is the one-use
@@ -371,9 +418,9 @@ impl<U: Users> Unlocked<U> {
                 .call::<accounts::DiskResponse>(None, &request, &mut reply, &mut slot);
             match state.map(|answer| answer.state) {
                 Ok(accounts::Disk::New) => self.set_up_disk(console)?,
-                Ok(state @ (accounts::Disk::Locked | accounts::Disk::OutOfStep)) => {
-                    self.start_disk(state, console)?;
-                }
+                Ok(accounts::Disk::Locked) => self.start_disk(LOCKED, true, console)?,
+                Ok(accounts::Disk::OutOfStep) => self.start_disk(OUT_OF_STEP, false, console)?,
+                Ok(accounts::Disk::OnlyRead) => self.start_disk(ONLY_READ, false, console)?,
                 Err(fault) => break refused(fault, console),
                 Ok(_) => return Ok(()),
             }
@@ -439,12 +486,10 @@ impl<U: Users> Unlocked<U> {
         }
     }
 
-    /// Opens the disk in `state` with its password, a server's secret or the
-    /// recovery code, or with the last alone when it is out of step. In place
-    /// of a password nobody knows, the person sets a new one.
-    fn start_disk(&self, state: accounts::Disk, console: &mut impl Console) -> fmt::Result {
-        let is_locked = state == accounts::Disk::Locked;
-        let asked = if is_locked { LOCKED } else { OUT_OF_STEP };
+    /// Opens the disk with what `asked` asks for: when it `is_locked` its
+    /// password, a server's secret or the recovery code, or else the last alone.
+    /// In place of a password nobody knows, the person sets a new one.
+    fn start_disk(&self, asked: &str, is_locked: bool, console: &mut impl Console) -> fmt::Result {
         let mut line = Secret::unfilled();
         let secret = ask_secret(console, format_args!("{asked}"), &mut line)?;
         if is_locked && secret == FORGOT {
@@ -499,6 +544,10 @@ impl<U: Users> Unlocked<U> {
                 console,
                 "error: without a tpm, open the disk with its recovery code and type set disk password"
             ),
+            Err(fault @ Fault::Failed(Failure::OnlyRead)) => {
+                refused(fault, console)?;
+                writeln!(console, "{OLD_OR_NEW}")
+            }
             Err(fault) => not_changed(fault, console),
         }
     }
@@ -538,22 +587,78 @@ impl<U: Users> Unlocked<U> {
             Err(fault) => not_changed(fault, console),
         }
     }
+
+    /// Replaces the recovery code of the open disk with a new one, which is
+    /// shown until the person types its end back or an empty line, which
+    /// leaves the one before.
+    pub fn disk_recovery(&self, console: &mut impl Console) -> fmt::Result {
+        let mut proof = Secret::unfilled();
+        let proof = ask_secret(
+            console,
+            format_args!("to change the disk recovery code, the disk password or the code it has:"),
+            &mut proof,
+        )?;
+        let request = accounts::Request::NewDiskCode(
+            accounts::NewDiskCodeRequest::default().with_proof(Text(proof)),
+        );
+        let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
+        let (reply, mut slot) = (buffer.expose_mut(), 0);
+        let made = self
+            .users
+            .call::<accounts::NewDiskCodeResponse<'_>>(None, &request, reply, &mut slot);
+        let code = match made {
+            Ok(made) => made.recovery.0,
+            Err(fault) => return refused(fault, console),
+        };
+        loop {
+            writeln!(
+                console,
+                "new disk recovery code: {code}\n{REPLACES_THE_OLD}"
+            )?;
+            let mut end = Secret::unfilled();
+            let end = console.ask(end.expose_mut(), true)?;
+            if end.is_empty() {
+                return match self.confirm_recovery(proof, end) {
+                    Ok(()) => writeln!(console, "nothing changed"),
+                    Err(fault) => refused(fault, console),
+                };
+            }
+            match self.confirm_recovery(proof, end) {
+                Ok(()) => return writeln!(console, "{RECOVERY_CHANGED}"),
+                Err(Fault::Failed(Failure::WrongCode) | Fault::Channel(Error::BadCall)) => {
+                    refused(Fault::Failed(Failure::WrongCode), console)?;
+                }
+                Err(fault) => return not_changed(fault, console),
+            }
+        }
+    }
+
+    /// Has the new recovery code replace the old one, once `end` is its end,
+    /// or has `users` forget it when `end` is empty.
+    fn confirm_recovery(&self, proof: &str, end: &str) -> Result<(), Fault> {
+        let request = accounts::Request::ConfirmDiskCode(
+            accounts::ConfirmDiskCodeRequest::default()
+                .with_proof(Text(proof))
+                .with_end(Text(end)),
+        );
+        let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+        self.users
+            .call::<accounts::ConfirmDiskCodeResponse>(None, &request, &mut reply, &mut slot)
+            .map(drop)
+    }
 }
 
 /// Says why the disk was not changed, or that it may have been.
 fn not_changed(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
     refused(fault, console)?;
     if may_be_done(fault) {
-        writeln!(
-            console,
-            "if the disk was already being changed, the next boot takes the old one or the new one"
-        )?;
+        writeln!(console, "{OLD_OR_NEW}")?;
     }
     Ok(())
 }
 
-/// Whether a disk may have the password that a change refused with `fault`
-/// gave it: the refusal is not one made before the disk is written.
+/// Whether a disk may have the password or code that a change refused with
+/// `fault` gave it: the refusal is not one made before the disk is written.
 const fn may_be_done(fault: Fault) -> bool {
     !matches!(
         fault,
@@ -561,7 +666,9 @@ const fn may_be_done(fault: Fault) -> bool {
             Failure::WrongPassword
                 | Failure::TooManyAttempts
                 | Failure::WeakPassword
+                | Failure::ShortWithoutTpm
                 | Failure::OpenedByCode
+                | Failure::OnlyRead
                 | Failure::Reseal
                 | Failure::TpmChanged
                 | Failure::BootOptions

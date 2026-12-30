@@ -15,7 +15,7 @@ use adkos_user::run_steps::Programs;
 use adkos_user::shell_loop::{self, Machine};
 use adkos_user::terminal::{Device, Terminal};
 use adkos_user::{
-    Child, Error, MAX_MESSAGE, Options, duplicate, file, input, load, query, release, rights,
+    Child, Error, MAX_MESSAGE, Options, duplicate, files, input, load, query, release, rights,
     screen, spawn, wait, write,
 };
 
@@ -64,8 +64,12 @@ impl Programs for Granted {
         release(handle);
     }
 
-    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault> {
+    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, files::Fault> {
         services::read(path, suffix)
+    }
+
+    fn open(&self, path: &str) -> Result<u64, files::Fault> {
+        services::open(path).map(files::File::into_raw)
     }
 
     fn spawn(&self, name: &str, options: &Options<'_>) -> Result<Child, Error> {

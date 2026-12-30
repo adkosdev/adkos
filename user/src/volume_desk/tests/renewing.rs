@@ -1,8 +1,12 @@
 //! A new password for a disk that is open, and what the one before opens
 //! after it.
 
+use adkos_vault::header::{COST_FLOOR, Factor, SLOT_RANDOM};
+
 use super::*;
-use crate::account::{RecoverRequest, RenewDiskRequest};
+use crate::account::{
+    ConfirmDiskCodeRequest, NewDiskCodeRequest, RecoverRequest, RenewDiskRequest,
+};
 
 fn renew(desk: &mut Service<'_>, proof: &str, password: &str) -> Result<(), Failure> {
     let request = RenewDiskRequest::default()
@@ -126,6 +130,73 @@ fn a_disk_opened_with_its_recovery_code_keeps_its_password() {
         Err("opened by recovery code")
     );
     only_opens_with(&world, PASSWORD, &recovery);
+}
+
+/// The rule the disk's only password was accepted under, as its slot says.
+fn rule(world: &World) -> u8 {
+    let header = world.disk.header();
+    let slot = header.disk_slot().unwrap();
+    slot.password().unwrap().policy
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn without_a_tpm_a_disk_password_needs_fourteen_characters() {
+    const THIRTEEN: &str = "heron73plumña";
+    const FOURTEEN: &str = "heron73plumñas";
+    let short = Err("short without a tpm");
+    let world = World::default();
+    let mut desk = world.boot_without_tpm();
+    assert_eq!(setup(&mut desk, "ana", THIRTEEN).map(drop), short);
+    assert_eq!(setup(&mut desk, "ana", "heronplum").map(drop), short);
+    assert_eq!(
+        setup(&mut desk, "ana", "passwordpassword").map(drop),
+        Err("weak password")
+    );
+    assert!(setup(&mut desk, "ana", FOURTEEN).is_ok());
+    assert_eq!(rule(&world), 2);
+    let mut desk = world.boot_without_tpm();
+    start(&mut desk, FOURTEEN).unwrap();
+    assert_eq!(renew(&mut desk, FOURTEEN, THIRTEEN), short);
+    assert_eq!(renew(&mut desk, FOURTEEN, PASSWORD), Ok(()));
+    assert_eq!(rule(&world), 2);
+
+    let world = World::default();
+    assert!(setup(&mut world.boot(), "ana", THIRTEEN).is_ok());
+    assert_eq!(rule(&world), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_disk_without_a_tpm_keeps_a_shorter_password_until_it_is_changed() {
+    const EIGHT: &str = "heron73p";
+    let world = World::default();
+    setup(&mut world.boot_without_tpm(), "ana", PASSWORD).unwrap();
+    let mut header = world.disk.header();
+    header.remove_password_slots();
+    let random = [7; SLOT_RANDOM];
+    let salt = random.first_chunk().unwrap();
+    let password = Password {
+        hint: NO_ACCOUNT,
+        policy: RULE_WITH_TPM,
+        cost: COST_FLOOR,
+    };
+    let typed = Factor::password(EIGHT.as_bytes(), salt, COST_FLOOR).unwrap();
+    let key = world.disk.key();
+    header
+        .wrap_slot(&NewSlot::Password { password }, &typed, &key, &random)
+        .unwrap();
+    world.disk.put(&header, &key);
+
+    let mut desk = world.boot_without_tpm();
+    start(&mut desk, EIGHT).unwrap();
+    assert_eq!(rule(&world), 1);
+    assert_eq!(
+        renew(&mut desk, EIGHT, "heron73plum"),
+        Err("short without a tpm")
+    );
+    assert_eq!(renew(&mut desk, EIGHT, PASSWORD), Ok(()));
+    assert_eq!(rule(&world), 2);
 }
 
 #[test]
@@ -377,4 +448,115 @@ fn without_a_tpm_a_forgotten_password_is_replaced_once_the_code_opened_the_disk(
     assert_eq!(start(&mut desk, &recovery), Ok(()));
     assert_eq!(renew(&mut desk, &recovery, OTHER_PASSWORD), Ok(()));
     assert_eq!(start(&mut world.boot_without_tpm(), OTHER_PASSWORD), Ok(()));
+}
+
+fn new_code(desk: &mut Service<'_>, proof: &str) -> Result<String, Failure> {
+    let request = NewDiskCodeRequest::default().with_proof(Text(proof));
+    match desk.handle(&Request::NewDiskCode(request))? {
+        Answer::DiskCode(code) => Ok(code.expose().clone()),
+        _ => panic!("not what a new code answers"),
+    }
+}
+
+fn confirm_code(desk: &mut Service<'_>, proof: &str, end: &str) -> Result<(), Failure> {
+    let request = ConfirmDiskCodeRequest::default()
+        .with_proof(Text(proof))
+        .with_end(Text(end));
+    desk.handle(&Request::ConfirmDiskCode(request)).map(drop)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_new_recovery_code_replaces_the_old_one_only_once_its_end_is_typed() {
+    let (world, old) = ready();
+    let mut desk = open(&world, PASSWORD);
+    let before = world.disk.copies.borrow().clone();
+    assert_eq!(
+        confirm_code(&mut desk, PASSWORD, end_of(&old)),
+        Err("bad request")
+    );
+    assert_eq!(new_code(&mut desk, WRONG_PASSWORD), Err(WRONG));
+    let skipped = new_code(&mut desk, PASSWORD).unwrap();
+    let new = new_code(&mut desk, PASSWORD).unwrap();
+    assert_ne!(skipped, new);
+    for end in [end_of(&old), end_of(&skipped), &new] {
+        assert_eq!(confirm_code(&mut desk, PASSWORD, end), Err("wrong code"));
+    }
+    let refused = confirm_code(&mut desk, WRONG_PASSWORD, end_of(&new));
+    assert_eq!(refused, Err(WRONG));
+    assert_eq!(*world.disk.copies.borrow(), before);
+    assert_eq!(start(&mut world.boot(), &old), Ok(()));
+
+    assert_eq!(confirm_code(&mut desk, "", ""), Ok(()));
+    let forgotten = confirm_code(&mut desk, PASSWORD, end_of(&new));
+    assert_eq!(forgotten, Err("bad request"));
+    assert_eq!(*world.disk.copies.borrow(), before);
+    let new = new_code(&mut desk, PASSWORD).unwrap();
+    let counted = world.chip.borrow().counter;
+    assert_eq!(confirm_code(&mut desk, PASSWORD, end_of(&new)), Ok(()));
+    desk.anchor_if_due();
+    assert!(world.chip.borrow().counter > counted);
+    let again = confirm_code(&mut desk, PASSWORD, end_of(&new));
+    assert_eq!(again, Err("bad request"));
+    assert_eq!(create(&mut desk, "bob", &old), Err(WRONG));
+    assert_eq!(create(&mut desk, "bob", &new), Ok(()));
+    drop(desk);
+    assert_eq!(start(&mut world.boot(), &old), Err(WRONG));
+    assert_eq!(start(&mut world.boot(), &new), Ok(()));
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    assert!(world.disk.holds_no_memory());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_boot_the_code_opened_takes_the_code_alone_to_replace_it() {
+    let (world, old) = ready();
+    let mut desk = open(&world, &old);
+    let closed = new_code(&mut desk, PASSWORD);
+    assert_eq!(closed, Err("opened by recovery code"));
+    let new = new_code(&mut desk, &old).unwrap();
+    assert_eq!(confirm_code(&mut desk, &old, end_of(&new)), Ok(()));
+    assert_eq!(start(&mut world.boot(), &old), Err(WRONG));
+    assert_eq!(start(&mut world.boot(), &new), Ok(()));
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_new_password_and_a_new_code_keep_each_other() {
+    let (world, old) = ready();
+    let mut desk = open(&world, PASSWORD);
+    let new = new_code(&mut desk, PASSWORD).unwrap();
+    assert_eq!(renew(&mut desk, PASSWORD, OTHER_PASSWORD), Ok(()));
+    let end = end_of(&new);
+    assert_eq!(confirm_code(&mut desk, PASSWORD, end), Err(WRONG));
+    assert_eq!(confirm_code(&mut desk, OTHER_PASSWORD, end), Ok(()));
+    drop(desk);
+    only_opens_with(&world, OTHER_PASSWORD, &new);
+    assert_eq!(start(&mut world.boot(), &old), Err(WRONG));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_new_password_costs_what_the_machine_bears_and_opens() {
+    let (world, recovery) = ready();
+    let passes = || {
+        let header = world.disk.header();
+        let [slot] = &header.password_slots(NO_ACCOUNT)[..] else {
+            panic!("not one password slot");
+        };
+        slot.password().unwrap().cost.passes
+    };
+    assert_eq!(passes(), 3);
+    for (pace, asked, before, after) in [
+        (500, 6, PASSWORD, OTHER_PASSWORD),
+        (1, 16, OTHER_PASSWORD, PASSWORD),
+    ] {
+        let mut desk = open(&world, before);
+        world.kernel.pace.set(pace);
+        assert_eq!(renew(&mut desk, before, after), Ok(()));
+        world.kernel.pace.set(0);
+        assert_eq!(passes(), asked);
+        only_opens_with(&world, after, &recovery);
+    }
 }

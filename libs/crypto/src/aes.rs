@@ -42,7 +42,7 @@ impl Aes256 {
 }
 
 /// Encrypts `data` in place with AES-128 in CFB mode (NIST SP 800-38A, 128-bit
-/// segments) and a zero IV, as the TPM wraps a credential (TPM 2.0 part 1,
+/// segments) and a zero IV, as the TPM wraps a key it imports (TPM 2.0 part 1,
 /// 11.4.6). A last block shorter than 16 bytes is encrypted as far as it
 /// goes.
 pub fn aes128_cfb_encrypt(key: &[u8; 16], data: &mut [u8]) {

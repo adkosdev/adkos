@@ -146,10 +146,19 @@ counts in [Known debt](debt.md#known-debt).
 | Blocks of a file | `libs/fs/src/v7/inode.rs::MAX_FILE_BLOCKS` | `libs/fs/src/v7/inode/tests.rs::extreme_an_extent_ends_at_max_file_blocks` |
 | Blocks of an encrypted file written at once | `libs/fs/src/v7/files/encrypted.rs::MAX_WRITTEN` | `libs/fs/src/v7/files/encrypted_props.rs::extreme_encrypted_content_past_its_limits_is_refused` |
 | Blocks of an encrypted file read at once | `libs/fs/src/v7/files/encrypted.rs::MAX_READ` | `libs/fs/src/v7/files/encrypted_props.rs::extreme_encrypted_content_past_its_limits_is_refused` |
+| Files of a volume aside at once | `libs/fs/src/v7/files/aside.rs::MAX_ASIDE` | `libs/fs/src/v7/files/aside_props.rs::extreme_no_more_than_max_aside_are_aside` |
 | Bytes of the target of a guest link | `libs/fs/src/v7/inode.rs::MAX_GUEST_LINK` | `libs/fs/src/v7/inode/tests.rs::extreme_a_link_past_max_guest_link_is_refused` |
 | Bytes of a file's guest attributes | `libs/fs/src/v7/inode.rs::MAX_GUEST_ATTRIBUTES` | `libs/fs/src/v7/inode/tests.rs::extreme_guest_attributes_past_their_limit_are_refused` |
 | Levels of a file's extent tree | `libs/fs/src/v7/extents.rs::MAX_LEVEL` | `libs/fs/src/v7/extents/tests.rs::extreme_a_block_past_max_level_or_its_room_is_refused` |
 | Bytes of a file name | `libs/fs/src/v7/directory.rs::MAX_NAME` | `libs/fs/src/v7/directory/tests.rs::extreme_a_name_past_max_name_is_refused` |
+| Channels to directories and files that `files` lends at once | `libs/serve/src/channels.rs::MAX_CHANNELS` | `libs/serve/src/directory_tests.rs::at_most_max_channels_are_lent_and_each_that_closes_leaves_room`, `libs/serve/src/directory_tests.rs::channels_set_apart_come_back_once_the_last_of_them_closes` |
+| Channels that come from one to a file, or to a directory that was entered without a number | `libs/serve/src/channels.rs::MAX_FROM_ONE` | `libs/serve/src/directory_tests.rs::one_that_was_entered_never_takes_every_channel`, `libs/serve/src/open_file_tests.rs::one_lent_file_never_takes_every_channel` |
+| Channels to directories and files that are set apart for `users` | `libs/serve/src/channels.rs::MAX_OF_USERS` | `libs/serve/src/directory_tests.rs::programs_that_take_every_channel_leave_max_of_users_for_the_users_service` |
+| Channels to an item that a program lent it holds | `user/src/lent_item.rs::MAX_ENDS` | `user/src/lent_item/tests.rs::a_program_holds_max_ends_channels_to_an_item` |
+| Pages of a file that one call of a program copies | `libs/adkos/src/files/steps.rs::MAX_COPIED` | `libs/adkos/src/tests.rs::a_copy_holds_at_most_max_copied_pages` |
+| Regions of memory lent at once on a channel to a file | `libs/serve/src/channels.rs::MAX_REGIONS` | `libs/serve/src/open_file_tests.rs::a_channel_lends_max_regions_and_each_taken_back_leaves_room` |
+| Bytes that one call moves between a file and memory that was lent | `libs/serve/src/open_file.rs::MAX_MOVED` | `libs/serve/src/open_file_tests.rs::a_call_moves_max_moved_bytes_at_most` |
+| Changed names kept for one that watches a directory | `libs/serve/src/channels.rs::MAX_CHANGED` | `libs/serve/src/directory_tests.rs::a_watch_keeps_max_changed_names_and_then_says_that_it_lost_them` |
 | Bytes one block call moves | `libs/serve/src/block.rs::MAX_BYTES` | `libs/serve/tests/limits.rs::a_block_call_moves_up_to_max_bytes_and_refuses_more` |
 | Disks the files service opens | `user/src/bin/files.rs::MAX_DISKS` | Not tested yet |
 | Disks the installer lists | `user/src/bin/install.rs::MAX_DISKS` | Not tested yet |
@@ -276,10 +285,6 @@ counts in [Known debt](debt.md#known-debt).
 | Sensors in one answer | `libs/protocols/src/sensor.rs::MAX_SENSORS` | `libs/protocols/src/tests/classes.rs::the_sensors_of_a_device_are_bounded` |
 | Values of one sensor sample | `libs/protocols/src/sensor.rs::MAX_VALUES` | `libs/protocols/src/tests/classes.rs::the_values_of_a_sample_are_bounded` |
 | Sensor samples taken at once | `libs/protocols/src/sensor.rs::MAX_SAMPLES` | `libs/protocols/src/tests/classes.rs::the_samples_taken_at_once_are_bounded` |
-| Bytes of a path | `libs/protocols/src/file.rs::MAX_PATH` | Not tested yet |
-| Bytes of a file name in a message | `libs/protocols/src/file.rs::MAX_NAME` | Not tested yet |
-| Bytes of file data in one message | `libs/protocols/src/file.rs::MAX_DATA` | Not tested yet |
-| Directory entries in one answer | `libs/protocols/src/file.rs::MAX_ENTRIES` | Not tested yet |
 | Bytes of the path of a directory with a key | `libs/protocols/src/sealed.rs::MAX_PATH` | `libs/protocols/src/tests/sealed.rs::the_path_of_a_sealed_directory_is_bounded` |
 | Bytes of an encrypted name in a message | `libs/protocols/src/sealed.rs::MAX_NAME` | `libs/protocols/src/tests/sealed.rs::a_sealed_name_is_bounded` |
 | Encrypted entries in one answer | `libs/protocols/src/sealed.rs::MAX_ENTRIES` | `libs/protocols/src/tests/sealed.rs::the_entries_of_a_sealed_page_are_bounded`, `libs/serve/src/sealed_tests.rs::a_page_lists_max_entries_and_says_whether_more_follow` |
@@ -356,6 +361,18 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of typed text in one part | `libs/protocols/src/window_input.rs::MAX_TEXT` | `libs/protocols/src/tests/surfaces.rs::the_text_of_an_edit_is_bounded` |
 | Bytes of the text around the cursor | `libs/protocols/src/window_input.rs::MAX_AROUND` | `libs/protocols/src/tests/surfaces.rs::the_text_around_the_cursor_is_bounded` |
 | Acts of the person told at once | `libs/protocols/src/window_input.rs::MAX_ACTS` | `libs/protocols/src/tests/surfaces.rs::the_acts_told_at_once_are_bounded` |
+| Bytes of a text of the tree of a window in one part | `libs/protocols/src/accessibility.rs::MAX_TEXT` | `libs/protocols/src/tests/accessibility.rs::the_text_of_a_node_is_bounded` |
+| Changes to the tree of a window in one call | `libs/protocols/src/accessibility.rs::MAX_CHANGES` | `libs/protocols/src/tests/accessibility.rs::the_changes_told_at_once_are_bounded` |
+| Nodes inside another in one change | `libs/protocols/src/accessibility.rs::MAX_CHILDREN` | `libs/protocols/src/tests/accessibility.rs::the_children_in_a_change_are_bounded` |
+| Characters of a run in one change | `libs/protocols/src/accessibility.rs::MAX_CHARACTERS` | `libs/protocols/src/tests/accessibility.rs::the_characters_in_a_change_are_bounded` |
+| Acts asked of a program for the person at once | `libs/protocols/src/accessibility.rs::MAX_ASKS` | `libs/protocols/src/tests/accessibility.rs::the_acts_asked_at_once_are_bounded` |
+| Bytes of the kind of what is copied or dragged | `libs/protocols/src/transfer.rs::MAX_KIND` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_what_is_copied_are_bounded` |
+| Kinds that a window takes, told at once | `libs/protocols/src/transfer.rs::MAX_KINDS` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_what_is_copied_are_bounded` |
+| Bytes of the name of a file that is copied or dragged | `libs/protocols/src/transfer.rs::MAX_NAME` | `libs/protocols/src/tests/transfer.rs::the_name_of_a_file_that_is_copied_is_bounded` |
+| Bytes of a kind of what was pasted or dropped | `libs/protocols/src/offer.rs::MAX_KIND` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_an_offer_are_bounded` |
+| Kinds of what was pasted or dropped, told at once | `libs/protocols/src/offer.rs::MAX_KINDS` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_an_offer_are_bounded` |
+| Bytes of the name of a file that was pasted or dropped | `libs/protocols/src/offer.rs::MAX_NAME` | `libs/protocols/src/tests/transfer.rs::the_files_of_an_offer_are_bounded` |
+| Files that were pasted or dropped, told at once | `libs/protocols/src/offer.rs::MAX_FILES` | `libs/protocols/src/tests/transfer.rs::the_files_of_an_offer_are_bounded` |
 
 ## Not limits
 

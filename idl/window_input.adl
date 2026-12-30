@@ -383,5 +383,12 @@ protocol window_input = 58 @since(0) {
     /// that.
     @5 pointer() -> (pointer: handle<pointer>) ! Failure;
 
+    /// To tell what is on the window in words, for who does not see it or acts on
+    /// it in other ways. It is given once, and `refused` after that.
+    @6 accessibility() -> (accessibility: handle<accessibility>) ! Failure;
+
+    /// To copy, paste and drag. It is given once, and `refused` after that.
+    @7 transfer() -> (transfer: handle<transfer>) ! Failure;
+
     lane { take, field }
 }

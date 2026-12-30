@@ -171,8 +171,8 @@ You need `rustup` (the toolchain is pinned in `rust-toolchain.toml` and
 installed automatically), QEMU and OVMF.
 
 ```sh
-sudo apt install qemu-system-x86 ovmf swtpm swtpm-tools   # Debian, Ubuntu
-brew install qemu swtpm                                   # macOS, ships OVMF
+sudo apt install qemu-system-x86 ovmf swtpm swtpm-tools xz-utils   # Debian, Ubuntu
+brew install qemu swtpm xz                                         # macOS, ships OVMF
 
 cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
@@ -203,7 +203,8 @@ runs out before the loader's first line also says how much QEMU wrote.
 
 Add `--release` to `build`, `run`, `test`, `chaos` or `bench` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
-swtpm and its `swtpm_setup` the TPM scenarios are skipped, before QEMU 10.1 the AMD-Vi DMA
+swtpm and its `swtpm_setup` the TPM scenarios are skipped, without `xz` the
+one of a firmware update is, before QEMU 10.1 the AMD-Vi DMA
 scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI
 (where `CI` is set), or with `ADKOS_REQUIRE_TOOLS=1`, every skipped scenario fails
 the run instead. Without KVM half as many scenarios run at once, so that the
@@ -256,7 +257,7 @@ docs/     design and guides
 
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 [the shell](docs/shell.md), [protocols and the wire format](docs/wire.md),
-[updates](docs/updates.md), [the terminal](docs/terminal.md), [windows](docs/surfaces.md), [starting programs](docs/launch.md), [files](docs/files.md), [the network](docs/network.md), [the time](docs/time.md), [Secure Boot](docs/secure-boot.md), [installer](docs/installer.md), [the final volume](docs/volume.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
+[updates](docs/updates.md), [the terminal](docs/terminal.md), [windows](docs/surfaces.md), [accessibility](docs/accessibility.md), [starting programs](docs/launch.md), [files](docs/files.md), [the network](docs/network.md), [the time](docs/time.md), [Secure Boot](docs/secure-boot.md), [installer](docs/installer.md), [the final volume](docs/volume.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
 [device authority](docs/authority.md), [audited code](docs/dependencies.md),
 [developing for adkos](docs/developers.md) and [names and versions](docs/naming.md).
 
@@ -279,4 +280,5 @@ under the SIL Open Font License 1.1
 compiled into the images keep their own licences: Apache-2.0 for `libcrux`,
 BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and `subtle`, and ISC for
 `rustls-webpki` and `untrusted`, in [LICENSES](LICENSES). So do the Unicode
-tables of `unicode-normalization`, under Unicode-3.0.
+tables of `unicode-normalization`, under Unicode-3.0, and the list of common
+passwords in `libs/vault`, from `zxcvbn` under MIT.
