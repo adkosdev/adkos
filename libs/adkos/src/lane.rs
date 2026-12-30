@@ -2,10 +2,11 @@
 //! carry whole messages of the channel's protocol, with `kick` on the
 //! channel as the doorbell.
 //!
-//! Attack: `mutants libs/adkos/src/lane.rs`, `fuzz ring_ops`
+//! Attack: `mutants libs/adkos/src/lane.rs`, `fuzz ring_ops`,
+//! `fuzz protocol_bytes`
 
 pub use adkos_protocols::lane::{KICK, OPEN, PROTOCOL};
-use adkos_protocols::lane::{KickRequest, OpenRequest, Request, SINCE};
+use adkos_protocols::lane::{KickRequest, OpenRequest, Request, SINCE, speaks};
 use adkos_wire::{HEADER_SIZE, Handle, Header, MAX_MESSAGE};
 
 use super::protocol::{self, Channel, next_within};
@@ -18,6 +19,8 @@ const HALF: usize = 32 + RING;
 const PAGES: u64 = 5;
 const _: () = assert!(2 * HALF as u64 * 4 <= PAGES * 4096);
 const _: () = assert!(RING.is_power_of_two());
+/// The only level spoken, since a lane has no `hello`.
+const LEVEL: u32 = speaks::<SINCE>().max;
 /// The largest message a ring takes.
 pub const MESSAGE: usize = 4 * (RING - 1);
 
@@ -37,7 +40,7 @@ impl Bell {
     pub fn read(bytes: &[u8], handle: Option<u64>) -> Option<Self> {
         let (header, body) = Header::decode(bytes).ok()?;
         let handles = handle.as_slice();
-        match Request::decode(&header, body, handles, SINCE).ok()? {
+        match Request::decode(&header, body, handles, LEVEL).ok()? {
             Request::Open(OpenRequest { memory, .. }) => Some(Self::Open(memory.raw())),
             Request::Kick(_) => Some(Self::Kick),
             _ => None,
@@ -84,7 +87,7 @@ impl Lane {
     pub fn offer(channel: u64, memory: u64) -> Result<(), Error> {
         let open = Request::Open(OpenRequest::default().with_memory(Handle::new(memory)));
         protocol::send_with(channel, |bytes, handles| {
-            open.encode(0, SINCE, bytes, handles)
+            open.encode(0, LEVEL, bytes, handles)
         })
         .map(drop)
     }
@@ -129,7 +132,7 @@ impl Lane {
         }
         let mut bell = [0; HEADER_SIZE];
         let (len, _) = Request::Kick(KickRequest::default())
-            .encode(0, SINCE, &mut bell, &mut [])
+            .encode(0, LEVEL, &mut bell, &mut [])
             .map_err(|_| Error::BadCall)?;
         let kick = bell.get(..len).ok_or(Error::BadCall)?;
         let pushed = outgoing.push_and_tell(message, || bells.ring(kick))?;

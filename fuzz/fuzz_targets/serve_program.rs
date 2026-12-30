@@ -5,12 +5,13 @@
 //! program sends or the shell makes is given or closed once.
 #![no_main]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
 use adkos_protocols::{account, open_file, program, socket};
 use adkos_shell::files::Place;
 use adkos_shell::run::Grant;
+use adkos_user::app::LENT;
 use adkos_user::client::Client;
 use adkos_user::lending::{Lender, Lent};
 use adkos_user::{Error, MAX_MESSAGE};
@@ -28,6 +29,8 @@ struct Shell {
     item: RefCell<Vec<u8>>,
     /// The users service fails for the rest of the run.
     is_down: bool,
+    /// The program takes no answer now, or there is no room for a channel.
+    is_full: Cell<bool>,
     next: RefCell<u64>,
     held: RefCell<BTreeSet<u64>>,
     /// The channel, header and handle of what the program was sent.
@@ -49,6 +52,9 @@ impl Shell {
     fn send(&self, on: u64, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
         let (header, _) = Header::decode(message).expect("an answer has a header");
         self.sent.borrow_mut().push((on, header));
+        if self.is_full.get() {
+            return Err(Error::PeerClosed);
+        }
         handle.into_iter().for_each(|handle| self.lose(handle));
         Ok(())
     }
@@ -107,7 +113,7 @@ impl Lender for &Shell {
     }
 
     fn channel(&self) -> Option<(u64, u64)> {
-        Some((self.hold(), self.hold()))
+        (!self.is_full.get()).then(|| (self.hold(), self.hold()))
     }
 
     fn answer_on(&self, channel: u64, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
@@ -115,7 +121,7 @@ impl Lender for &Shell {
     }
 
     fn network(&self) -> Option<u64> {
-        Some(self.hold())
+        (!self.is_full.get()).then(|| self.hold())
     }
 }
 
@@ -147,7 +153,7 @@ fn message(source: &mut Source<'_>, bytes: &mut [u8; MAX_MESSAGE]) -> (usize, u3
             adkos_wire::message(header, &hello, 0, bytes, handles)
         }
         2 => {
-            let lent = program::LentRequest::default().with_name(adkos_wire::Text("lent"));
+            let lent = program::LentRequest::default().with_name(adkos_wire::Text(LENT));
             program::Request::Lent(lent).encode(transaction, 0, bytes, handles)
         }
         3 => program::Request::arbitrary(source, 0).encode(transaction, 0, bytes, handles),
@@ -174,6 +180,7 @@ fuzz_target!(|data: &[u8]| {
     let shell = Shell {
         item: RefCell::new(b"what was kept".to_vec()),
         is_down: source.below(8) == 0,
+        is_full: Cell::default(),
         next: RefCell::new(FILE),
         held: RefCell::default(),
         sent: RefCell::default(),
@@ -195,6 +202,7 @@ fuzz_target!(|data: &[u8]| {
         let mut bytes = [0; MAX_MESSAGE];
         let (len, transaction) = message(&mut source, &mut bytes);
         let moved = (source.below(4) == 0).then(|| shell.hold());
+        shell.is_full.set(source.below(8) == 0);
         lent.serve(on, &bytes[..len], moved);
         let sent = shell.sent.take();
         assert!(sent.len() <= usize::from(transaction != 0));
