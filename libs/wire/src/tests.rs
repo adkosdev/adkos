@@ -486,3 +486,12 @@ fn a_typed_handle_keeps_its_number_whatever_its_kind() {
     assert_eq!(Handle::<kind::Channel>::default().raw(), 0);
     assert_eq!(std::format!("{memory:?}"), "Handle(7)");
 }
+
+#[test]
+fn a_restriction_is_left_out_only_while_it_says_nothing() {
+    let (mut bytes, mut handles) = ([0; 1], [0; 0]);
+    let encoder = Encoder::new(&mut bytes, &mut handles, 0);
+    assert_eq!(encoder.leave_out::<bool>(&None), Ok(()));
+    assert_eq!(encoder.leave_out(&Some(false)), Err(Error::Level));
+    assert_eq!(encoder.leave_out(&Some(true)), Err(Error::Level));
+}
