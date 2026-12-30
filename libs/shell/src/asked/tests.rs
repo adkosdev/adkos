@@ -32,6 +32,10 @@ fn each_line_reaches_its_own_step() {
         "install disk sda",
         |asked| matches!(asked, Asked::Disk(disk::Ask::Install(install)) if install.disk == "sda"),
     );
+    reaches(
+        "erase disk sda",
+        |asked| matches!(asked, Asked::Disk(disk::Ask::Erase(erase)) if erase.disk == "sda"),
+    );
     for line in ["run hello", "hello"] {
         reaches(
             line,

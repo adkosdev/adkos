@@ -32,7 +32,11 @@ Part of the [guarantees](../guarantees.md).
 - A peer that reads slowly holds at most 16 of a sender's messages, so
   the sender's other channels and the quota it lends its programs keep
   working, and a sender that floods an end shared with others leaves them
-  their room; only a sender out of its whole quota is pushed back everywhere:
+  their room; a service that lends no messages, with at most half as many
+  channels as its quota (one it closed counts until it is read), has a message
+  for each, however many of them read nothing; only a sender out of its whole
+  quota is pushed back everywhere:
+  `kernel/src/process/tests/unread_answers.rs::clients_that_read_nothing_leave_a_service_a_message_for_each_channel`,
   `kernel/src/process/tests.rs::a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels`,
   `kernel/src/process/tests.rs::a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room`,
   `kernel/src/process/tests.rs::a_sender_out_of_quota_is_pushed_back_on_every_channel`.

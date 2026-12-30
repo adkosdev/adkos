@@ -50,17 +50,16 @@ fn spare_slots_never_outnumber_the_messages_left_to_send() {
     let process = system.processes.get_mut(A).unwrap();
     process.lend_messages(QUOTA.messages - 2);
     assert_eq!(process.spare.len(), 2);
-    for _ in 0..2 {
-        assert_eq!(send_byte(&mut system, &mut user, 1), 1);
+    let other = connect_again(&mut system);
+    for handle in [1, other] {
+        assert_eq!(send_byte(&mut system, &mut user, handle), 1);
     }
     assert_eq!(
         send_byte(&mut system, &mut user, 1),
         Error::WouldBlock.code()
     );
-    for _ in 0..2 {
-        assert_eq!(receive(&mut system, &mut user), 1);
-    }
-    assert_eq!(system.processes[A].spare.len(), 2);
+    assert_eq!(receive(&mut system, &mut user), 1);
+    assert_eq!(system.processes[A].spare.len(), 1);
 }
 
 #[test]

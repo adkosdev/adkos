@@ -386,6 +386,7 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `libs/pci/src/lib.rs::PREFETCH_LIMIT_HIGH`: the offset of a bridge register.
 - `libs/iommu/src/amd.rs::EXCLUSION_LIMIT`: the offset of an IOMMU register.
 - `kernel/src/clock/tsc.rs::MAX_DIFFERENCE_PPM`: how far the TSC rate the hardware reports may be from the loader's measure and still be kept.
+- `kernel/src/lib.rs::MAX_LINE`: the bytes a platform keeps of a line of the kernel until its end; a longer one is written all the same, in pieces, and the test platform refuses it.
 - `libs/abi/src/lib.rs::MAX_ERROR_CODE`: the largest error code, which splits error results from handles and values.
 - `user/src/tpm_chip/lockout.rs::MAX_TRIES`: the wrong auth values a TPM is told to take; the TPM counts and refuses them, as `user/src/tpm_chip/tests.rs::the_tpm_takes_max_tries_wrong_secrets_and_no_more` shows of one.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
