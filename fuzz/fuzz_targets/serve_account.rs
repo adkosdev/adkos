@@ -36,9 +36,9 @@ const CHEAP: Cost = Cost {
     passes: 1,
     lanes: 1,
 };
-const NAMES: [&str; 4] = ["ana", "eva", "../ana", ""];
-const ITEMS: [&str; 3] = ["note", "mail", "../note"];
-const SECRETS: [&str; 4] = ["opal7hinge", "tern4gravel", "short", ""];
+const NAMES: &[&str] = &["ana", "eva", "../ana", ""];
+const ITEMS: &[&str] = &["note", "mail", "../note"];
+const SECRETS: &[&str] = &["opal7hinge", "tern4gravel", "short", ""];
 const OWNER: &str = "the owner's";
 
 #[derive(Default)]
@@ -146,9 +146,9 @@ fn often<'a>(source: &mut Source<'_>, all: &[&'a str]) -> &'a str {
 /// What the shell may ask about accounts, more often about the few names and
 /// secrets in use; `code` is one that the service gave.
 fn request<'s: 'a, 'a>(source: &mut Source<'s>, code: &'a str) -> Request<'a> {
-    let name = Text(often(source, &NAMES));
-    let secret = Text(often(source, &SECRETS));
-    let new = Text(often(source, &SECRETS));
+    let name = Text(often(source, NAMES));
+    let secret = Text(often(source, SECRETS));
+    let new = Text(often(source, SECRETS));
     let code = Text(code);
     match source.below(10) {
         0 | 1 => Request::Create(
@@ -191,7 +191,7 @@ fn request<'s: 'a, 'a>(source: &mut Source<'s>, code: &'a str) -> Request<'a> {
 
 /// What the shell may ask on the session of an account.
 fn session_request<'a>(source: &mut Source<'a>) -> Request<'a> {
-    let item = Text(often(source, &ITEMS));
+    let item = Text(often(source, ITEMS));
     match source.below(8) {
         0 | 1 => Request::Set(
             SetRequest::default()
