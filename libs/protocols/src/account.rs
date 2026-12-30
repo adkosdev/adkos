@@ -1080,7 +1080,8 @@ impl<'a> wire::Wire<'a> for SetupResponse<'a> {
 
 /// Opens a locked disk with its password, a server's secret or the
 /// recovery code. One `out_of_step` or `only_read` takes only the recovery
-/// code.
+/// code. Answers whether the disk takes no writes on this boot, so that it is
+/// `only_read`.
 ///
 /// Fails with [`Failure`].
 pub const START: u32 = 15;
@@ -1117,9 +1118,31 @@ impl<'a> wire::Wire<'a> for StartRequest<'a> {
 /// The response to [`START`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct StartResponse;
+pub struct StartResponse {
+    pub only_read: bool,
+}
 
-wire::empty!(StartResponse);
+impl StartResponse {
+    /// Sets `only_read`.
+    #[must_use]
+    pub const fn with_only_read(mut self, only_read: bool) -> Self {
+        self.only_read = only_read;
+        self
+    }
+}
+
+impl wire::Wire<'_> for StartResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.only_read, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            only_read: wire::Wire::decode(decoder)?,
+        })
+    }
+}
 
 /// Opens a locked disk that `start` answered `reseal`, after a new
 /// loader, firmware or TPM, or a boot counter the TPM lost, with its
@@ -1905,7 +1928,7 @@ mod tests {
             round_trip!(SetupRequest::default(), level);
             round_trip!(SetupResponse::default(), level);
             round_trip!(StartRequest::default(), level);
-            round_trip!(StartResponse, level);
+            round_trip!(StartResponse::default(), level);
             round_trip!(ResealRequest::default(), level);
             round_trip!(ResealResponse::default(), level);
             round_trip!(ClaimRequest::default(), level);
@@ -2106,6 +2129,10 @@ mod tests {
             StartRequest::default()
         );
         assert_eq!(
+            StartResponse::default().with_only_read(<bool>::default()),
+            StartResponse::default()
+        );
+        assert_eq!(
             ResealRequest::default()
                 .with_code(<wire::Text<'_, DISK_CODE>>::default())
                 .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
@@ -2115,6 +2142,10 @@ mod tests {
             ResealResponse::default().with_secret(<wire::Text<'_, DISK_CODE>>::default()),
             ResealResponse::default()
         );
+    }
+
+    #[test]
+    fn setters_build_values_3() {
         assert_eq!(
             ClaimRequest::default()
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
@@ -2122,10 +2153,6 @@ mod tests {
                 .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
             ClaimRequest::default()
         );
-    }
-
-    #[test]
-    fn setters_build_values_3() {
         assert_eq!(
             ClaimResponse::default()
                 .with_recovery(<wire::Text<'_, MAX_CODE>>::default())
@@ -2160,14 +2187,14 @@ mod tests {
             NewDiskCodeRequest::default().with_proof(<wire::Text<'_, MAX_SECRET>>::default()),
             NewDiskCodeRequest::default()
         );
-        assert_eq!(
-            NewDiskCodeResponse::default().with_recovery(<wire::Text<'_, DISK_CODE>>::default()),
-            NewDiskCodeResponse::default()
-        );
     }
 
     #[test]
     fn setters_build_values_4() {
+        assert_eq!(
+            NewDiskCodeResponse::default().with_recovery(<wire::Text<'_, DISK_CODE>>::default()),
+            NewDiskCodeResponse::default()
+        );
         assert_eq!(
             ConfirmDiskCodeRequest::default()
                 .with_proof(<wire::Text<'_, MAX_SECRET>>::default())

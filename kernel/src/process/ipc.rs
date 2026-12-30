@@ -12,8 +12,8 @@ use crate::lock::Locks;
 
 use super::handles::Table;
 use super::{
-    CHANNEL_DEPTH, Call, Channel, Error, FOREVER, Handle, Inbox, MAX_MESSAGE, Message, NO_HANDLE,
-    Object, Owner, Rights, System, UserAccess, peer, take_first,
+    Call, Channel, Error, FOREVER, Handle, Inbox, MAX_MESSAGE, Message, NO_HANDLE, Object, Owner,
+    Rights, System, UserAccess, peer, take_first,
 };
 
 /// How many handles waiting reads from user memory at a time.
@@ -96,7 +96,7 @@ impl<L: Locks> System<L> {
         if transfer != NO_HANDLE {
             self.check(call, transfer, Rights::TRANSFER, "transfer")?;
         }
-        if sender.messages == 0 || queued >= CHANNEL_DEPTH {
+        if !sender.may_queue(queued) {
             return Err(Error::WouldBlock);
         }
         let size = usize::try_from(len)
@@ -129,7 +129,7 @@ impl<L: Locks> System<L> {
         }
         self.with_channel(id, |channel| channel.inbox_mut(peer(end)).append(&mut slot));
         if let Some(sender) = self.processes.get_mut(call.id) {
-            sender.messages = sender.messages.saturating_sub(1);
+            sender.charge_message();
         }
         self.notify(Object::Channel { id, end: peer(end) });
         Ok(len)

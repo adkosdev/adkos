@@ -14,13 +14,19 @@ const SIZES: [u64; PARTITIONS] = [64, 64, 64, 32, 100];
 
 /// A disk in memory, whose blocks are zeros until they are written.
 #[derive(Default)]
-struct Ram {
+pub(super) struct Ram {
     blocks: RefCell<BTreeMap<u64, [u8; BLOCK]>>,
     /// The first block and the number of them in each transfer.
     moved: RefCell<Vec<(u64, u64)>>,
     /// How many more writes and flushes work.
-    left: Cell<Option<u32>>,
-    dead: Cell<bool>,
+    pub(super) left: Cell<Option<u32>>,
+    pub(super) dead: Cell<bool>,
+    /// The block that takes no write.
+    pub(super) stuck: Cell<Option<u64>>,
+    /// The block that cannot be read.
+    pub(super) unread: Cell<Option<u64>>,
+    /// The first block of each write, and `None` for a flush.
+    pub(super) writes: RefCell<Vec<Option<u64>>>,
 }
 
 impl Driver for Rc<Ram> {
@@ -29,6 +35,14 @@ impl Driver for Rc<Ram> {
         assert!(rest.is_empty() && (1..=MAX_SECTORS).contains(&blocks.len()));
         if self.dead.get() || (write && !self.spend()) {
             return false;
+        }
+        let places = (sector..).zip(blocks.iter()).map(|(at, _)| at);
+        let refused = if write { &self.stuck } else { &self.unread };
+        if places.map(Some).any(|at| at == refused.get()) {
+            return false;
+        }
+        if write {
+            self.writes.borrow_mut().push(Some(sector));
         }
         self.moved.borrow_mut().push((sector, blocks.len() as u64));
         let mut held = self.blocks.borrow_mut();
@@ -43,6 +57,7 @@ impl Driver for Rc<Ram> {
     }
 
     fn flush(&self) -> bool {
+        self.writes.borrow_mut().push(None);
         !self.dead.get() && self.spend()
     }
 }
@@ -69,7 +84,7 @@ impl System for Console {
     }
 }
 
-fn span(ram: &Rc<Ram>, start: u64, len: u64) -> Span<Rc<Ram>> {
+pub(super) fn span(ram: &Rc<Ram>, start: u64, len: u64) -> Span<Rc<Ram>> {
     Span {
         client: Rc::new(Rc::clone(ram)),
         start,

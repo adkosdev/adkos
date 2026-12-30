@@ -267,6 +267,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "reads_a_disk_that_takes_no_writes_with_a_tpm",
         reads_a_disk_that_takes_no_writes_with_a_tpm,
     ),
+    (
+        "reads_a_disk_that_takes_no_writes_without_a_tpm",
+        reads_a_disk_that_takes_no_writes_without_a_tpm,
+    ),
     ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
     (
         "reads_usb_storage_behind_a_hub",
@@ -335,6 +339,11 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("reports_an_nmi_in_an_entry", reports_an_nmi_in_an_entry),
     ("reports_missing_kernel", reports_missing_kernel),
+    ("restarts_on_a_machine_check", restarts_on_a_machine_check),
+    (
+        "restarts_once_the_kernel_fails",
+        restarts_once_the_kernel_fails,
+    ),
     (
         "rotates_and_revokes_signing_keys",
         rotates_and_revokes_signing_keys,
@@ -377,6 +386,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         stages_its_secure_boot_key_again_on_a_later_day_with_a_tpm,
     ),
     ("stays_idle_on_a_starved_host", stays_idle_on_a_starved_host),
+    (
+        "stays_stopped_once_the_kernel_fails_in_test_mode",
+        stays_stopped_once_the_kernel_fails_in_test_mode,
+    ),
     (
         "stops_a_device_the_firmware_left_active",
         stops_a_device_the_firmware_left_active,
@@ -1449,7 +1462,7 @@ fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
 }
 
 /// Leaves the machine stopped with the CPU in user mode. An NMI raised while it
-/// runs may land in the kernel instead, which then halts, as it should.
+/// runs may land in the kernel instead, which then fails, as it should.
 fn stops_in_user_mode(session: &Session) -> Result {
     for _ in 0..ENTRY_LOOKS {
         session.monitor("stop")?;
@@ -2453,7 +2466,18 @@ fn stops_a_program(session: &mut Session) -> Result {
     session.expect("process 9 says stopped")?;
     session.press_keys("get sys mem free\n")?;
     session.expect("process 9 says > get sys mem free")?;
+    presses_the_keys_of_every_keyboard(session)?;
     session.reject("> get sys lost")
+}
+
+/// The keypad and the key that European keyboards add write, and Tab, which
+/// a line does not hold, is not lost with no word.
+fn presses_the_keys_of_every_keyboard(session: &mut Session) -> Result {
+    session.press_keys("get *+<\n")?;
+    session.expect("process 9 says > get *+<")?;
+    session.press_keys("rm lost\tname\n")?;
+    session.expect("process 9 says error: nothing was done: the line has")?;
+    Ok(())
 }
 
 fn runs_programs(session: &mut Session) -> Result {
@@ -3686,6 +3710,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.sees("adkos: process 9 says > run fault 5")?;
     session.press_keys("\x03")?;
     session.sees("adkos: process 9 says stopped")?;
+    presses_the_keys_of_every_keyboard(&mut session)?;
     session.reject("panic")
 }
 
@@ -3771,7 +3796,7 @@ fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
 /// and warned of by the kernel, and is set up and sealed in that mode, with
 /// a warning that its TPM, a chip with no EK certificate, is unproven; the
 /// firmware forgets its boot options first, which OVMF would otherwise try
-/// its own shell before.
+/// its own shell before. Last, the install image erases that disk.
 fn boots_the_install_image(esp: &Path) -> Result {
     let target = esp.with_extension("target.img");
     fs::File::create(&target)?.set_len(5 << 29)?;
@@ -3838,7 +3863,50 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos: process 18 says users sealed bank=")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     drop(session);
-    opens_and_refuses_another_mode(esp, &disk, &code)
+    opens_and_refuses_another_mode(esp, &disk, &code)?;
+    erases_the_installed_disk(esp, &disk, &target)
+}
+
+/// The install image erases the disk installed at `disk`, moved to `target`,
+/// once its end is typed: neither copy of its volume's header is left, and its
+/// table, primary and backup, holds no partition.
+fn erases_the_installed_disk(esp: &Path, disk: &Path, target: &Path) -> Result {
+    fs::rename(disk, target)?;
+    let headers = slots::volume_headers(target)?;
+    if !headers.iter().any(|&byte| byte != 0) {
+        return Err("the installed disk has no volume to erase".into());
+    }
+    let machine = Machine::new(esp.to_path_buf())
+        .tpm()
+        .certified_by(None)
+        .kept_disk()
+        .other_disk(target.to_path_buf())
+        .modern_virtio()
+        .virtio_disk()
+        .iommu(None);
+    fs::remove_file(machine.variables())?;
+    let at = slots::header_sector(target, 0)?;
+    slots::write_install_image(disk, esp)?;
+    let mut session = machine.boot()?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.type_serial("erase disk virtio1\rerase disk virtio0 --dry\r")?;
+    session.sees("adkos: process 9 says error: that is the install image's own disk")?;
+    session.expect("adkos: process 9 says virtio0 holds an adkos volume")?;
+    session.type_serial("erase disk virtio0\r")?;
+    session.expect("adkos: process 9 says this erases virtio0 (2684354560 bytes)")?;
+    session.type_serial("0000\r")?;
+    session.sees("adkos: process 9 says error: what was typed does not name that disk")?;
+    if slots::volume_headers(target)? != headers {
+        return Err("the disk changed before it was confirmed".into());
+    }
+    session.type_serial("erase disk virtio0\r")?;
+    session.expect("adkos: process 9 says this erases virtio0")?;
+    session.type_serial("et01\r")?;
+    session.sees("adkos: process 9 says erased virtio0")?;
+    session.type_serial("erase disk virtio0 --dry\r")?;
+    session.expect("adkos: process 9 says virtio0 holds no adkos volume")?;
+    drop(session);
+    slots::is_erased(target, at)
 }
 
 /// The disk installed in `no-iommu` mode at `disk` opens with its password
@@ -5348,7 +5416,7 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     let mut worn = machine.clone().disk_error(error).boot()?;
     opens_the_disk(&mut worn, DISK_PASSWORD)?;
     worn.expect("adkos: process 9 says this disk takes no writes")?;
-    worn.sees("adkos: process 14 says files cannot record the boot counter in the volume")?;
+    worn.sees("adkos: process 14 says files cannot write in the volume")?;
     worn.reject("files ok")?;
     worn.type_serial(&format!("{code}\r"))?;
     worn.expect("adkos: process 9 says disk open")?;
@@ -5376,6 +5444,47 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     again.type_serial("get /note\r")?;
     again.expect(&format!("{SHELL_SAYS}kept"))?;
     unlocks_the_first_user(&mut again)
+}
+
+/// Without a TPM no counter tells an older copy apart, so a disk that takes no
+/// writes opens with its password, says that it is only read, and so does an
+/// account of it.
+fn reads_a_disk_that_takes_no_writes_without_a_tpm(esp: &Path) -> Result {
+    let new = Machine::new(esp.to_path_buf());
+    let machine = new.clone().kept_disk();
+    let mut first = new.boot()?;
+    opens_the_scratch_disk(&mut first)?;
+    first.expect(SHELL_READY)?;
+    first.type_serial(&format!(
+        "set /note text=kept\rnew user dan\r{DISK_PASSWORD}\r"
+    ))?;
+    first.expect("adkos: process 9 says created dan")?;
+    let once = shown_code(&mut first, "adkos: process 9 says first unlock code ", 49)?;
+    first.type_serial(&format!("unlock user dan\r{once}\rdanpass11\rdanpass11\r"))?;
+    first.expect("adkos: process 9 says unlocked dan")?;
+    first.type_serial("set ~/note text=theirs\rget ~/note\r")?;
+    first.expect(&format!("{SHELL_SAYS}theirs"))?;
+    drop(first);
+    let error = qemu::DiskError {
+        write: true,
+        sector: None,
+        once: false,
+    };
+    let mut worn = machine.disk_error(error).boot()?;
+    opens_the_scratch_disk(&mut worn)?;
+    worn.expect("adkos: process 9 says disk open, only to be read on this boot")?;
+    worn.sees("adkos: process 14 says files cannot write in the volume")?;
+    worn.sees("adkos: process 14 says files serves the volume to be read only")?;
+    worn.sees("adkos: process 18 says users ok tpm=no")?;
+    worn.expect(SHELL_READY)?;
+    worn.type_serial("get /note\rset /new text=lost\r")?;
+    worn.expect(&format!("{SHELL_SAYS}kept"))?;
+    worn.expect("the volume takes no changes")?;
+    worn.type_serial("unlock user dan\rdanpass11\rget ~/note\rset ~/new text=lost\r")?;
+    worn.expect("adkos: process 9 says unlocked dan")?;
+    worn.expect(&format!("{SHELL_SAYS}theirs"))?;
+    worn.expect("on this boot it can only be read")?;
+    Ok(())
 }
 
 /// A new TPM needs the disk sealed again, and the disk refuses the header with
@@ -6045,6 +6154,12 @@ fn rejects_tampered_initrd(esp: &Path) -> Result {
     session.reject("adkos: hello")
 }
 
+/// The status of a machine check bank: valid, uncorrected, enabled and with
+/// the CPU's state lost.
+const UNCORRECTED_ERROR: u64 = 0b1011_0010 << 56;
+/// The interrupt flag of RFLAGS.
+const INTERRUPTS_ON: u64 = 1 << 9;
+
 fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), format!("fault={fault}\n"))?;
     let mut session = boot(esp, 128)?;
@@ -6054,6 +6169,68 @@ fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
         Some(missing) => Err(format!("exception report {report:?} lacks {missing:?}").into()),
         None => Ok(()),
     }
+}
+
+/// A kernel that fails stops every CPU, leaves its report for a while and
+/// restarts the machine, each time.
+fn restarts_once_the_kernel_fails(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "fault=null-deref\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).cpus(4).restarts().boot()?;
+    for _ in 0..2 {
+        session.expect("adkos-boot: kernel at")?;
+        session.expect("adkos: exception page-fault")?;
+        session.expect("adkos: restarting the machine")?;
+        every_cpu_stopped(&session)?;
+    }
+    if session.triple_faulted() {
+        return Err("the reset register does not restart the machine".into());
+    }
+    Ok(())
+}
+
+/// A failure of the hardware restarts the machine whatever CPU it hits, the
+/// boot CPU or one the kernel started, with a program running or not.
+fn restarts_on_a_machine_check(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).cpus(2).restarts().boot()?;
+    for cpu in [1, 0] {
+        session.expect("adkos: drivers started")?;
+        session.monitor(&format!("mce {cpu} 1 {UNCORRECTED_ERROR:#x} 5 0 0"))?;
+        session.expect("adkos: exception machine-check")?;
+        session.expect("adkos: restarting the machine")?;
+    }
+    if session.triple_faulted() {
+        return Err("a CPU shut down on a machine check".into());
+    }
+    session.expect("adkos-boot: kernel at").map(drop)
+}
+
+fn stays_stopped_once_the_kernel_fails_in_test_mode(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest fault=null-deref\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).cpus(4).restarts().boot()?;
+    session.expect("adkos: exception page-fault")?;
+    let restarted = session.expect_within(Duration::from_secs(2), "adkos: restarting")?;
+    if restarted.is_some() {
+        return Err("the machine restarts in test mode".into());
+    }
+    every_cpu_stopped(&session)
+}
+
+/// Every CPU has its interrupts masked at each look, which a CPU that runs
+/// programs or idles has only for moments.
+fn every_cpu_stopped(session: &Session) -> Result {
+    for _ in 0..5 {
+        thread::sleep(Duration::from_millis(100));
+        let registers = session.monitor("info registers -a")?;
+        let flags: Vec<_> = registers
+            .split_whitespace()
+            .filter_map(|field| field.strip_prefix("RFL="))
+            .map(|flags| u64::from_str_radix(flags, 16))
+            .collect::<std::result::Result<_, _>>()?;
+        if flags.len() != 4 || flags.iter().any(|flags| flags & INTERRUPTS_ON != 0) {
+            return Err(format!("a CPU still runs: flags={flags:x?}").into());
+        }
+    }
+    Ok(())
 }
 
 /// An NMI on the first instruction of an entry finds the root and the stack

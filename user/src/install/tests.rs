@@ -7,7 +7,7 @@ use adkos_gpt::installed::{self, ALIGN, Mode, SLOT_BLOCKS, STAGING_BLOCKS};
 use adkos_protocols::block::Bus;
 use adkos_serve::block::Identity;
 
-use super::{Found, Text, confirms, layout, parts, sole};
+use super::{Failure, Found, Text, choose, confirms, layout, parts, sole};
 
 fn disk(name: &str, sectors: u64, model: &[u8], serial: &[u8]) -> Found {
     let mut text = Text::new();
@@ -42,6 +42,25 @@ fn a_disk_is_confirmed_by_what_tells_it_apart() {
         disk("nvme1", 100, b"Disk", b"ABCDE"),
     ];
     assert_eq!(same[0].confirmation(&same), None);
+}
+
+#[test]
+fn a_disk_is_chosen_by_its_name_unless_it_is_the_images_own_or_like_another() {
+    let mut disks = [
+        disk("nvme0", 100, b"Disk A", b"S4EWNX0R123456"),
+        disk("nvme1", 100, b"Disk B", b""),
+        disk("nvme2", 100, b"Disk B", b""),
+    ];
+    assert_eq!(choose(&disks, "nvme"), Err(Failure::NotFound));
+    assert_eq!(choose(&disks, "nvme0"), Err(Failure::NoImage));
+    disks[2].own = true;
+    assert_eq!(choose(&disks, "nvme0"), Ok((0, &b"3456"[..])));
+    assert_eq!(choose(&disks, "nvme1"), Err(Failure::Alike));
+    assert_eq!(choose(&disks, "nvme2"), Err(Failure::Own));
+    disks[2].sectors = 200;
+    assert_eq!(choose(&disks, "nvme1"), Ok((1, &b"Disk B"[..])));
+    disks[1].own = true;
+    assert_eq!(choose(&disks, "nvme0"), Err(Failure::NoImage));
 }
 
 #[test]
@@ -140,12 +159,14 @@ fn every_install_failure_says_what_happened() {
         Failure::Alike,
         Failure::TooSmall,
         Failure::Failed,
+        Failure::NoImage,
     ];
     let texts: std::vec::Vec<&str> = all.iter().map(|&failure| super::explain(failure)).collect();
     for (index, text) in texts.iter().enumerate() {
         assert!(!texts[..index].contains(text), "{text} is said twice");
         assert!(text.is_ascii() && !text.contains('\n'), "{text}");
     }
+    assert!(!texts.iter().any(|text| text.contains("newer than")));
     assert_eq!(
         super::explain(Failure::Own),
         "that is the install image's own disk; pick another from ls disk"

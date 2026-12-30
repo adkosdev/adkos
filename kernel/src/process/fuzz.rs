@@ -8,6 +8,7 @@ use std::vec::Vec;
 
 use adkos_bytes::le;
 
+use super::tests::{unread_match, waiters_match};
 use super::*;
 
 /// The system as host tests build it, on standard mutexes.
@@ -433,7 +434,7 @@ fn random_system_calls_never_panic_or_leak() {
                     machine.store(3, given);
                 }
             }
-            assert!(super::tests::waiters_match(&system));
+            assert!(waiters_match(&system) && unread_match(&system));
         }
         let ids: Vec<u32> = system.processes.keys().collect();
         for id in ids {
