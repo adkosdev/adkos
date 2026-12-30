@@ -111,9 +111,9 @@ impl Header {
     /// `last_block` keeps there: the primary, before `alternate`, with its
     /// entries before the usable blocks, or the backup after it with them
     /// after.
-    fn is_copy_at(&self, at: u64, alternate: u64, last_block: u64) -> bool {
+    fn is_copy_at(&self, at: u64, alternate: u64) -> bool {
         self.alternate == alternate
-            && self.last_usable < last_block
+            && self.last_usable < at.max(alternate)
             && if at < alternate {
                 self.entries < self.first_usable
             } else {
@@ -413,6 +413,29 @@ impl<'a> Table<'a> {
         (copies[0].is_some() || copies[1].is_some()).then_some(Self { copies })
     }
 
+    /// The table as its primary copy alone says it, also when the disk ends
+    /// elsewhere than where that copy places the other, as after a disk is
+    /// copied whole onto one of another size.
+    pub fn primary(disk: &mut impl Disk, buffer: &'a mut [u8]) -> Option<Self> {
+        let mut block = [0; BLOCK];
+        if !disk.read(1, &mut block) {
+            return None;
+        }
+        let alternate = Header::parse(&block, 1)?.alternate;
+        let copy = read_copy(disk, 1, alternate, buffer)?;
+        Some(Self {
+            copies: [Some(copy), None],
+        })
+    }
+
+    /// The table as its backup copy alone says it.
+    pub fn backup(disk: &mut impl Disk, buffer: &'a mut [u8]) -> Option<Self> {
+        let copy = read_copy(disk, disk.last_block(), 1, buffer)?;
+        Some(Self {
+            copies: [None, Some(copy)],
+        })
+    }
+
     fn first(&self) -> Option<(&Header, &[u8])> {
         self.copies
             .iter()
@@ -574,8 +597,7 @@ fn read_copy<'a>(
     if !disk.read(at, &mut block) {
         return None;
     }
-    let header = Header::parse(&block, at)
-        .filter(|header| header.is_copy_at(at, alternate, disk.last_block()))?;
+    let header = Header::parse(&block, at).filter(|header| header.is_copy_at(at, alternate))?;
     let entries = buffer.get_mut(..header.entries_len())?;
     let mut whole = [0; BLOCK];
     for (index, chunk) in entries.chunks_mut(BLOCK).enumerate() {

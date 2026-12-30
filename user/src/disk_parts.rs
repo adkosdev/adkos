@@ -16,6 +16,10 @@ use crate::block::{MAX_SECTORS, SECTOR};
 use crate::volume_mount::{Part, System};
 use crate::{Error, Text};
 
+mod erasing;
+
+pub use erasing::{contents, erase};
+
 const BLOCK_BYTES: u64 = BLOCK as u64;
 const _: () = assert!(BLOCK == SECTOR);
 const _: () = assert!(disk::UNIT.is_multiple_of(BLOCK));
@@ -29,6 +33,16 @@ pub trait Driver {
     fn transfer(&self, write: bool, sector: u64, data: &mut [u8]) -> bool;
     /// Puts every write answered so far on stable storage.
     fn flush(&self) -> bool;
+}
+
+impl<D: Driver> Driver for &D {
+    fn transfer(&self, write: bool, sector: u64, data: &mut [u8]) -> bool {
+        (**self).transfer(write, sector, data)
+    }
+
+    fn flush(&self) -> bool {
+        (**self).flush()
+    }
 }
 
 /// The part of a disk `files` uses: the whole disk, or the data partition of
@@ -64,11 +78,7 @@ pub fn split<C: Driver>(
     token: u64,
     system: &impl System,
 ) -> (Span<C>, Option<Staging<C>>) {
-    let mut whole = Span {
-        client: Rc::new(client),
-        start: 0,
-        len: sectors,
-    };
+    let mut whole = Span::whole(client, sectors);
     let mut buffer = alloc::vec![0; TABLE_BUFFER];
     let Some(mut table) = Table::load(&mut whole, &mut buffer) else {
         return (whole, None);
@@ -124,6 +134,24 @@ fn confirm<C: Driver>(
 }
 
 impl<C: Driver> Span<C> {
+    /// The whole disk of `sectors` that `client` drives.
+    fn whole(client: C, sectors: u64) -> Self {
+        Self {
+            client: Rc::new(client),
+            start: 0,
+            len: sectors,
+        }
+    }
+
+    /// The `len` blocks from `start` on, less those past the end of this span.
+    fn within(&self, start: u64, len: u64) -> Self {
+        Self {
+            client: Rc::clone(&self.client),
+            start: self.start.saturating_add(start),
+            len: len.min(self.len.saturating_sub(start)),
+        }
+    }
+
     /// Where the `bytes` from `block` on lie on the disk, when all of them
     /// are inside.
     fn place(&self, block: u64, bytes: usize) -> Option<u64> {

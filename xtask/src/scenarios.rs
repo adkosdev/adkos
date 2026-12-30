@@ -3787,7 +3787,7 @@ fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
 /// and warned of by the kernel, and is set up and sealed in that mode, with
 /// a warning that its TPM, a chip with no EK certificate, is unproven; the
 /// firmware forgets its boot options first, which OVMF would otherwise try
-/// its own shell before.
+/// its own shell before. Last, the install image erases that disk.
 fn boots_the_install_image(esp: &Path) -> Result {
     let target = esp.with_extension("target.img");
     fs::File::create(&target)?.set_len(5 << 29)?;
@@ -3854,7 +3854,50 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos: process 18 says users sealed bank=")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     drop(session);
-    opens_and_refuses_another_mode(esp, &disk, &code)
+    opens_and_refuses_another_mode(esp, &disk, &code)?;
+    erases_the_installed_disk(esp, &disk, &target)
+}
+
+/// The install image erases the disk installed at `disk`, moved to `target`,
+/// once its end is typed: neither copy of its volume's header is left, and its
+/// table, primary and backup, holds no partition.
+fn erases_the_installed_disk(esp: &Path, disk: &Path, target: &Path) -> Result {
+    fs::rename(disk, target)?;
+    let headers = slots::volume_headers(target)?;
+    if !headers.iter().any(|&byte| byte != 0) {
+        return Err("the installed disk has no volume to erase".into());
+    }
+    let machine = Machine::new(esp.to_path_buf())
+        .tpm()
+        .certified_by(None)
+        .kept_disk()
+        .other_disk(target.to_path_buf())
+        .modern_virtio()
+        .virtio_disk()
+        .iommu(None);
+    fs::remove_file(machine.variables())?;
+    let at = slots::header_sector(target, 0)?;
+    slots::write_install_image(disk, esp)?;
+    let mut session = machine.boot()?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.type_serial("erase disk virtio1\rerase disk virtio0 --dry\r")?;
+    session.sees("adkos: process 9 says error: that is the install image's own disk")?;
+    session.expect("adkos: process 9 says virtio0 holds an adkos volume")?;
+    session.type_serial("erase disk virtio0\r")?;
+    session.expect("adkos: process 9 says this erases virtio0 (2684354560 bytes)")?;
+    session.type_serial("0000\r")?;
+    session.sees("adkos: process 9 says error: what was typed does not name that disk")?;
+    if slots::volume_headers(target)? != headers {
+        return Err("the disk changed before it was confirmed".into());
+    }
+    session.type_serial("erase disk virtio0\r")?;
+    session.expect("adkos: process 9 says this erases virtio0")?;
+    session.type_serial("et01\r")?;
+    session.sees("adkos: process 9 says erased virtio0")?;
+    session.type_serial("erase disk virtio0 --dry\r")?;
+    session.expect("adkos: process 9 says virtio0 holds no adkos volume")?;
+    drop(session);
+    slots::is_erased(target, at)
 }
 
 /// The disk installed in `no-iommu` mode at `disk` opens with its password

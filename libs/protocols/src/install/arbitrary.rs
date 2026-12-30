@@ -12,13 +12,24 @@ use super::*;
 
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true, true]) {
             1 => Self::Own,
             2 => Self::Unconfirmed,
             3 => Self::Alike,
             4 => Self::TooSmall,
             5 => Self::Failed,
+            6 => Self::NoImage,
             _ => Self::NotFound,
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for Contents {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Volume,
+            2 => Self::Unlisted,
+            _ => Self::None,
         }
     }
 }
@@ -88,10 +99,29 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for InstallResponse<'a> {
     }
 }
 
+impl<'a> wire::arbitrary::Arbitrary<'a> for EraseRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            confirmation: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            dry: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for EraseResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            held: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true]) {
+        match source.pick(&[true, true, true]) {
             1 => Self::Install(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Erase(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Disks(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
