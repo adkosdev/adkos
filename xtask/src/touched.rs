@@ -218,6 +218,12 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_file_has_only_its_package_as_owner() {
+        let changed = ["libs/fs/src/lib.rs", "Cargo.toml"].map(str::to_owned);
+        assert_eq!(owners(&changed, &workspace()), ["fs".to_owned()].into());
+    }
+
+    #[test]
     fn the_innermost_package_owns_a_file() {
         assert_eq!(
             reached_by(&["libs/wire/derive/src/lib.rs"]),

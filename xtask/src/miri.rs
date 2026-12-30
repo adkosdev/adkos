@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, size, touched};
+use crate::{Result, USAGE, age, build, nightly_cargo, nightly_toolchain, run, size, touched};
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
@@ -228,11 +228,16 @@ pub fn miri(options: &Options) -> Result {
     tested.and(run(&mut doc_tests))
 }
 
-/// Runs only the tests that the changes since `rev` add, and fails if one is
-/// too slow to go without a line in `TIMES`.
+/// Runs only the tests that the commits since the merge base with `rev` add,
+/// and those of the same name in the packages they touch, and fails if one
+/// is too slow to go without a line in `TIMES`.
 fn miri_added(rev: &str) -> Result {
-    let added = added_functions(rev)?;
-    let changed = touched::changed(rev, PACKAGES)?;
+    if !age::git(&["status", "--porcelain", "--", "*.rs"])?.is_empty() {
+        return Err("miri --added only sees commits: commit the changed .rs files first".into());
+    }
+    let base = age::merge_base(rev)?;
+    let added = added_functions(&base)?;
+    let changed = touched::changed(&base, PACKAGES)?;
     if added.is_empty() || changed.is_empty() {
         println!("miri: no change adds a test to a package with Miri tests");
         return Ok(());
@@ -242,8 +247,7 @@ fn miri_added(rev: &str) -> Result {
         .iter()
         .flat_map(|package| ["--package", *package])
         .collect();
-    let mut tests = listed_tests(&toolchain, &packages)?;
-    tests.retain(|(_, name)| added.contains(function_of(name)));
+    let tests = named(listed_tests(&toolchain, &packages)?, &added);
     if tests.is_empty() {
         println!("miri: no change adds a test that runs under Miri");
         return Ok(());
@@ -252,6 +256,12 @@ fn miri_added(rev: &str) -> Result {
     let filter = ["--filterset", &filterset(&tests)];
     let measured = run_tests(&toolchain, &packages, &tests, &filter, &times)?;
     refuse_unlisted(&times, &measured, &added)
+}
+
+/// The tests of `listed` whose function is one of `functions`.
+fn named(mut listed: Vec<Test>, functions: &BTreeSet<String>) -> Vec<Test> {
+    listed.retain(|(_, name)| functions.contains(function_of(name)));
+    listed
 }
 
 /// Runs `tests`, which `filter` selects from those of `packages`, and
@@ -940,6 +950,20 @@ mod tests {
              slow-timeout = { period = \"60s\", terminate-after = 5 }\n\n"
         );
         assert_eq!(overrides(&part[2..], &times), "");
+    }
+
+    #[test]
+    fn added_tests_are_found_by_their_function_in_any_module() {
+        let listed = vec![
+            test("b", "tests::new"),
+            test("b", "new"),
+            test("b", "new::old"),
+            test("b", "tests::newer"),
+        ];
+        assert_eq!(
+            named(listed, &["new".to_owned()].into()),
+            [test("b", "tests::new"), test("b", "new")]
+        );
     }
 
     #[test]
