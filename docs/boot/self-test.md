@@ -201,8 +201,16 @@ encrypting the eight 512-byte blocks of 4 KiB with AES-256-XTS, timed 1,000 time
 in the same form (`xts-4k-ns`),
 mapping a page of shared memory and unmapping it, timed 1,000 times in the
 same form (`memory-map-ns`),
-how long the USB driver crashed on purpose took to serve its stick again,
-once (`xhci-restart-ms`, left out when none came back),
+how long the USB driver crashed on purpose took to serve its stick again, in
+milliseconds: after its first crash (`xhci-restart-ms`, left out when it did
+not come back) and, in the same form, after each of its ten
+(`xhci-restarts-ms`, left out unless it came back from all), most of it the
+controller's reset and the search of its ports,
+how long a service that drives nothing took to answer again after a crash,
+timed 10 times in the same form (`service-restart-ns`, `none` when it did not
+answer once): what the kernel needs to end a program and start it again, the
+two lines it writes meanwhile among it, which on a slow serial port take
+longer than the rest,
 and the key unwrap of an account unlock, timed 10 times in the same form
 (`unlock-ns`): Argon2id over a password at the cost a real account uses,
 then the unwrap, on a throwaway record `selftest` wraps itself, so no
@@ -400,24 +408,32 @@ controller, finds the stick and serves the same channel, and its keyboard types
 again, which the `shows_every_check_in_selftest` scenario checks in the shell. `selftest` reads the
 log until the kernel says it restarted that process and the driver says
 whether it serves a zone, 60 seconds at most, then opens the zone anew and looks
-for the header of the first report where it was written, and adds a second
-report, the same but for the `restart` and `interrupts` proofs, `xhci-restart-ms` and the lines
+for the header of the first report where it was written. It does so ten
+times, or until one goes wrong, and adds a second
+report, the same but for the `restart` and `interrupts` proofs, `xhci-restart-ms`, `xhci-restarts-ms` and the lines
 the log got from the forged interrupt on. `restart` is `attack:` when the driver crashed
-once and came back, that header was there and no other process was killed
+ten times and came back from each, that header was there every time and no other process was killed
 meanwhile, `failed:` with what went wrong otherwise, and `untested:` when the
 log shows no crash (`adkos_report::crash`). The first report says that a later
 one follows, and its summary is also written to the console before the crash,
 so a machine whose driver does not come back still keeps both; the last
 summary on the console then says `failed:`, unless the driver hangs or crashes
-again while it answers `selftest`, which then waits for ever. Each such boot takes the room of two
+again while it answers `selftest`, which then waits up to an hour. Each such boot takes the room of two
 reports in the zone, and the last one is the one to compare.
 
 Only a driver that said `blocked-dma=yes` is crashed: while it is down the
 controller may still run, and only an IOMMU seen to block it keeps it from
 the memory the driver gave back. Without a stick, without such a driver, when
 it had already crashed on its own, when the first report could not be saved
-or when the boot log is nearly full (past 192 KiB), nothing is crashed and
+or when the boot log is nearly full (past 128 KiB), nothing is crashed and
 `restart` is `untested:` with the reason. The other drivers are not crashed.
+
+Before the first report `selftest` also crashes a service ten times: a second
+`fault` program, started in test mode only, that sends back what it is sent.
+`selftest` tells it to crash and at once sends it a message, which waits in
+the channel until the kernel has started the program again and it answers.
+When one answer does not come within 5 seconds, `restart` is `failed:`
+whatever becomes of the driver.
 
 ### A long test
 
@@ -510,7 +526,7 @@ differs, or that only one has, as `section.key: before -> after`, and
 fails when a change is worse (`Change::is_worse`): a check that passed and
 no longer does, more failed checks, or a time in milliseconds (a key ending
 in `-ms`) or the memory the base uses (`base-used-kib`) more than 25 %
-larger. Times and memory only compare boots of the same machine.
+larger; how a time spread (`min:<n>,...`) is shown but never judged. Times and memory only compare boots of the same machine.
 
 ## Boot screen
 
