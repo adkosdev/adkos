@@ -268,8 +268,9 @@ impl Editor {
         if let Some(from) = self.changed.take() {
             self.redraw(cursor, len, from, echo);
         } else {
-            let direction = if self.cell() > cursor { b'C' } else { b'D' };
-            move_cursor(echo, self.cell().abs_diff(cursor), direction);
+            let now = self.cell();
+            move_cursor(echo, now.saturating_sub(cursor), b'C');
+            move_cursor(echo, cursor.saturating_sub(now), b'D');
         }
         false
     }

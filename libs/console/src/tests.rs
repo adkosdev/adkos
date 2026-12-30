@@ -265,6 +265,7 @@ fn a_line_tells_of_text_it_does_not_have_until_it_is_replaced() {
         ("rm a\x1b1", b"rm a", Some(Character)),
         ("rm a\x1b[é", b"rm a", Some(Character)),
         ("rm a\x1b\x1b[Db", b"rm ba", None),
+        ("rm\x1b[H\x7f\x1b[D\x1b[F\x1b[Ca", b"rma", None),
         ("\t\x1b[A", b"ls", None),
         ("\t\x1b[A\x1b[B\t", b"", Some(Character)),
     ] {

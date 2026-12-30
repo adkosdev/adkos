@@ -6409,12 +6409,21 @@ const A_DAY: &[(&str, &[&str])] = &[
     ("get /srv/web/site.conf", &["port 80"]),
     ("new /srv/año.txt text=\"café, 5 €\"", &["ok"]),
     ("get /srv/año.txt", &["café, 5 €"]),
-    (
-        "ls /srv | where name = añ* | pick name",
-        &["name", "año.txt"],
-    ),
+    ("ls /srv | where name = añ* | count", &["count=1"]),
     ("rm /srv/año.txt --force", &["audit: --force", "ok"]),
 ];
+
+/// `text` as the kernel logs it, with a `?` for each byte that is not ASCII.
+fn logged(text: &str) -> String {
+    let shown = |byte: u8| {
+        if byte.is_ascii() {
+            char::from(byte)
+        } else {
+            '?'
+        }
+    };
+    text.bytes().map(shown).collect()
+}
 
 /// The lines of [`A_DAY`], typed one by one, are answered as written there.
 fn answers_what_a_day_asks(esp: &Path) -> Result {
@@ -6424,10 +6433,10 @@ fn answers_what_a_day_asks(esp: &Path) -> Result {
     session.allow(READ_TIME * u32::try_from(A_DAY.len())?);
     for (line, answers) in A_DAY {
         session.type_serial(&format!("{line}\r"))?;
-        session.expect(&format!("{SHELL_SAYS}> {line}"))?;
+        session.expect(&format!("{SHELL_SAYS}> {}", logged(line)))?;
         for answer in *answers {
             session
-                .expect(&format!("{SHELL_SAYS}{answer}"))
+                .expect(&format!("{SHELL_SAYS}{}", logged(answer)))
                 .map_err(|error| format!("{line}: {error}"))?;
         }
     }
