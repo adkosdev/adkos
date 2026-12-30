@@ -51,14 +51,109 @@ fn a_keyboard_endpoint_is_never_the_control_endpoint_or_empty() {
 }
 
 #[test]
-fn translates_usages_with_shift() {
-    assert_eq!(translate(0x04, false), Some(b'a'));
-    assert_eq!(translate(0x1d, true), Some(b'Z'));
-    assert_eq!(translate(0x27, false), Some(b'0'));
-    assert_eq!(translate(0x1e, true), Some(b'!'));
-    assert_eq!(translate(0x28, false), Some(b'\n'));
-    assert_eq!(translate(0x38, true), Some(b'?'));
-    assert_eq!(translate(0x3a, false), None);
+fn a_key_sends_what_is_printed_on_it_with_and_without_shift() {
+    for (usage, plain, shift) in [
+        (0x04, b"a", b"A"),
+        (0x1d, b"z", b"Z"),
+        (0x1e, b"1", b"!"),
+        (0x27, b"0", b")"),
+        (0x28, b"\n", b"\n"),
+        (0x2a, b"\x08", b"\x08"),
+        (0x2b, b"\t", b"\t"),
+        (0x2c, b" ", b" "),
+        (0x31, b"\\", b"|"),
+        (0x32, b"\\", b"|"),
+        (0x33, b";", b":"),
+        (0x38, b"/", b"?"),
+        (0x54, b"/", b"/"),
+        (0x58, b"\n", b"\n"),
+        (0x59, b"1", b"1"),
+        (0x62, b"0", b"0"),
+        (0x63, b".", b"."),
+        (0x64, b"<", b">"),
+    ] {
+        assert_eq!(sent(usage, false, false), plain, "{usage:#x}");
+        assert_eq!(sent(usage, true, false), shift, "{usage:#x}");
+    }
+}
+
+/// Escape, the function keys and the locks send nothing, since nothing is
+/// printed of them that a line could lose.
+#[test]
+fn every_key_that_writes_sends_something() {
+    let silent: Vec<u8> = (4..=0x89)
+        .filter(|&usage| sent(usage, false, false).is_empty())
+        .collect();
+    let not_text = [0x29]
+        .into_iter()
+        .chain(0x39..=0x49)
+        .chain([0x4b, 0x4e, 0x53]);
+    let beyond = (0x65..=0x84).chain([0x86, 0x88]);
+    assert_eq!(silent, not_text.chain(beyond).collect::<Vec<_>>());
+    for usage in [0x85, 0x87, 0x89] {
+        assert!(!sent(usage, true, false).is_ascii(), "{usage:#x}");
+    }
+}
+
+/// Both keyboards send the same: every usage that sends something but 0x32,
+/// which a PS/2 keyboard tells of as 0x31, has a scancode of its own.
+#[test]
+fn a_ps2_keyboard_has_the_same_keys() {
+    let codes = (0..=u8::MAX).flat_map(|code| [(code, false), (code, true)]);
+    let mut usages: Vec<u8> = codes
+        .filter_map(|(code, extended)| usage_of(code, extended))
+        .collect();
+    usages.sort_unstable();
+    let sending: Vec<u8> = (0..=u8::MAX)
+        .filter(|&usage| usage != 0x32 && !sent(usage, false, false).is_empty())
+        .collect();
+    assert_eq!(usages, sending);
+}
+
+/// A keyboard says anything: each of its six keys sends one short sequence
+/// at most, and every scancode is a key or nothing.
+#[test]
+fn any_report_and_any_scancode_send_a_few_bytes() {
+    for modifiers in 0..=u8::MAX {
+        for usage in 0..=u8::MAX {
+            let mut keys = 0;
+            let report = [modifiers, 0, usage, usage, usage, usage, usage, usage];
+            pressed(&[0; 8], &report, |_| keys += 1);
+            assert!(keys <= 6 * 4, "{usage:#x}");
+        }
+    }
+    for code in 0..=u8::MAX {
+        for extended in [false, true] {
+            let usage = usage_of(code, extended);
+            assert!(usage.is_none_or(|usage| !sent(usage, false, false).is_empty()));
+        }
+    }
+}
+
+#[test]
+fn a_ps2_keyboard_types_its_rows_in_order() {
+    let typed = |codes: core::ops::RangeInclusive<u8>, shifted| -> Vec<u8> {
+        codes
+            .filter_map(|code| usage_of(code, false))
+            .flat_map(|usage| sent(usage, shifted, false).iter().copied())
+            .collect()
+    };
+    assert_eq!(
+        typed(1..=0x39, false),
+        b"1234567890-=\x08\tqwertyuiop[]\nasdfghjkl;'`\\zxcvbnm,./* "
+    );
+    assert_eq!(
+        typed(1..=0x39, true),
+        b"!@#$%^&*()_+\x08\tQWERTYUIOP{}\nASDFGHJKL:\"~|ZXCVBNM<>?* "
+    );
+    assert_eq!(typed(0x3a..=0x7f, false), b"789-456+1230.<\xff\xff\xff");
+    let extended = [0x1c, 0x35, 0x47, 0x48, 0x4b, 0x4d, 0x4f, 0x50, 0x53];
+    let sent: Vec<u8> = extended
+        .into_iter()
+        .filter_map(|code| usage_of(code, true))
+        .flat_map(|usage| sent(usage, false, false).iter().copied())
+        .collect();
+    assert_eq!(sent, b"\n/\x1b[H\x1b[A\x1b[D\x1b[C\x1b[F\x1b[B\x1b[3~");
 }
 
 #[test]

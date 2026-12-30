@@ -1534,6 +1534,10 @@ impl Session {
                 '|' => "shift-backslash",
                 '>' => "shift-dot",
                 '=' => "equal",
+                '\t' => "tab",
+                '*' => "kp_multiply",
+                '+' => "kp_add",
+                '<' => "less",
                 '\x03' => "ctrl-c",
                 key => &key.to_string(),
             };

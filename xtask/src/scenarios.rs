@@ -2453,7 +2453,18 @@ fn stops_a_program(session: &mut Session) -> Result {
     session.expect("process 9 says stopped")?;
     session.press_keys("get sys mem free\n")?;
     session.expect("process 9 says > get sys mem free")?;
+    presses_the_keys_of_every_keyboard(session)?;
     session.reject("> get sys lost")
+}
+
+/// The keypad and the key that European keyboards add write, and Tab, which
+/// a line does not hold, is not lost with no word.
+fn presses_the_keys_of_every_keyboard(session: &mut Session) -> Result {
+    session.press_keys("get *+<\n")?;
+    session.expect("process 9 says > get *+<")?;
+    session.press_keys("rm lost\tname\n")?;
+    session.expect("process 9 says error: nothing was done: the line has")?;
+    Ok(())
 }
 
 fn runs_programs(session: &mut Session) -> Result {
@@ -3686,6 +3697,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.sees("adkos: process 9 says > run fault 5")?;
     session.press_keys("\x03")?;
     session.sees("adkos: process 9 says stopped")?;
+    presses_the_keys_of_every_keyboard(&mut session)?;
     session.reject("panic")
 }
 
