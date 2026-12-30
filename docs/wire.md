@@ -6,12 +6,12 @@ Every system protocol is described once, in an `.adl` file under `idl/`, and
 language that reads and writes these bytes can talk to the system, without
 Rust and without a runtime of ours.
 
-`echo`, `file`, `sealed`, `account`, `volume`, `install`, `screen`, `input`,
+`echo`, `file`, `directory`, `open_file`, `program`, `sealed`, `account`, `volume`, `install`, `screen`, `input`,
 `socket`, `block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format, and every protocol served today runs on it. The
 others (`device`, the buses, the unserved device classes, `health`, `firmware`,
-`terminal`, `launch`, `program`, `byte_stream`, `internet` and its
-sockets, `directory`, `open_file`, `time`, `surfaces`, `surface`, `window_input`, `pointer`, `accessibility`, `transfer` and `offer`) are defined in the IDL and are served on it when their servers come.
+`terminal`, `launch`, `byte_stream`, `internet` and its
+sockets, `time`, `surfaces`, `surface`, `window_input`, `pointer`, `accessibility`, `transfer` and `offer`) are defined in the IDL and are served on it when their servers come.
 
 ## Messages
 

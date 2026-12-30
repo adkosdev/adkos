@@ -3,8 +3,7 @@
 /// from here, as `notes/today.txt`, and one that is empty, begins with `/` or
 /// has a part that is empty, `.` or `..` is a `bad_name`, as is a new name that the
 /// file system does not take. There are no links, so a path never leads
-/// elsewhere. `docs/files.md` says how `std` uses this. It takes the place of
-/// `file`, which programs use until this is served.
+/// elsewhere. `docs/files.md` says how `std` uses this.
 ///
 /// The channel is for the directory itself, not for its path: it stays when that
 /// one is moved, and tells `gone` once it is removed. The files that a user's own

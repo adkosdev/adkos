@@ -20,7 +20,7 @@ use adkos_user::{
 };
 
 use adkos_protocols::directory::Failure;
-use adkos_user::files::{Fault, How, Refusal, Rights};
+use adkos_user::files::{Fault, File, How, Refusal, Rights};
 
 use super::{FILES, NAMESPACE, NET, SCREEN, USERS};
 
@@ -104,6 +104,12 @@ pub fn read(path: &str, suffix: &[u8]) -> Result<Vec<u8>, Fault> {
     let name = [path.as_bytes(), suffix].concat();
     let name = core::str::from_utf8(&name).map_err(|_| Fault::Channel(Error::BadAddress))?;
     files::open(FILES, below(name), How::default(), Rights::READ)?.whole(LARGEST)
+}
+
+/// The file at `path`, to read and write it.
+pub fn open(path: &str) -> Result<File, Fault> {
+    let rights = Rights::READ.union(Rights::WRITE);
+    files::open(FILES, below(path), How::default(), rights)
 }
 
 /// The install service, which takes the place of files in install mode.

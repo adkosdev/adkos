@@ -156,12 +156,23 @@ fn run(
     reply: &mut [u8; MAX_MESSAGE],
     shell: &mut Terminal<impl Machine>,
 ) -> fmt::Result {
-    let child = match run_steps::start(&shell.device, launch) {
-        Ok(child) => child,
+    let file = match run_steps::open_lent(&shell.device, launch.grant.as_ref()) {
+        Ok(file) => file,
         Err(why) => return writeln!(shell, "error: {why}"),
     };
-    let mut program = Lent::new(shell.device.program(child), launch.grant, user);
+    let child = match run_steps::start(&shell.device, launch) {
+        Ok(child) => child,
+        Err(why) => {
+            if let Some(file) = file {
+                Programs::release(&shell.device, file);
+            }
+            return writeln!(shell, "error: {why}");
+        }
+    };
+    let program = shell.device.program(child);
+    let mut program = Lent::new(program, launch.grant.as_ref(), file, user);
     let followed = shell.follow(&mut program, reply);
+    program.close();
     program.lender().close();
     followed.say(shell)
 }

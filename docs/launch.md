@@ -1,8 +1,10 @@
 # Starting programs
 
-Four protocols, defined and not served yet. Today the shell starts programs
-itself with a system call and gives them one text
-([writing programs](programs.md)).
+Four protocols, of which only `lent` of `program` is served. Today the shell
+starts programs itself with a system call, gives them one text and answers on
+their channel to it: `lent` hands over what the line names after `with`, under
+the name `adkos.file`, `directory`, `stream` and `time` tell that there is none,
+and the other calls are unknown ([writing programs](programs.md)).
 
 - [`launch`](../idl/launch.adl): a launcher, a shell or a program that runs
   others asks for one to be started. The session serves it
@@ -84,7 +86,7 @@ on a date is in the zone data of the system, not here.
 
 ## Left open
 
-Until these protocols are served they may still change. They lack:
+Until these protocols are frozen they may still change. They lack:
 
 - How a program gets what its profile lets it reach, such as the network. `lent`
   never is that.

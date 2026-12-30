@@ -29,14 +29,21 @@ program can watch its own pressure with `adkos::pressure()`.
 | Call | What it does |
 |---|---|
 | `say!(...)` | writes a formatted line to the console |
-| `file::read()`, `file::write(bytes)` | read the first 3 KiB of, and replace, the file lent with `with <path>` or `with ~/...` |
-| `file::map()` | a snapshot of a file lent by its path (up to 1 MiB), copied into shared memory of the program's own and read with `read_bytes`, with the file's size |
-| `file::read_at(offset)`, `file::write_at(offset, bytes)` | read up to 3 KiB from `offset`, or write any length there in 2 KiB pieces (not atomic across pieces); a file lent from `~` holds at most 256 bytes and must stay UTF-8 text without NUL bytes |
+| `file()` | the file lent with `with <path>` or `with ~/...`, open to read and write, as `adkos::files::File`; it is given once, and there is none if the line lends no file |
+| `file.whole(most)`, `file.read(offset, &mut bytes)` | reads all of it, up to `most` bytes, or a piece of up to 4 KiB |
+| `file.replace(bytes)` | puts other bytes in the place of all that it holds; whoever reads it finds the old ones or the new ones, also after the power is cut |
+| `file.write_all(offset, bytes)` | writes at an offset, or at the end with `None`; not whole if it fails halfway |
+| `file.copy()` | a copy of a file lent by its path (up to 1 MiB), in shared memory of the program's own that `read_bytes` reads, with the file's size |
 | `Network::ask()` | asks for the network lent with `with net`; refused otherwise |
 | `network.resolve(name)` | resolves a name through DNS |
 | `network.connect(address, port)` | opens a TCP stream, closed when dropped |
 | `stream.write_all(bytes)`, `stream.read_to_end()` | sends and receives on that stream |
 | `Handle` | owns a raw handle and closes it when dropped |
+
+The shell opens the file before it starts the program, so a line that lends a
+file that is not there starts nothing. An item of a person's account, lent with
+`with ~/<name>`, is served by the shell as a file: it holds at most 256 bytes of
+UTF-8 text without NUL bytes, tells no date and takes no `copy`.
 
 Resolving, connecting, reading and writing block in the kernel until the
 network service answers, with no polling, and give up after 5 s with
