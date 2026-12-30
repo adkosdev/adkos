@@ -69,6 +69,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             "cpus=4 online=4 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
+    (
+        "boots_with_an_empty_options_file",
+        boots_with_an_empty_options_file,
+    ),
     ("boots_with_memory_above_4_gib", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -1211,6 +1215,14 @@ fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
 
 pub fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
+}
+
+/// An options file emptied rather than removed is a boot without options, not a file the loader
+/// cannot read.
+fn boots_with_an_empty_options_file(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "")?;
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    session.expect("adkos-boot: starting kernel").map(drop)
 }
 
 /// As [`boots`], on a machine reset `after` that long into a first boot:

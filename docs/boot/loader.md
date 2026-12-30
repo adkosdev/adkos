@@ -427,7 +427,8 @@ longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
 
 ## Boot options
 
-Space separated. Unknown options are reported and ignored. `fault=`,
+Space separated; an empty `\adkos\cmdline` is the same as none. Unknown options
+are reported and ignored. `fault=`,
 `stress` and `echo` are test options. `fault=` and `stress` are taken only
 in test mode, or in an image built with the kernel's `scenarios` feature, which only the boot
 scenarios and `cargo xtask run` build. Anywhere else the kernel ignores them
