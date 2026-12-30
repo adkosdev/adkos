@@ -47,13 +47,13 @@ pub(crate) fn check(
     let sleeper = (
         SLEEPER,
         "stress",
-        SLEEPS | run(milliseconds),
+        SLEEPS.saturating_add(run(milliseconds)),
         Expected::Exit,
     );
     let busy = run(milliseconds.saturating_add(LONGER));
     let load = LOAD
         .zip(0..hardware.online.saturating_mul(EACH))
-        .map(|(id, _)| (id, "stress", busy | u64::from(id), Expected::Exit));
+        .map(|(id, _)| (id, "stress", busy.saturating_add(id.into()), Expected::Exit));
     let processes: Vec<_> = load.chain([sleeper]).collect();
     let images = images(initrd, &processes)?;
     let ids: Vec<u32> = processes.iter().map(|&(id, ..)| id).collect();

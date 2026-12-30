@@ -1887,6 +1887,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakePlatform {
+        lock_cycles: Option<LockCycles>,
         console: String,
         memory: HashMap<u64, Box<[u8; FRAME_SIZE]>>,
         forgetful: bool,
@@ -2268,6 +2269,10 @@ mod tests {
 
         fn image_pages(&self, image: &[u8]) -> u64 {
             (image.len() as u64).div_ceil(FRAME_SIZE as u64)
+        }
+
+        fn take_lock_cycles(&mut self) -> Option<LockCycles> {
+            self.lock_cycles.take()
         }
 
         fn stop(&mut self) {
@@ -2919,6 +2924,17 @@ mod tests {
             stress::check(&mut FakePlatform::new(), missing, 10, false),
             Err(UserCheckError::MissingProgram("stress"))
         ));
+    }
+
+    #[test]
+    fn the_lock_cycles_are_logged_where_the_platform_times_them() {
+        let mut platform = FakePlatform::new();
+        lock_times::log(&mut platform, "wakes").unwrap();
+        assert_eq!(platform.console, "");
+        platform.lock_cycles = Some(LockCycles::default());
+        lock_times::log(&mut platform, "wakes").unwrap();
+        let said = LockCycles::default().line("wakes");
+        assert_eq!(platform.console, format!("{said}\n"));
     }
 
     #[test]
