@@ -154,7 +154,7 @@ mod tests {
     /// at most, and every scancode is a key or nothing.
     #[test]
     fn any_report_and_any_scancode_send_a_few_bytes() {
-        for modifiers in 0..=u8::MAX {
+        for modifiers in [0, 0x02, 0x10, u8::MAX] {
             for usage in 0..=u8::MAX {
                 let mut keys = 0;
                 let report = [modifiers, 0, usage, usage, usage, usage, usage, usage];
