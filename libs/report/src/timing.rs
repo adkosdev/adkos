@@ -24,6 +24,7 @@ pub const TIMING_KEYS: &[&str] = &[
     "tsc-reported",
     "tsc-measured",
     "tsc-difference-ppm",
+    "firmware-ms",
     "loader-to-kernel-ms",
     "loader-to-hardware-ms",
     "loader-to-drivers-ms",
@@ -94,7 +95,8 @@ const STAGES: &[(&str, &str)] = &[
 ];
 
 /// The clock the kernel counts time with and its timer's rate, the TSC's
-/// rate with who reported and who measured it and how far apart they are, how many
+/// rate with who reported and who measured it and how far apart they are, how long
+/// the firmware took, how many
 /// milliseconds after the loader's start the boot reached each mark, how many
 /// milliseconds each stage after the timer started took, then, in a
 /// `selftest` boot, how many cycles each barrier against speculation takes
@@ -119,6 +121,9 @@ pub fn timing(log: &str) -> Vec<(&'static str, String)> {
             ("difference-ppm=", "tsc-difference-ppm"),
         ],
     ));
+    if let Some(ms) = line_after(log, "adkos: firmware ms=") {
+        fields.push(("firmware-ms", String::from(ms)));
+    }
     for (mark, key) in MARKS {
         if let Some(ms) = line_after(log, &format!("adkos: loader to {mark} ms=")) {
             fields.push((key, String::from(ms)));

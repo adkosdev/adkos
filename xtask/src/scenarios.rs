@@ -4085,6 +4085,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("display", "scroll-16-ms").is_some()
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
+        && field("timing", "firmware-ms") == Some("none")
         && [
             "loader-to-kernel-ms",
             "loader-to-hardware-ms",

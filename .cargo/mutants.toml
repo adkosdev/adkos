@@ -21,6 +21,7 @@ test_tool = "nextest"
 
 examine_globs = [
     "libs/abi/src/lib.rs",
+    "libs/acpi/src/fpdt.rs",
     "libs/acpi/src/lib.rs",
     "libs/acpi/src/registers.rs",
     "libs/acpi/src/resources.rs",
