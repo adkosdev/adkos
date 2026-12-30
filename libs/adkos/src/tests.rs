@@ -320,42 +320,163 @@ fn dma_bus_addresses_stay_inside_the_memory() {
 }
 
 #[test]
-fn every_file_failure_says_what_to_do() {
-    use crate::file::{Failure, explain};
-    let all = [
-        Failure::Device,
-        Failure::Corrupt,
-        Failure::NotFound,
-        Failure::Exists,
-        Failure::NotEmpty,
-        Failure::Full,
-        Failure::BadName,
-        Failure::NotDirectory,
-        Failure::IsDirectory,
-        Failure::TooLarge,
-        Failure::Denied,
+fn every_refusal_of_the_files_says_what_to_do() {
+    use crate::files::{Refusal, explain};
+    use adkos_protocols::{directory, open_file};
+    let newer = "the files service refused it for a reason newer than this shell";
+    let of_directory = |code| directory::Failure::from_value(code).map(Refusal::Directory);
+    let of_file = |code| open_file::Failure::from_value(code).map(Refusal::File);
+    let not_typed = [
+        Refusal::Directory(directory::Failure::BadValue),
+        Refusal::File(open_file::Failure::BadValue),
     ];
-    let texts: std::vec::Vec<&str> = all.iter().map(|&failure| explain(failure)).collect();
-    for (index, text) in texts.iter().enumerate() {
-        assert!(!texts[..index].contains(text), "{text} is said twice");
+    let all = (1..=14)
+        .filter_map(of_directory)
+        .chain((1..=9).filter_map(of_file));
+    let mut told = 0;
+    for refusal in all {
+        let text = explain(refusal);
         assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+        assert_eq!(text == newer, not_typed.contains(&refusal), "{refusal:?}");
+        told += 1;
     }
+    assert_eq!(told, 14 + 9);
+    for (refusal, text) in [
+        (
+            directory::Failure::NotFound,
+            "no such file or directory; ls shows what is there",
+        ),
+        (
+            directory::Failure::NotEmpty,
+            "the directory is not empty; rm what it holds first",
+        ),
+        (
+            directory::Failure::Refused,
+            "that place is kept by the users service; the shell cannot reach it",
+        ),
+        (
+            directory::Failure::NoRoom,
+            "no room is left on the volume or in that directory; rm what you no longer need",
+        ),
+    ] {
+        assert_eq!(explain(Refusal::Directory(refusal)), text);
+    }
+}
+
+#[test]
+fn a_directory_is_told_page_by_page_up_to_the_most() {
+    use crate::Error;
+    use crate::files::{Fault, Page, paged};
+    use std::string::{String, ToString};
+    let listed = |names: usize, most| {
+        let mut asked = std::vec::Vec::new();
+        let result = paged(most, |after| {
+            asked.push(String::from(after));
+            let before = after.parse().unwrap_or(0);
+            let last = names.min(before + 2);
+            Ok(Page {
+                told: last - before,
+                last: Some(last.to_string()),
+                more: last < names,
+            })
+        });
+        (result, asked)
+    };
+    let few = Err(Fault::Channel(Error::NoMemory));
     assert_eq!(
-        explain(Failure::NotFound),
-        "no such file or directory; ls shows what is there"
+        listed(5, 5),
+        (Ok(()), ["", "2", "4"].map(String::from).into())
     );
-    assert_eq!(
-        explain(Failure::NotEmpty),
-        "the directory is not empty; rm what it holds first"
-    );
-    assert_eq!(
-        explain(Failure::Denied),
-        "that place is kept by the users service; the shell cannot reach it"
-    );
-    assert_eq!(
-        explain(Failure::Full),
-        "no room is left on the volume or in that directory; rm what you no longer need"
-    );
+    assert_eq!(listed(5, 4), (few, ["", "2", "4"].map(String::from).into()));
+    assert_eq!(listed(usize::MAX, 1), (few, [String::new()].into()));
+    let endless = |_: &str| {
+        Ok(Page {
+            told: 0,
+            last: None,
+            more: true,
+        })
+    };
+    let bad = Err(Fault::Channel(Error::BadCall));
+    assert_eq!(paged(usize::MAX, endless), bad);
+}
+
+#[test]
+fn a_directory_is_removed_only_once_it_is_known_to_be_one() {
+    use crate::files::{Fault, Kind, Refusal, either};
+    use adkos_protocols::directory::Failure;
+    let failed = |failure| Err(Fault::Failed(Refusal::Directory(failure)));
+    let both = [Kind::File, Kind::Directory];
+    for (of_file, result, kinds) in [
+        (Ok(()), Ok(()), &both[..1]),
+        (failed(Failure::IsDirectory), Ok(()), &both),
+        (
+            failed(Failure::Refused),
+            failed(Failure::Refused),
+            &both[..1],
+        ),
+    ] {
+        let asked = std::cell::RefCell::new(std::vec::Vec::new());
+        let removed = either(|kind| {
+            asked.borrow_mut().push(kind);
+            if kind == Kind::File { of_file } else { Ok(()) }
+        });
+        assert_eq!(removed, result);
+        assert_eq!(asked.into_inner(), kinds);
+    }
+}
+
+/// Gives a file of `len` bytes, 1000 at a time.
+fn holding(
+    len: usize,
+) -> impl Fn(u64, &mut std::vec::Vec<u8>) -> Result<usize, crate::files::Fault> {
+    move |offset, into| {
+        let left = len.saturating_sub(usize::try_from(offset).unwrap());
+        let given = left.min(1000);
+        into.extend(std::iter::repeat_n(7, given));
+        Ok(given)
+    }
+}
+
+#[test]
+fn a_file_is_read_whole_up_to_the_most() {
+    use crate::files::{Fault, whole};
+    const MOST: usize = 5000;
+    for len in [0, 1, 1000, 1001, MOST] {
+        let whole = whole(MOST, || Ok(3), holding(len));
+        assert_eq!(whole.map(|bytes| bytes.len()), Ok(len));
+    }
+    let large = Err(Fault::Channel(crate::Error::NoMemory));
+    for len in [MOST + 1, 10 * MOST, usize::MAX] {
+        assert_eq!(whole(MOST, || Ok(3), holding(len)), large, "{len}");
+    }
+    let fault = Fault::Channel(crate::Error::PeerClosed);
+    assert_eq!(whole(MOST, || Ok(3), |_, _| Err(fault)), Err(fault));
+    assert_eq!(whole(MOST, || Err(fault), holding(1)), Err(fault));
+}
+
+#[test]
+fn a_file_with_other_bytes_put_in_its_place_is_read_again() {
+    use crate::files::{Fault, Refusal, whole};
+    use std::cell::Cell;
+    let reads = Cell::new(0);
+    let read_until = |last: u64| {
+        let versions = Cell::new(0);
+        reads.set(0);
+        let version = || {
+            versions.set(versions.get() + 1);
+            Ok(versions.get().min(last))
+        };
+        let read = |offset, into: &mut std::vec::Vec<u8>| {
+            reads.set(reads.get() + 1);
+            holding(1)(offset, into)
+        };
+        whole(10, version, read)
+    };
+    assert_eq!(read_until(4), Ok([7].into()));
+    assert_eq!(reads.get(), 3 * 2);
+    let busy = Refusal::Directory(adkos_protocols::directory::Failure::Busy);
+    assert_eq!(read_until(u64::MAX), Err(Fault::Failed(busy)));
+    assert_eq!(reads.get(), 4 * 2);
 }
 
 #[test]
@@ -415,4 +536,71 @@ fn patience_ignores_a_clock_that_runs_backwards_and_ends_a_zero_limit() {
     assert!(!patience.ran_out_at(509));
     assert!(patience.ran_out_at(510));
     assert!(Patience::starting(0, 7).ran_out_at(7));
+}
+
+/// What copying makes of a file whose size and whose bytes read are these, the
+/// last of them again and again, and the pages it asked for.
+fn copy_of(
+    sizes: &[u64],
+    reads: &[u64],
+) -> (Result<usize, crate::files::Fault>, std::vec::Vec<u64>) {
+    use core::cell::RefCell;
+    let endless = |values: &[u64]| {
+        let last = *values.last().unwrap();
+        let values: std::vec::Vec<u64> = values.into();
+        RefCell::new(values.into_iter().chain(core::iter::repeat(last)))
+    };
+    let (sizes, reads) = (endless(sizes), endless(reads));
+    let pages = RefCell::new(std::vec::Vec::new());
+    let size = || Ok(sizes.borrow_mut().next().unwrap());
+    let fill = |most: u64| {
+        pages.borrow_mut().push(most);
+        let read = reads.borrow_mut().next().unwrap();
+        Ok(((), read.min(most.saturating_mul(4096))))
+    };
+    let copied = crate::files::copied(size, fill).map(|((), read)| read);
+    (copied, pages.into_inner())
+}
+
+#[test]
+fn a_file_is_copied_whole_with_room_to_see_that_it_grew() {
+    for (size, pages) in [
+        (0, 1),
+        (4095, 1),
+        (4096, 2),
+        (4097, 2),
+        ((1 << 20) - 1, 256),
+    ] {
+        let read = usize::try_from(size).unwrap();
+        assert_eq!(copy_of(&[size], &[size]), (Ok(read), std::vec![pages]));
+    }
+    assert_eq!(
+        copy_of(&[10, 5000], &[4096, 5000]),
+        (Ok(5000), std::vec![1, 2])
+    );
+    assert_eq!(copy_of(&[5000], &[10]), (Ok(10), std::vec![2]));
+}
+
+#[test]
+fn a_copy_holds_at_most_max_copied_pages() {
+    use crate::files::{Fault, MAX_COPIED};
+    let most = MAX_COPIED * 4096;
+    let all = usize::try_from(most).unwrap();
+    assert_eq!(copy_of(&[most], &[most]), (Ok(all), std::vec![MAX_COPIED]));
+    for size in [most + 1, most * 10, u64::MAX] {
+        let too_large = Err(Fault::Channel(Error::NoMemory));
+        assert_eq!(
+            copy_of(&[size], &[size]),
+            (too_large, std::vec![MAX_COPIED])
+        );
+    }
+}
+
+#[test]
+fn a_file_that_grows_on_every_try_is_told_as_busy() {
+    use crate::files::{Fault, Refusal};
+    let busy = Refusal::Directory(adkos_protocols::directory::Failure::Busy);
+    let (copied, pages) = copy_of(&[10], &[u64::MAX]);
+    assert_eq!(copied, Err(Fault::Failed(busy)));
+    assert_eq!(pages, [1; 4]);
 }

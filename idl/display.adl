@@ -1,0 +1,110 @@
+/// The outputs of a graphics card or a system on chip, with the screens on
+/// them, which its driver serves to the compositor alone. What they show goes
+/// through `display_frames`, a channel for some of the outputs and planes:
+/// the compositor has one for all, and opens another to lend a whole screen to
+/// one program, such as a headset for virtual reality.
+///
+/// Outputs and planes have numbers of one series, which are not used again
+/// while the channel is open. A client does not trust the driver: it checks
+/// every answer. What a screen says of itself in `edid` comes from outside
+/// too: the driver reads from it only what the link and `Output` need, checked
+/// as such.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol display = 35 @since(0) {
+    const MAX_OUTPUTS = 64;
+    const MAX_PLANES = 128;
+    const EDID_BLOCK = 128;
+
+    enum Connector : u8 {
+        other = 0,
+        /// Built into the machine.
+        panel = 1,
+        displayport = 2,
+        hdmi = 3,
+        dvi = 4,
+        vga = 5,
+        /// `DisplayPort` through a USB-C port.
+        usb_c = 6,
+        /// No socket: the window of a virtual machine, for example.
+        software = 7,
+    }
+
+    enum Link : u8 {
+        /// The device cannot tell whether there is a screen.
+        unknown = 0,
+        absent = 1,
+        working = 2,
+        /// There is a screen, but the link to it failed. A commit with `mode`,
+        /// maybe a lesser one, starts it again.
+        failed = 3,
+    }
+
+    /// Where a latency comes from.
+    enum Origin : u8 { unknown = 0, declared = 1, measured = 2 }
+
+    struct Latency {
+        origin: Origin;
+        /// Microseconds from the time a picture is told as shown until the
+        /// screen lights it, and the same for its sound. 0 if unknown.
+        picture: u32;
+        sound: u32;
+    }
+
+    bits Encodings : u16 { rgb = 0x1, ycc444 = 0x2, ycc422 = 0x4, ycc420 = 0x8 }
+
+    struct Output {
+        connector: Connector;
+        link: Link;
+        /// How many blocks `edid` has, or 0.
+        edid: u16;
+        latency: Latency;
+        encodings: Encodings;
+        /// The most bits of a color channel that the link carries.
+        depth: u8;
+        /// How many steps of light the screen has, or 0 if it is not set here.
+        brightness: u16;
+        /// The refresh rates it can vary between, in thousandths of a hertz,
+        /// or 0 for both.
+        slowest: u32;
+        fastest: u32;
+    }
+
+    enum Failure : u32 {
+        /// A number that names nothing, or a block past the last.
+        refused = 1,
+        /// An output or plane is in use in another channel.
+        busy = 2,
+        /// The screen did not answer, or is gone.
+        failed = 3,
+    }
+
+    /// Every output, with a screen or not, and every plane.
+    @1 list() -> (outputs: vec<u32, MAX_OUTPUTS>, planes: vec<u32, MAX_PLANES>);
+    @2 output(output: u32) -> (description: Output) ! Failure;
+    /// The output changed, or there is one more or less, which may also change
+    /// on which outputs a plane can be. It is sent once until the next `output`
+    /// for it. One that is gone takes its planes off and ends its commits.
+    @3 event changed(output: u32);
+    /// A block of what the screen says of itself, unchecked.
+    @4 edid(output: u32, block: u16) -> (data: bytes<EDID_BLOCK>) ! Failure;
+    /// A channel for these outputs and planes, and its number. One that an
+    /// earlier channel has goes to the new one, if there it is off or on no
+    /// output and no commit in flight names it. Once the new one closes, it goes
+    /// back to the latest channel still open that had it. Whatever changes
+    /// channel starts there as at first, with no property set, and black.
+    ///
+    /// The channel that lent an output can still put on it the planes it kept,
+    /// for the marks that say whose the screen is and what records. They are
+    /// above every plane of the new channel, whatever `height` says, and their
+    /// commits do not wait for its commits. Meanwhile the output takes no
+    /// `pipeline`. Closing this channel of `display` closes all it opened.
+    @5 open(outputs: vec<u32, MAX_OUTPUTS>, planes: vec<u32, MAX_PLANES>) -> (number: u32, frames: handle<display_frames>) ! Failure;
+    /// Closes a channel at once, whoever has its other end.
+    @6 close(number: u32) -> () ! Failure;
+    /// Gives more outputs and planes to a channel, as `open` does, such as a
+    /// screen plugged in later.
+    @7 add(number: u32, outputs: vec<u32, MAX_OUTPUTS>, planes: vec<u32, MAX_PLANES>) -> () ! Failure;
+    /// Whoever had the other end of a channel closed it.
+    @8 event closed(number: u32);
+}

@@ -77,8 +77,7 @@ Block 0, encrypted like any other:
 | 192 | 32 | digest of the transaction that wrote it |
 | 224 | 256 | the inode of the inode file, of kind 1 and generation 0 |
 | 480 | 8 | re-encryption mark: 0 until item 10 uses it, under an `incompat` flag |
-| 488 | 64 | reserved for the anchor of a commit in the TPM |
-| 552 | 3512 | reserved |
+| 488 | 3576 | reserved |
 | 4064 | 32 | its own tag: BLAKE2b-256 under the superblock key over the bytes before it |
 
 - A volume whose suite, id or number of blocks disagrees with its header is
@@ -86,14 +85,13 @@ Block 0, encrypted like any other:
 - The digest is BLAKE2b-256 under the digest key over each other block of the
   transaction in order: its number, then its 4096 bytes as they are on the
   disk.
-- **The anchor.** A copy of the disk taken during a boot still mounts at the
-  next one, since the counter moves once per boot. Item 8 closes this by
-  keeping in the TPM the epoch, the generation, the superblock's tag and the
-  sequence and tag of the last logical commit, without a write of its NV
-  memory at each commit. Those are already on the disk; the reserved bytes are
-  for what the TPM asks to be stored beside them. Until then, whoever cuts the
-  end of the logical log or puts back a commit of the same boot goes
-  unnoticed.
+- **The anchor.** The epoch is all that ties the volume to the TPM: a block
+  commit records the value the boot counter takes next, and then the counter
+  moves, at every boot and [during it](../boot/encrypted-users.md#encrypted-users-and-the-tpm).
+  A TPM forgets at a power loss whatever is not in its NV memory, which wears,
+  so no scheme tells the last commit without a write there. Whoever cuts the
+  power, and then the end of the logical log or puts back a commit, takes back
+  what came after the last anchor, unnoticed.
 
 ## Feature flags
 
@@ -181,8 +179,8 @@ Block 0, encrypted like any other:
   that a release does not know refuses the file, which is never read as one
   without a key, and no `compat` or `ro_compat` feature
   may use the bytes 144 to 231: a change there takes a new version.
-- Dates are `u64` nanoseconds since 1970 in UTC, the unit of the `clock`
-  protocol (`idl/clock.adl`), good until 2554.
+- Dates are `u64` nanoseconds since 1970 in UTC, as the `time`
+  protocol tells them (`idl/time.adl`), good until 2554.
 - **Shared with a virtual machine.** A guest needs two things adkos does not
   use: a file's executable bit and symbolic links. The bit means nothing to
   adkos. A guest link is opaque: its target, at most 4 KiB, is its content,
@@ -265,10 +263,12 @@ A block of the tree starts with 32 bytes:
   rule, so an earlier release never sees its volume as corrupt; a name
   outside it needs an `incompat` flag.
 - Spaces inside a name are allowed. When a name is created, the `files`
-  service also requires no space at the start or end and, once it is built
-  ([Known debt](../debt.md#known-debt)), Unicode normalization form C, so a
-  name typed composed or decomposed is stored as the same bytes; reading never
-  checks this.
+  service also requires no space at the start or end and Unicode normalization
+  form C, and refuses the name otherwise, so no two new names differ only in how
+  their accents are encoded. A name from before is still read, and kept when its
+  file is moved. `files` does not change the name itself: a program that listed
+  one name and was given another could replace a file it took for missing. A
+  program that takes names from a person brings them to form C.
 - Lookups compare bytes, and the directory hash is over the bytes. Finding a
   name whatever its case or form is left to the program that asks, such as a
   file picker.
@@ -397,13 +397,21 @@ replaced when no block is free, so a full volume still counts wrong passwords.
   in its place as an orphan. An inode leaves the list only by a block commit:
   until then no log entry frees it or raises its size, and none names an
   orphan.
+- **A file made aside**, to take the place of the content of another once it is
+  whole or to be a new one, is an orphan of that list too, after the ones that wait to be freed.
+  It stays there while whoever serves the volume keeps it, and every change of
+  it is a block commit; the other files go on using the log meanwhile. One
+  block commit gives its content to the other file, which it may make with its
+  name, and takes that one's, which is then freed. After a power loss the next mount frees it, as any orphan.
 - **A damaged file**, whose extents or tree are refused, never keeps a volume
   from being mounted; only an error of the disk does. Its inode leaves the
   list, the blocks it has stay in use, and an orphan stays one, in no list. A
   file that was cut cannot grow while it has written extents past its size,
-  until it is removed or its whole content is replaced. If the inode itself is
+  until it is removed or its whole content is replaced, which for a file with a
+  key takes a new file that is given its name. If the inode itself is
   refused, or is a free one or a directory, the list ends there and that inode
-  is not changed. Removing a file whose inode is refused takes only its name
+  is not changed: at a mount, the files made aside after it stay orphans in no
+  list too. Removing a file whose inode is refused takes only its name
   away: the inode and its blocks stay in use. A directory with a node that is
   refused is not removed, since names it still has would go with it.
 - **Damage never keeps a new file from being made** while the rest has room. A
@@ -578,7 +586,9 @@ An inode whose class is not 0 has a key of its own (`libs/vault/src/file_key.rs`
 Its names or its content are encrypted under it by whoever holds the account's
 keys, and `files` stores the result as it stores any other bytes: the volume
 encrypts it again, so whoever has the volume key still reads none of it.
-Nothing uses this yet ([Known debt](../debt.md#known-debt)).
+`files` serves such files to `users` ([services](../boot/services.md)), which
+keeps an account's items so, in `/users/<name>/home`, a directory of class 2 made
+with the first one; larger files wait ([Known debt](../debt.md#known-debt)).
 
 - **Keys.** Each is 64 bytes, HKDF-SHA512 of the file's key, with no salt and as info
   `label ‖ suite (u16) ‖ volume id ‖ version (u8)`. The labels, each ended by a
@@ -604,6 +614,12 @@ Nothing uses this yet ([Known debt](../debt.md#known-debt)).
   key id 0; another key id will say what its tweak counts from. A guest link's
   target is content. Guest attributes are encrypted the same way under their own
   key, their first block being 0 and the bytes past their length zeros in clear.
+- **Items.** The content of an account's item (`libs/vault/src/home.rs`) is a
+  nonce of 16 bytes, a tag of 32 and up to 256 bytes of text, in one block. The
+  text is encrypted and sealed as the wrap of a key is, under the file's key
+  with the label `adkos-crypt5 item`, a NUL, the item's name and a NUL. So
+  another file in its place, or a changed one, opens nothing, though content
+  alone has no seal.
 - **A block that is not there**, in a hole or in a reserved extent, reads as
   zeros and is not decrypted. `files` says which ones are not there; bytes that
   are all zeros do not mean it.
@@ -627,5 +643,6 @@ Nothing uses this yet ([Known debt](../debt.md#known-debt)).
   reads nothing but can damage a block, give back an old one or one made of
   16-byte pieces of its versions, say that a block is not there, change a size or
   a date, or say that a name leads to another file of the same account or to
-  none. A `files` that gives two inodes one number can also exchange their keys,
+  none; and put a directory without a key in the place of `home`, which refuses to
+  remove the account until it goes. A `files` that gives two inodes one number can also exchange their keys,
   with their classes.

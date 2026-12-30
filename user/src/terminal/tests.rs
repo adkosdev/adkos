@@ -1,8 +1,10 @@
 use alloc::collections::VecDeque;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+use adkos_protocols::directory::Failure;
 use adkos_shell::steps::{Asks, Person};
 
 use super::*;
@@ -19,6 +21,7 @@ struct Desk {
     screen: RefCell<String>,
     log_fails: Cell<bool>,
     screen_fails: Cell<bool>,
+    drop_fails: Cell<Option<Error>>,
 }
 
 fn take(text: &[u8], onto: &RefCell<String>, fails: &Cell<bool>) -> Result<(), Error> {
@@ -36,6 +39,9 @@ impl Device for Desk {
     }
 
     fn drop_keys(&self) -> Result<(), Error> {
+        if let Some(error) = self.drop_fails.take() {
+            return Err(error);
+        }
         self.keys.replace(self.later.take());
         Ok(())
     }
@@ -135,6 +141,28 @@ fn a_line_is_asked_for_trimmed_and_echoed_only_when_shown() {
     assert_eq!(terminal.ask(&mut line, true), Err(fmt::Error));
 }
 
+#[test]
+fn a_line_that_lost_something_is_asked_for_again_without_the_keys_after_it() {
+    let mut terminal = typing("secreto\tñ\ryes\r".as_bytes());
+    terminal.device.later.borrow_mut().extend(b"word\r");
+    terminal.device.drop_fails.set(Some(Error::TimedOut));
+    let mut line = [0; MAX_LINE];
+    assert_eq!(terminal.ask(&mut line, false), Ok("word"));
+    let (log, screen) = terminal.seen();
+    let why = prompt::refusal(Missed::Character);
+    assert_eq!(log, format!("error: {why}|type it again:|"));
+    assert_eq!(screen, format!("\nerror: {why}\ntype it again:\n\n"));
+    assert!(line[4..].iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn nothing_is_asked_again_while_older_keys_could_answer_it() {
+    let mut terminal = typing(b"a\tb\ryes\r");
+    terminal.device.drop_fails.set(Some(Error::BadHandle));
+    assert_eq!(terminal.ask(&mut [0; MAX_LINE], true), Err(fmt::Error));
+    assert!(!terminal.seen().1.contains("again"));
+}
+
 /// A program that ends after `keys` were typed.
 struct Busy(VecDeque<u8>);
 
@@ -144,7 +172,7 @@ impl Running for Busy {
         Ok(key.map_or(Next::End, |key| Next::Key(Some(key))))
     }
 
-    fn serve(&mut self, _: &mut [u8; MAX_MESSAGE]) {
+    fn serve(&mut self, _: u64, _: &mut [u8; MAX_MESSAGE]) {
         panic!("it asks for nothing")
     }
 
@@ -184,20 +212,20 @@ fn only_yes_typed_after_the_question_goes_on() {
 
 #[test]
 fn a_fault_of_the_files_says_why() {
-    let gone = file::Fault::Failed(file::Failure::NotFound);
-    let explained = file::explain(file::Failure::NotFound);
+    let gone = files::Fault::Failed(files::Refusal::Directory(Failure::NotFound));
+    let explained = files::explain(files::Refusal::Directory(Failure::NotFound));
     for (fault, why) in [
         (gone, explained),
         (
-            file::Fault::Status(0x1f),
+            files::Fault::Status(0x1f),
             "the files service answered status 0x1f",
         ),
         (
-            file::Fault::Channel(Error::PeerClosed),
+            files::Fault::Channel(Error::PeerClosed),
             "no storage: the files service has ended; its last line says why",
         ),
         (
-            file::Fault::Channel(Error::NoMemory),
+            files::Fault::Channel(Error::NoMemory),
             "the files service did not answer: NoMemory",
         ),
     ] {

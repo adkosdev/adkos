@@ -56,7 +56,7 @@ fn a_service_that_always_lists_more_is_not_asked_for_ever() {
     let mut left = u32::MAX;
     let first = || {
         left -= 1;
-        Ok::<_, ()>((Vec::from(["a".into()]), left > 0))
+        Ok::<_, ()>((Vec::from(["a"]), left > 0))
     };
     assert_eq!(remove_all(first, |_| Ok(())), Ok(false));
     assert_eq!(u32::MAX - left, MAX_PAGES);
@@ -64,6 +64,6 @@ fn a_service_that_always_lists_more_is_not_asked_for_ever() {
 
 #[test]
 fn a_file_that_cannot_be_removed_ends_the_removal() {
-    let first = || Ok((Vec::from(["a".into()]), true));
+    let first = || Ok((Vec::from(["a"]), true));
     assert_eq!(remove_all(first, |_| Err("storage")), Err("storage"));
 }

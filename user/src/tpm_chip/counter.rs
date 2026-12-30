@@ -1,4 +1,5 @@
-//! The boot counter, which moves on once a boot.
+//! The boot counter, which moves on at every boot and at every anchor of the
+//! disk.
 //!
 //! Attack: `fuzz tpm_responses`, `mutants user/src/tpm_chip/counter.rs`
 

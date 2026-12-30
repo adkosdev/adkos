@@ -1,0 +1,53 @@
+/// What another driver knows or does for one output of a graphics card: the
+/// one of a USB-C port, that sees screens come and go, or the one of the
+/// firmware of a laptop, that sets the light of its panel. It serves the
+/// driver of the card, which tells the compositor in `display` as if it did it
+/// all.
+///
+/// The device manager pairs the output with the port or panel, from what the
+/// firmware describes, and gives the channel to the driver of the card. Neither
+/// driver names the other or trusts it: it checks every answer, and a wrong one
+/// can only make that output fail.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol output_aid = 43 @since(0) {
+    /// The way from the card to the screen, through a USB-C port.
+    struct Way {
+        /// Fast lanes the port gives to `DisplayPort`, or 0 if unknown.
+        lanes: u8;
+        /// Whether the plug is in upside down, or absent if unknown.
+        flipped: bool?;
+        /// As `usb_c.Status` numbers them, or absent if unknown.
+        pins: u8?;
+    }
+
+    struct Status {
+        /// Whether there is a screen, or absent if this driver does not see it.
+        screen: bool?;
+        /// Counts up each time a screen comes, so that one that took the place
+        /// of another is told apart.
+        connection: u32;
+        /// Absent if the lanes are not of a port, or there is no screen.
+        way: Way?;
+        /// How many steps of light it can set, or 0 if it does not, and the
+        /// step now, from 1, or 0 if unknown.
+        steps: u16;
+        step: u16;
+    }
+
+    enum Failure : u32 {
+        /// A step that is not there.
+        refused = 1,
+        failed = 2,
+    }
+
+    @1 status() -> (status: Status) ! Failure;
+    /// The status changed, also when the firmware changed the light by itself,
+    /// but not for `brightness`. It is sent once until the next `status`.
+    @2 event changed();
+    /// The screen asks to be looked at: the short pulse of the hot plug line of
+    /// `DisplayPort`. It is sent once until the next `status`, which the client
+    /// asks for before it looks.
+    @3 event pulsed();
+    @4 brightness(step: u16) -> () ! Failure;
+}

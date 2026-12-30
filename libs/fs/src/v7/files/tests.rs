@@ -36,6 +36,32 @@ fn file() -> Inode {
 }
 
 #[test]
+fn a_cut_leaves_nothing_to_come_back() {
+    let mut disk = Disk::default();
+    let mut files = Files::new(create(&mut disk, MIN_BLOCKS));
+    let owner = files.create_with("a", &[7; 9], 1).unwrap();
+    files.resize(owner, 5, 1).unwrap();
+    files.resize(owner, 9, 1).unwrap();
+    let mut content = [1; 9];
+    assert_eq!(files.read(owner, 0, &mut content), Ok(9));
+    assert_eq!(content, [7, 7, 7, 7, 7, 0, 0, 0, 0]);
+}
+
+/// As a damaged file that left the list of files to free has.
+#[test]
+fn a_file_with_blocks_past_its_size_is_not_resized_to_the_same() {
+    let mut disk = Disk::default();
+    let mut files = Files::new(create(&mut disk, MIN_BLOCKS));
+    let content = vec![7; 2 * BLOCK];
+    let owner = files.create_with("a", &content, 1).unwrap();
+    let mut inode = files.open(owner).unwrap();
+    inode.size = 5;
+    files.store(owner.inode, &inode).unwrap();
+    files.commit_blocks().unwrap();
+    assert_eq!(files.resize(owner, 5, 1), Err(CORRUPT));
+}
+
+#[test]
 fn free_blocks_are_taken_near_and_the_longest_place_is_split_last() {
     let mut disk = Disk::default();
     let mut files = Files::new(create(&mut disk, MIN_BLOCKS));
@@ -360,4 +386,59 @@ fn a_boot_is_recorded_whole_and_only_when_it_changes_something() {
     drop(files);
     let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
     assert_eq!(recorded(&mut files), (8, 6));
+}
+
+#[test]
+fn it_says_whether_it_was_written_since_an_epoch_was_recorded() {
+    let mut disk = Disk::default();
+    let mut files = Files::mount(create(&mut disk, MIN_BLOCKS)).unwrap();
+    assert!(
+        files.is_written(),
+        "it cannot tell what came before the mount"
+    );
+    files.record_boot(7, 5).unwrap();
+    assert!(!files.is_written());
+    files.lookup("/").unwrap();
+    assert!(!files.is_written(), "a read changes nothing");
+    files.create("/a", Kind::Directory, 0).unwrap();
+    assert!(files.is_written(), "in the log");
+    files.record_boot(7, 5).unwrap();
+    assert!(files.is_written(), "nothing recorded");
+    files.device().left = Some(0);
+    assert_eq!(files.record_boot(8, 5), Err(Error::Device));
+    files.device().left = None;
+    assert!(files.is_written());
+    files.record_boot(8, 5).unwrap();
+    assert!(!files.is_written());
+    files.commit_blocks().unwrap();
+    assert!(files.is_written(), "in a block commit");
+    files.record_boot(9, 5).unwrap();
+    files.record_boot(9, 6).unwrap();
+    assert!(files.is_written(), "a new header");
+    files.record_boot(10, 7).unwrap();
+    assert!(!files.is_written(), "a new header in a new epoch");
+}
+
+#[test]
+fn an_epoch_recorded_after_a_refusal_at_any_step_is_safe() {
+    for refused in 0..64 {
+        let mut disk = Disk::default();
+        let mut files = Files::mount(create(&mut disk, MIN_BLOCKS)).unwrap();
+        files.record_boot(7, 5).unwrap();
+        files.create("/a", Kind::Directory, 0).unwrap();
+        files.device().left = Some(refused);
+        let recorded = files.record_boot(8, 5);
+        files.device().left = None;
+        if recorded.is_ok() {
+            assert!(refused > 8, "{refused}");
+            return;
+        }
+        files.record_boot(8, 5).unwrap();
+        drop(files);
+        disk.lose_power();
+        let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
+        assert_eq!(files.superblock().unwrap().epoch, 8, "{refused}");
+        files.lookup("/a").unwrap();
+    }
+    panic!("it never recorded the epoch");
 }

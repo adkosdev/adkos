@@ -92,7 +92,12 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   serial port only where it is a full console. It echoes
   what is typed as it is typed, with the line editor of `libs/console`:
   backspace, delete, the arrows to move and to go through the last 32 lines,
-  home and end. Secrets typed at a prompt are not echoed and not kept.
+  home and end. A line that reached the shell with a tab, a character that is
+  not ASCII or one after Escape, or that went past 160 characters, does nothing
+  and is not kept, and the shell says why: what is left of it could name another
+  file. The keys typed after it with no pause are dropped, since they may be
+  a password that it would have asked for. Secrets typed at a prompt are not
+  echoed and not kept, and one that lost something is asked for again.
 
 The boot scenarios take a QEMU screen dump after the shell session and compare
 every pixel of the lines it printed that are still on screen with the font:

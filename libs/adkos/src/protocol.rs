@@ -387,6 +387,19 @@ pub fn ask<'b, T: Wire<'b>, F>(
     read_answer(answer, slot, level, failure)
 }
 
+/// The next message on `channel` as the answer to a call sent with
+/// [`send_with`]: a fault with [`Error::WouldBlock`] when there is none. It
+/// does not look at which call it answers, so `channel` must have only one
+/// waiting for its answer; [`ask`] tells them apart.
+pub fn take_answer<'b, T: Wire<'b>, F>(
+    channel: u64,
+    (buffer, slot): (&'b mut [u8; MAX_MESSAGE], &'b mut u64),
+    level: u32,
+    failure: fn(u32) -> Option<F>,
+) -> Result<T, Fault<F>> {
+    read_answer(receive_message(channel, buffer), slot, level, failure)
+}
+
 /// Like [`ask`], serving `beside` until the answer comes, however long it
 /// takes: the peer may be waiting for a person to type.
 pub fn ask_beside<'b, T: Wire<'b>, F>(
@@ -447,10 +460,7 @@ pub fn ask_lane<'b, T: Wire<'b>, F>(
     let answer = lane
         .call(channel, limit, message, reply)
         .map_err(Fault::Channel)?;
-    let (header, body) = Header::decode(answer).map_err(|_| Fault::Channel(Error::BadAddress))?;
-    if header.transaction != transaction {
-        return Err(Fault::Channel(Error::WrongObject));
-    }
+    let (header, body) = lane.answered(transaction, answer).map_err(Fault::Channel)?;
     outcome(adkos_wire::reply::<T>(&header, body, &[], level), failure)
 }
 

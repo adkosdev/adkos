@@ -367,6 +367,25 @@ impl<D: Device> Volume<D> {
         }
     }
 
+    /// Makes the volume read from the disk safe from a power loss: after a commit
+    /// that failed, only the disk's cache may hold it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Volume::commit`].
+    pub fn secure(&mut self) -> Result<(), Error> {
+        self.recover()?;
+        if self.held.is_none() {
+            return Ok(());
+        }
+        self.check_writable()?;
+        if self.land() {
+            Ok(())
+        } else {
+            Err(Error::Device)
+        }
+    }
+
     /// Writes a transaction the journal still holds home, all of it again: the
     /// disk may have lost the copy in the journal after a flush that failed.
     pub(super) fn land(&mut self) -> bool {

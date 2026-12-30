@@ -9,6 +9,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -52,16 +55,8 @@ impl wire::Wire<'_> for OpenRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-/// The sender pushed at least one message into its ring.
+/// The sender pushed one message into its ring; the receiver takes one
+/// for each `kick` and never looks without one.
 pub const KICK: u32 = 1;
 
 /// The request of [`KICK`].
@@ -70,13 +65,6 @@ pub const KICK: u32 = 1;
 pub struct KickRequest;
 
 wire::empty!(KickRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for KickRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -130,16 +118,6 @@ impl Request {
         match self {
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
             Self::Kick(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Kick(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

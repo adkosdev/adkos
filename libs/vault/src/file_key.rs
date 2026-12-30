@@ -27,6 +27,7 @@ const WRAP_LABEL: &[u8] = b"adkos-crypt5 file\0";
 const NAMES_LABEL: &[u8] = b"adkos-crypt5 names\0";
 const CONTENT_LABEL: &[u8] = b"adkos-crypt5 content\0";
 const ATTRIBUTES_LABEL: &[u8] = b"adkos-crypt5 attributes\0";
+const ITEM_LABEL: &[u8] = b"adkos-crypt5 item\0";
 
 /// When a key opens, as an inode names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +176,12 @@ impl FileKey {
     #[must_use]
     pub fn attributes(&self) -> Blocks {
         Blocks::new(self.place.suite, &self.subkey(ATTRIBUTES_LABEL))
+    }
+
+    /// What seals the text of this file when it is the item called `name`.
+    #[must_use]
+    pub fn item(&self, name: &str) -> Secret<Key> {
+        self.subkey(&[ITEM_LABEL, name.as_bytes(), &[0]].concat())
     }
 
     fn subkey(&self, label: &[u8]) -> Secret<Key> {

@@ -25,7 +25,10 @@ fuzz_target!(|data: &[u8]| {
         let method = if len & 1 == 1 { HELLO } else { 7 };
         let level = match session.accept(method, body, speaks) {
             Accepted::Serve(level) => {
-                assert!(fixed.is_some() || speaks.name.is_none(), "served before a named hello");
+                assert!(
+                    fixed.is_some() || speaks.name.is_none(),
+                    "served before a named hello"
+                );
                 level
             }
             Accepted::Hello(Ok(welcome)) => {

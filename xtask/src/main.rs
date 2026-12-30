@@ -27,6 +27,8 @@ mod ek;
 mod fail_open;
 mod fat;
 mod firmware_keys;
+mod firmware_update;
+mod flush_cuts;
 mod fuzz_coverage;
 mod guarantees;
 #[cfg(test)]
@@ -50,12 +52,14 @@ mod power_cuts;
 mod qemu;
 mod qemu_aarch64;
 mod raw_bytes;
+mod recorded_disk;
 #[cfg(test)]
 mod registries;
 mod release;
 mod report;
 mod scenarios;
 mod secrets;
+mod setup_cuts;
 mod size;
 mod slots;
 mod stub_kernel;
@@ -84,10 +88,11 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask chaos [--seed <n>] [--boots <n> | --kept] [--release | --kasan]
        cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
+       cargo xtask verify-crates <rev>
        cargo xtask semver [--since <rev>]
        cargo xtask size [--since <rev>]
        cargo xtask age [--since <rev>]
-       cargo xtask miri [--shard <n>/<count>] [--since <rev>]
+       cargo xtask miri [--shard <n>/<count>] [--since <rev>] | --added <rev>
        cargo xtask miri-packages <rev>
        cargo xtask miri-times <junit.xml>... | --since <rev>
        cargo xtask big-endian [--since <rev>]
@@ -165,6 +170,8 @@ commands:
              only the limits that the changes since the merge base touch
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
+  verify-crates
+             print the crates `verify` proves that the changes since rev reach
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   vet        fail if an external crate has no audit, trusted publisher or
@@ -184,7 +191,8 @@ commands:
              nightly miri component); `--shard <n>/<count>` runs only shard n (from 0)
              of count, for parallel runners; the shards are cut by the times in
              xtask/miri-times.txt; `--since <rev>` keeps only the packages that the
-             changes since rev reach, through their files or their dependencies
+             changes since rev reach, through their files or their dependencies;
+             `--added <rev>` runs only the tests that the branch adds since rev
   miri-packages
              print the packages with Miri tests that the changes since rev reach
   miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload,
@@ -338,6 +346,7 @@ fn check_options(command: Option<&str>, options: &[String]) -> Result {
                 | "bench"
                 | "miri-times"
                 | "miri-packages"
+                | "verify-crates"
                 | "big-endian"
                 | "size"
                 | "mutants"
@@ -406,6 +415,7 @@ fn execute(args: &[String]) -> Result {
         Some("build-time") => build_time::check(),
         Some("miri") => miri::miri(&miri_options),
         Some("miri-packages") => miri::print_reached(options),
+        Some("verify-crates") => print_reached_proofs(options),
         Some("miri-times") => miri::write_times(options),
         Some("big-endian") => miri::big_endian(options),
         Some("coverage") => coverage(),
@@ -552,6 +562,29 @@ fn verified_crates(options: &[String]) -> Result<Vec<&'static str>> {
         }
     }
     Ok(crates)
+}
+
+/// `cargo xtask verify-crates <rev>`: the crates of `VERIFIED` that the
+/// changes since `rev` reach, on one line, empty if none.
+fn print_reached_proofs(args: &[String]) -> Result {
+    let [since] = args else {
+        return Err(format!("verify-crates takes one revision\n\n{USAGE}").into());
+    };
+    let packages: Vec<String> = VERIFIED.iter().copied().map(package_of).collect();
+    let names: Vec<&str> = packages.iter().map(String::as_str).collect();
+    let reached = touched::packages(since, &names)?;
+    let crates: Vec<&str> = VERIFIED
+        .iter()
+        .copied()
+        .filter(|path| reached.contains(&package_of(path).as_str()))
+        .collect();
+    println!("{}", crates.join(" "));
+    Ok(())
+}
+
+/// The name of the package in the directory `path` of the workspace.
+fn package_of(path: &str) -> String {
+    format!("adkos-{}", path.trim_start_matches("libs/"))
 }
 
 /// Proves the crates named, or every crate of `VERIFIED` when none is. A
@@ -1671,14 +1704,18 @@ mod tests {
     fn hostile_bytes_reach_every_request_event_and_reply_of_every_protocol() -> Result {
         let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let protocols = workspace.join("libs/protocols/src");
-        let target =
-            std::fs::read_to_string(workspace.join("fuzz/fuzz_targets/protocol_bytes.rs"))?;
-        let (_, call) = target
-            .split_once("every_message!(")
-            .ok_or("no list of messages")?;
+        for (target, run) in [
+            ("protocols", "one_message"),
+            ("protocol_bytes", "every_message"),
+        ] {
+            let path = workspace.join(format!("fuzz/fuzz_targets/{target}.rs"));
+            assert!(std::fs::read_to_string(path)?.contains(&format!("every_protocol!({run},")));
+        }
+        let lib = std::fs::read_to_string(protocols.join("lib.rs"))?;
+        let (_, call) = lib.split_once("$($given,)*").ok_or("no list of messages")?;
         let lists: Vec<&str> = call.split(['[', ']']).skip(1).step_by(2).collect();
         let listed = |list: &str, module: &str| list.split(',').any(|name| name.trim() == module);
-        for module in protocol_modules(&std::fs::read_to_string(protocols.join("lib.rs"))?) {
+        for module in protocol_modules(&lib) {
             let source = std::fs::read_to_string(protocols.join(format!("{module}.rs")))?;
             let kinds: &[(&str, &[&str])] = &[
                 ("pub enum Request", &[" ", "<"]),
@@ -1690,7 +1727,7 @@ mod tests {
                     .iter()
                     .any(|after| source.contains(&format!("{kind}{after}")));
                 let fuzzed = lists.get(index).is_some_and(|list| listed(list, module));
-                assert_eq!(defined, fuzzed, "{module}::{kind} in protocol_bytes");
+                assert_eq!(defined, fuzzed, "{module}::{kind} in every_protocol");
             }
         }
         Ok(())
@@ -1794,18 +1831,34 @@ mod tests {
     }
 
     #[test]
+    fn every_verified_crate_is_the_package_of_its_directory() -> Result {
+        for path in VERIFIED {
+            let manifest =
+                std::fs::read_to_string(build::workspace().join(path).join("Cargo.toml"))?;
+            let name = format!("name = \"{}\"", package_of(path));
+            assert!(
+                manifest.lines().any(|line| line == name),
+                "{path}: no {name}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn ci_full_proves_every_verified_crate() -> Result {
         let workflow = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../.github/workflows/ci-full.yml"),
         )?;
-        let mut lines = workflow.lines().map(str::trim);
-        lines
-            .find(|line| *line == "crates:")
-            .ok_or("ci-full.yml has no Kani crates matrix")?;
-        let mut listed: Vec<&str> = lines
-            .map_while(|line| line.strip_prefix("- "))
-            .flat_map(str::split_whitespace)
+        let groups = workflow
+            .split_once("needs.reach.outputs.proofs)\n")
+            .and_then(|(_, rest)| rest.split_once("|| '")?.1.split_once('\''))
+            .ok_or("ci-full.yml has no Kani crates")?
+            .0;
+        let groups: Vec<String> = serde_json::from_str(groups)?;
+        let mut listed: Vec<&str> = groups
+            .iter()
+            .flat_map(|group| group.split_whitespace())
             .collect();
         let mut verified = VERIFIED.to_vec();
         listed.sort_unstable();

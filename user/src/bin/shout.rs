@@ -6,48 +6,72 @@
 
 extern crate alloc;
 
-use adkos_user::app::file;
-use adkos_user::{Shared, say};
+use adkos_user::app::{self, PARENT};
+use adkos_user::files::{self, File, Rights};
+use adkos_user::{Shared, protocol, say};
+
+/// The most of the file that it reads.
+const MOST: usize = 4096;
 
 adkos_user::entry!(main);
 
 fn main(_: u64) -> u64 {
-    if file::read_path("/users/ana/key").is_ok() {
+    if reaches_others() {
         say!("shout reached a file it was not given");
         return 2;
     }
     say!("shout cannot reach other files");
-    let Ok(mut text) = file::read() else {
+    let Ok(file) = app::file() else {
         say!("shout was given no file");
         return 1;
     };
-    let before = file::map().ok();
+    if app::file().is_ok() {
+        say!("shout was given its file twice");
+        return 4;
+    }
+    match shout(&file) {
+        Ok(()) => {
+            say!("shout wrote its file");
+            0
+        }
+        Err(why) => {
+            say!("shout {why}");
+            1
+        }
+    }
+}
+
+/// Whether its parent hands it anything that its line does not name. It
+/// waits little for an answer to what its parent does not speak.
+fn reaches_others() -> bool {
+    let enter = || files::enter(PARENT, "", Rights::READ);
+    app::lent("/users/ana/key").is_ok() || protocol::within(100, enter).is_ok()
+}
+
+/// Writes the file in capitals and one more byte at its end.
+fn shout(file: &File) -> Result<(), &'static str> {
+    let mut text = file.whole(MOST).map_err(|_| "could not read")?;
+    let before = file.copy().ok();
     let original = text.clone();
     text.make_ascii_uppercase();
-    if file::write(&text).is_err() {
-        say!("shout could not write");
-        return 1;
-    }
+    file.replace(&text).map_err(|_| "could not write")?;
     if let Some(before) = before {
-        let after = file::map().ok();
-        let holds = |copy: &(Shared, usize), expected: &[u8]| {
-            let mut bytes = alloc::vec![0; copy.1];
-            copy.1 == expected.len()
-                && copy.0.read_bytes(0, &mut bytes) == copy.1
-                && bytes == expected
-        };
+        let after = file.copy().ok();
         if !holds(&before, &original) || !after.is_some_and(|after| holds(&after, &text)) {
-            say!("shout saw a wrong copy");
-            return 3;
+            return Err("saw a wrong copy");
         }
         say!("shout mapped a copy of its file");
     }
-    let end = u64::try_from(text.len()).unwrap_or(u64::MAX);
-    let tail = file::write_at(end, b"!").and_then(|()| file::read_at(end));
-    if tail.as_deref() != Ok(b"!") {
-        say!("shout could not append");
-        return 1;
+    file.write_all(None, b"!").map_err(|_| "could not append")?;
+    text.push(b'!');
+    match file.whole(MOST) {
+        Ok(now) if now == text => Ok(()),
+        _ => Err("read back something else"),
     }
-    say!("shout wrote its file");
-    0
+}
+
+/// Whether a copy of a file holds what is `expected`.
+fn holds((memory, size): &(Shared, usize), expected: &[u8]) -> bool {
+    let mut bytes = alloc::vec![0; *size];
+    memory.read_bytes(0, &mut bytes) == *size && bytes == expected
 }

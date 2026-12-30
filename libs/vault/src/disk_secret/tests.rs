@@ -81,10 +81,24 @@ fn a_swap_of_two_neighbouring_digits_is_caught() {
 }
 
 #[test]
-fn a_password_needs_its_length_a_letter_and_a_digit() {
-    assert!(strong_pin(b"pin4adkos"));
-    for weak in [&b"pin4adk"[..], b"12345678", b"onlywords", b"", b"........"] {
+fn a_password_needs_its_length_and_letters_and_a_digit_unless_it_is_long() {
+    for strong in [&b"pin4adkos"[..], b"pin4adko", b"kestrel marlin"] {
+        assert!(strong_pin(strong));
+    }
+    for weak in [
+        &b"pin4adk"[..],
+        b"12345678",
+        b"onlywords",
+        b"kestrelmarlin",
+        b"12345678901234",
+        b"",
+        b"........",
+    ] {
         assert!(!strong_pin(weak));
+    }
+    assert!(strong_pin("ñandú7ño".as_bytes()));
+    for weak in ["ñandú7ñ", "kestrelmarliñ"] {
+        assert!(!strong_pin(weak.as_bytes()));
     }
 }
 

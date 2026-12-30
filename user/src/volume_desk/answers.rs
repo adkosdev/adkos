@@ -51,12 +51,30 @@ pub(super) fn answer_open(
     let Some((place, header)) = stored else {
         return answer(files, request, &response);
     };
-    let Some((lent, [length, _])) = lend_measured(files, [header, &[]]) else {
-        refuse(files, request);
-        return Err(NO_MEMORY);
-    };
+    let (lent, length) = lend_or_refuse(files, request, header)?;
     let response = response
         .with_header(Some(Handle::new(lent)))
+        .with_length(length)
+        .with_place(u8::from(*place != 0));
+    answer(files, request, &response).inspect_err(|_| files.release(lent))
+}
+
+/// Answers the `request` of `files` to seal the disk again with `response` and
+/// the header to store, with the copy it goes in first, as [`answer_open`]
+/// does.
+///
+/// # Errors
+///
+/// Why `files` got no header.
+pub(super) fn answer_reseal(
+    files: &impl Storage,
+    request: &Header,
+    response: volume::ResealResponse,
+    (place, header): &(usize, Vec<u8>),
+) -> Result<(), Failure> {
+    let (lent, length) = lend_or_refuse(files, request, header)?;
+    let response = response
+        .with_header(Handle::new(lent))
         .with_length(length)
         .with_place(u8::from(*place != 0));
     answer(files, request, &response).inspect_err(|_| files.release(lent))
@@ -85,6 +103,25 @@ pub(super) fn answer_advance(
     }
 }
 
+/// Answers the `request` of `files` that the volume may adopt the boot
+/// counter's value.
+///
+/// # Errors
+///
+/// That `files` got no answer.
+pub(super) fn answer_adopt(files: &impl Storage, request: &Header) -> Result<(), Failure> {
+    answer(files, request, &volume::AdoptResponse::default())
+}
+
+/// Answers the `request` of `files` that the volume may be read only.
+///
+/// # Errors
+///
+/// That `files` got no answer.
+pub(super) fn answer_only_read(files: &impl Storage, request: &Header) -> Result<(), Failure> {
+    answer(files, request, &volume::OnlyReadResponse::default())
+}
+
 /// Refuses the `request` of `files`.
 pub(super) fn refuse(files: &impl Storage, request: &Header) {
     let refused = volume::Failure::Refused.value();
@@ -101,6 +138,20 @@ fn answer<'a, T: Wire<'a>>(
     response: &T,
 ) -> Result<(), Failure> {
     client::answer(files, request, Ok(response), volume::SINCE).map_err(|_| NO_STORAGE)
+}
+
+/// The memory that lends `header` for the answer to `request`, which is
+/// refused when there is none, and the header's length.
+fn lend_or_refuse(
+    files: &impl Storage,
+    request: &Header,
+    header: &[u8],
+) -> Result<(u64, u32), Failure> {
+    let Some((lent, [length, _])) = lend_measured(files, [header, &[]]) else {
+        refuse(files, request);
+        return Err(NO_MEMORY);
+    };
+    Ok((lent, length))
 }
 
 /// [`Storage::lend`], with the length of each header.

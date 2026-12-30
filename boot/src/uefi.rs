@@ -1198,6 +1198,8 @@ impl Firmware {
         Some(unsafe { core::slice::from_raw_parts(path, len) })
     }
 
+    /// The bytes of the file at `path` on the loader's partition; none for an empty file, as the
+    /// firmware allocates no pages for it.
     pub fn read_file(&self, path: &str) -> Result<&'static [u8], Status> {
         let file = self.open(&file_name(path)?, FILE_MODE_READ)?;
         let contents = self.read_all(file);
@@ -1305,6 +1307,9 @@ impl Firmware {
             ((*file).set_position)(file, 0).result()?;
         }
         let size = usize::try_from(size).map_err(|_| Status::LOAD_ERROR)?;
+        if size == 0 {
+            return Ok(&[]);
+        }
         let buffer = self.allocate_pages(size.div_ceil(PAGE_SIZE))?;
         let mut read = size;
         // SAFETY: the buffer has room for `read` bytes, which the firmware never exceeds.

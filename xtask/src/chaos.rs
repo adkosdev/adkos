@@ -1,5 +1,5 @@
 //! Boots the system on machines drawn from a seed, to find the failures
-//! that show up only once in many boots. Each boot draws one of eleven kinds:
+//! that show up only once in many boots. Each boot draws one kind:
 //!
 //! - none: the checks of an ordinary boot scenario, with the `stress`
 //!   option;
@@ -27,10 +27,16 @@
 //! - the TPM lost 0 to 8 seconds after the first user's passwords are
 //!   typed: the shell still answers, nothing faults and no process is
 //!   killed or restarted, and the next boot, with the TPM back, makes the
-//!   disk anew or opens the one it sealed, and uses the TPM again; a debug
-//!   build boots this kind with at least 256 MiB, which its line shows;
-//! - 64, 80, 112 or 160 MiB of memory, too little to open the disk in
-//!   a debug build, which the line shows as its memory: the loader stops with
+//!   disk anew or opens the one it sealed, and uses the TPM again;
+//! - a run of drawn changes to files whose every write and flush is recorded:
+//!   the volume that power cuts at 600 drawn places leave holds what the
+//!   shell had answered, that of 300 more on a disk that confirmed flushes it
+//!   did not do holds nothing false, and the system boots from one of them;
+//! - a power cut at a drawn moment of the first setup, of the boot after it,
+//!   of a seal to a new TPM or of a new disk password, with the TPM as it was then: the next boot
+//!   asks for the setup or the recovery code again or opens the disk;
+//! - 64, 80, 112 or 160 MiB of memory, around the least that opens the
+//!   disk, which the line shows as its memory: the loader stops with
 //!   an error, or the kernel stops and names the service the memory left
 //!   cannot start, or the right password, typed up to four times, opens the
 //!   disk and the shell answers, or each time `users` says it had no
@@ -58,8 +64,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Result;
 use crate::build::{self, Profile};
+use crate::flush_cuts;
 use crate::qemu::{self, Machine, Session};
 use crate::scenarios;
+use crate::setup_cuts::{self, Stage};
 
 const DEFAULT_BOOTS: u64 = 8;
 /// Where the seeds whose boots once failed are kept, one file each.
@@ -111,11 +119,16 @@ const LATEST_RECOVERY_CUT_PERMILLE: u64 = 1500;
 /// are drawn from: 1 to 2^11 = 2048, from one bit, which most often hits a
 /// block no file uses, to enough that the volume no longer mounts.
 const ROTTEN_BITS_POWERS: u64 = 12;
-/// The least memory a debug boot from an installed disk gets, in MiB.
-const DEBUG_INSTALLED_MIB: u32 = 256;
-/// The memories, in MiB, a machine too small to open its disk in
-/// a debug build may have.
+/// The memories, in MiB, of a machine short of it: around the least that
+/// opens the disk.
 const LOW_MEMORY_MIB: [u32; 4] = [64, 80, 112, 160];
+/// The stages of sealing a disk that a cut comes in, as a line names them.
+const STAGES: &[(&str, Stage)] = &[
+    ("setup", Stage::Setup),
+    ("boot", Stage::Boot),
+    ("seal", Stage::Seal),
+    ("renew", Stage::Renew),
+];
 /// The longest the network cable stays out, in seconds.
 const LONGEST_LINK_DOWN_SECONDS: u64 = 20;
 /// The longest a machine stops while it writes, in seconds.
@@ -154,20 +167,26 @@ enum Interruption {
     LinkDown(Duration),
     /// The TPM fails this long after the first user's passwords are typed.
     TpmLost(Duration),
+    /// The power goes at places of a run of file changes that this number
+    /// draws.
+    FlushCuts(u64),
+    /// The power goes in this stage of sealing the disk to the TPM, at the
+    /// moment this number picks.
+    SealCut(Stage, u64),
     /// The machine has this many MiB, less than the [`MEMORY_MIB`] the system is
     /// built for, in place of the memory drawn for it.
     LowMemory(u32),
 }
 
 impl Interruption {
-    /// One boot of eleven has each kind, and one has none. The moment is
+    /// Every kind is as likely as none. The moment is
     /// drawn first, so that the draws after it do not depend on the kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
         let file = usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES;
         let (slowest, fastest) = SLOW_DISK_IOPS;
         let latest_tpm_loss_ms = u64::try_from(scenarios::LATEST_TPM_LOSS.as_millis()).unwrap_or(0);
-        match next(state) % 11 {
+        match next(state) % 13 {
             0 => None,
             1 => Some(Self::Reset(Duration::from_millis(
                 100 * (moment % LATEST_RESET_TENTHS),
@@ -200,6 +219,8 @@ impl Interruption {
                 moment % (latest_tpm_loss_ms + 1),
             ))),
             9 => Some(Self::LowMemory(pick(&LOW_MEMORY_MIB, state))),
+            10 => Some(Self::FlushCuts(moment)),
+            11 => Some(Self::SealCut(pick(STAGES, state).1, moment)),
             _ => Some(Self::CutWhileRecovering(
                 file,
                 Duration::from_millis(moment % LATEST_CUT_MS),
@@ -237,20 +258,6 @@ impl Draw {
             cpu,
             interruption,
         }
-    }
-
-    /// The draw as a boot of `profile` runs it. A boot that loses the TPM
-    /// starts from an installed disk's slot; a debug image, whose kernel
-    /// keeps its debug information, is about 40 MiB, and the loader cannot
-    /// read it into the memory the firmware leaves free on a machine of
-    /// 224 MiB, so a debug boot gets at least [`DEBUG_INSTALLED_MIB`], and
-    /// its line says so. A release image fits in 224 MiB.
-    fn for_profile(mut self, profile: Profile) -> Self {
-        let lost = matches!(self.interruption, Some(Interruption::TpmLost(_)));
-        if lost && matches!(profile, Profile::Debug) {
-            self.memory_mib = self.memory_mib.max(DEBUG_INSTALLED_MIB);
-        }
-        self
     }
 
     fn machine(&self, esp: PathBuf) -> Machine {
@@ -311,6 +318,12 @@ impl fmt::Display for Draw {
             Some(Interruption::TpmLost(after)) => {
                 write!(formatter, " tpm-lost-after={}ms", after.as_millis())
             }
+            Some(Interruption::FlushCuts(draw)) => write!(formatter, " flush-cuts={draw:x}"),
+            Some(Interruption::SealCut(stage, draw)) => {
+                let named = STAGES.iter().find(|(_, listed)| *listed == stage);
+                let name = named.map_or("", |(name, _)| name);
+                write!(formatter, " seal-cut={name}@{draw:x}")
+            }
             Some(Interruption::LowMemory(_)) => write!(formatter, " low-memory"),
             None => Ok(()),
         }
@@ -370,6 +383,12 @@ impl Interruption {
                 Self::RottenBits(flips.parse().ok()?, u64::from_str_radix(places, 16).ok()?)
             }
             ("tpm-lost-after", None) => Self::TpmLost(Duration::from_millis(number(text, "ms")?)),
+            ("flush-cuts", None) => Self::FlushCuts(u64::from_str_radix(text, 16).ok()?),
+            ("seal-cut", None) => {
+                let (name, draw) = text.split_once('@')?;
+                let (_, stage) = *STAGES.iter().find(|(listed, _)| *listed == name)?;
+                Self::SealCut(stage, u64::from_str_radix(draw, 16).ok()?)
+            }
             ("link-down", None) => Self::LinkDown(Duration::from_secs(number(text, "s")?)),
             ("disk-error", None) => {
                 let (kind, pick) = text.split_once('@')?;
@@ -420,7 +439,7 @@ fn in_file(text: &str, separator: char, unit: &str) -> Option<(usize, u64)> {
 }
 
 /// `SplitMix64`: enough to spread a seed over a few small tables.
-fn next(state: &mut u64) -> u64 {
+pub fn next(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mixed = (*state ^ (*state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -550,7 +569,6 @@ pub fn run(profile: Profile, options: &[String]) -> Result {
     let boots = |worker: usize| {
         let mut ends = Vec::new();
         while let Some(&(seed, draw)) = seeds.get(started.fetch_add(1, Ordering::Relaxed)) {
-            let draw = draw.for_profile(profile);
             let again = if request.kept {
                 format!("cargo xtask chaos --kept{}", flag(profile))
             } else {
@@ -612,6 +630,10 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: &str) -> End {
             }
             Some(Interruption::TpmLost(after)) => {
                 scenarios::survives_losing_the_tpm(machine, after)
+            }
+            Some(Interruption::FlushCuts(draw)) => flush_cuts::survives_drawn_cuts(&machine, draw),
+            Some(Interruption::SealCut(stage, draw)) => {
+                setup_cuts::survives_a_drawn_cut(machine, stage, draw)
             }
             Some(Interruption::LowMemory(_)) => scenarios::opens_or_lacks_memory(machine),
             Some(Interruption::DiskError(write, once, pick)) => {
@@ -695,58 +717,69 @@ mod tests {
     }
 
     #[test]
-    fn a_debug_boot_that_loses_the_tpm_gets_and_shows_more_memory() {
-        let draw = (0..1000)
-            .map(Draw::from_seed)
-            .find(|draw| {
-                draw.memory_mib < DEBUG_INSTALLED_MIB
-                    && matches!(draw.interruption, Some(Interruption::TpmLost(_)))
-            })
-            .expect("a draw that loses the TPM on a small machine");
-        assert_eq!(draw.for_profile(Profile::Release), draw);
-        let debug = draw.for_profile(Profile::Debug);
-        assert_eq!(debug.memory_mib, DEBUG_INSTALLED_MIB);
-        assert!(debug.to_string().contains(" memory=256 "));
-    }
-
-    #[test]
     fn a_seed_keeps_drawing_the_machine_it_drew() {
         for (seed, machine) in [
-            (3, "cpus=1 online=1 memory=512 cpu=qemu64"),
+            (26, "cpus=3 online=3 memory=224 cpu=max"),
             (
-                18,
-                "cpus=2 online=1 memory=224 cpu=qemu64 reset-after=8000ms",
+                12,
+                "cpus=2 online=1 memory=512 cpu=qemu64 reset-after=23700ms",
             ),
             (
-                2,
-                "cpus=2 online=1 memory=224 cpu=qemu64 power-cut=file-2+36ms recovery-cut=219permille-of-mount",
+                14,
+                "cpus=3 online=3 memory=224 cpu=qemu64 power-cut=file-1+14ms",
+            ),
+            (
+                29,
+                "cpus=4 online=2 memory=1024 cpu=qemu64 power-cut=file-4+12ms recovery-cut=287permille-of-mount",
             ),
             (
                 16,
-                "cpus=1 online=1 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand power-cut=file-6+66ms",
-            ),
-            (9, "cpus=2 online=1 memory=512 cpu=max freeze=file-22+25s"),
-            (
-                5,
-                "cpus=3 online=3 memory=256 cpu=max slow-disk=file-2@54iops",
-            ),
-            (
-                43,
-                "cpus=3 online=3 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand rotten-bits=2048@18e47d0995aecbfe",
-            ),
-            (
-                6,
-                "cpus=4 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand disk-error=read-always@d2dd37ded7172a70",
+                "cpus=1 online=1 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand freeze=file-6+17s",
             ),
             (
                 0,
-                "cpus=4 online=4 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand link-down=5s",
+                "cpus=4 online=4 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand slow-disk=file-16@35iops",
             ),
             (
-                21,
-                "cpus=2 online=2 memory=256 cpu=max tpm-lost-after=3550ms",
+                1,
+                "cpus=2 online=1 memory=256 cpu=qemu64 rotten-bits=2048@c34d0bff90150280",
             ),
-            (160, "cpus=2 online=1 memory=160 cpu=qemu64 low-memory"),
+            (
+                4,
+                "cpus=3 online=3 memory=512 cpu=qemu64 disk-error=read-once@96332c607774e5e1",
+            ),
+            (
+                30,
+                "cpus=1 online=1 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand link-down=20s",
+            ),
+            (
+                3,
+                "cpus=1 online=1 memory=512 cpu=qemu64 tpm-lost-after=6188ms",
+            ),
+            (
+                6,
+                "cpus=4 online=2 memory=112 cpu=qemu64,+smep,+smap,+umip,+rdrand low-memory",
+            ),
+            (
+                7,
+                "cpus=3 online=3 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand flush-cuts=953aeb70673e29cb",
+            ),
+            (
+                10,
+                "cpus=1 online=1 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=seal@d77e91a249eb9308",
+            ),
+            (
+                24,
+                "cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=renew@90de9a11db7fe1f7",
+            ),
+            (
+                73,
+                "cpus=3 online=3 memory=512 cpu=qemu64 seal-cut=setup@ad7b921889ecd613",
+            ),
+            (
+                116,
+                "cpus=3 online=3 memory=512 cpu=max seal-cut=boot@25c0789b21764d18",
+            ),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
         }
@@ -837,9 +870,11 @@ mod tests {
             count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::TpmLost(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::LowMemory(_)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::FlushCuts(_)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::SealCut(..)))),
         ];
         assert!(
-            kinds.iter().all(|kind| (70..160).contains(kind)),
+            kinds.iter().all(|kind| (50..130).contains(kind)),
             "{kinds:?}"
         );
         let (slowest, fastest) = SLOW_DISK_IOPS;

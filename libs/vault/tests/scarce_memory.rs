@@ -3,6 +3,7 @@
 //! memory another program takes between two Argon2id runs does.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -81,7 +82,7 @@ fn header() -> Option<Header> {
 #[cfg_attr(miri, ignore = "Argon2id takes too long at the least cost")]
 fn a_secret_no_memory_could_check_is_not_a_wrong_one() {
     let header = with_large_blocks(usize::MAX, header).unwrap();
-    let opens = |typed| header.proves_owner(typed, &Secret::new([0; 32]));
+    let opens = |typed| header.owner_key(typed, &Secret::new([0; 32])).map(drop);
     for typed in [PIN, b"wrong4guess"] {
         assert_eq!(
             with_large_blocks(0, || opens(typed)),
@@ -93,4 +94,20 @@ fn a_secret_no_memory_could_check_is_not_a_wrong_one() {
         with_large_blocks(1, || opens(b"wrong4guess")),
         Err(Refused::Wrong)
     );
+}
+
+/// A new password with memory for a single run keeps what that run made.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long at the least cost")]
+fn a_new_password_with_memory_for_one_run_costs_the_least() {
+    let make = |large| {
+        let now = Cell::new(0_u64);
+        let clock = || now.replace(now.get().saturating_add(500));
+        let salt = RANDOM.first_chunk().unwrap();
+        with_large_blocks(large, || Factor::new_password(PIN, salt, clock))
+            .map(|(_, cost)| cost.passes)
+    };
+    assert_eq!(make(0), Err(Refused::NoMemory));
+    assert_eq!(make(1), Ok(3));
+    assert_eq!(make(2), Ok(6));
 }

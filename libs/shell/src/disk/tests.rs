@@ -65,6 +65,39 @@ fn a_line_it_cannot_take_says_what_to_type() {
 }
 
 #[test]
+fn a_line_that_changes_the_disk_never_repeats_a_secret() {
+    assert_eq!(change(" set  disk password "), Some(Ok(Ask::Password)));
+    assert_eq!(change("new disk recovery"), Some(Ok(Ask::Recovery)));
+    for line in [
+        "set disk",
+        "set disk recovery",
+        "new disk recovery hunter2",
+        "set disk hunter2",
+        "set disk password hunter2",
+        "set disk password --hunter2",
+        "set disk password \"hunter2",
+        "set disk hunter2=password",
+        "new disk password",
+    ] {
+        let refused = change(line).unwrap().unwrap_err();
+        assert_eq!(refused, Refused::Password, "{line}");
+        assert!(!refused.to_string().contains("hunter2"));
+        let mut shown = String::new();
+        write_shown(line, &mut shown).unwrap();
+        assert!(!shown.contains("hunter2"), "{line}");
+    }
+    for line in [
+        "",
+        "set",
+        "ls disk",
+        "set disks password",
+        "set ./disk text=a",
+    ] {
+        assert_eq!(change(line), None, "{line}");
+    }
+}
+
+#[test]
 fn other_lines_are_left_to_the_rest_of_the_shell() {
     assert_eq!(asked("  check  sys "), Some(Ok(Ask::Check)));
     for line in [

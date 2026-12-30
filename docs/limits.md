@@ -129,9 +129,10 @@ counts in [Known debt](debt.md#known-debt).
 | Password slots one unlock of a volume tries | `libs/vault/src/header/slots.rs::MAX_TRIES` | `libs/vault/tests/header_limits.rs::an_unlock_tries_max_tries_slots_and_no_more` |
 | TPM slots of a volume | `libs/vault/src/header/records.rs::MAX_TPM_SLOTS` | `libs/vault/tests/header_limits.rs::a_header_holds_max_tpm_slots_and_no_more` |
 | Longest wait after wrong passwords, in milliseconds | `libs/vault/src/attempts.rs::MAX_DELAY` | `libs/vault/src/attempts/limits.rs::the_wait_stops_at_max_delay_whatever_the_count`, `libs/vault/src/attempts/limits.rs::a_clock_near_its_end_waits_without_overflowing`, `libs/vault/src/attempts/limits.rs::a_million_failures_keep_only_kept_names_and_no_wait_ends_early` |
+| Anchors of the disk in the TPM one after another | `user/src/volume_desk/anchor.rs::MOST_SAVED` | `user/src/volume_desk/tests/anchor.rs::a_disk_written_without_rest_wears_the_tpm_twelve_times_a_day` |
 | Users unlocked at once | `libs/vault/src/keyring.rs::MAX_UNLOCKED` | Not tested yet |
 | Bytes of a user name | `libs/vault/src/account.rs::MAX_NAME` | Not tested yet |
-| Bytes of text one sealed item holds | `libs/vault/src/items.rs::MAX_ITEM` | Not tested yet |
+| Bytes of text one sealed item holds | `libs/vault/src/home.rs::MAX_ITEM` | `libs/vault/src/home/tests.rs::a_write_grows_the_item_up_to_the_limit_and_keeps_its_class` |
 
 ## Storage
 
@@ -144,10 +145,21 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of a file | `libs/fs/src/v7.rs::MAX_FILE` | `libs/fs/src/v7/inode/tests.rs::extreme_a_size_past_max_file_is_refused` |
 | Inodes that the log of a volume names | `libs/fs/src/v7/log.rs::MAX_INODES` | `libs/fs/src/v7/log/tests.rs::extreme_a_number_from_max_inodes_on_is_refused` |
 | Blocks of a file | `libs/fs/src/v7/inode.rs::MAX_FILE_BLOCKS` | `libs/fs/src/v7/inode/tests.rs::extreme_an_extent_ends_at_max_file_blocks` |
+| Blocks of an encrypted file written at once | `libs/fs/src/v7/files/encrypted.rs::MAX_WRITTEN` | `libs/fs/src/v7/files/encrypted_props.rs::extreme_encrypted_content_past_its_limits_is_refused` |
+| Blocks of an encrypted file read at once | `libs/fs/src/v7/files/encrypted.rs::MAX_READ` | `libs/fs/src/v7/files/encrypted_props.rs::extreme_encrypted_content_past_its_limits_is_refused` |
+| Files of a volume aside at once | `libs/fs/src/v7/files/aside.rs::MAX_ASIDE` | `libs/fs/src/v7/files/aside_props.rs::extreme_no_more_than_max_aside_are_aside` |
 | Bytes of the target of a guest link | `libs/fs/src/v7/inode.rs::MAX_GUEST_LINK` | `libs/fs/src/v7/inode/tests.rs::extreme_a_link_past_max_guest_link_is_refused` |
 | Bytes of a file's guest attributes | `libs/fs/src/v7/inode.rs::MAX_GUEST_ATTRIBUTES` | `libs/fs/src/v7/inode/tests.rs::extreme_guest_attributes_past_their_limit_are_refused` |
 | Levels of a file's extent tree | `libs/fs/src/v7/extents.rs::MAX_LEVEL` | `libs/fs/src/v7/extents/tests.rs::extreme_a_block_past_max_level_or_its_room_is_refused` |
 | Bytes of a file name | `libs/fs/src/v7/directory.rs::MAX_NAME` | `libs/fs/src/v7/directory/tests.rs::extreme_a_name_past_max_name_is_refused` |
+| Channels to directories and files that `files` lends at once | `libs/serve/src/channels.rs::MAX_CHANNELS` | `libs/serve/src/directory_tests.rs::at_most_max_channels_are_lent_and_each_that_closes_leaves_room`, `libs/serve/src/directory_tests.rs::channels_set_apart_come_back_once_the_last_of_them_closes` |
+| Channels that come from one to a file, or to a directory that was entered without a number | `libs/serve/src/channels.rs::MAX_FROM_ONE` | `libs/serve/src/directory_tests.rs::one_that_was_entered_never_takes_every_channel`, `libs/serve/src/open_file_tests.rs::one_lent_file_never_takes_every_channel` |
+| Channels to directories and files that are set apart for `users` | `libs/serve/src/channels.rs::MAX_OF_USERS` | `libs/serve/src/directory_tests.rs::programs_that_take_every_channel_leave_max_of_users_for_the_users_service` |
+| Channels to an item that a program lent it holds | `user/src/lent_item.rs::MAX_ENDS` | `user/src/lent_item/tests.rs::a_program_holds_max_ends_channels_to_an_item` |
+| Pages of a file that one call of a program copies | `libs/adkos/src/files/steps.rs::MAX_COPIED` | `libs/adkos/src/tests.rs::a_copy_holds_at_most_max_copied_pages` |
+| Regions of memory lent at once on a channel to a file | `libs/serve/src/channels.rs::MAX_REGIONS` | `libs/serve/src/open_file_tests.rs::a_channel_lends_max_regions_and_each_taken_back_leaves_room` |
+| Bytes that one call moves between a file and memory that was lent | `libs/serve/src/open_file.rs::MAX_MOVED` | `libs/serve/src/open_file_tests.rs::a_call_moves_max_moved_bytes_at_most` |
+| Changed names kept for one that watches a directory | `libs/serve/src/channels.rs::MAX_CHANGED` | `libs/serve/src/directory_tests.rs::a_watch_keeps_max_changed_names_and_then_says_that_it_lost_them` |
 | Bytes one block call moves | `libs/serve/src/block.rs::MAX_BYTES` | `libs/serve/tests/limits.rs::a_block_call_moves_up_to_max_bytes_and_refuses_more` |
 | Disks the files service opens | `user/src/bin/files.rs::MAX_DISKS` | Not tested yet |
 | Disks the installer lists | `user/src/bin/install.rs::MAX_DISKS` | Not tested yet |
@@ -181,7 +193,7 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 1 MiB above what was measured; the scenarios `opens_the_disk_with_the_least_memory` and `lacks_memory_cleanly_below_the_least` boot at it and below it, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
+| Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 4 MiB above what was measured; `opens_the_disk_with_the_least_memory` boots at it in the merge queue and 2 MiB below it anywhere else, so that programs that grow fail there first, and `lacks_memory_cleanly_below_the_least` boots below what was measured, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
 | Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
 | Pending keys dropped in one call before a question | `libs/adkos/src/input.rs::MAX_DROPPED` | Not tested yet |
 | Entries the shell reads for one line, of a directory or of all below it | `libs/shell/src/steps.rs::MAX_LISTED` | `libs/shell/src/steps/tests.rs::a_directory_with_too_many_entries_is_refused_whole`, `libs/shell/src/steps/tests.rs::a_walk_ends_at_the_most_entries_whatever_their_depth` |
@@ -212,18 +224,72 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Sectors in one block request | `libs/protocols/src/block.rs::MAX_SECTORS` | Not tested yet |
 | Bytes of block data in one message | `libs/protocols/src/block.rs::MAX_DATA` | Not tested yet |
-| Audio formats in one answer | `libs/protocols/src/audio.rs::MAX_FORMATS` | Not tested yet |
-| Bytes of a compute device's name | `libs/protocols/src/compute.rs::MAX_NAME` | Not tested yet |
-| Queues of a compute device | `libs/protocols/src/compute.rs::MAX_QUEUES` | Not tested yet |
+| Bytes of the model name of a disk | `libs/protocols/src/block_queue.rs::MAX_MODEL` | `libs/protocols/src/tests/classes.rs::the_model_of_a_disk_is_bounded` |
+| Bytes of the serial number of a disk | `libs/protocols/src/block_queue.rs::MAX_SERIAL` | `libs/protocols/src/tests/classes.rs::the_serial_number_of_a_disk_is_bounded` |
+| Outputs of a graphics card | `libs/protocols/src/display.rs::MAX_OUTPUTS` | `libs/protocols/src/tests/displays.rs::the_outputs_of_a_card_are_bounded` |
+| Planes of a graphics card | `libs/protocols/src/display.rs::MAX_PLANES` | `libs/protocols/src/tests/displays.rs::the_planes_of_a_card_are_bounded` |
+| Outputs one plane can be on | `libs/protocols/src/display_frames.rs::MAX_OUTPUTS` | `libs/protocols/src/tests/displays.rs::the_outputs_a_plane_can_be_on_are_bounded` |
+| Timings of a screen in one answer | `libs/protocols/src/display_frames.rs::MAX_MODES` | `libs/protocols/src/tests/displays.rs::the_timings_told_at_once_are_bounded` |
+| Picture formats of a plane in one answer | `libs/protocols/src/display_frames.rs::MAX_FORMATS` | `libs/protocols/src/tests/displays.rs::the_formats_told_at_once_are_bounded` |
+| Steps of a pipeline for color | `libs/protocols/src/display_frames.rs::MAX_STEPS` | `libs/protocols/src/tests/displays.rs::the_steps_of_a_pipeline_are_bounded` |
+| Memory areas of one picture | `libs/protocols/src/display_frames.rs::MAX_LAYERS` | `libs/protocols/src/tests/displays.rs::the_layers_of_a_picture_are_bounded` |
+| Bytes on the light of a picture, for the screen | `libs/protocols/src/display_frames.rs::MAX_LIGHT` | `libs/protocols/src/tests/displays.rs::what_a_screen_is_told_of_the_light_is_bounded` |
+| Changes of a commit in one message | `libs/protocols/src/display_frames.rs::MAX_CHANGES` | `libs/protocols/src/tests/displays.rs::the_changes_added_at_once_are_bounded` |
+| Bytes of an input device's name | `libs/protocols/src/input_device.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_an_input_device_is_bounded` |
+| Axes of an input device | `libs/protocols/src/input_device.rs::MAX_AXES` | `libs/protocols/src/tests/classes.rs::the_axes_of_an_input_device_are_bounded` |
+| Lights of an input device | `libs/protocols/src/input_device.rs::MAX_LIGHTS` | `libs/protocols/src/tests/classes.rs::the_lights_of_an_input_device_are_bounded` |
+| Changes of an input device taken at once | `libs/protocols/src/input_device.rs::MAX_CHANGES` | `libs/protocols/src/tests/classes.rs::the_changes_taken_at_once_are_bounded` |
+| Keys and buttons held down in one answer | `libs/protocols/src/input_device.rs::MAX_HELD` | `libs/protocols/src/tests/classes.rs::the_keys_held_down_are_bounded` |
+| Outputs and inputs of a sound device | `libs/protocols/src/audio.rs::MAX_PORTS` | `libs/protocols/src/tests/classes.rs::the_ports_of_a_sound_device_are_bounded` |
+| Bytes of the name of a sound output or input | `libs/protocols/src/audio.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_a_sound_port_is_bounded` |
+| Audio formats in one answer | `libs/protocols/src/audio.rs::MAX_FORMATS` | `libs/protocols/src/tests/classes.rs::the_formats_of_a_sound_port_are_bounded` |
+| Channels of an audio stream | `libs/protocols/src/audio.rs::MAX_CHANNELS` | `libs/protocols/src/tests/classes.rs::the_channels_of_a_sound_format_are_bounded` |
+| Bytes of an address in a rule of a network card | `libs/protocols/src/network.rs::MAX_IP` | `libs/protocols/src/tests/networks.rs::the_address_of_a_flow_is_bounded` |
+| Bytes of the group addresses a network card receives | `libs/protocols/src/network.rs::MAX_GROUPS` | `libs/protocols/src/tests/networks.rs::the_groups_of_a_network_card_are_bounded` |
+| Bytes of the key that spreads flows over queues | `libs/protocols/src/network.rs::MAX_KEY` | `libs/protocols/src/tests/networks.rs::the_key_that_spreads_flows_is_bounded` |
+| Entries of the table that spreads flows over queues | `libs/protocols/src/network.rs::MAX_TABLE` | `libs/protocols/src/tests/networks.rs::the_table_that_spreads_flows_is_bounded` |
+| Pieces of memory of one packet sent | `libs/protocols/src/network_queue.rs::MAX_PIECES` | `libs/protocols/src/tests/networks.rs::the_pieces_of_a_packet_are_bounded` |
+| Packets received in one answer | `libs/protocols/src/network_queue.rs::MAX_PACKETS` | `libs/protocols/src/tests/networks.rs::the_packets_received_at_once_are_bounded` |
+| Channels of a radio | `libs/protocols/src/wireless.rs::MAX_CHANNELS` | `libs/protocols/src/tests/networks.rs::the_channels_of_a_radio_are_bounded` |
+| Ciphers of a radio | `libs/protocols/src/wireless.rs::MAX_CIPHERS` | `libs/protocols/src/tests/networks.rs::the_ciphers_of_a_radio_are_bounded` |
+| Rules for the radios of a country | `libs/protocols/src/wireless.rs::MAX_RULES` | `libs/protocols/src/tests/networks.rs::the_rules_of_a_country_are_bounded` |
+| Bytes that say what a radio can do | `libs/protocols/src/wireless.rs::MAX_ABILITIES` | `libs/protocols/src/tests/networks.rs::the_abilities_of_a_radio_are_bounded` |
+| Channels one Wi-Fi scan names | `libs/protocols/src/wireless.rs::MAX_SCANNED` | `libs/protocols/src/tests/networks.rs::the_channels_of_a_scan_are_bounded` |
+| Bytes of the name of a Wi-Fi network | `libs/protocols/src/wireless.rs::MAX_NAME` | `libs/protocols/src/tests/networks.rs::the_name_of_a_wireless_network_is_bounded` |
+| Bytes of a Wi-Fi key | `libs/protocols/src/wireless.rs::MAX_KEY` | `libs/protocols/src/tests/networks.rs::the_key_of_a_radio_is_bounded` |
+| Bytes of a Wi-Fi management frame | `libs/protocols/src/wireless.rs::MAX_FRAME` | `libs/protocols/src/tests/networks.rs::a_frame_of_a_radio_is_bounded` |
+| Bytes of the name of an accelerator | `libs/protocols/src/compute.rs::MAX_NAME` | `libs/protocols/src/tests/accelerators.rs::the_name_of_an_accelerator_is_bounded` |
+| Kinds of memory of an accelerator | `libs/protocols/src/compute.rs::MAX_HEAPS` | `libs/protocols/src/tests/accelerators.rs::the_heaps_of_an_accelerator_are_bounded` |
+| Kinds of engine whose time is told | `libs/protocols/src/compute.rs::MAX_ENGINES` | `libs/protocols/src/tests/accelerators.rs::the_engines_whose_time_is_told_are_bounded` |
+| Bytes of the name of a format of commands | `libs/protocols/src/compute_context.rs::MAX_NAME` | `libs/protocols/src/tests/accelerators.rs::the_name_of_a_command_format_is_bounded` |
+| Kinds of memory a context sees | `libs/protocols/src/compute_context.rs::MAX_HEAPS` | `libs/protocols/src/tests/accelerators.rs::the_heaps_a_context_sees_are_bounded` |
+| Kinds of engine a context sees | `libs/protocols/src/compute_context.rs::MAX_ENGINES` | `libs/protocols/src/tests/accelerators.rs::the_engines_a_context_sees_are_bounded` |
+| Bytes on an accelerator in one answer | `libs/protocols/src/compute_context.rs::MAX_DETAILS` | `libs/protocols/src/tests/accelerators.rs::the_details_of_an_accelerator_are_bounded` |
+| Bytes of the options of memory or a queue of an accelerator | `libs/protocols/src/compute_context.rs::MAX_OPTIONS` | `libs/protocols/src/tests/accelerators.rs::the_options_of_an_allocation_are_bounded` |
+| Pieces of work asked at once | `libs/protocols/src/compute_context.rs::MAX_WORK` | `libs/protocols/src/tests/accelerators.rs::the_work_asked_at_once_is_bounded` |
+| Points of timelines waited for, or signaled, at once | `libs/protocols/src/compute_context.rs::MAX_POINTS` | `libs/protocols/src/tests/accelerators.rs::the_points_waited_for_at_once_are_bounded` |
+| Ranges of addresses changed at once | `libs/protocols/src/compute_context.rs::MAX_BINDINGS` | `libs/protocols/src/tests/accelerators.rs::the_bindings_changed_at_once_are_bounded` |
+| Abilities of a video device in one answer | `libs/protocols/src/video.rs::MAX_ABILITIES` | `libs/protocols/src/tests/videos.rs::the_abilities_told_at_once_are_bounded` |
+| Picture formats of a video device in one answer | `libs/protocols/src/video.rs::MAX_FORMATS` | `libs/protocols/src/tests/videos.rs::the_formats_told_at_once_are_bounded` |
+| Memory areas of one picture of a video | `libs/protocols/src/video_session.rs::MAX_LAYERS` | `libs/protocols/src/tests/videos.rs::the_layers_of_a_picture_are_bounded` |
+| Pieces of memory of one coded picture | `libs/protocols/src/video_session.rs::MAX_PIECES` | `libs/protocols/src/tests/videos.rs::the_pieces_of_a_coded_picture_are_bounded` |
+| Pictures that one is made from | `libs/protocols/src/video_session.rs::MAX_REFERENCES` | `libs/protocols/src/tests/videos.rs::the_references_of_a_picture_are_bounded` |
+| Points of timelines waited for, or signaled, by one picture | `libs/protocols/src/video_session.rs::MAX_POINTS` | `libs/protocols/src/tests/videos.rs::the_points_of_a_picture_are_bounded` |
+| Memory areas of one picture of a video stream | `libs/protocols/src/video_stream.rs::MAX_LAYERS` | `libs/protocols/src/tests/videos.rs::the_layers_of_a_picture_of_a_stream_are_bounded` |
+| Points of timelines waited for by what a video stream is given | `libs/protocols/src/video_stream.rs::MAX_POINTS` | `libs/protocols/src/tests/videos.rs::the_points_a_stream_waits_for_are_bounded` |
+| Picture formats a video decoder gives | `libs/protocols/src/video_stream.rs::MAX_FORMATS` | `libs/protocols/src/tests/videos.rs::the_formats_a_decoder_gives_are_bounded` |
+| Bytes on the light of a video | `libs/protocols/src/video_stream.rs::MAX_LIGHT` | `libs/protocols/src/tests/videos.rs::what_a_stream_says_of_the_light_is_bounded` |
+| Settings of a video encoder changed at once | `libs/protocols/src/video_stream.rs::MAX_SETTINGS` | `libs/protocols/src/tests/videos.rs::the_settings_changed_at_once_are_bounded` |
+| Modes a partner offers on a USB-C port | `libs/protocols/src/usb_c.rs::MAX_MODES` | `libs/protocols/src/tests/buses.rs::the_modes_of_a_usb_c_partner_are_bounded` |
 | Bytes of serial data in one message | `libs/protocols/src/serial.rs::MAX_DATA` | `libs/protocols/src/tests/classes.rs::the_data_of_a_serial_message_is_bounded` |
 | Bytes of a sensor's name | `libs/protocols/src/sensor.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_a_sensor_is_bounded` |
 | Sensors in one answer | `libs/protocols/src/sensor.rs::MAX_SENSORS` | `libs/protocols/src/tests/classes.rs::the_sensors_of_a_device_are_bounded` |
 | Values of one sensor sample | `libs/protocols/src/sensor.rs::MAX_VALUES` | `libs/protocols/src/tests/classes.rs::the_values_of_a_sample_are_bounded` |
 | Sensor samples taken at once | `libs/protocols/src/sensor.rs::MAX_SAMPLES` | `libs/protocols/src/tests/classes.rs::the_samples_taken_at_once_are_bounded` |
-| Bytes of a path | `libs/protocols/src/file.rs::MAX_PATH` | Not tested yet |
-| Bytes of a file name in a message | `libs/protocols/src/file.rs::MAX_NAME` | Not tested yet |
-| Bytes of file data in one message | `libs/protocols/src/file.rs::MAX_DATA` | Not tested yet |
-| Directory entries in one answer | `libs/protocols/src/file.rs::MAX_ENTRIES` | Not tested yet |
+| Bytes of the path of a directory with a key | `libs/protocols/src/sealed.rs::MAX_PATH` | `libs/protocols/src/tests/sealed.rs::the_path_of_a_sealed_directory_is_bounded` |
+| Bytes of an encrypted name in a message | `libs/protocols/src/sealed.rs::MAX_NAME` | `libs/protocols/src/tests/sealed.rs::a_sealed_name_is_bounded` |
+| Encrypted entries in one answer | `libs/protocols/src/sealed.rs::MAX_ENTRIES` | `libs/protocols/src/tests/sealed.rs::the_entries_of_a_sealed_page_are_bounded`, `libs/serve/src/sealed_tests.rs::a_page_lists_max_entries_and_says_whether_more_follow` |
+| Encrypted blocks moved in one call | `libs/protocols/src/sealed.rs::MAX_BLOCKS` | `libs/serve/src/sealed_tests.rs::a_call_moves_at_most_max_blocks_and_only_what_the_memory_holds` |
 | Bytes of screen text in one message | `libs/protocols/src/screen.rs::MAX_TEXT` | Not tested yet |
 | Bytes of an echo label | `libs/protocols/src/echo.rs::MAX_LABEL` | Not tested yet |
 | Bytes of a program's arguments | `libs/protocols/src/process.rs::MAX_ARGUMENTS` | Not tested yet |
@@ -257,6 +323,57 @@ counts in [Known debt](debt.md#known-debt).
 | Interfaces of a USB device granted to one client | `libs/protocols/src/usb_device.rs::MAX_INTERFACES` | `libs/protocols/src/tests/buses.rs::the_interfaces_granted_of_a_usb_device_are_bounded` |
 | Bytes of a USB transfer in a message | `libs/protocols/src/usb_endpoint.rs::MAX_DATA` | `libs/protocols/src/tests/buses.rs::the_data_of_a_usb_transfer_in_a_message_is_bounded` |
 | Service intervals in one isochronous USB transfer | `libs/protocols/src/usb_endpoint.rs::MAX_INTERVALS` | `libs/protocols/src/tests/buses.rs::the_intervals_of_an_isochronous_transfer_are_bounded` |
+| Bytes written to a terminal in one message | `libs/protocols/src/terminal.rs::MAX_WRITE` | `libs/protocols/src/tests/terminals.rs::the_bytes_written_at_once_are_bounded` |
+| Bytes of typed or pasted text in one input of a terminal; a longer text comes in several | `libs/protocols/src/terminal.rs::MAX_TEXT` | `libs/protocols/src/tests/terminals.rs::the_text_of_an_input_is_bounded` |
+| Inputs of a terminal taken at once | `libs/protocols/src/terminal.rs::MAX_INPUTS` | `libs/protocols/src/tests/terminals.rs::the_inputs_taken_at_once_are_bounded` |
+| Bytes of an argument in one piece; a longer one takes several, as a program is told it | `libs/protocols/src/program.rs::MAX_ARGUMENT` | `libs/protocols/src/tests/launches.rs::the_text_of_an_argument_is_bounded` |
+| Arguments, or pieces of them, in one message, as a program is told them | `libs/protocols/src/program.rs::MAX_ARGUMENTS` | `libs/protocols/src/tests/launches.rs::the_arguments_in_a_message_are_bounded` |
+| Bytes of the value of a variable in one piece; a longer one takes several, as a program is told it | `libs/protocols/src/program.rs::MAX_VALUE` | `libs/protocols/src/tests/launches.rs::the_value_of_a_variable_is_bounded` |
+| Variables, or pieces of them, in one message, as a program is told them | `libs/protocols/src/program.rs::MAX_VARIABLES` | `libs/protocols/src/tests/launches.rs::the_variables_in_a_message_are_bounded` |
+| Bytes of the name of a variable or an object, as a program is told it | `libs/protocols/src/program.rs::MAX_NAME` | `libs/protocols/src/tests/launches.rs::the_names_are_bounded` |
+| Bytes of an argument in one piece; a longer one takes several, as a program to start is given it | `libs/protocols/src/launch_program.rs::MAX_ARGUMENT` | `libs/protocols/src/tests/launches.rs::the_text_of_an_argument_is_bounded` |
+| Arguments, or pieces of them, in one message, as a program to start is given them | `libs/protocols/src/launch_program.rs::MAX_ARGUMENTS` | `libs/protocols/src/tests/launches.rs::the_arguments_in_a_message_are_bounded` |
+| Bytes of the value of a variable in one piece; a longer one takes several, as a program to start is given it | `libs/protocols/src/launch_program.rs::MAX_VALUE` | `libs/protocols/src/tests/launches.rs::the_value_of_a_variable_is_bounded` |
+| Variables, or pieces of them, in one message, as a program to start is given them | `libs/protocols/src/launch_program.rs::MAX_VARIABLES` | `libs/protocols/src/tests/launches.rs::the_variables_in_a_message_are_bounded` |
+| Bytes of the name of a variable or an object, as a program to start is given it | `libs/protocols/src/launch_program.rs::MAX_NAME` | `libs/protocols/src/tests/launches.rs::the_names_are_bounded` |
+| Bytes read or written in one message of a byte stream | `libs/protocols/src/byte_stream.rs::MAX_DATA` | `libs/protocols/src/tests/launches.rs::the_bytes_of_a_stream_in_a_message_are_bounded` |
+| Bytes of the name of a program to start | `libs/protocols/src/launch.rs::MAX_NAME` | `libs/protocols/src/tests/launches.rs::the_names_are_bounded` |
+| Bytes of a language tag in the settings of a program | `libs/protocols/src/program.rs::MAX_TAG` | `libs/protocols/src/tests/launches.rs::the_tags_of_the_settings_are_bounded` |
+| Languages in the settings of a program | `libs/protocols/src/program.rs::MAX_LANGUAGES` | `libs/protocols/src/tests/launches.rs::the_languages_are_bounded` |
+| Bytes of the time zone in the settings of a program | `libs/protocols/src/program.rs::MAX_ZONE` | `libs/protocols/src/tests/launches.rs::the_time_zone_is_bounded` |
+| Bytes of the name of a machine asked for | `libs/protocols/src/internet.rs::MAX_NAME` | `libs/protocols/src/tests/internet.rs::the_name_of_a_machine_is_bounded` |
+| Addresses of a name told at once | `libs/protocols/src/internet.rs::MAX_ADDRESSES` | `libs/protocols/src/tests/internet.rs::the_addresses_of_a_name_are_bounded` |
+| Bytes of an address in `internet` | `libs/protocols/src/internet.rs::MAX_IP` | `libs/protocols/src/tests/internet.rs::the_bytes_of_an_address_are_bounded` |
+| Bytes of an address in `tcp` | `libs/protocols/src/tcp.rs::MAX_IP` | `libs/protocols/src/tests/internet.rs::the_bytes_of_an_address_are_bounded` |
+| Bytes of an address in `tcp_listener` | `libs/protocols/src/tcp_listener.rs::MAX_IP` | `libs/protocols/src/tests/internet.rs::the_bytes_of_an_address_are_bounded` |
+| Bytes of an address in `udp` | `libs/protocols/src/udp.rs::MAX_IP` | `libs/protocols/src/tests/internet.rs::the_bytes_of_an_address_are_bounded` |
+| Bytes of a connection in one message | `libs/protocols/src/tcp.rs::MAX_DATA` | `libs/protocols/src/tests/internet.rs::the_bytes_of_a_connection_in_a_message_are_bounded` |
+| Bytes of a datagram in one message | `libs/protocols/src/udp.rs::MAX_DATA` | `libs/protocols/src/tests/internet.rs::the_bytes_of_a_datagram_in_a_message_are_bounded` |
+| Bytes of a path below a directory that was lent | `libs/protocols/src/directory.rs::MAX_PATH` | `libs/protocols/src/tests/files.rs::the_path_below_a_directory_is_bounded` |
+| Bytes of the name of an entry of a directory | `libs/protocols/src/directory.rs::MAX_NAME` | `libs/protocols/src/tests/files.rs::the_name_of_an_entry_is_bounded` |
+| Entries of a directory listed at once | `libs/protocols/src/directory.rs::MAX_ENTRIES` | `libs/protocols/src/tests/files.rs::the_entries_listed_at_once_are_bounded` |
+| Bytes of an open file in one message | `libs/protocols/src/open_file.rs::MAX_DATA` | `libs/protocols/src/tests/files.rs::the_bytes_of_a_file_in_a_message_are_bounded` |
+| Bytes of the version of the time zones | `libs/protocols/src/time.rs::MAX_VERSION` | `libs/protocols/src/tests/time.rs::the_version_of_the_zones_is_bounded` |
+| Bytes of the title of a new window | `libs/protocols/src/surfaces.rs::MAX_TITLE` | `libs/protocols/src/tests/surfaces.rs::the_title_of_a_window_is_bounded` |
+| Formats for pictures told at once | `libs/protocols/src/surfaces.rs::MAX_FORMATS` | `libs/protocols/src/tests/surfaces.rs::the_formats_told_at_once_are_bounded` |
+| Bytes of the title of a window | `libs/protocols/src/surface.rs::MAX_TITLE` | `libs/protocols/src/tests/surfaces.rs::the_title_of_a_window_is_bounded` |
+| Memory areas of a picture of a window | `libs/protocols/src/surface.rs::MAX_LAYERS` | `libs/protocols/src/tests/surfaces.rs::the_layers_of_a_picture_are_bounded` |
+| Rectangles that changed in a frame | `libs/protocols/src/surface.rs::MAX_DAMAGE` | `libs/protocols/src/tests/surfaces.rs::the_damage_of_a_frame_is_bounded` |
+| Bytes of typed text in one part | `libs/protocols/src/window_input.rs::MAX_TEXT` | `libs/protocols/src/tests/surfaces.rs::the_text_of_an_edit_is_bounded` |
+| Bytes of the text around the cursor | `libs/protocols/src/window_input.rs::MAX_AROUND` | `libs/protocols/src/tests/surfaces.rs::the_text_around_the_cursor_is_bounded` |
+| Acts of the person told at once | `libs/protocols/src/window_input.rs::MAX_ACTS` | `libs/protocols/src/tests/surfaces.rs::the_acts_told_at_once_are_bounded` |
+| Bytes of a text of the tree of a window in one part | `libs/protocols/src/accessibility.rs::MAX_TEXT` | `libs/protocols/src/tests/accessibility.rs::the_text_of_a_node_is_bounded` |
+| Changes to the tree of a window in one call | `libs/protocols/src/accessibility.rs::MAX_CHANGES` | `libs/protocols/src/tests/accessibility.rs::the_changes_told_at_once_are_bounded` |
+| Nodes inside another in one change | `libs/protocols/src/accessibility.rs::MAX_CHILDREN` | `libs/protocols/src/tests/accessibility.rs::the_children_in_a_change_are_bounded` |
+| Characters of a run in one change | `libs/protocols/src/accessibility.rs::MAX_CHARACTERS` | `libs/protocols/src/tests/accessibility.rs::the_characters_in_a_change_are_bounded` |
+| Acts asked of a program for the person at once | `libs/protocols/src/accessibility.rs::MAX_ASKS` | `libs/protocols/src/tests/accessibility.rs::the_acts_asked_at_once_are_bounded` |
+| Bytes of the kind of what is copied or dragged | `libs/protocols/src/transfer.rs::MAX_KIND` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_what_is_copied_are_bounded` |
+| Kinds that a window takes, told at once | `libs/protocols/src/transfer.rs::MAX_KINDS` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_what_is_copied_are_bounded` |
+| Bytes of the name of a file that is copied or dragged | `libs/protocols/src/transfer.rs::MAX_NAME` | `libs/protocols/src/tests/transfer.rs::the_name_of_a_file_that_is_copied_is_bounded` |
+| Bytes of a kind of what was pasted or dropped | `libs/protocols/src/offer.rs::MAX_KIND` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_an_offer_are_bounded` |
+| Kinds of what was pasted or dropped, told at once | `libs/protocols/src/offer.rs::MAX_KINDS` | `libs/protocols/src/tests/transfer.rs::the_kinds_of_an_offer_are_bounded` |
+| Bytes of the name of a file that was pasted or dropped | `libs/protocols/src/offer.rs::MAX_NAME` | `libs/protocols/src/tests/transfer.rs::the_files_of_an_offer_are_bounded` |
+| Files that were pasted or dropped, told at once | `libs/protocols/src/offer.rs::MAX_FILES` | `libs/protocols/src/tests/transfer.rs::the_files_of_an_offer_are_bounded` |
 
 ## Not limits
 
