@@ -54,6 +54,9 @@ pub const fn reason(failure: Failure) -> &'static str {
         Failure::WeakPassword => {
             "weak password, use eight characters with letters and digits, or fourteen letters, not a common word"
         }
+        Failure::ShortWithoutTpm => {
+            "without a tpm the disk password needs fourteen characters: several words do"
+        }
         Failure::TpmChanged => "tpm changed, type the recovery code",
         Failure::BootOptions => {
             "boot options keep the tpm secret: remove them or type the recovery code"

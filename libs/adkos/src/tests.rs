@@ -320,46 +320,6 @@ fn dma_bus_addresses_stay_inside_the_memory() {
 }
 
 #[test]
-fn every_file_failure_says_what_to_do() {
-    use crate::file::{Failure, explain};
-    let all = [
-        Failure::Device,
-        Failure::Corrupt,
-        Failure::NotFound,
-        Failure::Exists,
-        Failure::NotEmpty,
-        Failure::Full,
-        Failure::BadName,
-        Failure::NotDirectory,
-        Failure::IsDirectory,
-        Failure::TooLarge,
-        Failure::Denied,
-        Failure::OnlyRead,
-    ];
-    let texts: std::vec::Vec<&str> = all.iter().map(|&failure| explain(failure)).collect();
-    for (index, text) in texts.iter().enumerate() {
-        assert!(!texts[..index].contains(text), "{text} is said twice");
-        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
-    }
-    assert_eq!(
-        explain(Failure::NotFound),
-        "no such file or directory; ls shows what is there"
-    );
-    assert_eq!(
-        explain(Failure::NotEmpty),
-        "the directory is not empty; rm what it holds first"
-    );
-    assert_eq!(
-        explain(Failure::Denied),
-        "that place is kept by the users service; the shell cannot reach it"
-    );
-    assert_eq!(
-        explain(Failure::Full),
-        "no room is left on the volume or in that directory; rm what you no longer need"
-    );
-}
-
-#[test]
 fn every_refusal_of_the_files_says_what_to_do() {
     use crate::files::{Refusal, explain};
     use adkos_protocols::{directory, open_file};

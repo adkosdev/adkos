@@ -2,7 +2,7 @@ use super::rust::{PROOF_BODY, PROOF_UNWIND, camel, literal};
 use super::{Compiled, MARK, compile, leftovers, registry};
 
 /// The protocols a test protocol's handles may name.
-const KNOWN: &[&str] = &["file"];
+const KNOWN: &[&str] = &["echo"];
 
 fn error(source: &str) -> String {
     match compile(source, "test", false, KNOWN, 0) {
@@ -564,14 +564,14 @@ fn bits_fit_in_a_wit_flags() {
 #[test]
 fn handles_carry_what_they_refer_to() {
     let source = wrap(
-        "@1 go(memory: handle<memory>, any: handle<channel>, back: handle<demo>, other: handle<file>?, raw: handle, point: handle<timeline>);",
+        "@1 go(memory: handle<memory>, any: handle<channel>, back: handle<demo>, other: handle<echo>?, raw: handle, point: handle<timeline>);",
     );
     let Compiled { code, .. } = compile(&source, "test", false, KNOWN, 0).unwrap();
     for typed in [
         "memory: wire::Handle<wire::kind::Memory>",
         "any: wire::Handle<wire::kind::Channel>",
         "back: wire::Handle<Endpoint>",
-        "other: Option<wire::Handle<crate::file::Endpoint>>",
+        "other: Option<wire::Handle<crate::echo::Endpoint>>",
         "raw: wire::Handle,",
         "point: wire::Handle<wire::kind::Timeline>",
     ] {

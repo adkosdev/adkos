@@ -300,6 +300,38 @@ fn memory_that_was_lent_is_read_and_written_in_place() {
 }
 
 #[test]
+fn a_file_goes_to_lent_memory_with_each_block_read_once() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let file = served.file(READ);
+    let data = content(256 * BLOCK);
+    let (owner, _) = served.files.lookup("/home/a").unwrap();
+    served.files.write(owner, 0, &data, NOW).unwrap();
+    let into = served.lend_memory(file, 8, vec![0; data.len()]).unwrap();
+    served.files.device().read = 0;
+    let whole = u32::try_from(data.len()).unwrap();
+    assert_eq!(served.read_into(file, 0, (into, 0), whole), Ok(whole));
+    assert!(served.ends.lent[&8] == data);
+    let read = served.files.device().read;
+    assert!((256..=288).contains(&read), "{read}");
+}
+
+#[test]
+fn what_the_disk_does_not_give_is_told_and_not_taken_as_read() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    let file = served.file(READ.union(WRITE));
+    served.write(file, None, b"kept").unwrap();
+    let into = served.lend_memory(file, 8, vec![0; 4]).unwrap();
+    served.files.device().is_unreadable = true;
+    assert_eq!(served.read(file, 0, 4), Err(Failure::Failed));
+    assert_eq!(
+        served.read_into(file, 0, (into, 0), 4),
+        Err(Failure::Failed)
+    );
+}
+
+#[test]
 fn memory_is_used_only_where_it_reaches() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);

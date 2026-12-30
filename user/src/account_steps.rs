@@ -666,6 +666,7 @@ const fn may_be_done(fault: Fault) -> bool {
             Failure::WrongPassword
                 | Failure::TooManyAttempts
                 | Failure::WeakPassword
+                | Failure::ShortWithoutTpm
                 | Failure::OpenedByCode
                 | Failure::OnlyRead
                 | Failure::Reseal

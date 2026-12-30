@@ -337,7 +337,7 @@ impl<'a> wire::Wire<'a> for OpenResponse<'a> {
 
 /// Makes the directory that `open` finds, with its `key` wrapped for
 /// `file`, the answer of `next`. Its own directory has no key, so once
-/// empty it goes with `remove` of the `file` protocol, by its path.
+/// empty it goes with `remove` of a `directory`, by its path.
 ///
 /// Fails with [`Failure`].
 pub const MAKE: u32 = 1;

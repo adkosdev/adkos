@@ -39,6 +39,10 @@ Part of the [guarantees](../guarantees.md).
   The memory of a program is wiped before it is free
   ([isolation](process-and-device-isolation.md)). The keys that a running
   service keeps are a row of [Known debt](../debt.md#known-debt).
+- Without a TPM, where a copy of the disk is all that a search for its password
+  needs, a new disk password has at least fourteen characters:
+  `user/src/volume_desk/tests/renewing.rs::without_a_tpm_a_disk_password_needs_fourteen_characters`,
+  `user/src/volume_desk/tests/renewing.rs::a_disk_without_a_tpm_keeps_a_shorter_password_until_it_is_changed`.
 - The machine secret is sealed to the loader, the Secure Boot state, the
   boot options, the root key and the TPM's two indexes, so another loader or
   options cannot release it:

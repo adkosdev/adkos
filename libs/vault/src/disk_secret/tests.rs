@@ -96,6 +96,10 @@ fn a_password_needs_its_length_and_letters_and_a_digit_unless_it_is_long() {
     ] {
         assert!(!strong_pin(weak));
     }
+    assert!(strong_pin("ñandú7ño".as_bytes()));
+    for weak in ["ñandú7ñ", "kestrelmarliñ"] {
+        assert!(!strong_pin(weak.as_bytes()));
+    }
 }
 
 #[test]

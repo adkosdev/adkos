@@ -16,7 +16,6 @@ use adkos_protocols::sealed::{
     MakeRequest, ReadRequest, ReadResponse, RemoveRequest, RenameRequest, Request, SINCE,
     WriteRequest,
 };
-use adkos_serve::file::LentMemory;
 use adkos_serve::sealed::{SealedMemory, answer};
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{Bytes, Handle, Header, Kind as Sort, MAX_MESSAGE, Text, decode};
@@ -46,7 +45,7 @@ fn keys() -> Keys {
 
 struct Lent(Vec<u8>);
 
-impl LentMemory for Lent {
+impl SealedMemory for Lent {
     fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool {
         let at = usize::try_from(offset).unwrap_or(usize::MAX);
         let target = at
@@ -54,9 +53,7 @@ impl LentMemory for Lent {
             .and_then(|end| self.0.get_mut(at..end));
         into == LENT && target.map(|target| target.copy_from_slice(bytes)).is_some()
     }
-}
 
-impl SealedMemory for Lent {
     fn read(&mut self, from: u64, blocks: &mut [Block]) -> bool {
         let source = self.0.get(..blocks.len() * BLOCK);
         let copied = source.map(|source| blocks.as_flattened_mut().copy_from_slice(source));

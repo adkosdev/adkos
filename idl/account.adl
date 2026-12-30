@@ -84,6 +84,9 @@ protocol account = 8 @since(0) {
         opened_by_code = 26,
         /// The disk can only be read on this boot (see `Disk`).
         only_read = 27,
+        /// Without a TPM a disk password needs fourteen characters, since a copy
+        /// of the disk is all that a search for it takes.
+        short_without_tpm = 28,
     }
 
     /// Creates an account that waits for its first unlock, with no password

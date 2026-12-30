@@ -12,9 +12,7 @@ use core::fmt::Write;
 
 use adkos_crypto::Secret;
 use adkos_fs::v7::Block;
-use adkos_protocols::file::{self, Request};
-use adkos_protocols::{directory, sealed};
-use adkos_serve::file::{self as serve, Reply};
+use adkos_protocols::sealed;
 use adkos_serve::sealed::SealedMemory;
 use adkos_user::driver::{Failure, Step, report};
 use adkos_user::lent_files::LentFiles;
@@ -27,7 +25,7 @@ use adkos_user::{
     release, volume, wait, wait_any, write,
 };
 use adkos_vault::header::disk::{self, Held};
-use adkos_wire::{self as wire, Bytes, Handle, status};
+use adkos_wire::{self as wire, Handle, status};
 
 adkos_user::entry!(main);
 
@@ -287,16 +285,14 @@ fn mount_first(
     })
 }
 
-/// Shared memory readers lend with `map`, which files writes through its handle.
+/// Shared memory that `users` lends for whole blocks.
 struct Lent;
 
-impl serve::LentMemory for Lent {
+impl SealedMemory for Lent {
     fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool {
         fill(into, offset, bytes).is_ok()
     }
-}
 
-impl SealedMemory for Lent {
     fn read(&mut self, from: u64, blocks: &mut [Block]) -> bool {
         let bytes = blocks.as_flattened_mut();
         Shared::map_lent(from).is_ok_and(|memory| memory.read_bytes(0, bytes) == bytes.len())
@@ -350,16 +346,13 @@ impl Beside for StagingClient {
     }
 }
 
-/// Serves the file protocol to the shell and `users` on `clients` until
-/// either closes its channel, directories and files to them and to whoever got a
-/// channel from the shell, and the block protocol on the staging partition to
-/// `users` while that channel lasts. A message that cannot be read, or an
+/// Serves directories and files to the shell and `users` on `clients`, until
+/// either closes its channel, and to whoever got a channel from them, the sealed
+/// protocol to `users`, and to it too the block protocol on the staging
+/// partition while that channel lasts. A message that cannot be read, or an
 /// answer its client has no room for, is dropped.
 fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<StagingClient>) -> u64 {
     let mut request = [0; MAX_MESSAGE];
-    let mut data = [0; file::MAX_DATA];
-    let mut listed = Vec::new();
-    let mut sessions = [protocol::Session::default(); 2];
     let mut keyed = protocol::Session::default();
     let mut lent = LentFiles::new(clients[0], clients[1]);
     let mut last = 0;
@@ -388,69 +381,26 @@ fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<Staging
             }
             continue;
         }
-        let known = clients.iter().zip(&mut sessions);
-        let known = known.into_iter().find(|(known, _)| **known == client);
-        let (header, body, moved) = match protocol::receive_message(client, &mut request) {
-            Ok(message) => message,
-            Err(adkos_user::Error::PeerClosed) if known.is_none() => {
-                lent.close(&mut files, client);
-                continue;
+        let sent = match protocol::receive_message(client, &mut request) {
+            Ok((header, body, moved)) => {
+                let message = (&header, body, moved);
+                if client == clients[1] && header.protocol == sealed::PROTOCOL {
+                    let sent = reply_sealed(&mut files, (client, &mut keyed), message);
+                    moved.into_iter().for_each(release);
+                    sent
+                } else {
+                    lent.answer(&mut files, client, message)
+                }
             }
-            Err(adkos_user::Error::PeerClosed) => return 0,
-            Err(_) => continue,
+            Err(error) => Err(error),
         };
-        let owner = client == clients[1];
-        let message = (&header, body, moved);
-        let is_directory = header.protocol == directory::PROTOCOL;
-        let Some((_, session)) = known.filter(|_| !is_directory) else {
-            let sent = lent.answer(&mut files, client, message);
-            if sent == Err(adkos_user::Error::PeerClosed) {
-                lent.close(&mut files, client);
-            }
-            continue;
-        };
-        let sent = if owner && header.protocol == sealed::PROTOCOL {
-            reply_sealed(&mut files, (client, &mut keyed), message)
-        } else {
-            let buffers = (&mut data, &mut listed);
-            reply_to(&mut files, (client, owner, session), message, buffers)
-        };
-        if let Some(moved) = moved {
-            release(moved);
-        }
         if sent == Err(adkos_user::Error::PeerClosed) {
-            return 0;
-        }
-    }
-}
-
-/// Answers one message from `client`, which is the users service when
-/// `owner`; an error means the answer did not reach it.
-fn reply_to(
-    files: &mut Volume<Disk>,
-    (client, owner, session): (u64, bool, &mut protocol::Session),
-    (header, body, moved): (&wire::Header, &[u8], Option<u64>),
-    (data, listed): (&mut [u8; file::MAX_DATA], &mut Vec<serve::Listed>),
-) -> Result<(), adkos_user::Error> {
-    if header.kind != wire::Kind::Request {
-        return Ok(());
-    }
-    let levels = protocol::Speaks::levels(file::SINCE, file::SINCE);
-    let Some(level) = protocol::accept(client, session, header, body, levels)? else {
-        return Ok(());
-    };
-    let sent = match Request::decode(header, body, moved.as_slice(), level) {
-        Ok(request) => {
-            let reply = serve::answer(files, &mut Lent, owner, &request, data, listed);
-            if header.transaction == 0 {
-                return Ok(());
+            if clients.contains(&client) {
+                return 0;
             }
-            send(client, header, reply)
+            lent.close(&mut files, client);
         }
-        Err(_) if header.transaction == 0 => return Ok(()),
-        Err(error) => refuse(client, header, error, level),
-    };
-    sent.map(drop)
+    }
 }
 
 /// Answers one message of the sealed protocol from the users service, the only
@@ -543,41 +493,4 @@ fn refuse(
         _ => status::BAD_MESSAGE,
     };
     protocol::answer::<u32>(client, header, Err(status), level)
-}
-
-fn send(client: u64, header: &wire::Header, reply: Reply<'_>) -> Result<u64, adkos_user::Error> {
-    let level = file::SINCE;
-    match reply {
-        Reply::Done => protocol::answer(client, header, Ok(&file::NewResponse::default()), level),
-        Reply::List(listed, more) => {
-            let mut entries = wire::List::default();
-            for (name, kind, size) in listed {
-                let entry = file::Entry::default()
-                    .with_name(wire::Text(name))
-                    .with_kind(*kind)
-                    .with_size(*size);
-                if entries.push(entry).is_err() {
-                    break;
-                }
-            }
-            let response = file::ListResponse::default()
-                .with_entries(entries)
-                .with_more(more);
-            protocol::answer(client, header, Ok(&response), level)
-        }
-        Reply::Get(data) => {
-            let response = file::GetResponse::default().with_data(Bytes(data));
-            protocol::answer(client, header, Ok(&response), level)
-        }
-        Reply::Map(size) => {
-            let response = file::MapResponse::default().with_size(size);
-            protocol::answer(client, header, Ok(&response), level)
-        }
-        Reply::Failed(failure) => {
-            protocol::answer::<u32>(client, header, Err(failure.value()), level)
-        }
-        Reply::Unknown => {
-            protocol::answer::<u32>(client, header, Err(status::UNKNOWN_METHOD), level)
-        }
-    }
 }

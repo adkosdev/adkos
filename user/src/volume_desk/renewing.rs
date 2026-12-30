@@ -14,7 +14,7 @@ use adkos_vault::header::{Header, Kind as RecordKind, Slot};
 use super::setup::{WRONG_CODE, is_end};
 use super::{
     Answer, Disk, Failure, Machine, MachineSecret, NO_STORAGE, OldSeal, Revocation, Storage,
-    Stored, VolumeDesk, is_password, owner_key, sealing, shown,
+    Stored, VolumeDesk, check_password, owner_key, sealing, shown,
 };
 use crate::chip::{Chip, Pinned};
 use crate::refusal::NOT_HELD;
@@ -32,9 +32,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     pub(super) fn renew_disk(&mut self, proof: &str, password: &str) -> Result<Answer, Failure> {
         self.desk.check_writable()?;
         let machine = self.machine()?;
-        if !is_password(password) {
-            return Err("weak password");
-        }
+        check_password(password, self.tpm.is_some())?;
         let (header, key) = self.prove_open(proof)?;
         let changed = self.with_password(&header, key.expose(), machine, password)?;
         self.store_changed(&header, &changed, key.expose())?;
