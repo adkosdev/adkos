@@ -21,6 +21,7 @@ const CUT: Failure = "power cut";
 struct Disk {
     entries: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
     changes_left: Cell<usize>,
+    reads_fail: Cell<Option<Failure>>,
 }
 
 impl Disk {
@@ -28,6 +29,7 @@ impl Disk {
         Self {
             entries: RefCell::new(BTreeMap::new()),
             changes_left: Cell::new(usize::MAX),
+            reads_fail: Cell::new(None),
         }
     }
 
@@ -62,6 +64,9 @@ impl Disk {
 
 impl Store for Disk {
     fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        if let Some(failure) = self.reads_fail.get() {
+            return Err(failure);
+        }
         let entry = self.entries.borrow().get(path).cloned();
         entry.flatten().ok_or(NOT_FOUND)
     }
@@ -162,6 +167,8 @@ fn a_new_account_opens_with_its_password_and_its_code() {
     );
     assert_eq!(accounts(&disk, 1).exists("ana"), Ok(true));
     assert_eq!(accounts(&disk, 1).is_pending("ana"), Ok(false));
+    assert_eq!(accounts(&disk, 1).standing("ana"), Ok(Standing::Ready));
+    assert_eq!(accounts(&disk, 1).standing("eva"), Ok(Standing::Broken));
     assert_eq!(accounts(&disk, 1).exists("eva"), Ok(false));
     assert_eq!(accounts(&disk, 1).is_pending("eva"), Ok(false));
     disk.write("/users/ana/pending", b"left by a claim cut short")
@@ -191,6 +198,7 @@ fn a_pending_account_is_claimed_once_with_its_code() {
     let disk = Disk::new();
     let code = accounts(&disk, 1).create_pending("ana", &MACHINE).unwrap();
     assert_eq!(accounts(&disk, 1).is_pending("ana"), Ok(true));
+    assert_eq!(accounts(&disk, 1).standing("ana"), Ok(Standing::Pending));
     assert_eq!(accounts(&disk, 1).exists("ana"), Ok(true));
     let throwaway = open(&disk, Record::Pending, code.expose(), &MACHINE).unwrap();
 
@@ -428,4 +436,20 @@ fn an_owner_is_shown_without_its_secrets() {
         format!("{:?}", owner("right")),
         "Owner { name: \"ana\", .. }"
     );
+}
+
+#[test]
+fn a_damaged_or_older_record_is_a_broken_account_and_a_failed_read_is_not() {
+    let disk = Disk::new();
+    accounts(&disk, 1).create(owner("right")).unwrap();
+    let whole = disk.read("/users/ana/key").unwrap();
+    disk.reads_fail.set(Some("storage device"));
+    let failed = accounts(&disk, 1).standing("ana");
+    assert_eq!(failed, Err("storage device"));
+    disk.reads_fail.set(None);
+    for damaged in [&[][..], &whole[..1], &whole[1..], &whole[..whole.len() - 1]] {
+        disk.write("/users/ana/key", damaged).unwrap();
+        let standing = accounts(&disk, 1).standing("ana");
+        assert_eq!(standing, Ok(Standing::Broken), "{} bytes", damaged.len());
+    }
 }

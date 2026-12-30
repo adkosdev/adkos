@@ -18,6 +18,30 @@ protocol account = 8 @since(0) {
     const CODE_GROUP = 9;
     const MAX_ITEM = 256;
 
+    /// The accounts of one answer to `list`.
+    const MAX_LISTED = 32;
+
+    /// What an account waits for.
+    enum State : u8 {
+        /// Its user's first unlock, with the code `create` answered.
+        first_unlock = 1,
+        /// Its password.
+        locked = 2,
+        /// Nothing: it has a session.
+        unlocked = 3,
+        /// No password opens it: its record is damaged or older, or its making
+        /// was cut short, or its removal once its key was gone.
+        broken = 4,
+        /// Storage or memory failed while its records were read, which says
+        /// nothing of the account.
+        unread = 5,
+    }
+
+    struct Account {
+        name: string<MAX_NAME>;
+        state: State;
+    }
+
     /// What the encrypted disk needs before the shell starts.
     enum Disk : u8 {
         /// The encrypted disk is open.
@@ -178,4 +202,9 @@ protocol account = 8 @since(0) {
     /// code. `proof` is as there. A copy of
     /// the disk's header from before still opens with the old code.
     @22 confirm_disk_code(proof: string<MAX_SECRET> @text, end: string<CODE_GROUP> @text) -> () ! Failure;
+    /// The accounts whose names come after `after`, or from the first if it is
+    /// empty, in the order of the bytes of their names, and whether more
+    /// follow. It takes no proof: whoever is at the shell of an open disk learns
+    /// the names and states of the accounts, and nothing else.
+    @23 list(after: string<MAX_NAME> @name) -> (accounts: vec<Account, MAX_LISTED>, more: bool) ! Failure;
 }

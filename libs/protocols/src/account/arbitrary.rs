@@ -10,6 +10,27 @@
 
 use super::*;
 
+impl wire::arbitrary::Arbitrary<'_> for State {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true, true]) {
+            1 => Self::Locked,
+            2 => Self::Unlocked,
+            3 => Self::Broken,
+            4 => Self::Unread,
+            _ => Self::FirstUnlock,
+        }
+    }
+}
+
+impl<'a> wire::arbitrary::Arbitrary<'a> for Account<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            state: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for Disk {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[true, true, true, true, true, true]) {
@@ -388,11 +409,28 @@ impl wire::arbitrary::Arbitrary<'_> for ConfirmDiskCodeResponse {
     }
 }
 
+impl<'a> wire::arbitrary::Arbitrary<'a> for ListRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            after: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl<'a> wire::arbitrary::Arbitrary<'a> for ListResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            accounts: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            more: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true,
+            true, true, true, true, true, true, true,
         ]) {
             1 => Self::Unlock(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Get(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -413,6 +451,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             17 => Self::RenewDisk(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             18 => Self::NewDiskCode(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             19 => Self::ConfirmDiskCode(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            20 => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Create(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

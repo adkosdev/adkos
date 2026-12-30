@@ -53,6 +53,13 @@ cannot read, counts as a failure. It ends with `selftest time ms=<n>`, the
 milliseconds since the timer started, and `selftest done checks=<n>
 failed=<n>`. Before it, the kernel logs how long each stage after the timer
 sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress` and `drivers`.
+Every boot, not only a self-test, also logs how long it took from the start
+of the loader, by the CPU's counter: `adkos: loader to kernel ms=<n>` when
+the kernel started, then `hardware`, once every CPU runs, and `drivers`,
+once the drivers and services are started, not yet when each is ready. What
+the firmware took before the loader is not in them. The lines are missing
+with a loader older than the kernel's `BootInfo` version 17, or where the
+counter cannot keep the time.
 Early on it logs the memory the firmware handed over (`adkos: memory
 usable=<n> KiB above-4g=<n> KiB reclaimable=<n> KiB regions=<n>`, the part
 at or above 4 GiB counted within the usable memory), and, once it has set
@@ -155,7 +162,9 @@ architectures have the same keys. `[timing]` gives the
 kernel's `clock`, its timer's rate (`timer-hz`), the TSC's rate and who
 gave it (`tsc-hz`, `tsc-source`), the reported and measured rates and how far
 apart they are (`tsc-reported`, `tsc-measured`, `tsc-difference-ppm`, from the
-`adkos: tsc` line), how long each stage
+`adkos: tsc` line), how long after the start of the loader the kernel started,
+every CPU ran and the drivers were started (`loader-to-kernel-ms`,
+`loader-to-hardware-ms`, `loader-to-drivers-ms`), how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
 `drivers-ms`), how many time stamp counter cycles each barrier against
 speculation takes, over 1,000 tries the kernel times at boot in a

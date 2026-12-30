@@ -1168,6 +1168,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             Request::RenewDisk(renew) => self.renew_disk(renew.proof.0, renew.password.0),
             Request::NewDiskCode(new) => self.new_disk_code(new.proof.0),
             Request::ConfirmDiskCode(typed) => self.confirm_disk_code(typed.proof.0, typed.end.0),
+            Request::List(list) => match self.disk {
+                Disk::Open(_) => self.desk.list(list.after.0),
+                _ => Err(NO_STORAGE),
+            },
             _ => {
                 let machine = self.machine()?;
                 let system = self.desk.system.clone();

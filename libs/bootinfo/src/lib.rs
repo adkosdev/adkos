@@ -11,7 +11,7 @@ use core::ops::Range;
 use adkos_bytes::{Fields, be, le};
 
 pub const MAGIC: u64 = le::u64(*b"adkosBI\0");
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -37,6 +37,8 @@ const ROOT_BUSES_VERSION: u32 = 14;
 const RANDOM_VERSION: u32 = 15;
 /// The first version with [`BootInfo::devicetree`].
 const DEVICETREE_VERSION: u32 = 16;
+/// The first version with [`BootInfo::loader_started`].
+const STARTED_VERSION: u32 = 17;
 /// [`BootInfo::mode`] of a machine installed with every device behind an
 /// IOMMU.
 pub const STRICT: u32 = 0;
@@ -138,6 +140,9 @@ pub struct BootInfo {
     /// A copy of the flattened Devicetree blob the firmware lists; empty
     /// without one. See [`Self::description`].
     pub devicetree: Span,
+    /// The CPU's free-running counter when the loader started. See
+    /// [`Self::loader_started`].
+    pub loader_started: u64,
 }
 
 impl BootInfo {
@@ -174,6 +179,7 @@ impl BootInfo {
             root_buses: Buses::EMPTY,
             random: [0; 32],
             devicetree: Span { address: 0, len: 0 },
+            loader_started: 0,
         }
     }
 
@@ -255,6 +261,13 @@ impl BootInfo {
         } else {
             Some(self.counter_hz)
         }
+    }
+
+    /// What the CPU's free-running counter read when the loader started, or
+    /// `None` from a loader that predates the field.
+    #[must_use]
+    pub fn loader_started(&self) -> Option<u64> {
+        (self.version >= STARTED_VERSION).then_some(self.loader_started)
     }
 
     /// The root buses of PCI segment 0, or `None` from a loader that
@@ -1506,6 +1519,23 @@ mod tests {
         assert_eq!(info.counter_hz(), Some(2_400_000_000));
         info.version = COUNTER_VERSION - 1;
         assert_eq!(info.counter_hz(), None);
+    }
+
+    #[test]
+    fn an_older_loader_does_not_say_when_it_started() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        info.loader_started = 7;
+        assert_eq!(info.loader_started(), Some(7));
+        info.version = STARTED_VERSION - 1;
+        assert_eq!(info.loader_started(), None);
     }
 
     #[test]

@@ -11,9 +11,9 @@ use core::cell::RefCell;
 use core::fmt;
 
 use adkos_crypto::{Cost, Secret};
-use adkos_protocols::account::Request;
+use adkos_protocols::account::{MAX_LISTED, Request, State};
 use adkos_vault::Key;
-use adkos_vault::account::manage::{Accounts, Homes, Owner, owner_may_remove};
+use adkos_vault::account::manage::{Accounts, Homes, Owner, Standing, owner_may_remove};
 use adkos_vault::account::{self as records, Attempt, NO_MEMORY, Record, Store, valid};
 use adkos_vault::attempts::Attempts;
 use adkos_vault::disk_secret::strong_pin;
@@ -38,6 +38,8 @@ pub trait Files: Homes {
     /// What keeps the items.
     type Items: home::Store;
     fn items(&self) -> &Self::Items;
+    /// The names of the directories in [`ROOT`](records::ROOT), in any order.
+    fn homes(&self) -> Result<Vec<String>, Failure>;
 }
 
 /// The clock, the channels and the log of the service.
@@ -250,7 +252,7 @@ impl<F: Files, S: System> Desk<F, S> {
                 self.open_session(name, &key).map(Answer::Session)
             }
             Request::Remove(remove) => {
-                if !self.accounts(random).exists(name)? {
+                if !self.accounts(random).exists(name)? && !self.has_home(name)? {
                     return Err(records::NOT_FOUND);
                 }
                 let proved = self.prove_self_or_owner(owner(remove.proof.0), prove_owner);
@@ -262,6 +264,39 @@ impl<F: Files, S: System> Desk<F, S> {
                 Ok(Answer::Done)
             }
             _ => Err(BAD_REQUEST),
+        }
+    }
+
+    /// The accounts on the disk whose names come after `after`, in the order of
+    /// their names and at most [`MAX_LISTED`], and whether more follow.
+    pub fn list(&self, after: &str) -> Result<Answer, Failure> {
+        let mut names = self.files.homes()?;
+        names.retain(|name| valid(name) && name.as_str() > after);
+        names.sort_unstable();
+        let more = names.len() > MAX_LISTED;
+        names.truncate(MAX_LISTED);
+        let accounts = names.into_iter().map(|name| {
+            let state = self.state(&name);
+            (name, state)
+        });
+        Ok(Answer::Accounts(accounts.collect(), more))
+    }
+
+    /// Whether account `name` has a directory, as one whose making or removal
+    /// was cut short still does.
+    fn has_home(&self, name: &str) -> Result<bool, Failure> {
+        Ok(self.files.homes()?.iter().any(|home| home == name))
+    }
+
+    fn state(&self, name: &str) -> State {
+        if self.sessions.iter().any(|session| session.name == name) {
+            return State::Unlocked;
+        }
+        match self.accounts(&mut |_| Err(NO_MEMORY)).standing(name) {
+            Ok(Standing::Pending) => State::FirstUnlock,
+            Ok(Standing::Ready) => State::Locked,
+            Ok(Standing::Broken) => State::Broken,
+            Err(_) => State::Unread,
         }
     }
 

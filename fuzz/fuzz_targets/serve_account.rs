@@ -12,9 +12,9 @@ use std::fmt;
 
 use adkos_crypto::Cost;
 use adkos_protocols::account::{
-    ClaimRequest, CreateRequest, EraseRequest, GetRequest, KeepRequest, PasswordRequest,
-    RecoverRequest, RemoveRequest, RenewRecoveryRequest, Request, SetRequest, UnlockRequest,
-    WriteRequest,
+    ClaimRequest, CreateRequest, EraseRequest, GetRequest, KeepRequest, MAX_LISTED,
+    PasswordRequest, RecoverRequest, RemoveRequest, RenewRecoveryRequest, Request, SetRequest,
+    State, UnlockRequest, WriteRequest,
 };
 use adkos_user::account_answers::{Answer, answer_message};
 use adkos_user::account_desk::{Desk, Files, System};
@@ -86,6 +86,13 @@ impl Files for Shelf {
 
     fn items(&self) -> &memory::Shelf {
         &self.items
+    }
+
+    fn homes(&self) -> Result<Vec<String>, Failure> {
+        let entries = self.entries.borrow();
+        let directories = entries.iter().filter(|(_, data)| data.is_none());
+        let homes = directories.filter_map(|(path, _)| path.strip_prefix(ROOT)?.strip_prefix('/'));
+        Ok(homes.map(String::from).collect())
     }
 }
 
@@ -274,6 +281,29 @@ fn know(accounts: &mut Accounts, request: &Request<'_>, answer: &Answer) {
     }
 }
 
+/// Checks that the list of the accounts after `after` holds them all, each
+/// waiting for what it does; `open` are the names with a session.
+fn know_list(accounts: &Accounts, after: &str, open: &BTreeSet<String>, answer: &Answer) {
+    let state = |name: &String, account: &Account| match account.password {
+        _ if open.contains(name) => State::Unlocked,
+        Some(_) => State::Locked,
+        None => State::FirstUnlock,
+    };
+    let expected: Vec<(String, State)> = accounts
+        .iter()
+        .filter(|(name, _)| name.as_str() > after)
+        .map(|(name, account)| (name.clone(), state(name, account)))
+        .collect();
+    let Answer::Accounts(listed, more) = answer else {
+        panic!("a list got the answer to something else");
+    };
+    let shown = expected.len().min(MAX_LISTED);
+    assert_eq!(
+        (&listed[..], *more),
+        (&expected[..shown], shown < expected.len())
+    );
+}
+
 /// Checks `answer` to a request on the session of the account that has
 /// `items`, and keeps what it changed.
 fn know_item(
@@ -387,6 +417,12 @@ fuzz_target!(|data: &[u8]| {
                 sent
             }
             None => answer_message(&&machine, &mut shell, (&header, body), |request| {
+                if let Request::List(list) = request {
+                    let answer = desk.list(list.after.0)?;
+                    let open = desk.sessions().iter().map(|s| s.name.clone()).collect();
+                    know_list(&accounts, list.after.0, &open, &answer);
+                    return Ok(answer);
+                }
                 let owns = |proof: &str| (proof == OWNER).then_some(()).ok_or("wrong password");
                 let answer = desk.handle(request, &[3; 32], &mut draw, owns);
                 is_right = matches!(answer, Ok(Answer::Claimed(..) | Answer::Session(_)));

@@ -413,6 +413,7 @@ All addresses are virtual, inside the physical memory window, except `acpi_rsdp`
 | `root_buses` | From version 14: the root buses of PCI segment 0, a bit each, from the bus range of each root bridge's `EFI_PCI_ROOT_BRIDGE_IO_PROTOCOL`; none, as when a root bridge gives no range or none gives bus 0, or an older version means unknown |
 | `random` | From version 15: 32 bytes of SHA-512 over the TPM's `GetRandom` and the firmware's `EFI_RNG_PROTOCOL`, 32 bytes each; zeros when neither gave any, and an older version means none. The kernel hashes them into its [pool](kernel.md#user-mode) and erases this copy |
 | `devicetree` | From version 16: the loader's copy of the flattened Devicetree blob the firmware lists in its UEFI configuration table, when it starts with the blob's magic and its size is between a header's and `MAX_DEVICETREE` (2 MiB); empty otherwise, and an older version means none. A kernel that reads the machine's description takes the ACPI tables where the firmware lists them, and the blob only where it does not; adkos keeps no Devicetree of its own for any machine |
+| `loader_started` | From version 17: what the CPU's counter read when the loader started, from which the kernel [times the boot](self-test.md); an older version means unknown |
 
 From version 6 the structure only grows at its end: a kernel accepts any
 version from 6 on and reads only the fields that version has (the loader

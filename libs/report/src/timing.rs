@@ -24,6 +24,9 @@ pub const TIMING_KEYS: &[&str] = &[
     "tsc-reported",
     "tsc-measured",
     "tsc-difference-ppm",
+    "loader-to-kernel-ms",
+    "loader-to-hardware-ms",
+    "loader-to-drivers-ms",
     "threads-ms",
     "user-mode-ms",
     "stress-ms",
@@ -74,6 +77,14 @@ pub const MEMORY_KEYS: &[&str] = &[
     "base-used-kib",
 ];
 
+/// Each mark of the boot the kernel times from the loader's start, as
+/// `adkos: loader to <mark> ms=<n>`, and its key.
+const MARKS: &[(&str, &str)] = &[
+    ("kernel", "loader-to-kernel-ms"),
+    ("hardware", "loader-to-hardware-ms"),
+    ("drivers", "loader-to-drivers-ms"),
+];
+
 /// Each stage the kernel times, as `adkos: time <stage> ms=<n>`, and its key.
 const STAGES: &[(&str, &str)] = &[
     ("threads", "threads-ms"),
@@ -84,6 +95,7 @@ const STAGES: &[(&str, &str)] = &[
 
 /// The clock the kernel counts time with and its timer's rate, the TSC's
 /// rate with who reported and who measured it and how far apart they are, how many
+/// milliseconds after the loader's start the boot reached each mark, how many
 /// milliseconds each stage after the timer started took, then, in a
 /// `selftest` boot, how many cycles each barrier against speculation takes
 /// and how many system calls the user-mode check made and how the cycles
@@ -107,6 +119,11 @@ pub fn timing(log: &str) -> Vec<(&'static str, String)> {
             ("difference-ppm=", "tsc-difference-ppm"),
         ],
     ));
+    for (mark, key) in MARKS {
+        if let Some(ms) = line_after(log, &format!("adkos: loader to {mark} ms=")) {
+            fields.push((key, String::from(ms)));
+        }
+    }
     for (stage, key) in STAGES {
         if let Some(ms) = line_after(log, &format!("adkos: time {stage} ms=")) {
             fields.push((key, String::from(ms)));

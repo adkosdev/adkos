@@ -49,6 +49,104 @@ pub const CODE_GROUP: usize = 9;
 
 pub const MAX_ITEM: usize = 256;
 
+/// The accounts of one answer to `list`.
+pub const MAX_LISTED: usize = 32;
+
+/// What an account waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum State {
+    /// Its user's first unlock, with the code `create` answered.
+    #[default]
+    FirstUnlock,
+    /// Its password.
+    Locked,
+    /// Nothing: it has a session.
+    Unlocked,
+    /// No password opens it: its record is damaged or older, or its making
+    /// was cut short, or its removal once its key was gone.
+    Broken,
+    /// Storage or memory failed while its records were read, which says
+    /// nothing of the account.
+    Unread,
+}
+
+impl State {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::FirstUnlock => 1,
+            Self::Locked => 2,
+            Self::Unlocked => 3,
+            Self::Broken => 4,
+            Self::Unread => 5,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::FirstUnlock),
+            2 => Some(Self::Locked),
+            3 => Some(Self::Unlocked),
+            4 => Some(Self::Broken),
+            5 => Some(Self::Unread),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for State {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Account<'a> {
+    pub name: wire::Text<'a, MAX_NAME>,
+    pub state: State,
+}
+
+impl<'a> Account<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `state`.
+    #[must_use]
+    pub const fn with_state(mut self, state: State) -> Self {
+        self.state = state;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Account<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.name, encoder)?;
+        wire::Wire::encode(&self.state, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            name: wire::Wire::decode(decoder)?,
+            state: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 /// What the encrypted disk needs before the shell starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -1642,6 +1740,84 @@ pub struct ConfirmDiskCodeResponse;
 
 wire::empty!(ConfirmDiskCodeResponse);
 
+/// The accounts whose names come after `after`, or from the first if it is
+/// empty, in the order of the bytes of their names, and whether more
+/// follow. It takes no proof: whoever is at the shell of an open disk learns
+/// the names and states of the accounts, and nothing else.
+///
+/// Fails with [`Failure`].
+pub const LIST: u32 = 23;
+
+/// The request of [`LIST`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ListRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
+    pub after: wire::Text<'a, MAX_NAME>,
+}
+
+impl<'a> ListRequest<'a> {
+    /// Sets `after`.
+    #[must_use]
+    pub const fn with_after(mut self, after: wire::Text<'a, MAX_NAME>) -> Self {
+        self.after = after;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for ListRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.after, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            after: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`LIST`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ListResponse<'a> {
+    pub accounts: wire::List<Account<'a>, MAX_LISTED>,
+    pub more: bool,
+}
+
+impl<'a> ListResponse<'a> {
+    /// Sets `accounts`.
+    #[must_use]
+    pub const fn with_accounts(mut self, accounts: wire::List<Account<'a>, MAX_LISTED>) -> Self {
+        self.accounts = accounts;
+        self
+    }
+
+    /// Sets `more`.
+    #[must_use]
+    pub const fn with_more(mut self, more: bool) -> Self {
+        self.more = more;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for ListResponse<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.accounts, encoder)?;
+        wire::Wire::encode(&self.more, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            accounts: wire::Wire::decode(decoder)?,
+            more: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1666,6 +1842,7 @@ pub enum Request<'a> {
     RenewDisk(RenewDiskRequest<'a>),
     NewDiskCode(NewDiskCodeRequest<'a>),
     ConfirmDiskCode(ConfirmDiskCodeRequest<'a>),
+    List(ListRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -1693,6 +1870,7 @@ impl<'a> Request<'a> {
             Self::RenewDisk(_) => RENEW_DISK,
             Self::NewDiskCode(_) => NEW_DISK_CODE,
             Self::ConfirmDiskCode(_) => CONFIRM_DISK_CODE,
+            Self::List(_) => LIST,
         }
     }
 
@@ -1727,6 +1905,7 @@ impl<'a> Request<'a> {
             RENEW_DISK => wire::decode(body, handles, level).map(Self::RenewDisk),
             NEW_DISK_CODE => wire::decode(body, handles, level).map(Self::NewDiskCode),
             CONFIRM_DISK_CODE => wire::decode(body, handles, level).map(Self::ConfirmDiskCode),
+            LIST => wire::decode(body, handles, level).map(Self::List),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1766,6 +1945,7 @@ impl<'a> Request<'a> {
             Self::RenewDisk(body) => wire::message(header, body, level, bytes, handles),
             Self::NewDiskCode(body) => wire::message(header, body, level, bytes, handles),
             Self::ConfirmDiskCode(body) => wire::message(header, body, level, bytes, handles),
+            Self::List(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1844,6 +2024,9 @@ pub fn reply_again(
         CONFIRM_DISK_CODE => wire::arbitrary::reply_again::<ConfirmDiskCodeResponse>(
             header, body, handles, level, bytes, sent,
         ),
+        LIST => {
+            wire::arbitrary::reply_again::<ListResponse>(header, body, handles, level, bytes, sent)
+        }
         _ => None,
     }
 }
@@ -1870,6 +2053,12 @@ mod tests {
     #[test]
     fn every_value_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
+            round_trip!(State::FirstUnlock, level);
+            round_trip!(State::Locked, level);
+            round_trip!(State::Unlocked, level);
+            round_trip!(State::Broken, level);
+            round_trip!(State::Unread, level);
+            round_trip!(Account::default(), level);
             round_trip!(Disk::Open, level);
             round_trip!(Disk::New, level);
             round_trip!(Disk::Locked, level);
@@ -1943,11 +2132,18 @@ mod tests {
             round_trip!(NewDiskCodeResponse::default(), level);
             round_trip!(ConfirmDiskCodeRequest::default(), level);
             round_trip!(ConfirmDiskCodeResponse, level);
+            round_trip!(ListRequest::default(), level);
+            round_trip!(ListResponse::default(), level);
         }
     }
 
     #[test]
     fn what_a_level_lacks_is_refused_there() {
+        assert_eq!(State::from_value(0), None);
+        assert_eq!(
+            wire::decode::<State>(&0_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
         assert_eq!(Disk::from_value(0), None);
         assert_eq!(
             wire::decode::<Disk>(&0_u8.to_le_bytes(), &[], LATEST),
@@ -1983,6 +2179,7 @@ mod tests {
             Request::RenewDisk(RenewDiskRequest::default()),
             Request::NewDiskCode(NewDiskCodeRequest::default()),
             Request::ConfirmDiskCode(ConfirmDiskCodeRequest::default()),
+            Request::List(ListRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -2013,6 +2210,12 @@ mod tests {
 
     #[test]
     fn setters_build_values_0() {
+        assert_eq!(
+            Account::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_state(<State>::default()),
+            Account::default()
+        );
         assert_eq!(
             CreateRequest::default()
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
@@ -2047,14 +2250,14 @@ mod tests {
                 .with_text(<wire::Text<'_, MAX_ITEM>>::default()),
             SetRequest::default()
         );
-        assert_eq!(
-            SetResponse::default().with_sealed(<u32>::default()),
-            SetResponse::default()
-        );
     }
 
     #[test]
     fn setters_build_values_1() {
+        assert_eq!(
+            SetResponse::default().with_sealed(<u32>::default()),
+            SetResponse::default()
+        );
         assert_eq!(
             PasswordRequest::default()
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
@@ -2093,6 +2296,10 @@ mod tests {
             RecoverResponse::default().with_session(<wire::Handle<Endpoint>>::default()),
             RecoverResponse::default()
         );
+    }
+
+    #[test]
+    fn setters_build_values_2() {
         assert_eq!(
             WriteRequest::default()
                 .with_item(<wire::Text<'_, MAX_NAME>>::default())
@@ -2100,10 +2307,6 @@ mod tests {
                 .with_text(<wire::Text<'_, MAX_ITEM>>::default()),
             WriteRequest::default()
         );
-    }
-
-    #[test]
-    fn setters_build_values_2() {
         assert_eq!(
             WriteResponse::default().with_sealed(<u32>::default()),
             WriteResponse::default()
@@ -2138,14 +2341,14 @@ mod tests {
                 .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
             ResealRequest::default()
         );
-        assert_eq!(
-            ResealResponse::default().with_secret(<wire::Text<'_, DISK_CODE>>::default()),
-            ResealResponse::default()
-        );
     }
 
     #[test]
     fn setters_build_values_3() {
+        assert_eq!(
+            ResealResponse::default().with_secret(<wire::Text<'_, DISK_CODE>>::default()),
+            ResealResponse::default()
+        );
         assert_eq!(
             ClaimRequest::default()
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
@@ -2183,14 +2386,14 @@ mod tests {
                 .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
             RenewDiskRequest::default()
         );
-        assert_eq!(
-            NewDiskCodeRequest::default().with_proof(<wire::Text<'_, MAX_SECRET>>::default()),
-            NewDiskCodeRequest::default()
-        );
     }
 
     #[test]
     fn setters_build_values_4() {
+        assert_eq!(
+            NewDiskCodeRequest::default().with_proof(<wire::Text<'_, MAX_SECRET>>::default()),
+            NewDiskCodeRequest::default()
+        );
         assert_eq!(
             NewDiskCodeResponse::default().with_recovery(<wire::Text<'_, DISK_CODE>>::default()),
             NewDiskCodeResponse::default()
@@ -2200,6 +2403,16 @@ mod tests {
                 .with_proof(<wire::Text<'_, MAX_SECRET>>::default())
                 .with_end(<wire::Text<'_, CODE_GROUP>>::default()),
             ConfirmDiskCodeRequest::default()
+        );
+        assert_eq!(
+            ListRequest::default().with_after(<wire::Text<'_, MAX_NAME>>::default()),
+            ListRequest::default()
+        );
+        assert_eq!(
+            ListResponse::default()
+                .with_accounts(<wire::List<Account<'_>, MAX_LISTED>>::default())
+                .with_more(<bool>::default()),
+            ListResponse::default()
         );
     }
 }
