@@ -306,6 +306,8 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
 #[non_exhaustive]
 pub enum Target<'a> {
     Point(Point),
+    /// A name, looked up only in what this channel gives: one outside it is
+    /// refused alike whether it is there or not.
     #[deprecated(note = "since level 2: use `Raw` instead")]
     Name(wire::Text<'a, MAX_NAME>),
     Raw(wire::Bytes<'a, 4>),
@@ -384,6 +386,8 @@ pub const LIST: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ListRequest<'a> {
+    /// A name, looked up only in what this channel gives: one outside it is
+    /// refused alike whether it is there or not.
     pub path: wire::Text<'a, MAX_NAME>,
     pub limit: u8,
 }

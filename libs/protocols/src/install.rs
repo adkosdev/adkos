@@ -332,6 +332,8 @@ pub const INSTALL: u32 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct InstallRequest<'a> {
+    /// A name, looked up only in what this channel gives: one outside it is
+    /// refused alike whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub confirmation: wire::Text<'a, MODEL>,
     pub dry: bool,

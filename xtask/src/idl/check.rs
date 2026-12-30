@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::parse::{
-    Decl, Deprecation, Field, Member, Method, Older, Position, Protocol, Scalar, Size, Type,
+    Decl, Deprecation, Field, Member, Method, Older, Position, Protocol, Said, Scalar, Size, Type,
     Variant,
 };
 use super::rust::camel;
@@ -666,6 +666,40 @@ fn restricts(protocol: &Protocol, ty: &Type) -> bool {
     }
 }
 
+/// Every string that `params` bring from a client says what the server does with
+/// it, so that nobody serves a name without seeing that it is one.
+fn said(protocol: &Protocol, params: &[Field]) -> Result<(), Error> {
+    for field in params {
+        said_in(protocol, (field.at, &field.name, field.said), &field.ty)?;
+    }
+    Ok(())
+}
+
+fn said_in(
+    protocol: &Protocol,
+    (at, name, is_said): (Position, &str, Option<Said>),
+    ty: &Type,
+) -> Result<(), Error> {
+    let entry = (at, name, is_said);
+    match ty {
+        Type::List(item, _) | Type::Optional(item) => said_in(protocol, entry, item),
+        Type::Text(_) if is_said.is_none() => {
+            let why = "is a string of a client: say `@name` if the server looks it up, or `@text`";
+            Err(Error::at(at, format!("{name} {why}")))
+        }
+        Type::Text(_) => Ok(()),
+        _ if is_said.is_some() => Err(Error::at(at, format!("{name} is no string"))),
+        Type::Named(n) => protocol.decls.iter().try_for_each(|decl| match decl {
+            Decl::Struct { name, fields, .. } if name == n => said(protocol, fields),
+            Decl::Union { name, variants, .. } if name == n => variants
+                .iter()
+                .try_for_each(|v| said_in(protocol, (v.at, &v.name, v.said), &v.ty)),
+            _ => Ok(()),
+        }),
+        Type::Handle(_) | Type::Scalar(_) | Type::Bytes(_) => Ok(()),
+    }
+}
+
 /// Field names, types and levels of what is there from level `start`: a field
 /// added later goes after the others.
 fn fields(
@@ -745,6 +779,9 @@ fn method(protocol: &Protocol, context: &Context, method: &Method) -> Result<(),
     }
     let start = method.since.unwrap_or(protocol.since);
     fields(protocol, context, start, &method.params)?;
+    if !method.event {
+        said(protocol, &method.params)?;
+    }
     let told = if method.event {
         Some(&method.params)
     } else {

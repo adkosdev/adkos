@@ -61,11 +61,11 @@ protocol sealed = 41 @since(0) {
     }
 
     /// The directory with a key at `path`, below the private tree of `users`.
-    @0 open(path: string<MAX_PATH>) -> (directory: File, key: bytes<KEY>) ! Failure;
+    @0 open(path: string<MAX_PATH> @name) -> (directory: File, key: bytes<KEY>) ! Failure;
     /// Makes the directory that `open` finds, with its `key` wrapped for
     /// `file`, the answer of `next`. Its own directory has no key, so once
     /// empty it goes with `remove` of a `directory`, by its path.
-    @1 make(path: string<MAX_PATH>, file: File, key: bytes<KEY>) -> () ! Failure;
+    @1 make(path: string<MAX_PATH> @name, file: File, key: bytes<KEY>) -> () ! Failure;
     /// What the next file made will be, which its key has to be wrapped for.
     @2 next() -> (file: File) ! Failure;
     @3 find(directory: File, name: bytes<MAX_NAME>)

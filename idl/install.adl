@@ -74,6 +74,6 @@ protocol install = 18 @since(0) {
     /// no confirmation, but still refuses a disk it would refuse as `alike`.
     /// Either way it answers the partitions it writes. The disk keeps
     /// `mode` for good.
-    @2 install(name: string<MAX_NAME>, confirmation: string<MODEL>, dry: bool, mode: Mode)
+    @2 install(name: string<MAX_NAME> @name, confirmation: string<MODEL> @text, dry: bool, mode: Mode)
         -> (partitions: vec<Partition, PARTITIONS>) ! Failure;
 }

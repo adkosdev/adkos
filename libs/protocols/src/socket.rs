@@ -920,6 +920,8 @@ pub const RESOLVE: u32 = 12;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ResolveRequest<'a> {
+    /// A name, looked up only in what this channel gives: one outside it is
+    /// refused alike whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub patience: u32,
 }

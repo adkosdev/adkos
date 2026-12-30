@@ -280,6 +280,8 @@ pub const OPEN: u32 = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct OpenRequest<'a> {
+    /// A name, looked up only in what this channel gives: one outside it is
+    /// refused alike whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
 }
 
@@ -355,6 +357,8 @@ pub const MAKE: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct MakeRequest<'a> {
+    /// A name, looked up only in what this channel gives: one outside it is
+    /// refused alike whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
     pub file: File,
     pub key: wire::Bytes<'a, KEY>,
