@@ -60,6 +60,9 @@ const PM_STUCK_READS: u32 = 100_000;
 static X2APIC: AtomicBool = AtomicBool::new(false);
 static REGISTERS: AtomicU64 = AtomicU64::new(0);
 static PERIOD: AtomicU32 = AtomicU32::new(0);
+/// The ticks of its own timer that a CPU takes before it counts as ready: a second one shows
+/// that the timer keeps ticking. None of them gives it a thread.
+pub const READY_TICKS: u64 = 2;
 static TICKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 /// The local APIC ID of each CPU whose timer has started.
 static IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(NO_ID) }; MAX_CPUS];
@@ -88,13 +91,15 @@ pub fn cpu_ticks(cpu: usize) -> u64 {
     reason = "`cpu` numbers CPUs below `MAX_CPUS`"
 )]
 pub extern "sysv64" fn tick(frame: *const u64) {
-    TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
+    let before = TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
     super::usage::tick(crate::scheduler::idle());
     write(END_OF_INTERRUPT, 0);
     if cpu() == 0 {
         crate::scheduler::expire(crate::clock());
     }
-    crate::scheduler::preempt();
+    if before >= READY_TICKS {
+        crate::scheduler::preempt();
+    }
     // SAFETY: the timer stub passes the stack pointer below the nine registers it saved, so the code segment the CPU pushed is ten words above it.
     if unsafe { frame.add(10).read() } & 3 == 3 {
         crate::user::unmap_expired();
@@ -231,8 +236,14 @@ pub fn x2apic() -> bool {
     X2APIC.load(Ordering::Relaxed)
 }
 
+/// Whether a message can go to the CPU `id` alone: the highest ID reaches every CPU.
 pub fn addressable(id: u32) -> bool {
-    X2APIC.load(Ordering::Relaxed) || u8::try_from(id).is_ok()
+    let everyone = if X2APIC.load(Ordering::Relaxed) {
+        u32::MAX
+    } else {
+        0xff
+    };
+    id < everyone
 }
 
 pub fn send(destination: u32, command: u32) {
