@@ -32,6 +32,8 @@ struct Services {
     lines: Rc<RefCell<Vec<String>>>,
     room: Rc<Cell<Option<usize>>>,
     screen: Rc<RefCell<Vec<u8>>>,
+    /// Whether there is no screen.
+    dark: Rc<Cell<bool>>,
     /// The messages the next program sends; one with no bytes is not received.
     sends: Rc<RefCell<VecDeque<Vec<u8>>>>,
     /// Whether the shell was told of a message that it did not receive yet.
@@ -202,6 +204,9 @@ impl Device for Services {
     }
 
     fn show(&self, text: &[u8]) -> Result<(), Error> {
+        if self.dark.get() {
+            return Err(GONE);
+        }
         self.screen.borrow_mut().extend_from_slice(text);
         Ok(())
     }
@@ -439,6 +444,7 @@ fn each_line_goes_to_the_service_of_its_step() {
         ("get net dns adkos.dev", "net"),
         ("check sys", "machine"),
         ("install disk sda --dry", "machine"),
+        ("erase disk sda", "install"),
         ("ls disk", "install"),
         ("run hello", "spawn hello after > run hello"),
         ("ls sys mem", "kernel /sys/mem"),
@@ -580,7 +586,7 @@ fn a_secret_typed_on_a_line_reaches_neither_the_log_nor_the_history() {
 #[test]
 fn a_line_that_lost_a_letter_or_its_end_does_nothing_and_is_not_recalled() {
     let long = format!("rm /caf{}", " ".repeat(MAX_LINE));
-    for typed in ["rm /café", "rm /caf\tx", &long] {
+    for typed in ["rm /cafe\u{301}", "rm /caf\tx", &long] {
         let desk = desk(&[typed, "\x1b[A"]);
         desk.files
             .borrow_mut()
@@ -590,6 +596,17 @@ fn a_line_that_lost_a_letter_or_its_end_does_nothing_and_is_not_recalled() {
         assert!(!seen.contains("> rm"), "{seen}");
         assert_eq!(seen.matches("error: ").count(), 1, "{seen}");
     }
+}
+
+/// A line is not a secret when the machine has no screen to show it.
+#[test]
+fn letters_are_typed_with_no_screen_too() {
+    let desk = desk(&["new /a\u{f1}o.txt text=\u{e9}"]);
+    desk.dark.set(true);
+    let seen = desk.typed();
+    assert!(!seen.contains("error"), "{seen}");
+    assert!(desk.files.borrow().contains_key("/a\u{f1}o.txt"));
+    assert_eq!(desk.logged(), ["> new /a\\u{f1}o.txt text=\\u{e9}"]);
 }
 
 #[test]

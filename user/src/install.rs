@@ -6,7 +6,7 @@
 //! mutants
 
 use adkos_gpt::installed::{self, Mode, PARTITIONS, Part, SLOT_BLOCKS, STAGING_BLOCKS};
-use adkos_protocols::install::MAX_NAME;
+use adkos_protocols::install::{Failure, MAX_NAME};
 use adkos_serve::block::{Identity, shown};
 
 use super::Text;
@@ -40,7 +40,7 @@ impl Found {
             .telling_end(others.map(|other| &other.identity))
     }
 
-    /// What the person types back to install on this disk: the end of its
+    /// What the person types back to install on this disk or erase it: the end of its
     /// serial number that tells it from the other `disks`, else its model,
     /// else its name. `None` when there is no such end and another disk
     /// shows the same model and has the same size, so neither tells the
@@ -74,6 +74,28 @@ fn same(one: &[u8], other: &[u8]) -> bool {
 #[must_use]
 pub fn confirms(expected: &[u8], typed: &str) -> bool {
     !expected.is_empty() && expected.iter().map(|&byte| shown(byte)).eq(typed.bytes())
+}
+
+/// The place among `disks` of the one called `name`, and what confirms it.
+///
+/// # Errors
+///
+/// No disk has that name, it is the install image's own, no disk is or more
+/// than one, so that it may be, or nothing tells the person which disk the name means.
+pub fn choose<'a>(disks: &'a [Found], name: &str) -> Result<(usize, &'a [u8]), Failure> {
+    let (index, disk) = disks
+        .iter()
+        .enumerate()
+        .find(|(_, disk)| disk.name.as_bytes() == name.as_bytes())
+        .ok_or(Failure::NotFound)?;
+    if disk.own {
+        return Err(Failure::Own);
+    }
+    if disks.iter().filter(|disk| disk.own).count() != 1 {
+        return Err(Failure::NoImage);
+    }
+    let expected = disk.confirmation(disks).ok_or(Failure::Alike)?;
+    Ok((index, expected))
 }
 
 /// The partitions of an installed disk of `sectors`, in the order of
@@ -144,8 +166,7 @@ pub fn sole<T>(items: impl IntoIterator<Item = Option<T>>) -> Option<T> {
 /// What an `install` failure means to the person who typed the line, and
 /// what to type next.
 #[must_use]
-pub const fn explain(failure: adkos_protocols::install::Failure) -> &'static str {
-    use adkos_protocols::install::Failure;
+pub const fn explain(failure: Failure) -> &'static str {
     match failure {
         Failure::NotFound => "no disk attached has that name; ls disk lists them",
         Failure::Own => "that is the install image's own disk; pick another from ls disk",
@@ -153,8 +174,11 @@ pub const fn explain(failure: adkos_protocols::install::Failure) -> &'static str
         Failure::Alike => {
             "another disk has the same model and size and no serial tells them apart; detach one"
         }
-        Failure::TooSmall => "the disk is too small for adkos's partitions",
+        Failure::TooSmall => "the disk is too small for adkos",
         Failure::Failed => "a read or write on the disk failed; nothing more is known",
+        Failure::NoImage => {
+            "the install image that booted was not found on just one disk, so none is written"
+        }
         _ => "the install service refused it for a reason newer than this shell",
     }
 }
