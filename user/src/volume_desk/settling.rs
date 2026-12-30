@@ -13,7 +13,7 @@ use adkos_vault::header::{Header, SECRET, Secret32};
 use adkos_wire as wire;
 
 use super::{
-    Disk, Failure, Machine, NO_STORAGE, NOT_RAISED, Storage, VolumeDesk, answers, release,
+    Disk, Failure, LEVEL, Machine, NO_STORAGE, NOT_RAISED, Storage, VolumeDesk, answers, release,
 };
 use crate::account_desk::ONLY_READ;
 use crate::chip::{Chip, MachineSecret};
@@ -227,7 +227,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     fn next_step(&mut self, pending: &Pending) -> Result<Next, Failure> {
         let mut buffer = [0; MAX_MESSAGE];
         let (header, body) = self.receive(&mut buffer)?;
-        let request = volume::Request::decode(&header, body, &[], volume::SINCE);
+        let request = volume::Request::decode(&header, body, &[], LEVEL);
         let (kept, epoch) = match request {
             Ok(volume::Request::Adopt(_)) => return Ok(Next::Agree(header, Awaits::Step)),
             Ok(volume::Request::OnlyRead(asked)) => {

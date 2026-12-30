@@ -248,6 +248,7 @@ fn naming(protocol: &Protocol) -> Result<(), Error> {
 pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<Context, Error> {
     naming(protocol)?;
     identity(protocol, testing)?;
+    floor(protocol)?;
     let mut context = Context {
         protocols: protocols.iter().map(|&name| name.to_owned()).collect(),
         ..Context::default()
@@ -415,7 +416,7 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
 const KINDS: &[&str] = &["memory", "channel", "timeline"];
 
 /// Names every generated module already declares.
-const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "Endpoint"];
+const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "FLOOR", "Endpoint"];
 
 /// The names the generated code takes for itself, which no item may reuse.
 fn generated_names() -> BTreeSet<String> {
@@ -436,6 +437,43 @@ fn type_name(at: Position, n: &str) -> Result<(), Error> {
         return Err(Error::at(
             at,
             format!("{n} would clash with a generated type"),
+        ));
+    }
+    Ok(())
+}
+
+/// The highest `@since` anywhere in the protocol.
+pub fn latest(protocol: &Protocol) -> u64 {
+    let mut levels = Vec::new();
+    for decl in &protocol.decls {
+        match decl {
+            Decl::Enum { members, .. } => {
+                levels.extend(members.iter().map(|member| member.since));
+            }
+            Decl::Struct { fields, .. } => {
+                levels.extend(fields.iter().map(|field| field.since));
+            }
+            Decl::Union { variants, .. } => {
+                levels.extend(variants.iter().map(|variant| variant.since));
+            }
+            Decl::Method(method) => {
+                levels.push(method.since);
+                let fields = method.params.iter().chain(method.reply.iter().flatten());
+                levels.extend(fields.map(|field| field.since));
+            }
+            Decl::Const { .. } | Decl::Lane { .. } => {}
+        }
+    }
+    levels.into_iter().flatten().fold(protocol.since, u64::max)
+}
+
+/// A floor is a level the protocol has, or no client could reach a server.
+fn floor(protocol: &Protocol) -> Result<(), Error> {
+    since(protocol, protocol.at, protocol.floor)?;
+    if protocol.floor.is_some_and(|floor| floor > latest(protocol)) {
+        return Err(Error::at(
+            protocol.at,
+            "the floor is past the last level".into(),
         ));
     }
     Ok(())

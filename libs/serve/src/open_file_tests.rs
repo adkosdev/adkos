@@ -52,7 +52,7 @@ impl Served<'_> {
             pairs: &mut self.ends,
             now: NOW,
         };
-        let answer = (&mut self.bytes[..], &mut self.handles[..]);
+        let answer = (open_file::SINCE, &mut self.bytes[..], &mut self.handles[..]);
         let (len, count) = service.answer_file((on, &header), request, answer).unwrap();
         let (head, body) = Header::decode(&self.bytes[..len]).unwrap();
         assert_eq!((head.method, head.transaction), (request.method(), 9));
