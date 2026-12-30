@@ -264,9 +264,7 @@ const STARTING_PENDING: &[&str] = &[
     "user/src/virtio.rs",
 ];
 
-/// How a server reads what a client asks, with the code the IDL generates.
-const SERVES: &str = "Request::decode(";
-/// Where that code is generated.
+/// Where the IDL generates the code that reads what a client asks.
 const GENERATED: &str = "libs/protocols/src/";
 /// The servers that no fuzz target runs yet, in the debt entry
 /// `volume-requests-not-fuzzed`. Nothing joins it.
@@ -275,18 +273,57 @@ const NOT_FUZZED: &[&str] = &[
     "user/src/volume_desk/settling.rs",
 ];
 
+/// Whether `source` reads what a client asks, with the code the IDL
+/// generates, however it names a request.
+fn serves(source: &str) -> bool {
+    let source = source.replace("::<'_>", "");
+    let mut words = source.split_whitespace();
+    let mut names = vec!["Request"];
+    while let Some(word) = words.next() {
+        if word.ends_with("Request") && words.next() == Some("as") {
+            names.extend(
+                words
+                    .next()
+                    .map(|name| name.trim_end_matches([',', ';', '}'])),
+            );
+        }
+    }
+    let squeezed: String = source.split_whitespace().collect();
+    let is_read = |name| squeezed.contains(&format!("{name}::decode"));
+    let mut typed = squeezed.split("decode::<").skip(1);
+    names.into_iter().any(is_read)
+        || typed.any(|rest| {
+            rest.split('>')
+                .next()
+                .is_some_and(|of| of.contains("Request"))
+        })
+}
+
+/// Whether the fuzz target `name` builds messages of a protocol.
+fn sends_requests(workspace: &Path, name: &str) -> bool {
+    let target = workspace.join(format!("fuzz/fuzz_targets/{name}.rs"));
+    std::fs::read_to_string(target).is_ok_and(|source| source.contains("adkos_protocols::"))
+}
+
 /// A server that a client's message could end, for all its other clients,
 /// with no fuzz target that sends it any; or a name of `not_fuzzed` that has
 /// one now, or serves nothing.
-fn server_problems(sources: &[(String, String)], not_fuzzed: &[&str]) -> Vec<String> {
+fn server_problems(
+    sources: &[(String, String)],
+    not_fuzzed: &[&str],
+    sends_requests: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
     let is_fuzzed = |source: &str| match written_answer(source) {
-        Ok(Some(Attacked(attacks))) => attacks.iter().any(|attack| attack.starts_with("fuzz ")),
+        Ok(Some(Attacked(attacks))) => attacks
+            .iter()
+            .filter_map(|attack| attack.strip_prefix("fuzz "))
+            .any(sends_requests),
         // Those that wait are on a list of their own, and the rest already fail.
         _ => true,
     };
     let unfuzzed: Vec<&str> = sources
         .iter()
-        .filter(|(path, source)| !path.starts_with(GENERATED) && source.contains(SERVES))
+        .filter(|(path, source)| !path.starts_with(GENERATED) && serves(source))
         .filter(|(_, source)| !is_fuzzed(source))
         .map(|(path, _)| path.as_str())
         .collect();
@@ -317,7 +354,9 @@ pub fn check(workspace: &Path) -> Result {
     let exists =
         |path: &str, attack: &str| attack_exists(workspace, &tree.mutant_globs, path, attack);
     let mut problems = problems(&tree, &formats(), STARTING_PENDING, &exists);
-    problems.extend(server_problems(&tree.sources, NOT_FUZZED));
+    problems.extend(server_problems(&tree.sources, NOT_FUZZED, &|name| {
+        sends_requests(workspace, name)
+    }));
     if problems.is_empty() {
         Ok(())
     } else {
@@ -803,7 +842,9 @@ mod tests {
         let serves = "\nfn serve() { echo::Request::decode(header) }\n";
         let answering = |attack: &str| format!("//! Attack: {attack}\n{serves}");
         let told = |path: &str, source: String, not_fuzzed: &[&str]| {
-            server_problems(&[(path.to_owned(), source)], not_fuzzed)
+            server_problems(&[(path.to_owned(), source)], not_fuzzed, &|name| {
+                name == "a"
+            })
         };
         let mutants = "`mutants user/src/a.rs`";
         let path = "user/src/a.rs";
@@ -816,6 +857,31 @@ mod tests {
         assert!(told("libs/protocols/src/a.rs", answering(mutants), &[]).is_empty());
         let client = format!("//! Attack: {mutants}\n");
         assert!(told(path, client, &[]).is_empty());
+        let rings = answering(&format!("{mutants}, `fuzz rings`"));
+        assert_eq!(told(path, rings, &[]).len(), 1);
+    }
+
+    #[test]
+    fn a_server_is_one_however_it_names_a_request() {
+        for source in [
+            "echo::Request::decode(header)",
+            "use echo::Request as Asked; Asked::decode(header)",
+            "use echo::{Kind, Request as Asked}; Asked::decode(header)",
+            "Request::<'_>::decode(header)",
+            "let read = Request::decode;",
+            "wire::decode::<UnlockRequest>(body)",
+            "wire::decode::<UnlockRequest<'_>>(body)",
+            "Request::\n    decode(header)",
+        ] {
+            assert!(serves(source), "{source}");
+        }
+        for source in [
+            "Header::decode(bytes); Request::Get(get).encode(1)",
+            "use echo::Request as Call; Response::decode(header); Call::Get(get)",
+            "wire::decode::<GetResponse>(body)",
+        ] {
+            assert!(!serves(source), "{source}");
+        }
     }
 
     #[test]
