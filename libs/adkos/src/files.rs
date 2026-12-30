@@ -5,17 +5,21 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::mem::ManuallyDrop;
 
 use adkos_protocols::{directory, open_file};
-use adkos_wire::{Bytes, MAX_MESSAGE, Text, Wire};
+use adkos_wire::{Bytes, Handle, MAX_MESSAGE, Text, Wire};
 
 pub use adkos_protocols::directory::{About, Entry, How, Kind, MAX_NAME, MAX_PATH, Rights};
 
 use super::protocol::{self, patience};
-use super::release;
+use super::{Shared, release};
 
 pub use steps::explain;
-pub(super) use steps::{Page, either, paged, whole};
+pub(super) use steps::{PAGE, Page, copied, either, paged, whole};
+
+#[cfg(test)]
+pub(super) use steps::MAX_COPIED;
 
 mod steps;
 
@@ -190,6 +194,17 @@ impl File {
             .map(drop)
     }
 
+    /// The file that `channel` is for.
+    pub(super) const fn on(channel: u64) -> Self {
+        Self(channel)
+    }
+
+    /// Its channel, for the caller to close.
+    #[must_use]
+    pub fn into_raw(self) -> u64 {
+        ManuallyDrop::new(self).0
+    }
+
     /// Its size, when it changed last and which of its versions it is.
     pub fn about(&self) -> Result<open_file::AboutResponse, Fault> {
         let request = open_file::Request::About(open_file::AboutRequest::default());
@@ -231,6 +246,48 @@ impl File {
             offset = offset.map(|offset| offset.saturating_add(chunk.len() as u64));
         }
         Ok(())
+    }
+
+    /// Puts `data` in the place of all that it holds, and returns once that is
+    /// on the disk. Nobody ever finds a part of it.
+    pub fn replace(&self, data: &[u8]) -> Result<(), Fault> {
+        let request = open_file::Request::Aside(open_file::AsideRequest::default());
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let made: open_file::AsideResponse = self.ask(&request, (&mut buffer, &mut slot))?;
+        let aside = Self(made.file.raw());
+        aside.write_all(Some(0), data)?;
+        aside.place()
+    }
+
+    /// A copy of all that it holds, up to 1 MiB, in memory of this program's
+    /// own, and its size. What is written to the file after the call does not
+    /// change the copy.
+    pub fn copy(&self) -> Result<(Shared, usize), Fault> {
+        copied(
+            || Ok(self.about()?.size),
+            |pages| {
+                let (memory, shared) = Shared::create(pages).map_err(Fault::Channel)?;
+                let read = self.read_into(memory, pages.saturating_mul(PAGE));
+                read.map(|read| (shared, read))
+            },
+        )
+    }
+
+    /// Fills `memory`, which it takes, with the first `most` bytes at most, and
+    /// returns how many there were.
+    fn read_into(&self, memory: u64, most: u64) -> Result<u64, Fault> {
+        let loan = open_file::LendMemoryRequest::default().with_memory(Handle::new(memory));
+        let request = open_file::Request::LendMemory(loan);
+        let lent = self.ask(&request, (&mut [0; MAX_MESSAGE], &mut 0));
+        let lent: open_file::LendMemoryResponse = lent.inspect_err(|_| release(memory))?;
+        let read = open_file::ReadIntoRequest::default()
+            .with_region(lent.region)
+            .with_most(u32::try_from(most).unwrap_or(u32::MAX));
+        let request = open_file::Request::ReadInto(read);
+        let read = self.ask(&request, (&mut [0; MAX_MESSAGE], &mut 0));
+        let back = open_file::TakeBackRequest::default().with_region(lent.region);
+        self.done(&open_file::Request::TakeBack(back))?;
+        read.map(|read: open_file::ReadIntoResponse| u64::from(read.read))
     }
 
     /// Returns once all that was written to it before is on the disk.

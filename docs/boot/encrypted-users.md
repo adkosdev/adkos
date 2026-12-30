@@ -611,16 +611,18 @@ next user of that name.
 The shell is the session: it holds the only channels to `files` and `users`,
 and every program it starts gets just the console and a channel back to the
 shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
-person picks one file, by its path or under `~`, and the shell answers
-`get`, `set` and `write` from that child (`file` requests with an empty path)
-for that file only, and `map` too for a file outside `~`; for a file under
-`~` it turns them into the `account` calls `get`, `set` and `write`
-on the session of the user unlocked when the program started, and `users` opens
-the sealed file, writes at the offset (at most its size, at most 256 bytes in
-all) and seals it again in the same class; any request that names a path, or
-comes from a child given no file,
-answers `Denied`. `shout`, an allowed test program of the scenarios build, tries another path, then
-reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
+person picks one file, by its path or under `~`, and the child asks the shell
+for it with `lent` of the `program` protocol, which gives it once. For a file
+outside `~` that is a channel to `files`, which the shell opened, for that file
+alone. For one under `~` it is a channel to the shell, which answers `open_file`
+there with the `account` calls `get`, `write` and `set` on the session of the
+user unlocked when the program started (at most 256 bytes in all), and `users`
+opens the sealed file and seals it again: in the same class when a part of it is
+written, and as readable only while the account is unlocked when it is replaced
+or cut. A child given no file, or
+that asks for anything else, is told that there is none. `shout`, a test program
+of the scenarios build, asks for another file and for a directory, then reads its
+file, puts it back in capitals and appends `!`; the boot scenarios run it on
 `/shout.txt`, and the TPM scenario on an encrypted note.
 
 Creating and removing a user need a proof that `users` checks, not the

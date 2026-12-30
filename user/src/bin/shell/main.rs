@@ -68,6 +68,10 @@ impl Programs for Granted {
         services::read(path, suffix)
     }
 
+    fn open(&self, path: &str) -> Result<u64, files::Fault> {
+        services::open(path).map(files::File::into_raw)
+    }
+
     fn spawn(&self, name: &str, options: &Options<'_>) -> Result<Child, Error> {
         spawn(LAUNCHER, name, options)
     }
