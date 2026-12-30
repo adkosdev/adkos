@@ -249,6 +249,27 @@ fn other_sequences_are_ignored_whole() {
 }
 
 #[test]
+fn a_line_tells_of_text_it_does_not_have_until_it_is_replaced() {
+    use super::Missed::Character;
+    let mut editor = super::Editor::new();
+    type_keys(&mut editor, b"ls\n", 20);
+    editor.finish(true);
+    for (typed, line, missed) in [
+        ("rm caf\x1b[1;5C\x01\x7f\x1bx", &b"rm ca"[..], None),
+        ("rm café", b"rm caf", Some(Character)),
+        ("é\x7f\x7frm", b"rm", Some(Character)),
+        ("rm a\tb", b"rm ab", Some(Character)),
+        ("ñ\x1b[A", b"ls", None),
+        ("ñ\x1b[A\x1b[Bé", b"", Some(Character)),
+    ] {
+        type_keys(&mut editor, typed.as_bytes(), 20);
+        assert_eq!((editor.line(), editor.missed()), (line, missed), "{typed}");
+        editor.finish(false);
+        assert_eq!(editor.missed(), None, "{typed}");
+    }
+}
+
+#[test]
 fn the_echo_redraws_only_what_changed() {
     let mut editor = super::Editor::new();
     let mut echo = Vec::new();

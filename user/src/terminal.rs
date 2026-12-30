@@ -113,7 +113,7 @@ impl<D: Device> Console for Terminal<D> {
         line: &'l mut [u8; MAX_LINE],
         shown: bool,
     ) -> Result<&'l str, fmt::Error> {
-        let typed = prompt::read_line(self, line, shown).ok_or(fmt::Error)?;
+        let typed = prompt::read_line(self, line, shown)?;
         Ok(core::str::from_utf8(typed).unwrap_or_default().trim())
     }
 }

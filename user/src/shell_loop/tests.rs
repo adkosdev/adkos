@@ -4,7 +4,7 @@ use alloc::string::String;
 use alloc::string::ToString;
 use core::cell::{Cell, RefCell};
 
-use adkos_console::STOP;
+use adkos_console::{MAX_LINE, STOP};
 use adkos_protocols::directory::Failure;
 use adkos_protocols::{account, install, socket};
 use adkos_shell::help::Help;
@@ -538,6 +538,21 @@ fn a_secret_typed_on_a_line_reaches_neither_the_log_nor_the_history() {
     assert!(!logged.concat().contains("hunter2"), "{logged:?}");
     assert_eq!([&*logged[0], &*logged[2]], ["> run hello"; 2]);
     assert_eq!(logged.len(), 3);
+}
+
+#[test]
+fn a_line_that_lost_a_letter_or_its_end_does_nothing_and_is_not_recalled() {
+    let long = format!("rm /caf{}", " ".repeat(MAX_LINE));
+    for typed in ["rm /café", "rm /caf\tx", &long] {
+        let desk = desk(&[typed, "\x1b[A"]);
+        desk.files
+            .borrow_mut()
+            .insert(String::from("/caf"), Vec::new());
+        let seen = desk.typed();
+        assert!(desk.files.borrow().contains_key("/caf"), "{seen}");
+        assert!(!seen.contains("> rm"), "{seen}");
+        assert_eq!(seen.matches("error: ").count(), 1, "{seen}");
+    }
 }
 
 #[test]

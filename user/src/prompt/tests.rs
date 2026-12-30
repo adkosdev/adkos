@@ -166,6 +166,13 @@ impl Keys for Desk<'_> {
     }
 }
 
+impl Write for Desk<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.screen.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
+}
+
 fn desk(keys: &[u8]) -> Desk<'_> {
     Desk {
         keys: keys.iter(),
@@ -177,7 +184,7 @@ fn desk(keys: &[u8]) -> Desk<'_> {
 fn a_line_is_read_up_to_its_enter_and_shown_as_typed() {
     let mut desk = desk(b"ls\nrest");
     let mut line = [0; MAX_LINE];
-    assert_eq!(read_line(&mut desk, &mut line, true), Some(&b"ls"[..]));
+    assert_eq!(read_line(&mut desk, &mut line, true), Ok(&b"ls"[..]));
     assert_eq!(desk.screen, b"ls\n");
     assert_eq!(desk.keys.as_slice(), b"rest");
 }
@@ -186,7 +193,7 @@ fn a_line_is_read_up_to_its_enter_and_shown_as_typed() {
 fn a_hidden_line_shows_only_that_it_ended() {
     let mut desk = desk(b"pasx\x7fs\n");
     let mut line = [0; MAX_LINE];
-    assert_eq!(read_line(&mut desk, &mut line, false), Some(&b"pass"[..]));
+    assert_eq!(read_line(&mut desk, &mut line, false), Ok(&b"pass"[..]));
     assert_eq!(desk.screen, b"\n");
 }
 
@@ -194,18 +201,40 @@ fn a_hidden_line_shows_only_that_it_ended() {
 fn keys_that_end_before_the_enter_give_no_line() {
     for shown in [true, false] {
         let mut desk = desk(b"half");
-        assert_eq!(read_line(&mut desk, &mut [0; MAX_LINE], shown), None);
+        assert_eq!(
+            read_line(&mut desk, &mut [0; MAX_LINE], shown),
+            Err(fmt::Error)
+        );
         assert_eq!(desk.screen.is_empty(), !shown);
     }
 }
 
 #[test]
 fn a_line_fills_at_most_its_buffer() {
-    let typed = [&[b'a'; 2 * MAX_LINE][..], b"\n"].concat();
+    let typed = [&[b'a'; MAX_LINE][..], b"\n"].concat();
     let mut line = [0; MAX_LINE];
     let read = read_line(&mut desk(&typed), &mut line, false).unwrap();
     assert!(read.iter().all(|&key| key == b'a'));
     assert_eq!(read.len(), MAX_LINE);
+}
+
+#[test]
+fn a_line_that_lost_something_is_asked_for_again() {
+    let long = "a".repeat(MAX_LINE + 1);
+    for (typed, missed) in [
+        ("contraseña", Missed::Character),
+        ("pass\tword", Missed::Character),
+        (&long, Missed::End),
+    ] {
+        let typed = format!("{typed}\n{typed}\nword\n");
+        let mut desk = desk(typed.as_bytes());
+        let mut line = [0; MAX_LINE];
+        assert_eq!(read_line(&mut desk, &mut line, false), Ok(&b"word"[..]));
+        let told = format!("\nerror: {}; type it again\n", refusal(missed)).repeat(2);
+        assert_eq!(desk.screen, format!("{told}\n").as_bytes());
+        assert!(!line.contains(&b'a'), "nothing of the first is left");
+    }
+    assert!(refusal(Missed::End).contains(&format!("{MAX_LINE} ")));
 }
 
 /// The lines `texts` print, one after the other.

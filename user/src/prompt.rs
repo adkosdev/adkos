@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_console::{Editor, MAX_LINE, printable};
+use adkos_console::{Editor, MAX_LINE, Missed, printable};
 use adkos_crypto::Secret;
 use adkos_shell::Escaped;
 use adkos_shell::danger::{self, Care, Go, Level};
@@ -19,8 +19,8 @@ pub trait Console: Write {
     /// Drops the keys already typed, so that a question is answered only by
     /// what is typed after it.
     fn drop_pending(&mut self) -> Result<(), Error>;
-    /// The line the person types next, trimmed, echoed when `shown`; an
-    /// empty one when it is not text.
+    /// The line the person types next, trimmed, echoed when `shown`. One
+    /// that lost something is asked for again.
     fn ask<'l>(&mut self, line: &'l mut [u8; MAX_LINE], shown: bool)
     -> Result<&'l str, fmt::Error>;
 }
@@ -110,10 +110,26 @@ pub trait Keys {
     fn echo(&mut self, bytes: &[u8]);
 }
 
+/// Why a line that lost what `missed` tells is refused.
+#[must_use]
+pub const fn refusal(missed: Missed) -> &'static str {
+    match missed {
+        Missed::Character => {
+            "nothing was done: the line has a tab or a character that is not ASCII, such as an accented letter, which cannot be typed here yet"
+        }
+        Missed::End => "nothing was done: the line is longer than the 160 characters it can have",
+    }
+}
+
 /// Waits for a line typed into `editor`, echoed when `shown`; `None` when the
 /// keys end first. A hidden line only moves the screen to the next row when
-/// it ends, and its echo is never kept.
-pub fn type_line(keys: &mut impl Keys, editor: &mut Editor, shown: bool) -> Option<()> {
+/// it ends, and its echo is never kept. A line that lost something is
+/// forgotten, since what is left may ask for something else.
+pub fn type_line(
+    keys: &mut impl Keys,
+    editor: &mut Editor,
+    shown: bool,
+) -> Option<Result<(), Missed>> {
     let mut echo = Secret::new(Vec::with_capacity(4 * MAX_LINE));
     loop {
         let key = keys.next()?;
@@ -129,23 +145,30 @@ pub fn type_line(keys: &mut impl Keys, editor: &mut Editor, shown: bool) -> Opti
             keys.echo(b"\n");
         }
         if done {
-            return Some(());
+            let missed = editor.missed();
+            if missed.is_some() {
+                editor.finish(false);
+            }
+            return Some(missed.map_or(Ok(()), Err));
         }
     }
 }
 
-/// Reads a line into `line` as [`type_line`] does, with no history.
+/// Reads a line into `line` as [`type_line`] does, with no history, and asks
+/// for it again while it lost something.
 pub fn read_line<'l>(
-    keys: &mut impl Keys,
+    keys: &mut (impl Keys + Write),
     line: &'l mut [u8; MAX_LINE],
     shown: bool,
-) -> Option<&'l [u8]> {
+) -> Result<&'l [u8], fmt::Error> {
     let mut editor = Editor::new();
-    type_line(keys, &mut editor, shown)?;
+    while let Err(missed) = type_line(keys, &mut editor, shown).ok_or(fmt::Error)? {
+        writeln!(keys, "error: {}; type it again", refusal(missed))?;
+    }
     let typed = editor.line();
-    let copied = line.get_mut(..typed.len())?;
+    let copied = line.get_mut(..typed.len()).ok_or(fmt::Error)?;
     copied.copy_from_slice(typed);
-    Some(copied)
+    Ok(copied)
 }
 
 /// Shows `prompt` and returns the secret typed after it, never echoed.

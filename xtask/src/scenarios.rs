@@ -6399,6 +6399,11 @@ fn answers_what_a_day_asks(esp: &Path) -> Result {
                 .map_err(|error| format!("{line}: {error}"))?;
         }
     }
+    session.type_serial("rm /srv/web/site.confé --force\rget /srv/web/site.conf\r")?;
+    session.expect(&format!(
+        "{SHELL_SAYS}error: nothing was done: the line has"
+    ))?;
+    session.expect(&format!("{SHELL_SAYS}port 80"))?;
     session.reject("panic")
 }
 
