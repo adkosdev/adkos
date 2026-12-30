@@ -130,6 +130,28 @@ fn what_the_screen_already_shows_goes_to_the_log_alone() {
     assert_eq!(terminal.log(format_args!("{widest}x")), Err(fmt::Error));
 }
 
+/// The log is ASCII, and tells `ñ` from `é`; the screen shows them.
+#[test]
+fn the_log_tells_one_letter_from_another() {
+    let mut terminal = typing(b"");
+    writeln!(terminal, "a\u{f1}o 5 \u{20ac}").unwrap();
+    terminal.log(format_args!("> rm /\u{e9}")).unwrap();
+    let log = "a\\u{f1}o 5 \\u{20ac}|> rm /\\u{e9}|";
+    assert_eq!(terminal.seen(), pair(log, "a\u{f1}o 5 \u{20ac}\n"));
+}
+
+#[test]
+fn a_secret_that_not_every_keyboard_has_is_asked_for_again() {
+    let mut terminal = typing("contraseña\r".as_bytes());
+    terminal.device.later.borrow_mut().extend(b"word\r");
+    let mut line = [0; MAX_LINE];
+    assert_eq!(terminal.ask(&mut line, false), Ok("word"));
+    let why = prompt::refusal(Missed::Secret);
+    assert_eq!(terminal.seen().0, format!("error: {why}|type it again:|"));
+    let mut terminal = typing("ña\r".as_bytes());
+    assert_eq!(terminal.ask(&mut line, true), Ok("ña"));
+}
+
 #[test]
 fn a_line_is_asked_for_trimmed_and_echoed_only_when_shown() {
     let mut line = [0; MAX_LINE];
