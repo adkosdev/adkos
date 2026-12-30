@@ -22,7 +22,7 @@ fn a_small_protocol_compiles() {
          @1 go(name: string<MAX> @text, more: vec<u8, 2>?) -> (ok: bool) ! E;",
     );
     let Compiled { name, code, id, .. } = compile(&source, "test", false, KNOWN, 0).unwrap();
-    assert_eq!((name.as_str(), id), ("demo", 3));
+    assert_eq!((name.as_str(), id), ("demo", Some(3)));
     assert!(code.contains("pub const MAX: usize = 16;"));
     assert!(code.contains("Fails with [`E`]."));
     assert!(code.contains("pub enum Request<'a>"));
@@ -53,7 +53,7 @@ fn errors_name_the_line_and_column() {
     );
     assert_eq!(
         error("protocol demo = 3 {}"),
-        "1:19: expected `@since(<level>)` on the protocol, found `{`"
+        "1:19: expected `@since(<level>)` after the name, found `{`"
     );
     assert_eq!(
         error("protocol demo = 3 @since(1) { $ }"),
@@ -63,7 +63,10 @@ fn errors_name_the_line_and_column() {
         error("protocol demo = 3 @since(1) {}\nextra"),
         "2:1: expected the end of the file, found `extra`"
     );
-    assert_eq!(error("enum"), "1:1: expected `protocol`, found `enum`");
+    assert_eq!(
+        error("enum"),
+        "1:1: expected `protocol` or `format`, found `enum`"
+    );
     assert_eq!(
         error("protocol demo = 0xZ @since(1) {}"),
         "1:17: bad number 0xZ"
@@ -82,7 +85,7 @@ fn a_floor_is_a_level_the_protocol_has() {
         let line = format!("pub const FLOOR: u32 = {level};");
         assert!(compiled.code.contains(&line));
     }
-    assert!(error(&floor(0)).ends_with("level 0 is before the protocol's 1"));
+    assert!(error(&floor(0)).ends_with("level 0 is before the first, 1"));
     assert!(error(&floor(4)).ends_with("the floor is past the last level"));
     let compiled = compile(&wrap("@1 go();"), "test", false, KNOWN, 0).unwrap();
     assert!(compiled.code.contains("pub const FLOOR: u32 = 1;"));
@@ -241,7 +244,7 @@ fn the_checker_refuses_what_could_break_the_wire() {
         ),
         (
             "enum E : u8 { a = 1 @since(0) }",
-            "level 0 is before the protocol's 1",
+            "level 0 is before the first, 1",
         ),
         (
             "bits B : u8 { a = 1, b = 3 }",
@@ -342,7 +345,7 @@ fn third_party_protocols_go_by_a_reverse_domain_name() {
     let named = |name: &str| format!("protocol greeter = \"{name}\" @since(1) {{ @1 greet(); }}");
     let Compiled { code, id, .. } =
         compile(&named("dev.adkos.example.greeter"), "test", true, KNOWN, 0).unwrap();
-    assert_eq!(id, 0xE000_0000);
+    assert_eq!(id, Some(0xE000_0000));
     assert!(
         code.contains("pub const PROTOCOL: u32 = 0xe000_0000;"),
         "{code}"
@@ -400,6 +403,126 @@ fn third_party_protocols_go_by_a_reverse_domain_name() {
         .to_string();
     assert!(got.ends_with("NAME is declared twice"), "{got}");
     assert!(compile(&wrap("@1 name();"), "test", false, KNOWN, 0).is_ok());
+}
+
+fn format(body: &str) -> String {
+    format!("format demo_page = 2 @since(1) {{\n{body}\n}}\n")
+}
+
+#[test]
+fn a_format_has_records_that_name_each_other_and_no_identifier() {
+    let source = format("struct Page { size: u64; }\nstruct Root { pages: vec<ref<Page>, 2>; }");
+    let Compiled { name, code, id, .. } = compile(&source, "test", false, KNOWN, 0).unwrap();
+    assert_eq!((name.as_str(), id), ("demo_page_2", None));
+    assert!(code.contains("pub const FORMAT: u32 = 2;"));
+    assert!(code.contains(r#"DOMAIN: &'static [u8] = b"adkos-record-1\0demo_page-2\0Page\0";"#));
+    assert!(!code.contains("PROTOCOL") && !code.contains("Endpoint"));
+    assert!(code.contains("pub pages: wire::List<wire::Ref<Page>, 2>,"));
+    assert!(code.contains("impl wire::Record for Page {"));
+}
+
+#[test]
+fn a_format_has_no_floor() {
+    let source = "format demo_page = 2 @since(1) @floor(1) { struct S {} }";
+    assert!(error(source).ends_with("a format has no floor"));
+    let compiled = compile(&format("struct S {}"), "test", false, KNOWN, 0).unwrap();
+    assert!(!compiled.code.contains("FLOOR") && !compiled.code.contains("speaks"));
+}
+
+#[test]
+fn a_format_refuses_what_a_record_cannot_carry() {
+    let cases = [
+        ("@1 go();", "a format has no methods"),
+        ("const A = 5;", "a format needs a struct"),
+        ("lane { go }", "a format has no lane"),
+        ("const FORMAT = 5; struct S {}", "FORMAT is declared twice"),
+        (
+            "const RECORDS = 5; struct S {}",
+            "RECORDS is declared twice",
+        ),
+        (
+            "struct P {}\nstruct S { r: ref<P> @since(2); }",
+            "make its ref optional",
+        ),
+        (
+            "struct P {}\nunion U { @1 p: ref<P>; }\nstruct S { u: U @since(2); }",
+            "make its ref optional",
+        ),
+        (
+            "struct S { a: u8; b: u8? @since(2) @restricts; }",
+            "takes no mark",
+        ),
+        (
+            "struct S { a: u8; b: u8 @since(2) @droppable; }",
+            "takes no mark",
+        ),
+        ("struct S { h: handle; }", "a record cannot carry a handle"),
+        (
+            "struct S { h: vec<handle, 2>?; }",
+            "a record cannot carry a handle",
+        ),
+        (
+            "struct S { h: handle<memory>; }\nstruct T { s: S; }",
+            "a record cannot carry a handle",
+        ),
+        (
+            "struct S {}\nunion U { @1 h: handle; }",
+            "a record cannot carry a handle",
+        ),
+        ("struct S { s: S?; }", "S is not a type declared above"),
+        (
+            "struct S { r: ref<T>; }",
+            "T is not a struct declared above",
+        ),
+        (
+            "enum E : u8 { a = 1 }\nstruct S { r: ref<E>; }",
+            "E is not a struct declared above",
+        ),
+        (
+            "struct S { r: vec<ref<S>, 64>; }",
+            "S is not a struct declared above",
+        ),
+        (
+            "struct P {}\nstruct S { r: vec<ref<P>, 64>; }",
+            "these fields can take more than 4080 bytes",
+        ),
+    ];
+    for (body, expected) in cases {
+        let message = error(&format(body));
+        assert!(message.ends_with(expected), "{body}: {message}");
+    }
+    for (source, expected) in [
+        (
+            "format Demo = 1 @since(1) {}",
+            "Demo is not a valid format name",
+        ),
+        ("format demo @since(1) {}", "expected `=`, found `@`"),
+        (
+            "format demo = \"org.example\" @since(1) {}",
+            "expected a number, found \"org.example\"",
+        ),
+        (
+            "format demo = 1 @since(0x1_0000_0000) {}",
+            "the level is past u32",
+        ),
+        (
+            "format demo = 0 @since(1) {}",
+            "goes from 1 to the largest u32",
+        ),
+        (
+            "format demo = 0x1_0000_0000 @since(1) {}",
+            "goes from 1 to the largest u32",
+        ),
+    ] {
+        let message = error(source);
+        assert!(message.ends_with(expected), "{source}: {message}");
+    }
+    let largest = "format demo = 0xffff_ffff @since(1) { struct S {} }";
+    assert!(compile(largest, "test", false, KNOWN, 0).is_ok());
+    assert!(
+        error(&wrap("struct P {}\nstruct S { r: ref<P>; }"))
+            .ends_with("only the records of a format hold a ref")
+    );
 }
 
 #[test]
@@ -511,7 +634,7 @@ fn the_example_in_the_wire_format_document_compiles() {
         .and_then(|rest| rest.split("```").next())
         .unwrap();
     let Compiled { name, id, .. } = compile(example, "docs/wire.md", false, KNOWN, 0).unwrap();
-    assert_eq!((name.as_str(), id), ("file", 5));
+    assert_eq!((name.as_str(), id), ("file", Some(5)));
 }
 
 #[test]

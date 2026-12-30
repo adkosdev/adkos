@@ -7,7 +7,9 @@
 
 use adkos_bytes::le;
 
-use crate::{Bytes, Error, Handle, Header, List, Text, Wire, message, reply};
+use crate::{
+    Bytes, Error, Handle, Header, List, Record, Text, Wire, encode, message, record, reply,
+};
 
 /// Fuzzer input read front to back. Once it runs out, every number is 0.
 #[derive(Debug)]
@@ -161,4 +163,15 @@ pub fn reply_again<'a, T: Wire<'a>>(
         Ok(value) => Some(message(*header, &value, level, bytes, sent)),
         Err(code) => Some(message(*header, &code, level, bytes, sent)),
     }
+}
+
+/// Reads `body` as the record `T` and encodes the value again into `bytes`;
+/// `None` when `body` is no such record.
+pub fn record_again<T: Record>(
+    body: &[u8],
+    level: u32,
+    bytes: &mut [u8],
+) -> Option<Result<usize, Error>> {
+    let value = record::<T>(level, body).ok()?;
+    Some(encode(&value, level, bytes, &mut []).map(|(len, _)| len))
 }

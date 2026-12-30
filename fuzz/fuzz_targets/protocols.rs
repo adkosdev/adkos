@@ -9,7 +9,7 @@ use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE};
 use libfuzzer_sys::fuzz_target;
 
 macro_rules! one_message {
-    ($source:expr, $level:expr, [$($request:ident,)*], [$($event:ident,)*], [$($reply:ident,)*]) => {{
+    ($source:expr, $level:expr, [$($request:ident,)*], [$($event:ident,)*], [$($reply:ident,)*], [$($record:ident,)*]) => {{
         let messages = [$(stringify!($request),)* $(stringify!($event),)*].len();
         let chosen = $source.below(messages);
         let mut index = 0;

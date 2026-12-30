@@ -194,6 +194,14 @@ impl Writer<'_> {
                 own if *own == self.protocol.name => "wire::Handle<Endpoint>".to_owned(),
                 other => format!("wire::Handle<crate::{other}::Endpoint>"),
             },
+            Type::Ref(name) => {
+                let lifetime = if self.context.shape(&Type::Named(name.clone())).borrows {
+                    "<'static>"
+                } else {
+                    ""
+                };
+                format!("wire::Ref<{name}{lifetime}>")
+            }
             Type::Named(name) => {
                 if self.context.shape(ty).borrows {
                     format!("{name}<'a>")
@@ -237,21 +245,59 @@ impl Writer<'_> {
         );
     }
 
-    fn module(&mut self, source: &str) {
+    /// The head of the module: its documentation, and what a protocol or a
+    /// format is known by.
+    fn identity(&mut self, source: &str) {
         let protocol = self.protocol;
         self.out.push_str(&mark(source));
         docs(&mut self.out, &protocol.docs, "//! ");
         self.out.push_str(
             "\n#![allow(deprecated, reason = \"the generated code serves deprecated items too\")]\n",
         );
+        if protocol.format.is_none() {
+            let gated = "\n#[cfg(feature = \"arbitrary\")]\nmod arbitrary;\n";
+            self.out.push_str(gated);
+        }
+        self.out.push_str("\nuse adkos_wire as wire;\n\n");
+        if let Some(id) = protocol.id {
+            let _ = writeln!(
+                self.out,
+                "/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.\n#[derive(Debug)]\npub enum Endpoint {{}}\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};",
+                literal(id)
+            );
+        }
+        if let Some(number) = protocol.format {
+            let _ = writeln!(
+                self.out,
+                "/// The number of this format, in what names each of its records.\npub const FORMAT: u32 = {};",
+                literal(number)
+            );
+        }
+        let kind = if protocol.format.is_some() {
+            "format"
+        } else {
+            "protocol"
+        };
         let _ = writeln!(
             self.out,
-            "\n#[cfg(feature = \"arbitrary\")]\nmod arbitrary;\n\nuse adkos_wire as wire;\n\n/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.\n#[derive(Debug)]\npub enum Endpoint {{}}\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};\n/// The first API level with this protocol.\npub const SINCE: u32 = {};\n/// The lowest API level still safe to serve.\npub const FLOOR: u32 = {};\n",
-            literal(protocol.id),
-            protocol.since,
-            protocol.floor.unwrap_or(protocol.since)
+            "/// The first API level with this {kind}.\npub const SINCE: u32 = {};",
+            protocol.since
         );
-        self.speaks();
+        if protocol.format.is_none() {
+            let _ = writeln!(
+                self.out,
+                "/// The lowest API level still safe to serve.\npub const FLOOR: u32 = {};\n",
+                protocol.floor.unwrap_or(protocol.since)
+            );
+            self.speaks();
+        } else {
+            self.out.push('\n');
+        }
+    }
+
+    fn module(&mut self, source: &str) {
+        let protocol = self.protocol;
+        self.identity(source);
         for (name, _) in TYPES.iter().zip(&self.types) {
             let _ = writeln!(self.out, "mod {name};\n\npub use {name}::*;\n");
         }
@@ -323,8 +369,36 @@ impl Writer<'_> {
         if !events.is_empty() {
             self.dispatch("Event", "Event", &events);
         }
+        if protocol.format.is_some() {
+            self.record_again();
+        }
         self.tests();
         self.proofs();
+    }
+
+    /// For fuzzing: decodes any bytes as one of the records and encodes what
+    /// was decoded again.
+    fn record_again(&mut self) {
+        let structs = self.protocol.decls.iter().filter_map(|decl| match decl {
+            Decl::Struct { name, .. } => Some(name),
+            _ => None,
+        });
+        let structs: Vec<&String> = structs.collect();
+        let _ = writeln!(
+            self.out,
+            "/// How many records [`record_again`] takes.\n#[cfg(feature = \"arbitrary\")]\npub const RECORDS: usize = {};\n\n/// Decodes `body` as record `index` of this format and encodes the value\n/// again into `bytes`; `None` when `body` is no such record. Fuzz targets\n/// check that the second encoding is the first.\n#[cfg(feature = \"arbitrary\")]\npub fn record_again(index: usize, body: &[u8], level: u32, bytes: &mut [u8]) -> Option<Result<usize, wire::Error>> {{\n    match index {{",
+            structs.len()
+        );
+        for (index, name) in structs.iter().enumerate() {
+            let target = self
+                .ty(&Type::Named((*name).clone()))
+                .replace("'a", "'static");
+            let _ = writeln!(
+                self.out,
+                "        {index} => wire::arbitrary::record_again::<{target}>(body, level, bytes),"
+            );
+        }
+        self.out.push_str("        _ => None,\n    }\n}\n\n");
     }
 
     /// One Kani proof per message that is not too large for one (see
@@ -405,6 +479,9 @@ impl Writer<'_> {
         } else {
             self.fields_on_wire(name, fields);
         }
+        if let Some(number) = self.protocol.format {
+            self.record(name, number, borrows);
+        }
         self.arbitrary_header(name, borrows, (!fields.is_empty(), !fields.is_empty()));
         if fields.is_empty() {
             self.arbitrary.push_str("        Self\n");
@@ -426,6 +503,20 @@ impl Writer<'_> {
         self.arbitrary.push_str("    }\n}\n\n");
     }
 
+    /// What makes a struct of a format a record that a `ref` names.
+    fn record(&mut self, name: &str, number: u64, borrows: bool) {
+        let (format, latest) = (&self.protocol.name, latest(self.protocol));
+        let (target, value) = if borrows {
+            ("<'static>", "<'a>")
+        } else {
+            ("", "")
+        };
+        let _ = writeln!(
+            self.out,
+            "impl wire::Record for {name}{target} {{\n    type Value<'a> = {name}{value};\n    const DOMAIN: &'static [u8] = b\"adkos-record-1\\0{format}-{number}\\0{name}\\0\";\n    const LEVELS: core::ops::RangeInclusive<u32> = SINCE..={latest};\n}}\n"
+        );
+    }
+
     /// The encoding of a struct: its fields in order.
     fn fields_on_wire(&mut self, name: &str, fields: &[Field]) {
         let borrows = self.context.fields(fields).borrows;
@@ -438,6 +529,14 @@ impl Writer<'_> {
         for field in fields {
             let call = format!("wire::Wire::encode(&self.{}, encoder)?;", field.name);
             match self.later(field.since) {
+                Some(level) if self.context.format => {
+                    let _ = writeln!(
+                        self.out,
+                        "        if encoder.level() >= {level} {{ {call} }} else if self.{0} != <{1}>::default() {{ return Err(wire::Error::Level); }}",
+                        field.name,
+                        self.ty(&field.ty)
+                    );
+                }
                 Some(level) => {
                     let refused = match field.older {
                         Some(Older::Refuses) => {

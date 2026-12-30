@@ -8,6 +8,7 @@ mod rust;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::Write as _;
@@ -29,6 +30,8 @@ const MAX_HANDLES: u64 = 16;
 const NAMED: u32 = 0xE000_0000;
 /// The longest name of a third-party protocol (`adkos_wire::MAX_PROTOCOL_NAME`).
 const MAX_PROTOCOL_NAME: usize = 96;
+/// Bytes of a `ref<T>` (`adkos_wire::REF_SIZE`).
+const REF_SIZE: u64 = 64;
 /// Protocol identifiers from here up are only for tests, never registered.
 const TEST_IDS: u32 = 0xF000_0000;
 
@@ -53,10 +56,13 @@ impl fmt::Display for Error {
     }
 }
 
-/// A protocol as unformatted Rust.
+/// A protocol or a format as unformatted Rust.
 pub struct Compiled {
+    /// The name of its file and module; a format's ends in its number, so that
+    /// a base reads the format before beside the current one.
     pub name: String,
-    pub id: u64,
+    /// The protocol's identifier; none for a format.
+    pub id: Option<u64>,
     /// The module of the protocol.
     pub code: String,
     /// Its first modules of [`rust::TYPES`], if its types are apart.
@@ -65,7 +71,7 @@ pub struct Compiled {
     pub arbitrary: String,
 }
 
-/// A protocol checked and turned into Rust; `protocols` are the other
+/// A protocol or a format checked and turned into Rust; `protocols` are the other
 /// protocols its handles may name. Its types go to the first `apart` files of
 /// [`rust::TYPES`], as those of a protocol with a file that would otherwise
 /// pass the limit of lines do.
@@ -83,8 +89,12 @@ pub fn compile(
         types,
         arbitrary,
     } = rust::generate(&protocol, &context, file, apart);
+    let name = match protocol.format {
+        Some(number) => format!("{}_{number}", protocol.name),
+        None => protocol.name,
+    };
     Ok(Compiled {
-        name: protocol.name,
+        name,
         id: protocol.id,
         code,
         types,
@@ -171,6 +181,7 @@ struct Lists {
     requests: String,
     events: String,
     replies: String,
+    records: String,
 }
 
 impl Lists {
@@ -182,6 +193,7 @@ impl Lists {
             ),
             (&mut self.events, &["pub enum Event ", "pub enum Event<"]),
             (&mut self.replies, &["pub fn reply_again("]),
+            (&mut self.records, &["pub fn record_again("]),
         ] {
             if defined.iter().any(|defined| code.contains(defined)) {
                 let _ = writeln!(list, "                {name},");
@@ -195,9 +207,10 @@ impl Lists {
             requests,
             events,
             replies,
+            records,
         } = self;
         format!(
-            "/// Calls the macro `$run` with `$given` and three lists: the modules with\n/// requests, with events and with replies.\n#[cfg(feature = \"arbitrary\")]\n#[macro_export]\nmacro_rules! every_protocol {{\n    ($run:ident, $($given:expr),*) => {{\n        $run!(\n            $($given,)*\n            [\n{requests}            ],\n            [\n{events}            ],\n            [\n{replies}            ]\n        )\n    }};\n}}\n"
+            "/// Calls the macro `$run` with `$given` and four lists: the modules with\n/// requests, with events, with replies and with records.\n#[cfg(feature = \"arbitrary\")]\n#[macro_export]\nmacro_rules! every_protocol {{\n    ($run:ident, $($given:expr),*) => {{\n        $run!(\n            $($given,)*\n            [\n{requests}            ],\n            [\n{events}            ],\n            [\n{replies}            ],\n            [\n{records}            ]\n        )\n    }};\n}}\n"
         )
     }
 }
@@ -214,13 +227,16 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
         (root.join("libs/protocols"), true),
     ];
     let mut protocols = Vec::new();
+    let mut declared = BTreeSet::new();
     for (dir, testing) in inputs {
         let paths = sources(&dir)?;
-        protocols.extend(
-            paths
-                .iter()
-                .filter_map(|path| path.file_stem()?.to_str().map(str::to_owned)),
-        );
+        for path in &paths {
+            let protocol = parse::parse(&fs::read_to_string(path)?)
+                .map_err(|error| format!("{}:{error}", path.display()))?;
+            if protocol.format.is_none() {
+                protocols.push(protocol.name);
+            }
+        }
         let named: Vec<&str> = protocols.iter().map(String::as_str).collect();
         for path in paths {
             let file = path.strip_prefix(root)?.display().to_string();
@@ -247,8 +263,14 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
                 types,
                 arbitrary,
             } = protocol;
-            if !testing && !registered.contains(&(id, name.clone())) {
+            if let Some(id) = id
+                && !testing
+                && !registered.contains(&(id, name.clone()))
+            {
                 return Err(format!("{file}: `{id} {name}` is not in idl/registry").into());
+            }
+            if !declared.insert(name.clone()) {
+                return Err(format!("{file}: there is another {name}").into());
             }
             if path.file_stem().is_none_or(|stem| *stem != *name) {
                 return Err(format!("{file}: the file must be named {name}.adl").into());
@@ -262,10 +284,12 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
             for (module, types) in rust::TYPES.iter().zip(types) {
                 files.push((out.join(&name).join(format!("{module}.rs")), types));
             }
-            files.push((
-                out.join(&name).join("arbitrary.rs"),
-                rustfmt(root, &arbitrary)?,
-            ));
+            if id.is_some() {
+                files.push((
+                    out.join(&name).join("arbitrary.rs"),
+                    rustfmt(root, &arbitrary)?,
+                ));
+            }
         }
     }
     let lib = format!(

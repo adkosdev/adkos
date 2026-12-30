@@ -88,6 +88,8 @@ pub enum Type {
     /// A handle, with what it must refer to: `memory`, `channel`, or the
     /// name of a protocol its channel speaks; `None` for any object.
     Handle(Option<String>),
+    /// `ref<T>`: the SHA-512 of a record of the struct `T`.
+    Ref(String),
     Named(String),
     Optional(Box<Type>),
 }
@@ -211,7 +213,10 @@ pub enum Decl {
 pub struct Protocol {
     pub docs: Vec<String>,
     pub name: String,
-    pub id: u64,
+    /// A protocol's identifier; none for a format.
+    pub id: Option<u64>,
+    /// The number of a format: records that travel outside messages.
+    pub format: Option<u64>,
     /// The reverse-domain name of a third-party protocol, whose `id` is
     /// then `NAMED`.
     pub named: Option<String>,
@@ -472,20 +477,23 @@ impl Parser {
     fn protocol(&mut self) -> Result<Protocol, Error> {
         let docs = self.docs();
         let at = self.at();
-        if !self.keyword("protocol") {
-            return Err(self.unexpected("`protocol`"));
+        let is_format = self.keyword("format");
+        if !is_format && !self.keyword("protocol") {
+            return Err(self.unexpected("`protocol` or `format`"));
         }
         let name = self.word()?;
         self.expect("=")?;
-        let (id, named) = match self.peek() {
-            Token::Number(id) => (*id, None),
-            Token::Text(named) => (u64::from(NAMED), Some(named.clone())),
+        let (id, format, named) = match self.peek() {
+            Token::Number(number) if is_format => (None, Some(*number), None),
+            Token::Number(id) => (Some(*id), None, None),
+            Token::Text(named) if !is_format => (Some(u64::from(NAMED)), None, Some(named.clone())),
+            _ if is_format => return Err(self.unexpected("a number")),
             _ => return Err(self.unexpected("a number or a quoted name")),
         };
         self.bump();
         let since = self
             .since()?
-            .ok_or_else(|| self.unexpected("`@since(<level>)` on the protocol"))?;
+            .ok_or_else(|| self.unexpected("`@since(<level>)` after the name"))?;
         let floor = if self.attribute("floor") {
             self.expect("(")?;
             let level = self.number()?;
@@ -503,6 +511,7 @@ impl Parser {
             docs,
             name,
             id,
+            format,
             named,
             since,
             floor,
@@ -753,6 +762,12 @@ impl Parser {
                 Type::Handle(Some(target))
             }
             "handle" => Type::Handle(None),
+            "ref" => {
+                self.expect("<")?;
+                let target = self.word()?;
+                self.expect(">")?;
+                Type::Ref(target)
+            }
             _ => Scalar::from_name(&word).map_or(Type::Named(word), Type::Scalar),
         };
         if self.eat("?") {

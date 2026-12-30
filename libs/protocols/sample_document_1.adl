@@ -1,0 +1,48 @@
+/// Every feature of a format, for the tests of the generated code: records
+/// that name other records by their digest.
+format sample_document = 1 @since(1) {
+    const MAX_NAME = 8;
+    const MAX_PAGES = 3;
+
+    enum Kind : u8 {
+        text = 1,
+        image = 2 @since(2),
+    }
+
+    bits Marks : u8 {
+        hidden = 1,
+        signed = 2 @since(2),
+    }
+
+    struct Size {
+        bytes: u64;
+        lines: u32 @since(2);
+    }
+
+    struct Page {
+        name: string<MAX_NAME>;
+        size: Size;
+        kind: Kind;
+        marks: Marks;
+        note: bytes<MAX_NAME>?;
+    }
+
+    struct Seal {
+        key: u32;
+    }
+
+    struct Empty {}
+
+    union Origin {
+        @1 page: ref<Page>;
+        @2 seal: ref<Seal> @since(2);
+    }
+
+    struct Root {
+        first: ref<Page>;
+        pages: vec<ref<Page>, MAX_PAGES>;
+        seal: ref<Seal>?;
+        origin: Origin;
+        late: ref<Page>? @since(2);
+    }
+}

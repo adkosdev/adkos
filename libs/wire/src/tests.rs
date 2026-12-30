@@ -14,6 +14,15 @@ fn decode_as<'a, T: Wire<'a>>(_: &T, bytes: &'a [u8]) -> Result<T, Error> {
     decode(bytes, &[], 1)
 }
 
+/// A record of one byte.
+struct Page;
+
+impl Record for Page {
+    type Value<'a> = u8;
+    const DOMAIN: &'static [u8] = b"adkos-record-1\0demo-1\0Page\0";
+    const LEVELS: RangeInclusive<u32> = 1..=0x0102;
+}
+
 #[test]
 fn headers_round_trip_and_refuse_other_versions_and_kinds() {
     for kind in Kind::ALL {
@@ -84,6 +93,38 @@ fn booleans_and_presence_bytes_are_only_zero_or_one() {
     assert_eq!(&bytes[..len], [1, 5, 0]);
     let (bytes, len, _, _) = bytes_of(&None::<u16>, 1);
     assert_eq!(&bytes[..len], [0]);
+}
+
+#[test]
+fn refs_are_sixty_four_bytes_with_no_length() {
+    let digest: [u8; REF_SIZE] = core::array::from_fn(|index| u8::try_from(index).unwrap());
+    let mut bytes = [0; REF_SIZE + 1];
+    assert_eq!(
+        encode(&Ref::<Page>::new(digest), 1, &mut bytes, &mut []),
+        Ok((REF_SIZE, 0))
+    );
+    assert_eq!(bytes[..REF_SIZE], digest);
+    let decoded: Ref<Page> = decode(&bytes[..REF_SIZE], &[], 1).unwrap();
+    assert_eq!(decoded.digest(), &digest);
+    assert_eq!(decoded, Ref::new(digest));
+    assert_ne!(decoded, Ref::default());
+    #[expect(clippy::clone_on_copy, reason = "Clone is written by hand for any T")]
+    let cloned = decoded.clone();
+    assert_eq!(cloned, decoded);
+    let text = std::format!("{decoded:?}");
+    assert!(
+        text.starts_with("Ref(000102") && text.ends_with("3e3f)"),
+        "{text}"
+    );
+    assert_eq!(
+        decode::<Ref<Page>>(&bytes[..REF_SIZE - 1], &[], 1),
+        Err(Error::Short)
+    );
+    assert_eq!(decode::<Ref<Page>>(&bytes, &[], 1), Err(Error::Trailing));
+    assert_eq!(
+        encode(&Ref::<Page>::default(), 1, &mut [0; REF_SIZE - 1], &mut []),
+        Err(Error::Full)
+    );
 }
 
 #[test]
@@ -533,4 +574,33 @@ fn a_restriction_is_left_out_only_while_it_says_nothing() {
     assert_eq!(encoder.leave_out::<bool>(&None), Ok(()));
     assert_eq!(encoder.leave_out(&Some(false)), Err(Error::Level));
     assert_eq!(encoder.leave_out(&Some(true)), Err(Error::Level));
+}
+
+#[test]
+fn a_records_digest_covers_its_domain_its_level_and_its_bytes_in_order() {
+    let covered = |parts: [&[u8]; 3]| {
+        assert_eq!(parts, [Page::DOMAIN, &[2, 1, 0, 0], &[7]]);
+        [5; REF_SIZE]
+    };
+    let named = Ref::<Page>::of(0x0102, &[7], covered).unwrap();
+    assert_eq!(named.digest(), &[5; REF_SIZE]);
+    assert_eq!(named.read(0x0102, &[7], covered), Ok(7));
+}
+
+#[test]
+fn a_record_is_no_longer_than_a_body_and_hashed_only_if_it_may_be_one() {
+    let unhashed = |_: [&[u8]; 3]| -> [u8; REF_SIZE] { panic!("hashed") };
+    let whole = [0; MAX_BODY];
+    let long = [0; MAX_BODY + 1];
+    assert_eq!(record::<Page>(1, &whole), Err(Error::Trailing));
+    assert_eq!(record::<Page>(1, &long), Err(Error::Long));
+    assert_eq!(Ref::<Page>::of(1, &[7, 7], unhashed), Err(Error::Trailing));
+    assert_eq!(
+        Ref::<Page>::default().read(1, &long, unhashed),
+        Err(Error::Long)
+    );
+    assert_eq!(
+        Ref::<Page>::default().read(1, &whole, |_| [5; REF_SIZE]),
+        Err(Error::Digest)
+    );
 }

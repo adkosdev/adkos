@@ -24,11 +24,11 @@ mod videos;
 extern crate std;
 
 use adkos_wire::{
-    Bytes, Error, HEADER_SIZE, Handle, Header, Kind as MessageKind, List, MAX_MESSAGE, Text, Wire,
-    decode, encode, reply,
+    Bytes, Error, HEADER_SIZE, Handle, Header, Kind as MessageKind, List, MAX_MESSAGE, REF_SIZE,
+    Record, Ref, Text, Wire, decode, encode, record, reply,
 };
 
-use crate::{echo, greeter, sample};
+use crate::{echo, greeter, sample, sample_document_1};
 
 /// Encodes `value` at `level`, checks it decodes back equal, and returns the bytes.
 fn round_trip<'a, T: Wire<'a> + PartialEq + core::fmt::Debug>(
@@ -417,4 +417,133 @@ fn a_named_protocol_is_served_only_to_a_hello_with_its_name() {
         Accepted::Serve(greeter::SINCE)
     );
     assert_eq!(greeter::PROTOCOL, adkos_wire::NAMED);
+}
+
+/// Stands for SHA-512 where only what it is given matters.
+fn mixed(parts: [&[u8]; 3]) -> [u8; REF_SIZE] {
+    let mut digest = [0_u8; REF_SIZE];
+    for (at, byte) in parts.concat().iter().enumerate() {
+        let slot = &mut digest[at % REF_SIZE];
+        *slot = slot.rotate_left(3) ^ byte;
+    }
+    digest
+}
+
+fn written<'a, T: Wire<'a>>(record: &T, level: u32) -> std::vec::Vec<u8> {
+    let mut bytes = [0; 512];
+    let (len, _) = encode(record, level, &mut bytes, &mut []).unwrap();
+    bytes[..len].to_vec()
+}
+
+#[test]
+fn a_document_is_read_from_its_root_through_the_records_it_names() {
+    use sample_document_1::{Kind, Origin, Page, Root, Seal, Size};
+    let page = Page::default()
+        .with_name(Text("one"))
+        .with_size(Size::default().with_lines(3))
+        .with_kind(Kind::Image);
+    let page = written(&page, 2);
+    let seal = written(&Seal::default().with_key(9), 2);
+    let named = Ref::<Page<'static>>::of(2, &page, mixed).unwrap();
+    let sealed = Ref::<Seal>::of(2, &seal, mixed).unwrap();
+    let root = Root::default()
+        .with_first(named)
+        .with_pages(List::from_slice(&[named, named]).unwrap())
+        .with_origin(Origin::Seal(sealed))
+        .with_late(Some(named));
+    let root = written(&root, 2);
+    let root = record::<Root>(2, &root).unwrap();
+    let first = root.first.read(2, &page, mixed).unwrap();
+    assert_eq!((first.name, first.size.lines), (Text("one"), 3));
+    let Origin::Seal(origin) = root.origin else {
+        panic!("not a seal: {:?}", root.origin);
+    };
+    assert_eq!(origin.read(2, &seal, mixed).unwrap().key, 9);
+    let mut other = page.clone();
+    other[4] ^= 1;
+    assert_eq!(named.read(2, &other, mixed), Err(Error::Digest));
+    assert_eq!(named.read(1, &page, mixed), Err(Error::Digest));
+    assert_eq!(
+        Ref::<Seal>::default().read(2, &seal, mixed),
+        Err::<Seal, _>(Error::Digest)
+    );
+}
+
+#[test]
+fn a_record_of_a_level_this_code_does_not_know_is_refused() {
+    use sample_document_1::Seal;
+    let seal = written(&Seal::default(), 1);
+    assert_eq!(<Seal as Record>::LEVELS, 1..=2);
+    for (level, read) in [
+        (0, Err(Error::Level)),
+        (1, Ok(Seal::default())),
+        (2, Ok(Seal::default())),
+        (3, Err(Error::Level)),
+        (u32::MAX, Err(Error::Level)),
+    ] {
+        assert_eq!(record::<Seal>(level, &seal), read, "level {level}");
+        let named = Ref::<Seal>::of(level, &seal, mixed);
+        assert_eq!(named.is_ok(), read.is_ok(), "level {level}");
+        let digest = mixed([Seal::DOMAIN, &level.to_le_bytes(), &seal]);
+        let named = decode::<Ref<Seal>>(&digest, &[], 1).unwrap();
+        assert_eq!(named.read(level, &seal, mixed), read, "level {level}");
+    }
+}
+
+#[test]
+fn a_record_keeps_nothing_back_that_its_level_lacks() {
+    use sample_document_1::{Page, Root, Size};
+    let named = Ref::<Page<'static>>::of(1, &written(&Page::default(), 1), mixed).unwrap();
+    let mut bytes = [0; 512];
+    let late = Root::default().with_late(Some(named));
+    assert_eq!(encode(&late, 1, &mut bytes, &mut []), Err(Error::Level));
+    let nested = Page::default().with_size(Size::default().with_lines(1));
+    assert_eq!(encode(&nested, 1, &mut bytes, &mut []), Err(Error::Level));
+    assert!(encode(&nested, 2, &mut bytes, &mut []).is_ok());
+}
+
+#[test]
+fn a_changed_record_is_refused_or_encodes_back_to_the_same_bytes() {
+    use sample_document_1::{Origin, Page, Root, Seal};
+    let page = Ref::<Page<'static>>::of(2, &written(&Page::default(), 2), mixed).unwrap();
+    let seal = Ref::<Seal>::of(2, &written(&Seal::default(), 2), mixed).unwrap();
+    let root = Root::default()
+        .with_pages(List::from_slice(&[page; 3]).unwrap())
+        .with_seal(Some(seal))
+        .with_origin(Origin::Seal(seal))
+        .with_late(Some(page));
+    let bytes = written(&root, 2);
+    let reads_back = |bytes: &[u8]| {
+        let read = record::<Root>(2, bytes).ok()?;
+        assert_eq!(written(&read, 2), bytes);
+        Some(read)
+    };
+    assert_eq!(reads_back(&bytes), Some(root));
+    for at in 0..bytes.len() {
+        assert_eq!(reads_back(&bytes[..at]), None, "cut at {at}");
+        for bit in 0..8 {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1 << bit;
+            assert_ne!(reads_back(&changed), Some(root), "bit {bit} of byte {at}");
+        }
+    }
+    let longer = [bytes.as_slice(), &[0]].concat();
+    assert_eq!(reads_back(&longer), None, "a byte left over");
+}
+
+#[test]
+fn the_digest_of_a_record_starts_with_its_format_and_struct() {
+    use sample_document_1::{Page, Root, Seal};
+    assert_eq!(
+        [
+            <Page<'static> as Record>::DOMAIN,
+            Seal::DOMAIN,
+            Root::DOMAIN
+        ],
+        [
+            &b"adkos-record-1\0sample_document-1\0Page\0"[..],
+            b"adkos-record-1\0sample_document-1\0Seal\0",
+            b"adkos-record-1\0sample_document-1\0Root\0",
+        ]
+    );
 }

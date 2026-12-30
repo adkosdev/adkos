@@ -1,7 +1,8 @@
 //! Any bytes as the body of a request, an event or a reply (a response or an
 //! error) of any protocol, at levels 0 to 3, the way a hostile peer sends
 //! them: whatever the code the IDL generates decodes must encode back to
-//! exactly the same header, bytes and handles. The first bytes choose the
+//! exactly the same header, bytes and handles. So must a record of any format,
+//! which has no header and no handles. The first bytes choose the
 //! protocol and message, the level and kind of reply, the method and how
 //! many handles come with it.
 #![no_main]
@@ -69,9 +70,10 @@ impl<'a> Message<'a> {
 }
 
 macro_rules! every_message {
-    ($message:expr, [$($request:ident,)*], [$($event:ident,)*], [$($reply:ident,)*]) => {{
+    ($message:expr, [$($request:ident,)*], [$($event:ident,)*], [$($reply:ident,)*], [$($record:ident,)*]) => {{
         let message = $message;
-        let messages = [$(stringify!($request),)* $(stringify!($event),)* $(stringify!($reply),)*].len();
+        let messages = [$(stringify!($request),)* $(stringify!($event),)* $(stringify!($reply),)* $(stringify!($record),)*].len();
+        assert!(messages <= 256, "one byte chooses the message");
         let chosen = message.chosen % messages;
         let mut index = 0;
         let mut bytes = [0; MAX_MESSAGE];
@@ -101,6 +103,16 @@ macro_rules! every_message {
                 let header = message.header(message.answer, adkos_protocols::$reply::PROTOCOL);
                 if let Some(written) = adkos_protocols::$reply::reply_again(&header, message.body, message.handles, message.level, &mut bytes, &mut sent) {
                     message.assert_written_back(header, written, &bytes, &sent);
+                }
+            }
+            index += 1;
+        )*
+        $(
+            if index == chosen {
+                let record = message.method as usize % adkos_protocols::$record::RECORDS;
+                if let Some(written) = adkos_protocols::$record::record_again(record, message.body, message.level, &mut bytes) {
+                    let len = written.expect("a decoded record encodes again");
+                    assert_eq!(&bytes[..len], message.body);
                 }
             }
             index += 1;

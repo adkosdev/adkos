@@ -121,7 +121,7 @@ Part of the [guarantees](../guarantees.md).
   never panic the decoders the IDL generates, and whatever they accept
   encodes back to the same bytes and handles:
   `fuzz protocol_bytes`,
-  `xtask/src/main.rs::hostile_bytes_reach_every_request_event_and_reply_of_every_protocol`.
+  `xtask/src/main.rs::hostile_bytes_reach_every_message_and_record_of_the_idl`.
   For every message without text, lists of more than 4 items or of items
   past 8 bytes, or a list beside an optional value, Kani proves the same for any body of up to 32
   bytes with up to two handles, at any level; the others are left to the

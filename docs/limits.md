@@ -398,3 +398,5 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `user/src/bin/block.rs::CAPACITY`: the offset of the disk's size in its virtio configuration.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.
 - `libs/wire/src/lib.rs::MAX_BODY`: `MAX_MESSAGE` less the header; the code holds a message to `MAX_MESSAGE`, whose row covers it.
+- `libs/protocols/src/sample_document_1.rs::MAX_NAME`: a format built only for the tests of the generated code.
+- `libs/protocols/src/sample_document_1.rs::MAX_PAGES`: a format built only for the tests of the generated code.

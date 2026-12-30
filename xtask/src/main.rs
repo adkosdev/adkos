@@ -1715,7 +1715,7 @@ mod tests {
     }
 
     #[test]
-    fn hostile_bytes_reach_every_request_event_and_reply_of_every_protocol() -> Result {
+    fn hostile_bytes_reach_every_message_and_record_of_the_idl() -> Result {
         let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let protocols = workspace.join("libs/protocols/src");
         for (target, run) in [
@@ -1724,6 +1724,16 @@ mod tests {
         ] {
             let path = workspace.join(format!("fuzz/fuzz_targets/{target}.rs"));
             assert!(std::fs::read_to_string(path)?.contains(&format!("every_protocol!({run},")));
+        }
+        let target = workspace.join("fuzz/fuzz_targets/protocol_bytes.rs");
+        let target = std::fs::read_to_string(target)?;
+        for run in [
+            "$request::Request::decode(",
+            "$event::Event::decode(",
+            "$reply::reply_again(",
+            "$record::record_again(",
+        ] {
+            assert!(target.contains(run), "protocol_bytes runs {run}");
         }
         let lib = std::fs::read_to_string(protocols.join("lib.rs"))?;
         let (_, call) = lib.split_once("$($given,)*").ok_or("no list of messages")?;
@@ -1735,6 +1745,7 @@ mod tests {
                 ("pub enum Request", &[" ", "<"]),
                 ("pub enum Event", &[" ", "<"]),
                 ("pub fn reply_again", &["("]),
+                ("pub fn record_again", &["("]),
             ];
             for (index, (kind, endings)) in kinds.iter().enumerate() {
                 let defined = endings

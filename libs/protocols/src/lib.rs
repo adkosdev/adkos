@@ -51,6 +51,8 @@ pub mod process;
 pub mod program;
 #[cfg(test)]
 pub mod sample;
+#[cfg(test)]
+pub mod sample_document_1;
 pub mod screen;
 pub mod sealed;
 pub mod sensor;
@@ -75,8 +77,8 @@ pub mod volume;
 pub mod window_input;
 pub mod wireless;
 
-/// Calls the macro `$run` with `$given` and three lists: the modules with
-/// requests, with events and with replies.
+/// Calls the macro `$run` with `$given` and four lists: the modules with
+/// requests, with events, with replies and with records.
 #[cfg(feature = "arbitrary")]
 #[macro_export]
 macro_rules! every_protocol {
@@ -246,6 +248,8 @@ macro_rules! every_protocol {
                 volume,
                 window_input,
                 wireless,
+            ],
+            [
             ]
         )
     };

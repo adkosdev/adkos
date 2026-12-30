@@ -61,6 +61,7 @@ no padding and no alignment.
 | `union`        | ordinal `u32` of the variant, then its value                    |
 | `struct`       | its fields in order                                             |
 | `handle<K>`    | index `u32` in the message's handles                            |
+| `ref<T>`       | 64 bytes, no length: the digest of a record of the struct `T`   |
 
 Handle indices count up from 0 in the order the handles appear in the body,
 and every handle sent must appear exactly once. So each value has exactly one
@@ -72,6 +73,37 @@ same bytes, which the fuzzer checks.
 Every container has a maximum, and the generator refuses a message whose
 largest value would not fit in 4080 bytes or could hold more than 16 handles, so a decoder never allocates on the
 peer's word. Larger data moves through lanes or shared memory.
+
+## Records
+
+A record is a body that travels outside a message, such as a signed
+document or one of its parts: the same encoding as a body, with no header and
+no handles, at most 4080 bytes. A document has one level, at which all its
+records are written and read, and it travels beside the root record, never
+only inside it. A writer uses the lowest level that has everything the
+document holds; encoding refuses a value the level lacks instead of leaving it out. As
+nothing is negotiated, a reader refuses a level its code does not know, which
+could hold what it would take for something else.
+
+A record names another by `ref<T>`, the digest of that record, and the field
+says which struct it is, so a reader decodes it as that type and no other,
+after checking its digest: the SHA-512 of
+
+| Bytes | What |
+|-------|------|
+| `adkos-record-1` and a 0 | how digests are made |
+| `<format>-<number>` and a 0 | the format |
+| the name and a 0 | the struct |
+| 4 | the level, `u32` |
+| the rest | the record |
+
+So the digest of a record is never that of another struct, format or level,
+even when the bytes are the same, and the same record has another digest at
+another level. Another hash would be `adkos-record-2`. The digest does not say
+how long the record is, as none is longer than a body.
+
+Records are declared in a `format` instead of a `protocol` (below). No format
+is frozen, and nothing outside tests uses one yet ([debt](debt.md)).
 
 ## Levels
 
@@ -218,6 +250,27 @@ an object's class when it is used, not when it moves, and `hello` checks the
 protocol a channel speaks; a received handle's kind and rights are not yet
 checked when it arrives ([debt](debt.md)).
 
+A `format` declares records, with a name, the format's number, from 1 up, and
+a first level. It has no identifier in `idl/registry`, since nothing in a
+header names it:
+
+```
+/// What the format is for.
+format sample_document = 1 @since(1) {
+    struct Page { name: string<8>; size: u64; }
+    struct Root { pages: vec<ref<Page>, 3>; late: ref<Page>? @since(2); }
+}
+```
+
+It holds constants, enums, bits, structs and unions, never methods or a
+lane, and no field may hold a handle. A `ref<T>` names a struct declared
+above it in the same file, and only a format's records hold one. A field a
+later level adds holds a `ref` only as optional or in a list, so that a reader at an
+earlier level sees none, and takes neither `@restricts` nor `@droppable`: a
+record that sets it is never written at an earlier level. The file and its module are named
+`<name>_<number>`, so a base reads the format before beside the current one.
+Only the system has formats, so their names need no domain.
+
 Types are `CamelCase`, everything else `snake_case`, constants `UPPER_CASE`.
 A type must be declared before it is used, so no type can contain itself and
 decoding depth is bounded. `///` comments become documentation in the
@@ -244,6 +297,16 @@ method, carries `#[deprecated]` with a note that names the level and the Rust
 item to use instead, so code built against it is warned; a server that still
 serves a deprecated method states it with `#[expect(deprecated)]`.
 Each module also gets generated tests: every type, value and message round-trips at the protocol's first and latest level, what an earlier level lacks is refused there, every message decodes back by its ordinal, `on_lane` takes the calls of `LANE` and no other, and the `contains` and `union` of flags hold. `libs/protocols/sample.adl` uses every feature and is compiled only for tests.
+
+A format's module has `FORMAT`, its number, `SINCE` and one type per
+declaration, and no `PROTOCOL` or `Endpoint`. Each struct implements
+`adkos_wire::Record` (on `Name<'static>` when it borrows): the struct decoded
+from bytes that live for `'a`, the start of its digest and the levels this
+code knows. A record is written with `adkos_wire::encode`; `adkos_wire::record`
+reads the root of a document whose signature was checked, and `Ref::read` a record that
+another names, once its digest matches. `libs/protocols/sample_document_1.adl` uses every
+feature of a format and is compiled only for tests. The `protocol_bytes`
+fuzzer gives hostile bytes to the records of every format in `idl/`.
 
 With the `arbitrary` feature, which only the fuzzers enable, every type, request and event also implements `adkos_wire::arbitrary::Arbitrary`, in `libs/protocols/src/<name>/arbitrary.rs`: it builds a value valid at a given level from fuzzer input, picking only the members, variants, methods and fields that level has. The `protocols` fuzzer round-trips every message built this way, and the `serve_*` fuzzers send runs of them to the code of the services in `libs/serve`.
 

@@ -9,6 +9,11 @@
 //! anything left over, and a value decoded and encoded again gives back the
 //! same bytes.
 //!
+//! A record is a body that travels outside a message, such as a signed
+//! document: the same encoding with no handles, written with [`encode`] and
+//! read with [`Ref::read`] or [`record`]; it names other records by a SHA-512, as
+//! [`Ref`].
+//!
 //! The code that the IDL generator writes into `libs/protocols` is built on
 //! [`Wire`]; nothing here allocates, panics or uses `unsafe`.
 //!
@@ -18,7 +23,9 @@
 #![forbid(unsafe_code)]
 
 use core::convert::identity;
+use core::fmt;
 use core::marker::PhantomData;
+use core::ops::RangeInclusive;
 
 use adkos_bytes::le;
 
@@ -40,6 +47,8 @@ pub const NAMED: u32 = 0xE000_0000;
 pub const MAX_PROTOCOL_NAME: usize = 96;
 /// Method ordinals from here up are the control methods of every protocol.
 pub const CONTROL: u32 = 0xFFFF_0000;
+/// Bytes in a [`Ref`]: a SHA-512 digest.
+pub const REF_SIZE: usize = 64;
 
 /// Why a message could not be encoded or decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,8 +79,11 @@ pub enum Error {
     Header,
     /// A method that the protocol does not define at this level.
     Method,
-    /// A value that the negotiated level does not have.
+    /// A value that the negotiated level does not have, or a record of a level
+    /// this code does not know.
     Level,
+    /// A record that is not the one its [`Ref`] names.
+    Digest,
 }
 
 /// What a message is.
@@ -837,6 +849,131 @@ impl<'a, const MAX: usize> Wire<'a> for Bytes<'a, MAX> {
 
     fn decode(decoder: &mut Decoder<'a>) -> Result<Self, Error> {
         decoder.bytes(MAX).map(Self)
+    }
+}
+
+/// A record type of a format, so that [`Ref`] can name it without a
+/// lifetime: the generated code implements it for each struct of a format,
+/// on the struct itself, with `'static` when it borrows.
+pub trait Record {
+    /// The record decoded from bytes that live for `'a`.
+    type Value<'a>: Wire<'a>;
+    /// How its digest starts: how digests are made, the format with its number
+    /// and the struct, each ended by a 0, so that no digest is that of a record
+    /// of another type or format.
+    const DOMAIN: &'static [u8];
+    /// From the first level with the format to the last this code knows. A
+    /// record of a later one may hold what this code cannot tell apart from
+    /// something else.
+    const LEVELS: RangeInclusive<u32>;
+}
+
+/// Reads `body` as a record of type `T` at `level`, once whatever signed or
+/// named it was checked; [`Ref::read`] does both for a record that another
+/// names.
+pub fn record<T: Record>(level: u32, body: &[u8]) -> Result<T::Value<'_>, Error> {
+    if !T::LEVELS.contains(&level) {
+        return Err(Error::Level);
+    }
+    if body.len() > MAX_BODY {
+        return Err(Error::Long);
+    }
+    decode(body, &[], level)
+}
+
+/// A record of type `T`, named by the SHA-512 of its domain, the level it is
+/// encoded at and its bytes.
+pub struct Ref<T: Record> {
+    digest: [u8; REF_SIZE],
+    record: PhantomData<fn() -> T>,
+}
+
+impl<T: Record> Ref<T> {
+    const fn new(digest: [u8; REF_SIZE]) -> Self {
+        Self {
+            digest,
+            record: PhantomData,
+        }
+    }
+
+    /// Names `body`, which must be a record of type `T` at `level`; `sha512`
+    /// hashes the parts it is given one after another.
+    pub fn of(
+        level: u32,
+        body: &[u8],
+        sha512: impl FnOnce([&[u8]; 3]) -> [u8; REF_SIZE],
+    ) -> Result<Self, Error> {
+        record::<T>(level, body)?;
+        Ok(Self::named(level, body, sha512))
+    }
+
+    fn named(level: u32, body: &[u8], sha512: impl FnOnce([&[u8]; 3]) -> [u8; REF_SIZE]) -> Self {
+        Self::new(sha512([T::DOMAIN, &level.to_le_bytes(), body]))
+    }
+
+    /// Reads `body`, which came from anywhere, as the record this names, whose
+    /// document is at `level`; `sha512` is as in [`Self::of`].
+    pub fn read<'a>(
+        &self,
+        level: u32,
+        body: &'a [u8],
+        sha512: impl FnOnce([&[u8]; 3]) -> [u8; REF_SIZE],
+    ) -> Result<T::Value<'a>, Error> {
+        if body.len() > MAX_BODY {
+            return Err(Error::Long);
+        }
+        if Self::named(level, body, sha512) != *self {
+            return Err(Error::Digest);
+        }
+        record::<T>(level, body)
+    }
+
+    /// The digest, by which a record is looked for.
+    #[must_use]
+    pub const fn digest(&self) -> &[u8; REF_SIZE] {
+        &self.digest
+    }
+}
+
+impl<T: Record> Clone for Ref<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Record> Copy for Ref<T> {}
+
+impl<T: Record> PartialEq for Ref<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.digest == other.digest
+    }
+}
+
+impl<T: Record> Eq for Ref<T> {}
+
+impl<T: Record> Default for Ref<T> {
+    fn default() -> Self {
+        Self::new([0; REF_SIZE])
+    }
+}
+
+impl<T: Record> fmt::Debug for Ref<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Ref(")?;
+        self.digest
+            .iter()
+            .try_for_each(|byte| write!(f, "{byte:02x}"))?;
+        f.write_str(")")
+    }
+}
+
+impl<T: Record> Wire<'_> for Ref<T> {
+    fn encode(&self, encoder: &mut Encoder<'_>) -> Result<(), Error> {
+        encoder.put(&self.digest)
+    }
+
+    fn decode(decoder: &mut Decoder<'_>) -> Result<Self, Error> {
+        decoder.array().map(Self::new)
     }
 }
 
