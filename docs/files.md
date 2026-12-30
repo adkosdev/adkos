@@ -1,10 +1,10 @@
 # The files that programs reach
 
-Two protocols that no program is given yet: `files` answers them, on the channel
-of the shell, for the whole volume but what belongs to `users`, and on those that
-come from it. Until the shell lends them, programs use
-[`file`](../idl/file.adl), where a path names one lent file or, for the shell,
-anything of the volume ([writing programs](programs.md)).
+Two protocols that `files` answers on the channel of the shell, for the whole
+volume but what belongs to `users`, and on those that come from it. The shell
+uses them for the files that a person names. No program that it runs is given
+them yet: those use [`file`](../idl/file.adl), where a path names the one lent
+file ([writing programs](programs.md)).
 
 - [`directory`](../idl/directory.adl): a directory and what is below it.
 - [`open_file`](../idl/open_file.adl): one file.

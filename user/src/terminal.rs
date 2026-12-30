@@ -11,7 +11,7 @@ use zeroize::Zeroize;
 
 use crate::prompt::{self, Console, Keys, MAX_PRINTED, Printed, confirmed};
 use crate::run_steps::{Followed, Running, follow};
-use crate::{Error, FOREVER, MAX_MESSAGE, Text, file, protocol};
+use crate::{Error, FOREVER, MAX_MESSAGE, Text, files, protocol};
 
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 
@@ -131,19 +131,19 @@ impl<D: Device> steps::Asks for Terminal<D> {
     }
 }
 
-impl<D: Device> steps::Person<file::Fault> for Terminal<D> {
-    fn fault(&mut self, fault: file::Fault) -> fmt::Result {
+impl<D: Device> steps::Person<files::Fault> for Terminal<D> {
+    fn fault(&mut self, fault: files::Fault) -> fmt::Result {
         write!(self, "error: ")?;
         match fault {
-            file::Fault::Failed(failure) => writeln!(self, "{}", file::explain(failure)),
-            file::Fault::Status(code) => {
+            files::Fault::Failed(failure) => writeln!(self, "{}", files::explain(failure)),
+            files::Fault::Status(code) => {
                 writeln!(self, "the files service answered status {code:#x}")
             }
-            file::Fault::Channel(Error::PeerClosed) => writeln!(
+            files::Fault::Channel(Error::PeerClosed) => writeln!(
                 self,
                 "no storage: the files service has ended; its last line says why"
             ),
-            file::Fault::Channel(error) => {
+            files::Fault::Channel(error) => {
                 writeln!(self, "the files service did not answer: {error:?}")
             }
         }

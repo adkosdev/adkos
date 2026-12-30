@@ -90,7 +90,7 @@ fn unless(done: Failure, result: Result<(), Fault>) -> Result<(), Failure> {
 
 /// All that `get` appends from each offset on until it appends nothing;
 /// `None` once that is more than `most` bytes.
-pub fn whole(
+fn whole(
     most: usize,
     mut get: impl FnMut(u64, &mut Vec<u8>) -> Result<usize, Fault>,
 ) -> Result<Option<Vec<u8>>, Fault> {

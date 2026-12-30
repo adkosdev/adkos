@@ -145,6 +145,23 @@ fn generation(stored: &[u8], partition: u64, key: &[u8; KEY]) -> Option<u64> {
     Some(copies.prove(key)?.header().generation())
 }
 
+/// What was found on the disks before the first that could not be looked at, and
+/// why that one could not. The looks at the rest are made too, since each also
+/// confirms the base slot on trial of its disk.
+pub fn before_unseen<T, E>(
+    looks: impl Iterator<Item = Result<Option<T>, E>>,
+) -> (Vec<T>, Option<E>) {
+    let (mut found, mut unseen) = (Vec::new(), None);
+    for look in looks {
+        match look {
+            Ok(look) if unseen.is_none() => found.extend(look),
+            Ok(_) => {}
+            Err(why) => unseen = unseen.or(Some(why)),
+        }
+    }
+    (found, unseen)
+}
+
 /// Sets up or mounts the encrypted `disk` that holds `held`.
 pub fn open<D: Part>(
     disk: D,
