@@ -108,6 +108,9 @@ impl Printed {
 pub trait Keys {
     /// The next key; `None` once there are no more.
     fn next(&mut self) -> Option<u8>;
+    /// Whether the line that comes next was lost, with those after it, which
+    /// it tells once.
+    fn lost(&mut self) -> bool;
     fn echo(&mut self, bytes: &[u8]);
 }
 
@@ -120,6 +123,9 @@ pub const fn refusal(missed: Missed) -> &'static str {
             "nothing was done: the line has a tab, a character that is not ASCII, such as an accented letter, or one typed after Escape or with Alt, and none of them can be typed here yet"
         }
         Missed::End => "nothing was done: the line is longer than the 160 characters it can have",
+        Missed::Ahead => {
+            "nothing was done: this line and what was typed after it were lost, since only 640 keys are kept while a program runs"
+        }
     }
 }
 
@@ -132,6 +138,12 @@ pub fn type_line(
     editor: &mut Editor,
     shown: bool,
 ) -> Option<Result<(), Missed>> {
+    if keys.lost() {
+        if shown {
+            keys.echo(b"\n");
+        }
+        return Some(Err(Missed::Ahead));
+    }
     let mut echo = Secret::new(Vec::with_capacity(4 * MAX_LINE));
     loop {
         let key = keys.next()?;

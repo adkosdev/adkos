@@ -121,8 +121,10 @@ scenarios build `shout`, `fetch` and `crowd`) in the foreground, only in test mo
 handle that only the shell holds, and reports `exited code=N` or `killed
 <fault>`. Ctrl+C, on a PS/2 or USB keyboard or over serial, kills the program,
 which reports `stopped`, and forgets the keys typed before it, unless the program ends first; other keys
-wait for the next line, up to 640 of them, and a line past that is dropped
-whole. `run <program> ... memory=<size>`, such as `memory=4M`, sets the page budget it lends the
+wait for the next line, up to 640 of them. A line past that is dropped
+whole with those after it, which the shell says once it has run the lines
+before, unless one of those asks a question or is refused, which drops all that
+was typed after it. `run <program> ... memory=<size>`, such as `memory=4M`, sets the page budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
 from the file system and starts it only if the signature verifies (see
 [boot.md](../boot/loader.md#signed-programs)). `run <program> with net` lends the

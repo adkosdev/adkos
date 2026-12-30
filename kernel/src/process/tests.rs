@@ -23,6 +23,7 @@ mod entropy;
 mod extreme;
 mod message_slots;
 mod quotas;
+mod unread_answers;
 
 #[derive(Default)]
 struct User {
@@ -2697,7 +2698,7 @@ fn quotas_lent_to_children_return_when_they_end() {
     assert_eq!(child.programs, (QUOTA.programs - 1) / LAUNCH_SHARE);
     assert_eq!(child.messages, QUOTA.messages / LAUNCH_SHARE);
     assert!(system.processes[A].programs < before.2);
-    for _ in 0..child.messages {
+    for _ in 0..child.messages / 2 {
         assert_eq!(
             call(
                 &mut system,
@@ -4657,6 +4658,28 @@ fn outside_test_mode_children_alive_together_share_their_parents_audit_line() {
         assert_eq!(answer, Error::BadHandle.code());
     }
     assert_eq!(user.audit.len(), 1, "{:?}", user.audit);
+}
+
+/// Whether each process counts as unread exactly the messages queued that
+/// are charged to it.
+pub(super) fn unread_match(system: &System) -> bool {
+    let queued = |owner: Owner| {
+        let channels = system.channels.iter().flatten();
+        let of_owner = |channel: &Channel| {
+            let messages = channel.inbox.iter().flatten();
+            messages
+                .filter(|message| message.sender == Some(owner))
+                .count()
+        };
+        channels
+            .map(|channel| channel.with(|channel| of_owner(channel)))
+            .sum::<usize>()
+    };
+    let mut processes = system.processes.keys();
+    processes.all(|id| {
+        let process = &system.processes[id];
+        process.unread == queued((id, process.serial)) as u64
+    })
 }
 
 /// Whether each channel end lists exactly the processes whose wait names

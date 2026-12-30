@@ -132,7 +132,7 @@ by changing this document.
 | `install`, `update`, `rollback` | put software in place, bring it up to date, go back | `pkg`, `disk`, `sys` |
 | `search` | find what can be installed | `pkg` |
 | `lock`, `unlock` | close or open with a secret | `user`, `disk` |
-| `erase` | destroy the key, so that everything under it is unreadable | `disk`, `sys` |
+| `erase` | destroy the key, so that everything encrypted under it is unreadable | `disk`, `sys` |
 | `ping` | check that something answers | `net` |
 | `check` | verify without changing anything | `disk`, `pkg`, `sys` |
 

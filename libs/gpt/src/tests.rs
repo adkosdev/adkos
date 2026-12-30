@@ -339,6 +339,26 @@ fn copies_must_sit_at_both_ends_of_the_disk_and_agree() {
 }
 
 #[test]
+fn each_copy_is_read_alone_whatever_the_other_says() {
+    let mut disk = memory();
+    reseal_primary(&mut disk, 1000, 900);
+    let mut buffer = vec![0; super::TABLE_BUFFER];
+    let count = |table: super::Table<'_>| (0..128).filter_map(|at| table.partition(at)).count();
+    let load = super::Table::load(&mut disk, &mut buffer).map(count);
+    let backup = super::Table::backup(&mut disk, &mut buffer).map(count);
+    assert!(backup.is_some_and(|backup| backup > 0));
+    assert_eq!(load, backup);
+    let primary = super::Table::primary(&mut disk, &mut buffer).unwrap();
+    assert_eq!(primary.copies[0].as_ref().unwrap().header.alternate, 1000);
+    assert!(primary.copies[1].is_none());
+    disk.0[1][0] ^= 1;
+    assert!(super::Table::primary(&mut disk, &mut buffer).is_none());
+    let last = usize::try_from(DISK - 1).unwrap();
+    disk.0[last][0] ^= 1;
+    assert!(super::Table::backup(&mut disk, &mut buffer).is_none());
+}
+
+#[test]
 fn a_backup_with_its_entries_on_the_primary_side_is_ignored() {
     let mut disk = memory();
     let (_, entries) = table();
@@ -608,19 +628,19 @@ fn a_copy_is_told_apart_by_exact_bounds() {
     let after = backup(DISK - 33, 128);
     let mut before = backup(2, 128);
     before.alternate = last;
-    assert!(after.is_copy_at(last, 1, last));
-    assert!(!backup(DISK - 34, 128).is_copy_at(last, 1, last));
-    assert!(before.is_copy_at(1, last, last));
+    assert!(after.is_copy_at(last, 1));
+    assert!(!backup(DISK - 34, 128).is_copy_at(last, 1));
+    assert!(before.is_copy_at(1, last));
     let mut touching = before;
     touching.entries = touching.first_usable;
-    assert!(!touching.is_copy_at(1, last, last));
+    assert!(!touching.is_copy_at(1, last));
     let mut overrunning = after;
     overrunning.last_usable = last;
     overrunning.entries = last + 1;
-    assert!(!overrunning.is_copy_at(last, 1, last));
+    assert!(!overrunning.is_copy_at(last, 1));
     let mut same = after;
     same.alternate = last;
-    assert!(same.is_copy_at(last, last, last));
+    assert!(same.is_copy_at(last, last));
     assert_eq!(after.repaired_entries(last, last), Some(DISK - 33));
     assert_eq!(after.repaired_entries(1, last), Some(2));
 }

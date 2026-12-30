@@ -140,6 +140,10 @@ impl UserRun {
     }
 }
 
+/// The longest line the kernel writes. A platform keeps a line this long
+/// until its end and writes it whole, so that no other CPU's cuts it.
+pub const MAX_LINE: usize = 1024;
+
 const KERNEL_ADDRESS: u64 = 0xffff_8000_0000_0000;
 const PAGE_FAULT_USER_READ: u64 = 0x5;
 const PAGE_FAULT_USER_WRITE: u64 = 0x7;
@@ -388,7 +392,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 writeln!(platform, "adkos: injecting {option}")?;
                 platform.inject(fault);
             }
-            None => writeln!(platform, "adkos: unknown boot option {option}")?,
+            None => writeln!(platform, "adkos: unknown boot option {option:.64}")?,
         }
     }
     writeln!(platform, "adkos: idle")
@@ -2043,7 +2047,11 @@ mod tests {
 
     impl Write for FakePlatform {
         fn write_str(&mut self, text: &str) -> fmt::Result {
-            self.console.write_str(text)
+            self.console.write_str(text)?;
+            let ended = self.console.trim_end_matches('\n');
+            let line = ended.rsplit('\n').next().unwrap();
+            assert!(line.len() < MAX_LINE, "too long to write whole: {line}");
+            Ok(())
         }
     }
 

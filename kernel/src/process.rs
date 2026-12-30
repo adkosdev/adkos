@@ -507,6 +507,8 @@ struct Process<L: Locks> {
     overhead: u64,
     /// Messages it may still send.
     messages: u64,
+    /// Messages charged to it that wait to be received.
+    unread: u64,
     /// Slots of messages it sent that were received, kept for its next
     /// sends so that sending does not allocate; never more than `messages`.
     spare: Inbox,
@@ -528,6 +530,24 @@ impl<L: Locks> Process<L> {
         self.messages = self.messages.saturating_sub(count);
         let kept = usize::try_from(self.messages).unwrap_or(usize::MAX);
         let _freed = self.spare.split_off(kept.min(self.spare.len()));
+    }
+
+    /// Whether it may send on a channel where `queued` of its messages wait.
+    /// The first there needs only one left to send. More need more left than
+    /// wait on all its channels, so peers that read nothing take at most half
+    /// of its messages in depth and then one for each channel.
+    const fn may_queue(&self, queued: usize) -> bool {
+        match queued {
+            0 => self.messages > 0,
+            _ if queued < CHANNEL_DEPTH => self.messages > self.unread,
+            _ => false,
+        }
+    }
+
+    /// Counts one more of its messages as waiting to be received.
+    const fn charge_message(&mut self) {
+        self.messages = self.messages.saturating_sub(1);
+        self.unread = self.unread.saturating_add(1);
     }
 
     /// The page tables it may still take or lend.
@@ -695,6 +715,7 @@ impl<L: Locks> System<L> {
                 owned: 0,
                 overhead: 0,
                 messages: quota.messages,
+                unread: 0,
                 spare: Inbox::new(),
                 programs: quota.programs,
                 serial: self.serial,
@@ -931,6 +952,7 @@ impl<L: Locks> System<L> {
             {
                 parent.used = parent.used.saturating_add(kept.pages);
                 parent.lent = parent.lent.saturating_add(kept.pages);
+                parent.unread = parent.unread.saturating_add(kept.messages);
             }
         }
         self.doomed.remove(&id);

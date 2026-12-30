@@ -10,10 +10,14 @@ pub const MAX_MAPPINGS: usize = 64;
 /// channel. A peer that reads slowly then holds at most this many of the
 /// sender's message quota, the sender's other channels keep working, and a
 /// sender that floods an end shared with others leaves them their own room.
+/// After the first message, another is queued there only while the sender may
+/// send more than it has queued on all its channels.
 pub const CHANNEL_DEPTH: usize = 16;
 /// The messages each service the kernel starts may have sent and not yet
-/// received, over all its channels. One that answers programs serves few
-/// enough at once that those which read none leave it messages for the rest.
+/// received, over all its channels. One that lends none always has a message
+/// for each channel that holds none, whatever the others leave unread
+/// ([`CHANNEL_DEPTH`]), with at most half as many channels, counting those it
+/// closed while their messages were unread.
 pub const SERVICE_MESSAGES: usize = 256;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
@@ -210,7 +214,8 @@ pub enum Error {
     /// An address, length or width lies outside what the call accepts.
     BadAddress = 4,
     /// The call cannot finish now: nothing has arrived yet, or the channel
-    /// or the sender's message quota is full.
+    /// or the sender's message quota is full, or one of its messages waits
+    /// on this channel and it has no more left to send than it has waiting.
     WouldBlock = 5,
     /// The other end is gone: a closed channel, or a process that ended.
     PeerClosed = 6,

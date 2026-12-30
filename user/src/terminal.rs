@@ -109,6 +109,11 @@ impl<D: Device> Keys for Terminal<D> {
         self.ahead.expose_mut().next_key(|| device.key()).ok()
     }
 
+    fn lost(&mut self) -> bool {
+        let device = &self.device;
+        self.ahead.expose_mut().lost(|| device.key())
+    }
+
     fn echo(&mut self, bytes: &[u8]) {
         self.screen = self.screen && self.device.show(bytes).is_ok();
     }

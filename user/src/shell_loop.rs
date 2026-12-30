@@ -148,6 +148,9 @@ fn execute(
         Asked::Disk(disk::Ask::Install(install)) => {
             install_steps::install_disk(&shell.device.installer(), &install, shell)
         }
+        Asked::Disk(disk::Ask::Erase(erase)) => {
+            install_steps::erase_disk(&shell.device.installer(), erase, shell)
+        }
         Asked::Run(launch) => run(&launch, session.of_grant(launch.grant), reply, shell),
         Asked::Help(help) => write!(shell, "{help}"),
         Asked::Records(query) => show_records(&query, here, reply, shell),

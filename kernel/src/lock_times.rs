@@ -181,6 +181,31 @@ mod tests {
     }
 
     #[test]
+    fn a_line_with_the_largest_numbers_is_written_whole() {
+        let most = u64::MAX;
+        let spread = Some(Spread {
+            min: most,
+            mean: most,
+            p90: most,
+            max: most,
+            p99: most,
+            near: 10,
+            repetitions: 10,
+            slow_per_mille: 1000,
+        });
+        let cycles = LockCycles {
+            calls: most,
+            wait: spread,
+            hold: spread,
+            allocations: spread,
+            wake_here: spread,
+            wake_elsewhere: spread,
+        };
+        let line = cycles.line("user-mode");
+        assert!(line.len() < crate::MAX_LINE, "{line}");
+    }
+
+    #[test]
     fn the_line_gives_the_spread_of_each_stage() {
         let times = LockTimes::new();
         for held in [100, 100, 100, 300] {

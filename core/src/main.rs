@@ -44,6 +44,8 @@ mod scheduler;
 #[cfg(target_arch = "x86_64")]
 mod screen;
 #[cfg(target_arch = "x86_64")]
+mod stop;
+#[cfg(target_arch = "x86_64")]
 mod sync;
 #[cfg(target_arch = "x86_64")]
 mod user;

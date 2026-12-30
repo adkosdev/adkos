@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+use adkos_console::MAX_AHEAD;
 use adkos_protocols::directory::Failure;
 use adkos_shell::steps::{Asks, Person};
 
@@ -198,6 +199,59 @@ fn keys_typed_while_a_program_runs_come_before_the_others_or_are_dropped() {
     };
     assert_eq!(typed(false), [Some(b'a'), Some(b'b'), None]);
     assert_eq!(typed(true), [None; 3]);
+}
+
+/// A terminal where a program ran while `cd notes` and more than the keys
+/// kept were typed, and the person ended the last line once it had ended.
+fn overrun() -> Terminal<Desk> {
+    let mut terminal = typing(b"the rest of it\nword\n");
+    terminal.device.later.borrow_mut().extend(b"ls\n");
+    let mut lines = Vec::from(*b"cd notes\n");
+    lines.extend([b'x'; MAX_AHEAD]);
+    lines.extend(b"\nrm b\nrm ");
+    let mut busy = Busy(VecDeque::from(lines));
+    terminal.follow(&mut busy, &mut [0; MAX_MESSAGE]);
+    let mut line = [0; MAX_LINE];
+    assert_eq!(terminal.ask(&mut line, true), Ok("cd notes"));
+    terminal
+}
+
+/// The lines kept are typed first. In place of those lost comes an error on
+/// a row of its own, and no part of them makes another line.
+#[test]
+fn lines_lost_while_a_program_ran_are_told_in_their_place() {
+    let mut terminal = overrun();
+    let mut editor = Editor::new();
+    let lost = prompt::type_line(&mut terminal, &mut editor, true);
+    assert_eq!(lost, Some(Err(Missed::Ahead)));
+    assert_eq!(editor.line(), b"");
+    assert!(terminal.seen().1.ends_with("cd notes\n\n"));
+    let left = terminal
+        .device
+        .keys
+        .borrow()
+        .iter()
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(left, b"word\n");
+}
+
+/// A password that was lost is asked for again, not taken from what comes
+/// after it.
+#[test]
+fn a_secret_lost_while_a_program_ran_is_asked_for_again() {
+    let mut terminal = overrun();
+    let mut line = [0; MAX_LINE];
+    assert_eq!(terminal.ask(&mut line, false), Ok("ls"));
+    let (log, screen) = terminal.seen();
+    assert!(
+        log.contains("were lost") && log.ends_with("type it again:|"),
+        "{log}"
+    );
+    assert!(
+        !screen.contains("\n\nerror") && !screen.contains("ls"),
+        "{screen}"
+    );
 }
 
 #[test]
