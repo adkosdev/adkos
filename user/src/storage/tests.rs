@@ -8,9 +8,9 @@ use adkos_wire::{Handle, Header, Kind};
 use super::*;
 use crate::volume_desk::Storage as _;
 
-/// How much of a file an answer of [`Service`] takes.
-const PIECE: usize = 1000;
 const HANDLE: u64 = 9;
+const NONE: Refusal = Refusal::Directory(directory::Failure::NotFound);
+const NO_ROOM: Refusal = Refusal::File(open_file::Failure::NoRoom);
 const HEADER: Header = Header {
     kind: Kind::Request,
     protocol: 1,
@@ -24,8 +24,8 @@ struct Service {
     kept: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
     /// Why it refuses every call.
     fault: Cell<Option<Fault>>,
-    /// The directory it listed last.
-    listed: RefCell<String>,
+    /// Whether there is no room for new bytes.
+    is_full: Cell<bool>,
     /// What it was last given: a message or both headers.
     given: RefCell<Vec<u8>>,
     released: Cell<u64>,
@@ -44,27 +44,43 @@ impl Service {
 }
 
 impl super::Service for Service {
-    fn get(&self, path: &str, offset: u64, into: &mut Vec<u8>) -> Result<usize, Fault> {
+    fn read(&self, path: &str, most: usize) -> Result<Option<Vec<u8>>, Fault> {
         self.works()?;
         let kept = self.kept.borrow();
-        let data = kept.get(path).ok_or(Fault::Failed(Refusal::NotFound))?;
-        let rest = &data.as_ref().unwrap()[usize::try_from(offset).unwrap()..];
-        let piece = &rest[..rest.len().min(PIECE)];
-        into.extend(piece);
-        Ok(piece.len())
+        let data = kept.get(path).ok_or(Fault::Failed(NONE))?;
+        let data = data.as_ref().unwrap();
+        Ok((data.len() <= most).then(|| data.clone()))
     }
 
-    fn set(&self, path: &str, data: &[u8]) -> Result<(), Fault> {
+    fn put(&self, path: &str, data: &[u8]) -> Result<(), Fault> {
         self.works()?;
+        if self.is_full.get() {
+            return Err(Fault::Failed(NO_ROOM));
+        }
         let data = Some(data.to_vec());
         self.kept.borrow_mut().insert(path.to_string(), data);
+        Ok(())
+    }
+
+    fn write_over(&self, path: &str, data: &[u8]) -> Result<(), Fault> {
+        self.works()?;
+        assert!(self.is_full.get(), "it is only for a full volume");
+        let mut kept = self.kept.borrow_mut();
+        let over = kept.get_mut(path).ok_or(Fault::Failed(NONE))?;
+        let over = over.as_mut().unwrap();
+        if over.len() != data.len() {
+            return Err(Fault::Failed(NO_ROOM));
+        }
+        over.copy_from_slice(data);
         Ok(())
     }
 
     fn new_directory(&self, path: &str) -> Result<(), Fault> {
         self.works()?;
         if self.holds(path) {
-            return Err(Fault::Failed(Refusal::Exists));
+            return Err(Fault::Failed(Refusal::Directory(
+                directory::Failure::Exists,
+            )));
         }
         self.kept.borrow_mut().insert(path.to_string(), None);
         Ok(())
@@ -73,7 +89,7 @@ impl super::Service for Service {
     fn remove(&self, path: &str) -> Result<(), Fault> {
         self.works()?;
         let removed = self.kept.borrow_mut().remove(path);
-        removed.map(drop).ok_or(Fault::Failed(Refusal::NotFound))
+        removed.map(drop).ok_or(Fault::Failed(NONE))
     }
 
     fn ask<'b, T: Wire<'b>>(
@@ -115,10 +131,8 @@ impl super::Service for Service {
         unreachable!()
     }
 
-    fn list(&self, path: &str, _: &mut dyn FnMut(&Entry<'_>)) -> Result<bool, Fault> {
-        self.works()?;
-        self.listed.replace(path.to_string());
-        Ok(false)
+    fn answers(&self) -> Result<(), Fault> {
+        self.works()
     }
 
     fn wait<'b>(&self, buffer: &'b mut [u8; MAX_MESSAGE]) -> Result<Message<'b>, Error> {
@@ -150,6 +164,14 @@ impl Client for Service {
     }
 }
 
+fn of(failure: directory::Failure) -> Fault {
+    Fault::Failed(Refusal::Directory(failure))
+}
+
+fn of_file(failure: open_file::Failure) -> Fault {
+    Fault::Failed(Refusal::File(failure))
+}
+
 fn storage() -> Storage<Service> {
     Storage(Service::default())
 }
@@ -163,7 +185,7 @@ fn failing(fault: Fault) -> Storage<Service> {
 #[test]
 fn a_file_reads_as_it_was_written_whatever_its_length() {
     let storage = storage();
-    for len in [0, 1, PIECE, 3 * PIECE + 1, LARGEST] {
+    for len in [0, 1, 1000, 3 * 1000 + 1, LARGEST] {
         let data: Vec<u8> = (0..=u8::MAX).cycle().take(len).collect();
         storage.write("/file", &data).unwrap();
         assert_eq!(storage.read("/file"), Ok(data), "{len}");
@@ -174,10 +196,23 @@ fn a_file_reads_as_it_was_written_whatever_its_length() {
 #[test]
 fn a_file_past_the_largest_is_not_read() {
     let storage = storage();
-    for len in [LARGEST + PIECE, 10 * LARGEST, 1 << 24] {
+    for len in [LARGEST + 1000, 10 * LARGEST, 1 << 24] {
         storage.write("/file", &vec![7; len]).unwrap();
         assert_eq!(storage.read("/file"), Err("too large"), "{len}");
     }
+}
+
+#[test]
+fn a_full_volume_still_takes_what_is_as_long_as_before() {
+    let storage = storage();
+    storage.write("/failures", b"0001").unwrap();
+    storage.0.is_full.set(true);
+    assert_eq!(storage.write("/failures", b"0002"), Ok(()));
+    assert_eq!(storage.read("/failures"), Ok(b"0002".to_vec()));
+    for path in ["/failures", "/new"] {
+        assert_eq!(storage.write(path, b"3"), Err("storage full"));
+    }
+    assert_eq!(storage.read("/failures"), Ok(b"0002".to_vec()));
 }
 
 #[test]
@@ -197,12 +232,14 @@ fn a_directory_is_made_and_a_file_removed_once_or_twice() {
 #[test]
 fn each_fault_has_its_reason_in_every_call() {
     for (fault, reason) in [
-        (Fault::Failed(Refusal::Device), "storage device"),
-        (Fault::Failed(Refusal::Corrupt), "storage corrupt"),
-        (Fault::Failed(Refusal::Full), "storage full"),
-        (Fault::Failed(Refusal::TooLarge), "storage full"),
-        (Fault::Failed(Refusal::BadName), "storage"),
+        (of(directory::Failure::Failed), "storage device"),
+        (of_file(open_file::Failure::Failed), "storage device"),
+        (of(directory::Failure::NoRoom), "storage full"),
+        (Fault::Failed(NO_ROOM), "storage full"),
+        (of_file(open_file::Failure::TooLarge), "storage full"),
+        (of(directory::Failure::BadName), "storage"),
         (Fault::Status(1), "storage"),
+        (Fault::Channel(Error::NoMemory), NO_MEMORY),
         (Fault::Channel(Error::PeerClosed), "no storage"),
     ] {
         let storage = failing(fault);
@@ -217,8 +254,7 @@ fn each_fault_has_its_reason_in_every_call() {
 fn it_serves_the_volume_unless_its_channel_failed() {
     let storage = storage();
     assert_eq!(storage.serving(), Ok(()));
-    assert_eq!(*storage.0.listed.borrow(), "/");
-    let corrupt = failing(Fault::Failed(Refusal::Corrupt));
+    let corrupt = failing(of(directory::Failure::Failed));
     assert_eq!(corrupt.serving(), Ok(()));
     let gone = failing(Fault::Channel(Error::PeerClosed));
     assert_eq!(gone.serving(), Err("no storage"));

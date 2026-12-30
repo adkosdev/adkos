@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use adkos_protocols::{directory, open_file};
 
-use super::{Fault, Refusal};
+use super::{Fault, Kind, Refusal};
 use crate::Error;
 
 /// How many names a page of a directory told, the last of them, and whether
@@ -37,6 +37,16 @@ pub(crate) fn paged(
             return Ok(());
         }
         after = page.last.ok_or(Fault::Channel(Error::BadCall))?;
+    }
+}
+
+/// Calls `remove` with the kind of what is to go. A file is tried first, as
+/// what is damaged is one.
+pub(crate) fn either(remove: impl Fn(Kind) -> Result<(), Fault>) -> Result<(), Fault> {
+    let is_directory = Refusal::Directory(directory::Failure::IsDirectory);
+    match remove(Kind::File) {
+        Err(fault) if fault == Fault::Failed(is_directory) => remove(Kind::Directory),
+        removed => removed,
     }
 }
 

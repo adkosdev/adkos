@@ -344,8 +344,8 @@ impl Beside for StagingClient {
 }
 
 /// Serves the file protocol to the shell and `users` on `clients` until
-/// either closes its channel, directories and files to the shell and to whoever
-/// got a channel from it, and the block protocol on the staging partition to
+/// either closes its channel, directories and files to them and to whoever got a
+/// channel from the shell, and the block protocol on the staging partition to
 /// `users` while that channel lasts. A message that cannot be read, or an
 /// answer its client has no room for, is dropped.
 fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<StagingClient>) -> u64 {
@@ -354,7 +354,7 @@ fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<Staging
     let mut listed = Vec::new();
     let mut sessions = [protocol::Session::default(); 2];
     let mut keyed = protocol::Session::default();
-    let mut lent = LentFiles::new(clients[0]);
+    let mut lent = LentFiles::new(clients[0], clients[1]);
     let mut last = 0;
     loop {
         let until = if lent.tell() {
@@ -394,8 +394,8 @@ fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<Staging
         };
         let owner = client == clients[1];
         let message = (&header, body, moved);
-        let is_first = !owner && header.protocol == directory::PROTOCOL;
-        let Some((_, session)) = known.filter(|_| !is_first) else {
+        let is_directory = header.protocol == directory::PROTOCOL;
+        let Some((_, session)) = known.filter(|_| !is_directory) else {
             let sent = lent.answer(&mut files, client, message);
             if sent == Err(adkos_user::Error::PeerClosed) {
                 lent.close(&mut files, client);

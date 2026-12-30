@@ -15,7 +15,7 @@ use super::protocol::{self, patience};
 use super::release;
 
 pub use steps::explain;
-pub(super) use steps::{Page, paged, whole};
+pub(super) use steps::{Page, either, paged, whole};
 
 mod steps;
 
@@ -115,6 +115,11 @@ pub fn remove(directory: u64, path: &str, kind: Kind) -> Result<(), Fault> {
         .with_path(Text(path))
         .with_kind(kind);
     done(directory, &directory::Request::Remove(remove))
+}
+
+/// Removes a file or an empty directory, whichever is at `path`.
+pub fn remove_any(directory: u64, path: &str) -> Result<(), Fault> {
+    either(|kind| remove(directory, path, kind))
 }
 
 /// Moves what is at `path` to `to`, over a file there only if `replace`.

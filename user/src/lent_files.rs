@@ -5,10 +5,10 @@
 
 use alloc::collections::BTreeMap;
 
-use adkos_fs::v7::files::{Files, ROOT};
+use adkos_fs::v7::files::Files;
 use adkos_fs::v7::volume::Device;
 use adkos_protocols::{directory, open_file};
-use adkos_serve::channels::{Channels, Directory, MAX_CHANNELS};
+use adkos_serve::channels::Channels;
 use adkos_serve::directory::{Pairs, Service};
 use adkos_serve::file::NO_DATE;
 use adkos_serve::open_file::Memories;
@@ -23,10 +23,11 @@ type Message<'m> = (&'m Header, &'m [u8], Option<u64>);
 /// Where an answer and its handles go.
 type Answer<'a> = (&'a mut [u8], &'a mut [u64]);
 
-/// Every channel that comes from the first one, which is for the whole volume.
+/// Every channel that comes from the two that `files` starts with, which are
+/// for the whole volume: that of the shell and that of `users`.
 #[derive(Debug)]
 pub struct LentFiles {
-    first: u64,
+    first: [u64; 2],
     channels: Channels,
     sessions: BTreeMap<u64, Session>,
     kernel: Kernel,
@@ -51,27 +52,21 @@ impl Kernel {
 }
 
 impl LentFiles {
-    /// Serves the whole volume on `first`.
+    /// Serves the whole volume on the channel of `shell`, but for the tree of
+    /// the users service, and that tree on the channel of `users`.
     #[must_use]
-    pub fn new(first: u64) -> Self {
-        let mut channels = Channels::default();
-        let whole = Directory {
-            channel: first,
-            owner: ROOT,
-            rights: directory::Rights::ALL,
-        };
-        channels.lend(whole, u32::try_from(MAX_CHANNELS).unwrap_or(0));
+    pub fn new(shell: u64, users: u64) -> Self {
         Self {
-            first,
-            channels,
+            first: [shell, users],
+            channels: Channels::of_volume(shell, users),
             sessions: BTreeMap::new(),
             kernel: Kernel::default(),
         }
     }
 
-    /// The channels that come from the first one.
+    /// The channels that come from the first two.
     pub fn others(&self) -> impl Iterator<Item = u64> {
-        self.channels.ids().filter(|id| *id != self.first)
+        self.channels.ids().filter(|id| !self.first.contains(id))
     }
 
     /// Answers a message from `channel`, whose handle is closed or kept here.

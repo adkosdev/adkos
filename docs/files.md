@@ -2,7 +2,8 @@
 
 Two protocols that `files` answers on the channel of the shell, for the whole
 volume but what belongs to `users`, and on those that come from it. The shell
-uses them for the files that a person names. No program that it runs is given
+uses them for the files that a person names, and `users` for the records of the
+accounts. No program that it runs is given
 them yet: those use [`file`](../idl/file.adl), where a path names the one lent
 file ([writing programs](programs.md)).
 
@@ -27,7 +28,8 @@ There is no owner, group or mode to check: who holds the channel may.
 | Anything to a file made with `aside`, also `sync` | Nothing of it is there until `place` |
 
 A service may put more on the disk than it promises, and today's does: each call
-that it answers is there. A disk that says that it
+that it answers is there. A `write` over all that a small file holds goes on when
+the disk has no room left. A disk that says that it
 wrote and did not is out of what the base can promise
 ([known debt](debt.md#known-debt)).
 
