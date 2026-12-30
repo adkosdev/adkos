@@ -870,3 +870,22 @@ fn each_reason_a_volume_does_not_mount_has_its_line() {
         assert_eq!(unmounted(error), line.as_bytes());
     }
 }
+
+#[test]
+fn no_disk_counts_after_one_that_could_not_be_looked_at() {
+    let made = core::cell::Cell::new(0);
+    let looks = |looks: &[Result<Option<u8>, u8>]| {
+        made.set(0);
+        before_unseen(looks.iter().map(|look| {
+            made.set(made.get() + 1);
+            *look
+        }))
+    };
+    assert_eq!(
+        looks(&[Ok(None), Ok(Some(1)), Ok(Some(2))]),
+        (vec![1, 2], None)
+    );
+    let unseen = [Ok(Some(1)), Err(8), Ok(Some(3)), Err(9)];
+    assert_eq!(looks(&unseen), (vec![1], Some(8)));
+    assert_eq!(made.get(), 4);
+}
