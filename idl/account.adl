@@ -131,8 +131,9 @@ protocol account = 8 @since(0) {
         ! Failure;
     /// Opens a locked disk with its password, a server's secret or the
     /// recovery code. One `out_of_step` or `only_read` takes only the recovery
-    /// code.
-    @15 start(secret: string<MAX_SECRET>) -> () ! Failure;
+    /// code. Answers whether the disk takes no writes on this boot, so that it is
+    /// `only_read`.
+    @15 start(secret: string<MAX_SECRET>) -> (only_read: bool) ! Failure;
     /// Opens a locked disk that `start` answered `reseal`, after a new
     /// loader, firmware or TPM, or a boot counter the TPM lost, with its
     /// recovery `code`; seals a new machine secret, or the same one when only
