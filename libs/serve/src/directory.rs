@@ -18,7 +18,7 @@ use adkos_protocols::directory::{
 use adkos_wire::{self as wire, Handle, Header, List, Text, Wire, status};
 
 use crate::channels::{Aside, Changes, Channels, Directory, Opening, Place};
-use crate::file::{PRIVATE, check_new};
+use crate::names::{PRIVATE, check_new};
 
 /// Makes the channels that are given to clients.
 pub trait Pairs {
@@ -446,7 +446,7 @@ fn reply<'v, T: Wire<'v>>(
     wire::answer(header, result, directory::SINCE, bytes, handles)
 }
 
-const fn failure(error: Error) -> Failure {
+pub(crate) const fn failure(error: Error) -> Failure {
     match error {
         Error::NotFound => Failure::NotFound,
         Error::Exists => Failure::Exists,

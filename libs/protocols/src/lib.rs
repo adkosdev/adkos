@@ -27,7 +27,6 @@ pub mod directory;
 pub mod display;
 pub mod display_frames;
 pub mod echo;
-pub mod file;
 pub mod firmware;
 pub mod gpio;
 #[cfg(test)]
@@ -103,7 +102,6 @@ macro_rules! every_protocol {
                 display,
                 display_frames,
                 echo,
-                file,
                 firmware,
                 gpio,
                 health,
@@ -209,7 +207,6 @@ macro_rules! every_protocol {
                 display,
                 display_frames,
                 echo,
-                file,
                 firmware,
                 gpio,
                 health,

@@ -12,7 +12,6 @@ use adkos_fs::v7::files::Files;
 use adkos_fs::v7::inode::Kind;
 use adkos_fs::v7::memory::Memory;
 use adkos_fs::v7::volume::{Identity, New, Volume};
-use adkos_serve::file::LentMemory;
 use adkos_serve::sealed::{SealedMemory, answer};
 use adkos_vault::KEY;
 use adkos_vault::account::manage::Homes;
@@ -54,15 +53,13 @@ const WRAPPED: [u8; FILE_KEY] = {
 /// The memory behind [`HANDLE`].
 struct Lent(Vec<u8>);
 
-impl LentMemory for Lent {
+impl SealedMemory for Lent {
     fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool {
         assert_eq!((into, offset, bytes.len()), (HANDLE, 0, BLOCK));
         self.0.copy_from_slice(bytes);
         true
     }
-}
 
-impl SealedMemory for Lent {
     fn read(&mut self, from: u64, blocks: &mut [Block]) -> bool {
         assert_eq!((from, blocks.len()), (HANDLE, 1));
         blocks.as_flattened_mut().copy_from_slice(&self.0);

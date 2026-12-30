@@ -445,7 +445,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   again with. `files` asks `users` (`only_read` of
   `idl/volume.adl`) instead of asking it to move the counter, and the shell says
   what that means and asks for the recovery code, as for `out_of_step`. With it
-  the files can be read, every change answers `only_read`, and accounts
+  the files can be read, every change answers `read_only`, and accounts
   whose password or recovery key opens them unlock to read their items: `users` then keeps the counts of wrong passwords in
   memory, going on from those on the disk.
 - `failed`: the disk could not be set up or opened (a refused volume, a TPM
