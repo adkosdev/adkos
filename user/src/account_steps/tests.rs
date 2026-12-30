@@ -168,33 +168,69 @@ fn each_action_asks_for_its_secrets_and_says_what_was_done() {
             "recovery key for ana:\nnew password for ana:\ntype it again:\nrecovered ana\n".into(),
         ),
     ] {
-        let users = scripted([given]);
+        let recovers = action == Account::Recover;
+        let asked = recovers.then(|| (failed(Failure::WeakPassword), ""));
+        let (answers, passwords): (Vec<_>, Vec<_>) =
+            asked.into_iter().chain([(given, new)]).unzip();
+        let users = scripted(answers);
         let mut unlocked = Unlocked::new(&users);
         let person = on_ana(&mut unlocked, action, typed);
         assert_eq!(person.seen, seen, "{action:?}");
         assert!(person.shown.iter().all(|&shown| !shown), "{action:?}");
-        assert_eq!(
-            *users.calls.borrow(),
-            [call(None, action, typed[0], new)],
-            "{action:?}"
-        );
+        let calls = passwords.iter().map(|new| call(None, action, typed[0], new));
+        assert_eq!(*users.calls.borrow(), calls.collect::<Vec<_>>());
         let opens = (action == Account::Recover).then_some(9);
         assert_eq!(unlocked.of("ana"), opens, "{action:?}");
     }
 }
 
 #[test]
-fn new_passwords_that_differ_ask_nothing_of_the_service() {
+fn new_passwords_that_differ_set_none() {
     for action in [Account::Password, Account::Recover] {
-        let users = scripted([]);
+        let users = scripted([failed(Failure::WeakPassword)]);
         let person = on_ana(
             &mut Unlocked::new(&users),
             action,
             &["old", "fresh", "frosh"],
         );
         assert!(person.seen.ends_with("error: passwords differ\n"));
-        assert!(users.calls.borrow().is_empty());
+        let with_a_new = |(_, call): &(_, String)| call.contains("fresh");
+        assert!(!users.calls.borrow().iter().any(with_a_new));
     }
+}
+
+#[test]
+fn a_recovery_key_opens_an_account_to_read_without_a_new_password() {
+    let users = scripted([session(9)]);
+    let mut unlocked = Unlocked::new(&users);
+    let person = on_ana(&mut unlocked, Account::Recover, &["key"]);
+    assert_eq!(
+        person.seen,
+        "recovery key for ana:\nunlocked ana to read, password unchanged\n"
+    );
+    let asked = [call(None, Account::Recover, "key", "")];
+    assert_eq!(*users.calls.borrow(), asked);
+    assert_eq!(unlocked.of("ana"), Some(9));
+
+    let users = scripted([failed(Failure::WrongPassword)]);
+    let mut unlocked = Unlocked::new(&users);
+    let person = on_ana(&mut unlocked, Account::Recover, &["guess"]);
+    assert!(person.seen.starts_with("recovery key for ana:\nerror: "));
+    assert_eq!(unlocked.of("ana"), None);
+
+    let users = scripted([session(9)]);
+    let mut unlocked = Unlocked::new(&users);
+    let mut person = Person::stuck(&["key"]);
+    let recover = Request {
+        action: Account::Recover,
+        ..ANA
+    };
+    let reply = &mut [0; MAX_MESSAGE];
+    unlocked
+        .user(&recover, Care::default(), reply, &mut person)
+        .unwrap();
+    let told = "error: the keys typed before could not be dropped\nunlocked ana to read";
+    assert!(person.seen.contains(told), "a password typed ahead");
 }
 
 const SET: Action<'static> = Action::Set {
