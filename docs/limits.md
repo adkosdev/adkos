@@ -203,6 +203,7 @@ counts in [Known debt](debt.md#known-debt).
 | `field=value` arguments of a shell line | `libs/shell/src/grammar.rs::MAX_FIELDS` | Not tested yet |
 | Objects lent with `with` | `libs/shell/src/grammar.rs::MAX_LENT` | Not tested yet |
 | Filters of a pipeline | `libs/shell/src/grammar.rs::MAX_FILTERS` | Not tested yet |
+| Accounts `users` lists | `user/src/storage.rs::MAX_HOMES` | `user/src/storage/tests.rs::more_accounts_than_are_listed_list_none` |
 | Pages of files `users` removes with an account | `user/src/account.rs::MAX_PAGES` | `user/src/tests.rs::a_service_that_always_lists_more_is_not_asked_for_ever` |
 | Bytes of memory a line lends a program | `libs/shell/src/run.rs::MAX_MEMORY` | `libs/shell/src/run/tests.rs::a_program_is_lent_at_most_max_memory` |
 | Bytes of an account name the shell sends to `users` | `libs/shell/src/users.rs::MAX_NAME` | Not tested yet |
@@ -296,6 +297,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of an account name | `libs/protocols/src/account.rs::MAX_NAME` | Not tested yet |
 | Bytes of a secret | `libs/protocols/src/account.rs::MAX_SECRET` | Not tested yet |
 | Bytes of a recovery code | `libs/protocols/src/account.rs::MAX_CODE` | Not tested yet |
+| Accounts in one answer to `ls user` | `libs/protocols/src/account.rs::MAX_LISTED` | `user/src/account_desk/tests.rs::a_list_longer_than_an_answer_goes_on_after_the_last_name`, `user/src/account_answers/tests.rs::the_longest_list_of_accounts_fits_one_message`, `user/src/account_steps/tests.rs::a_service_that_always_lists_more_accounts_is_not_asked_for_ever` |
 | Bytes of a stored item | `libs/protocols/src/account.rs::MAX_ITEM` | Not tested yet |
 | Bytes of stream data in one message | `libs/protocols/src/socket.rs::MAX_DATA` | Not tested yet |
 | Bytes of one datagram | `libs/protocols/src/socket.rs::MAX_DATAGRAM` | Not tested yet |
