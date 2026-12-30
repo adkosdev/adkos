@@ -425,6 +425,7 @@ impl Handoff {
             pci,
             kept,
         } = self;
+        firmware.restart_within(0);
         let map = match firmware.exit_boot_services(map) {
             Ok(map) => map,
             Err(status) => return status,

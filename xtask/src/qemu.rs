@@ -1755,7 +1755,7 @@ impl Session {
             .is_ok_and(|resets| resets.contains("Triple fault"))
     }
 
-    fn first_cpu_resets(&self) -> usize {
+    pub fn first_cpu_resets(&self) -> usize {
         first_cpu_resets(&fs::read_to_string(reset_log(&self.monitor)).unwrap_or_default())
     }
 
