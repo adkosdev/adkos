@@ -235,6 +235,7 @@ struct Kernel {
 
 #[unsafe(export_name = "efi_main")]
 extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> Status {
+    let started = arch::counter();
     // SAFETY: the firmware passes a valid image handle and system table to the entry point.
     let Some(firmware) = (unsafe { Firmware::new(image, system_table) }) else {
         return Status::LOAD_ERROR;
@@ -265,7 +266,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
             handoff::prepare(&firmware, &kernel, command_line, &verified)
         });
     match prepared {
-        Ok(handoff) => handoff.start(firmware),
+        Ok(handoff) => handoff.start(firmware, started),
         Err(error) => {
             firmware.restart_within(0);
             say!(&firmware, "adkos-boot: error: {error}");

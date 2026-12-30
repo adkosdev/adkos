@@ -45,6 +45,11 @@ pub trait Timer {
     /// when the clock has not started or cannot keep the time.
     fn milliseconds() -> Option<u64>;
 
+    /// The milliseconds between two readings of [`Self::timestamp`] on one
+    /// CPU, 0 when `end` is not later, or `None` when the clock has not
+    /// started or cannot keep the time.
+    fn milliseconds_between(start: u64, end: u64) -> Option<u64>;
+
     /// The periodic ticks the boot CPU has taken.
     fn ticks() -> u64;
 
