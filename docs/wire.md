@@ -186,8 +186,9 @@ A service that looks a name up with its own reach, not its client's, lends the
 client that reach. So every string that a request brings says, right after its
 type, `@name` when the server looks something up by it, and `@text` when it
 only keeps, shows or compares it; the generator refuses one that says neither.
-A name is looked up only inside what the channel gives, and one outside it is
-refused alike whether it is there or not.
+A name in `bytes` may say `@name` too. A name is looked up with only the reach
+that the channel gives, and what is outside it is refused alike, whether it is
+there or not.
 
 A protocol whose bulk calls travel on a lane (`idl/lane.adl`: two rings in
 shared memory, with `kick` on the channel as the doorbell) lists them in one

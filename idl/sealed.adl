@@ -68,13 +68,13 @@ protocol sealed = 41 @since(0) {
     @1 make(path: string<MAX_PATH> @name, file: File, key: bytes<KEY>) -> () ! Failure;
     /// What the next file made will be, which its key has to be wrapped for.
     @2 next() -> (file: File) ! Failure;
-    @3 find(directory: File, name: bytes<MAX_NAME>)
+    @3 find(directory: File, name: bytes<MAX_NAME> @name)
         -> (file: File, kind: Kind, size: u64, key: bytes<KEY>) ! Failure;
     /// The entries of a directory from place `start` on, and whether more
     /// follow. A name added or removed moves the others to other places, so a
     /// directory is emptied by listing it from 0 each time.
     @4 list(directory: File, start: u32) -> (entries: vec<Entry, MAX_ENTRIES>, more: bool) ! Failure;
-    @5 create(directory: File, name: bytes<MAX_NAME>, kind: Kind, file: File, key: bytes<KEY>)
+    @5 create(directory: File, name: bytes<MAX_NAME> @name, kind: Kind, file: File, key: bytes<KEY>)
         -> () ! Failure;
     /// Copies up to `most` whole blocks from `first` on into `into`, and
     /// answers how many and, a bit for each from the lowest, which ones are
@@ -88,11 +88,11 @@ protocol sealed = 41 @since(0) {
     /// hole brings nothing.
     @7 write(file: File, first: u64, blocks: u32, from: handle<memory>?, size: u64) -> () ! Failure;
     /// Removes a file or an empty directory.
-    @8 remove(directory: File, name: bytes<MAX_NAME>) -> () ! Failure;
+    @8 remove(directory: File, name: bytes<MAX_NAME> @name) -> () ! Failure;
     /// Moves what `directory` calls `name`, all or nothing. A file replaces a
     /// file there; a directory stays in the one it is in, and elsewhere is a
     /// `bad_name`.
-    @9 rename(directory: File, name: bytes<MAX_NAME>, to: File, new: bytes<MAX_NAME>) -> () ! Failure;
+    @9 rename(directory: File, name: bytes<MAX_NAME> @name, to: File, new: bytes<MAX_NAME> @name) -> () ! Failure;
     /// Whether the volume may have changed since it last recorded an epoch.
     @10 written() -> (written: bool) ! Failure;
     /// Records `epoch`, the value that `users` gives the boot counter once this

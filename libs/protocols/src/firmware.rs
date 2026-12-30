@@ -100,8 +100,8 @@ pub const LOAD: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct LoadRequest<'a> {
-    /// A name, looked up only in what this channel gives: one outside it is
-    /// refused alike whether it is there or not.
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
 }
 

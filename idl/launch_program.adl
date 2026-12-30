@@ -90,7 +90,7 @@ protocol launch_program = 47 @since(0) {
     @3 directory(directory: handle<directory>) -> () ! Failure;
     @4 stream(which: Which, stream: Stream) -> () ! Failure;
     /// Lends an object under a name, in place of the one of that name.
-    @5 lend(name: string<MAX_NAME> @text, object: handle) -> () ! Failure;
+    @5 lend(name: string<MAX_NAME> @name, object: handle) -> () ! Failure;
     /// The other end of a new pipe, whose first is that stream of the program.
     /// If the program ends without taking a stream, its end closes.
     @6 pipe(which: Which) -> (end: handle<byte_stream>) ! Failure;

@@ -57,7 +57,7 @@ fn said_docs(out: &mut String, own: &[String], said: Option<Said>) {
     }
 }
 
-const NAME_DOC: &str = "    /// A name, looked up only in what this channel gives: one outside it is\n    /// refused alike whether it is there or not.\n";
+const NAME_DOC: &str = "    /// A name, looked up with only the reach this channel gives: what is\n    /// outside it is refused alike, whether it is there or not.\n";
 
 fn docs(out: &mut String, docs: &[String], prefix: &str) {
     for doc in docs {

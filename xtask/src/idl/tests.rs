@@ -182,6 +182,11 @@ fn a_string_of_a_client_says_whether_it_is_a_name() {
         ),
         ("union U { @1 a: string<4>; } @1 go(b: U?);", unsaid),
         ("@1 go(a: u8 @name);", "a is no string"),
+        ("@1 go(a: bytes<4> @text);", "a is no string"),
+        (
+            "@1 go() -> (a: string<4> @name);",
+            "a goes to the client: only what a request brings says `@name` or `@text`",
+        ),
     ];
     for (body, expected) in cases {
         let got = error(&wrap(body));
@@ -189,17 +194,9 @@ fn a_string_of_a_client_says_whether_it_is_a_name() {
     }
     let told = "struct S { a: string<4>; } @1 go() -> (b: S); @2 event gone(a: string<4>);";
     assert!(compile(&wrap(told), "test", false, KNOWN, 0).is_ok());
-    let named = wrap("@1 go(a: string<4> @name, b: string<4> @text);");
+    let named = wrap("@1 go(a: string<4> @name, b: string<4> @text, c: bytes<4> @name);");
     let code = compile(&named, "test", false, KNOWN, 0).unwrap().code;
-    assert_eq!(
-        code.matches("looked up only in what this channel gives")
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn the_checker_refuses_what_could_break_the_wire() {
+    assert_eq!(code.matches("looked up with only the reach").count(), 2);
     let cases = [
         (
             "struct S { a: u8 @since(2) @droppable; b: u8; }",
