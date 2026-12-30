@@ -2223,6 +2223,7 @@ fn boots_from(
     uses_the_console(&mut session)?;
     stays_idle(&mut session)?;
     session.sees("adkos: idle")?;
+    session.sees("adkos: loader to drivers ms=")?;
     session.reject("panic")?;
     session.reject("exception")?;
     session.reject("user root differs")?;
@@ -4082,7 +4083,7 @@ fn saved_reports(mut zone: &[u8]) -> Result<Vec<String>> {
 /// protections, how long the drivers took to start, its timings each split
 /// into ten repetitions, the kernel entries of a round trip, the heap
 /// allocations of a system call, the memory the base uses, the stick's
-/// driver back from a crash, no TPM and so a verdict that misses only it, and the display as
+/// driver back from a crash, the marks of the boot in their order, no TPM and so a verdict that misses only it, and the display as
 /// missing a driver, and ends with the boot log.
 fn summarizes_this_boot(report: &str) -> bool {
     let Some(parsed) = adkos_report::parse(report) else {
@@ -4127,6 +4128,13 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("display", "scroll-16-ms").is_some()
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
+        && [
+            "loader-to-kernel-ms",
+            "loader-to-hardware-ms",
+            "loader-to-drivers-ms",
+        ]
+        .map(|mark| field("timing", mark).and_then(|ms| ms.parse::<u32>().ok()))
+        .is_sorted_by(|before, after| before.is_some() && before <= after)
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
         && field("timing", "xts-4k-ns").is_some_and(ten_repetitions)
@@ -5232,6 +5240,11 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.expect(&says(line))?;
     }
     let first = shown_code(session, &says("first unlock code "), 49)?;
+    session.type_serial("ls user --json\r")?;
+    for (name, state) in [("ana", "unlocked"), ("bob", "first-unlock")] {
+        let record = format!("{{\"name\":\"{name}\",\"state\":\"{state}\"}}");
+        session.expect(&says(&record))?;
+    }
     let recovery = claims_a_new_account(session, &first)?;
     renews_the_recovery_key(session, &recovery)?;
     session.type_serial("get ~/plans\rrun shout with ~/plans\r")?;

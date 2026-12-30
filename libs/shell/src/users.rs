@@ -2,7 +2,8 @@
 //! ana`, `set user ana password`, `rm user ana`, and `recovery` after
 //! `new` and `unlock`. A secret never goes on the line: the shell asks for
 //! each one at a prompt, without echo, so a line on a user never shows,
-//! logs or repeats a word past the one that names the account.
+//! logs or repeats a word past the one that names the account. `ls user` is a
+//! query like any other and never asks for a secret.
 //!
 //! Attack: `fuzz shell_line`
 
@@ -46,7 +47,7 @@ pub enum Refused {
     Words,
     /// A verb and word with no account step behind them.
     Unknown,
-    /// A verb on users that is not built yet, as `ls user`.
+    /// A verb on users that is not built yet, as `get user`.
     NotBuilt,
     /// A name with more than the letters a to z, digits, `-` and `_`.
     Name,
@@ -62,9 +63,9 @@ impl Display for Refused {
                 "name the account, as in unlock user ana; a password is asked for afterwards",
             ),
             Self::Unknown => f.write_str(
-                "a user takes new, unlock, lock, rm, set <name> password, and recovery after new and unlock",
+                "ls user lists the accounts, with filters after |; a user takes new, unlock, lock, rm, set <name> password, and recovery after new and unlock",
             ),
-            Self::NotBuilt => f.write_str("only new, unlock, lock, set and rm on a user are built"),
+            Self::NotBuilt => f.write_str("only ls, new, unlock, lock, set and rm on a user are built"),
             Self::Name => write!(
                 f,
                 "a user's name has 1 to {MAX_NAME} letters a to z, digits, - and _"
@@ -74,7 +75,8 @@ impl Display for Refused {
     }
 }
 
-/// What `text` asks of `users`, or `None` when it is not a line on a user.
+/// What `text` asks of `users`, or `None` when it is not a line on a user, or it
+/// is `ls user`, whose records [`crate::system`] shows.
 #[must_use]
 pub fn ask(text: &str) -> Option<Result<Asked<'_>, Refused>> {
     let mut words = text.split_whitespace();
@@ -85,6 +87,9 @@ pub fn ask(text: &str) -> Option<Result<Asked<'_>, Refused>> {
     let Ok(line) = Line::parse(text) else {
         return Some(Err(Refused::Grammar));
     };
+    if first == "ls" {
+        return None;
+    }
     Some(asked(first, &line))
 }
 
