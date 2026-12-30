@@ -6409,7 +6409,7 @@ const A_DAY: &[(&str, &[&str])] = &[
     ("get /srv/web/site.conf", &["port 80"]),
     ("new /srv/año.txt text=\"café, 5 €\"", &["ok"]),
     ("get /srv/año.txt", &["café, 5 €"]),
-    ("ls /srv | where name = añ* | count", &["count=1"]),
+    ("ls /srv | where name like añ* | count", &["count=1"]),
     ("rm /srv/año.txt --force", &["audit: --force", "ok"]),
 ];
 
