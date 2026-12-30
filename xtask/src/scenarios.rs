@@ -398,6 +398,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         crate::setup_cuts::survives_a_power_cut_sealing_to_a_new_tpm,
     ),
     (
+        "survives_losing_the_tpm_after_the_first_setup",
+        survives_losing_the_tpm_after_the_first_setup,
+    ),
+    (
         "survives_losing_the_tpm_in_the_first_setup",
         survives_losing_the_tpm_in_the_first_setup,
     ),
@@ -2823,9 +2827,14 @@ fn no_echo(session: &Session) -> Result {
 /// machine, so that a draw loses it before, during or after them.
 pub const LATEST_TPM_LOSS: Duration = Duration::from_secs(8);
 
-/// The TPM fails while the disk is set up, and once the shell is ready.
+/// The TPM fails as soon as the first user's passwords are typed.
 fn survives_losing_the_tpm_in_the_first_setup(esp: &Path) -> Result {
-    survives_losing_the_tpm(Machine::new(esp.to_path_buf()), Duration::ZERO)?;
+    survives_losing_the_tpm(Machine::new(esp.to_path_buf()), Duration::ZERO)
+}
+
+/// The TPM fails [`LATEST_TPM_LOSS`] after the first user's passwords are
+/// typed, when the disk is set up unless the host is slow.
+fn survives_losing_the_tpm_after_the_first_setup(esp: &Path) -> Result {
     survives_losing_the_tpm(Machine::new(esp.to_path_buf()), LATEST_TPM_LOSS)
 }
 
@@ -2873,7 +2882,9 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
     opens_or_makes_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
-    answers_a_command(&mut session)?;
+    if answers_a_command(&mut session)?.is_none() {
+        return Err("the shell cannot list the disk though the TPM is back".into());
+    }
     session.settle()?;
     session.reject("panic")?;
     session.reject("exception")
@@ -2902,17 +2913,21 @@ fn opens_or_makes_the_disk(session: &mut Session) -> Result {
     }
 }
 
-/// The shell answers how many entries `ls /` lists, none on a new disk, or
-/// says an error.
-fn answers_a_command(session: &mut Session) -> Result {
+/// The shell answers how many entries `ls /` lists, which on a new disk is
+/// none, or says an error, which is told as nothing.
+fn answers_a_command(session: &mut Session) -> Result<Option<usize>> {
     session.type_serial("ls / | count\r")?;
     session.expect("adkos: process 9 says > ls / | count")?;
     let answer = session.expect("adkos: process 9 says ")?;
-    if answer.contains(" says count=") || answer.contains(" says error: ") {
-        Ok(())
-    } else {
-        Err(format!("the shell answered ls with {answer:?}").into())
+    if answer.contains(" says error: ") {
+        return Ok(None);
     }
+    let listed = answer
+        .split_once(" says count=")
+        .and_then(|(_, count)| count.trim_end().parse().ok());
+    listed
+        .map(Some)
+        .ok_or_else(|| format!("the shell answered ls with {answer:?}").into())
 }
 
 /// Waits for the first line that holds one of `patterns`.
@@ -3046,7 +3061,9 @@ fn opens_the_disk_with(esp: &Path, mib: u32) -> Result {
             return Err(format!("with {mib} MiB `users` ended before it opened the disk").into());
         }
     }
-    answers_a_command(&mut session)?;
+    if answers_a_command(&mut session)?.is_none_or(|listed| listed == 0) {
+        return Err(format!("with {mib} MiB the shell does not list what the disk holds").into());
+    }
     session.settle()?;
     session.reject("panic")?;
     session.reject("exception")
@@ -3111,7 +3128,9 @@ pub fn opens_or_lacks_memory(machine: Machine) -> Result {
     for _ in 0..LOW_MEMORY_ATTEMPTS {
         match opens_with_the_password(&mut session)? {
             Answer::Opened => {
-                answers_a_command(&mut session)?;
+                if answers_a_command(&mut session)? == Some(0) {
+                    return Err("the shell lists nothing of what the disk holds".into());
+                }
                 break;
             }
             Answer::NoMemory => {}
