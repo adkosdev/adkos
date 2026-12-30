@@ -134,7 +134,7 @@ pub fn pressed(previous: &[u8; REPORT], report: &[u8; REPORT], mut key: impl FnM
     let shifted = report[0] & SHIFTS != 0;
     let controlled = report[0] & CONTROLS != 0;
     for &usage in &report[2..] {
-        if usage > 3 && !previous[2..].contains(&usage) {
+        if !previous[2..].contains(&usage) {
             sent(usage, shifted, controlled)
                 .iter()
                 .copied()

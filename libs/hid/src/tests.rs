@@ -144,6 +144,13 @@ fn reports_only_newly_pressed_keys() {
         keys.push(key);
     });
     assert_eq!(keys, b"I");
+    for no_shift in [0, 0x40] {
+        keys.clear();
+        pressed(&[0; 8], &[no_shift, 0, 0x0c, 0, 0, 0, 0, 0], |key| {
+            keys.push(key);
+        });
+        assert_eq!(keys, b"i");
+    }
 }
 
 #[test]
