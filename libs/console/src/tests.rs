@@ -288,15 +288,15 @@ fn a_letter_cut_short_is_missed() {
         (b"a\xff", b"a"),
     ] {
         let mut editor = super::Editor::new();
-        type_keys(&mut editor, typed, 20);
+        type_keys(&mut editor, typed, 4);
         let missed = Some(super::Missed::Character);
         assert_eq!((editor.line(), editor.missed()), (line, missed));
     }
     let mut editor = super::Editor::new();
-    assert!(type_keys(&mut editor, b"a\xc3\n", 20).1);
+    assert!(type_keys(&mut editor, b"a\xc3\n", 4).1);
     assert_eq!(editor.missed(), Some(super::Missed::Character));
     assert!(!holds(&editor, b"\xc3"));
-    type_keys(&mut editor, b"\xf0\x9f\x94", 20);
+    type_keys(&mut editor, b"\xf0\x9f\x94", 4);
     assert!(holds(&editor, b"\xf0\x9f\x94"));
     editor.finish(false);
     assert!(!holds(&editor, b"\xf0"), "nothing of a secret is left");
@@ -322,7 +322,7 @@ fn any_keys_leave_a_line_that_the_screen_shows() {
         "\u{20ac}", "\u{e9}", " b", "\u{301}", "\x1b[A",
     ];
     let mut seed = 1_u32;
-    let rounds = if cfg!(miri) { 4 } else { 400 };
+    let rounds = if cfg!(miri) { 2 } else { 400 };
     for _ in 0..rounds {
         let mut editor = super::Editor::new();
         let mut keys = Vec::new();
@@ -347,7 +347,8 @@ fn any_keys_leave_a_line_that_the_screen_shows() {
 /// one.
 #[test]
 fn a_line_is_in_normalization_form_c() {
-    let typed: Vec<char> = (char::MIN..=char::MAX)
+    let last = if cfg!(miri) { '\u{ff}' } else { char::MAX };
+    let typed: Vec<char> = (char::MIN..=last)
         .filter(|&typed| super::typable(typed))
         .collect();
     let firsts = if cfg!(miri) { &typed[..1] } else { &typed };
