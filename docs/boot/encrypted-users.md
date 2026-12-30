@@ -273,7 +273,8 @@ encrypting the volume again. `users` makes three kinds today, a password with
 the TPM, a password on a machine without a TPM and the recovery code (which
 works without the TPM); the others the document fixes wait for the changes
 that use them. No kind opens the volume with the TPM alone, passwords
-follow the rule of `disk_secret::strong_pin` below, and each goes through
+follow the rule of `disk_secret::strong_pin` below, with at least fourteen
+characters without a TPM, and each goes through
 Argon2id (64 MiB and three passes, or up to sixteen when they fit in about a
 second on the machine that sets the password) outside the TPM, so a TPM whose attempt limit is
 bypassed still leaves an offline search. A reader
@@ -354,8 +355,9 @@ While `files` waits for its answer, `users` serves the shell, which asks
   digits, or fourteen with letters, at least three characters from the first
   letter to the last that do not just repeat, and not a common password in other capitals, with digits
   or signs around it or with them in place of letters: `password`, `P4ssw0rd!`
-  and `Password2026` are one). Every new password of an account must pass it
-  too. `setup` makes and seals the volume in memory and the shell prints
+  and `Password2026` are one), and without a TPM have fourteen characters in any case, since a
+  copy of the disk is then all that a search for it takes. Every new password of an account must pass
+  `strong_pin` too. `setup` makes and seals the volume in memory and the shell prints
   the disk recovery code, which nothing shows again, and asks for its last nine
   characters. `confirm` takes them: only then does `files` get the volume and
   write the disk, so a power loss while the code is on the screen leaves a new

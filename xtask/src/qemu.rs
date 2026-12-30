@@ -38,7 +38,7 @@ pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
 pub const SECOND_ROOT: &str = "pxb-pcie,id=root2,bus=pcie.0,bus_nr=64";
 /// The password that opens the scratch disk's encrypted volume, and that
 /// the scenarios which set up a disk give its first user.
-pub const DISK_PASSWORD: &str = "basalt42fen";
+pub const DISK_PASSWORD: &str = "basalt42fennel";
 /// The label `files` derives a volume's seal key under.
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
@@ -1943,7 +1943,7 @@ fn volume_header(key: &adkos_vault::Key, len: u64) -> Result<Vec<u8>> {
     header.state = State::Ready;
     let password = Password {
         hint: NO_ACCOUNT,
-        policy: 1,
+        policy: 2,
         cost: COST_FLOOR,
     };
     let random = crate::build::random::<SLOT_RANDOM>()?;

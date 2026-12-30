@@ -1,6 +1,8 @@
 //! A new password for a disk that is open, and what the one before opens
 //! after it.
 
+use adkos_vault::header::{COST_FLOOR, Factor, SLOT_RANDOM};
+
 use super::*;
 use crate::account::{
     ConfirmDiskCodeRequest, NewDiskCodeRequest, RecoverRequest, RenewDiskRequest,
@@ -128,6 +130,73 @@ fn a_disk_opened_with_its_recovery_code_keeps_its_password() {
         Err("opened by recovery code")
     );
     only_opens_with(&world, PASSWORD, &recovery);
+}
+
+/// The rule the disk's only password was accepted under, as its slot says.
+fn rule(world: &World) -> u8 {
+    let header = world.disk.header();
+    let slot = header.disk_slot().unwrap();
+    slot.password().unwrap().policy
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn without_a_tpm_a_disk_password_needs_fourteen_characters() {
+    const THIRTEEN: &str = "heron73plumña";
+    const FOURTEEN: &str = "heron73plumñas";
+    let short = Err("short without a tpm");
+    let world = World::default();
+    let mut desk = world.boot_without_tpm();
+    assert_eq!(setup(&mut desk, "ana", THIRTEEN).map(drop), short);
+    assert_eq!(setup(&mut desk, "ana", "heronplum").map(drop), short);
+    assert_eq!(
+        setup(&mut desk, "ana", "passwordpassword").map(drop),
+        Err("weak password")
+    );
+    assert!(setup(&mut desk, "ana", FOURTEEN).is_ok());
+    assert_eq!(rule(&world), 2);
+    let mut desk = world.boot_without_tpm();
+    start(&mut desk, FOURTEEN).unwrap();
+    assert_eq!(renew(&mut desk, FOURTEEN, THIRTEEN), short);
+    assert_eq!(renew(&mut desk, FOURTEEN, PASSWORD), Ok(()));
+    assert_eq!(rule(&world), 2);
+
+    let world = World::default();
+    assert!(setup(&mut world.boot(), "ana", THIRTEEN).is_ok());
+    assert_eq!(rule(&world), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_disk_without_a_tpm_keeps_a_shorter_password_until_it_is_changed() {
+    const EIGHT: &str = "heron73p";
+    let world = World::default();
+    setup(&mut world.boot_without_tpm(), "ana", PASSWORD).unwrap();
+    let mut header = world.disk.header();
+    header.remove_password_slots();
+    let random = [7; SLOT_RANDOM];
+    let salt = random.first_chunk().unwrap();
+    let password = Password {
+        hint: NO_ACCOUNT,
+        policy: RULE_WITH_TPM,
+        cost: COST_FLOOR,
+    };
+    let typed = Factor::password(EIGHT.as_bytes(), salt, COST_FLOOR).unwrap();
+    let key = world.disk.key();
+    header
+        .wrap_slot(&NewSlot::Password { password }, &typed, &key, &random)
+        .unwrap();
+    world.disk.put(&header, &key);
+
+    let mut desk = world.boot_without_tpm();
+    start(&mut desk, EIGHT).unwrap();
+    assert_eq!(rule(&world), 1);
+    assert_eq!(
+        renew(&mut desk, EIGHT, "heron73plum"),
+        Err("short without a tpm")
+    );
+    assert_eq!(renew(&mut desk, EIGHT, PASSWORD), Ok(()));
+    assert_eq!(rule(&world), 2);
 }
 
 #[test]
