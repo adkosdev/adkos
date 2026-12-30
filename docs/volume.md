@@ -111,8 +111,9 @@ which replaced `adkos-crypt4` and `adkos-slots-1`.
   loss leaves the older copy or the newer one, whole. A writer refuses a
   generation it cannot raise. When the disk refuses the first write, the other
   copy stays as it was and the volume opens with it, without what the new
-  header changed: a raise of the release waits, with the accounts closed, and
-  a new seal is refused ([known debt](debt.md#known-debt)); when it refuses only the second, or the zeros, the volume
+  header changed: a raise of the release waits, with the accounts closed ([known
+  debt](debt.md#known-debt)), and with a new seal the volume can only be read
+  ([a disk that takes no writes](#an-older-disk)); when it refuses only the second, or the zeros, the volume
   opens and the console says that an old copy is left.
 - **Put back by hand.** The superblock records the lowest header generation
   it accepts ([the superblock](volume/adkfs.md#the-superblock)), raised after
@@ -489,7 +490,9 @@ does not move. Without the code it does not open.
 newer release may have changed the volume in a way that lets this one only read
 it. When such a volume cannot record the boot counter's next value, it does not
 open with its password alone either: the shell says why and asks for the recovery code, and
-`files` then serves it to be read only.
+`files` then serves it to be read only. So it does when the disk is sealed again,
+as for a new TPM or a forgotten password, and refuses only the header with the new
+seal.
 
 - The boot counter does not move, and from then on `files` writes nothing in the
   volume or its header until the next boot, even if the disk takes writes again: a
@@ -510,7 +513,9 @@ open with its password alone either: the shell says why and asks for the recover
   its lockout auth set. What a reseal did in it before stays, and the seals it replaced are dropped if the disk took the
   new header.
 - On the next boot the disk opens with its password alone if it takes writes and
-  is in step with the counter.
+  is in step with the counter. One that refused a new seal has the seal from before,
+  so it needs the new one again, or the password it had, unless the header reached
+  the disk after all.
 - Without a TPM, or with the recovery code typed in place of the password, no
   counter is checked: the volume opens without that warning, and each change
   fails while the disk refuses it ([known debt](debt.md#known-debt)).

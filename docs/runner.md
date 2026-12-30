@@ -140,7 +140,8 @@ more than 30 minutes, so one test that hangs under Miri cannot use up its
 runner's 45-minute job. A new test that needs more than 40 seconds under
 Miri gets its line in `xtask/miri-times.txt` in the same pull request,
 and none may list more than 600 seconds, a third of that cap, or it
-shrinks its cases under `cfg(miri)`. The run also warns, naming the test,
+shrinks its cases under `cfg(miri)`; `cargo xtask miri --added origin/main` times
+only the tests a branch adds. The run also warns, naming the test,
 when a test takes more than twice its listed time (counted as at least 100
 seconds), or more than 100 seconds if the file does not list it, so the
 change that slows a test can record its new time from that run's report.
