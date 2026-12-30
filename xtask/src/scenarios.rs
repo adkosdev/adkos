@@ -267,6 +267,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "reads_a_disk_that_takes_no_writes_with_a_tpm",
         reads_a_disk_that_takes_no_writes_with_a_tpm,
     ),
+    (
+        "reads_a_disk_that_takes_no_writes_without_a_tpm",
+        reads_a_disk_that_takes_no_writes_without_a_tpm,
+    ),
     ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
     (
         "reads_usb_storage_behind_a_hub",
@@ -5348,7 +5352,7 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     let mut worn = machine.clone().disk_error(error).boot()?;
     opens_the_disk(&mut worn, DISK_PASSWORD)?;
     worn.expect("adkos: process 9 says this disk takes no writes")?;
-    worn.sees("adkos: process 14 says files cannot record the boot counter in the volume")?;
+    worn.sees("adkos: process 14 says files cannot write in the volume")?;
     worn.reject("files ok")?;
     worn.type_serial(&format!("{code}\r"))?;
     worn.expect("adkos: process 9 says disk open")?;
@@ -5376,6 +5380,47 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     again.type_serial("get /note\r")?;
     again.expect(&format!("{SHELL_SAYS}kept"))?;
     unlocks_the_first_user(&mut again)
+}
+
+/// Without a TPM no counter tells an older copy apart, so a disk that takes no
+/// writes opens with its password, says that it is only read, and so does an
+/// account of it.
+fn reads_a_disk_that_takes_no_writes_without_a_tpm(esp: &Path) -> Result {
+    let new = Machine::new(esp.to_path_buf());
+    let machine = new.clone().kept_disk();
+    let mut first = new.boot()?;
+    opens_the_scratch_disk(&mut first)?;
+    first.expect(SHELL_READY)?;
+    first.type_serial(&format!(
+        "set /note text=kept\rnew user dan\r{DISK_PASSWORD}\r"
+    ))?;
+    first.expect("adkos: process 9 says created dan")?;
+    let once = shown_code(&mut first, "adkos: process 9 says first unlock code ", 49)?;
+    first.type_serial(&format!("unlock user dan\r{once}\rdanpass11\rdanpass11\r"))?;
+    first.expect("adkos: process 9 says unlocked dan")?;
+    first.type_serial("set ~/note text=theirs\rget ~/note\r")?;
+    first.expect(&format!("{SHELL_SAYS}theirs"))?;
+    drop(first);
+    let error = qemu::DiskError {
+        write: true,
+        sector: None,
+        once: false,
+    };
+    let mut worn = machine.disk_error(error).boot()?;
+    opens_the_scratch_disk(&mut worn)?;
+    worn.expect("adkos: process 9 says disk open, only to be read on this boot")?;
+    worn.sees("adkos: process 14 says files cannot write in the volume")?;
+    worn.sees("adkos: process 14 says files serves the volume to be read only")?;
+    worn.sees("adkos: process 18 says users ok tpm=no")?;
+    worn.expect(SHELL_READY)?;
+    worn.type_serial("get /note\rset /new text=lost\r")?;
+    worn.expect(&format!("{SHELL_SAYS}kept"))?;
+    worn.expect("the volume takes no changes")?;
+    worn.type_serial("unlock user dan\rdanpass11\rget ~/note\rset ~/new text=lost\r")?;
+    worn.expect("adkos: process 9 says unlocked dan")?;
+    worn.expect(&format!("{SHELL_SAYS}theirs"))?;
+    worn.expect("on this boot it can only be read")?;
+    Ok(())
 }
 
 /// A new TPM needs the disk sealed again, and the disk refuses the header with
