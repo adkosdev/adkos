@@ -368,6 +368,16 @@ impl<'a> Encoder<'a> {
         self.level
     }
 
+    /// Checks that a field which restricts, and which this level lacks, may be
+    /// left out: only while it has its default.
+    pub fn leave_out<T: Default + PartialEq>(&self, field: &T) -> Result<(), Error> {
+        if *field == T::default() {
+            Ok(())
+        } else {
+            Err(Error::Level)
+        }
+    }
+
     /// Bytes and handles written so far.
     #[must_use]
     pub const fn finish(self) -> (usize, usize) {

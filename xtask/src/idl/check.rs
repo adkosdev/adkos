@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::parse::{
-    Decl, Deprecation, Field, Member, Method, Position, Protocol, Scalar, Size, Type, Variant,
+    Decl, Deprecation, Field, Member, Method, Older, Position, Protocol, Scalar, Size, Type,
+    Variant,
 };
 use super::rust::camel;
 use super::{Error, MAX_BODY, MAX_HANDLES, MAX_PROTOCOL_NAME, NAMED, TEST_IDS};
@@ -308,7 +309,7 @@ pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<C
             } => {
                 type_name(*at, n)?;
                 unique(*at, n)?;
-                self::fields(protocol, &context, fields)?;
+                self::fields(protocol, &context, protocol.since, fields)?;
                 let shape = context.fields(fields);
                 context.types.insert(n.clone(), shape);
             }
@@ -604,8 +605,75 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
     }
 }
 
-/// Field names, types and levels: a field added later goes after the others.
-fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<(), Error> {
+/// A field newer than what holds it, which is there from level `start`, says
+/// what an older level does with it, and no other does. The older level reads
+/// its default, so that must not stand for a handle nobody sent.
+fn older(protocol: &Protocol, start: u64, field: &Field) -> Result<(), Error> {
+    let newer = field.since.is_some_and(|level| level > start);
+    let problem = match (newer, field.older) {
+        (false, Some(_)) => "is in every level, so nothing leaves it out",
+        (true, None) => "needs `@restricts` or `@droppable`, as older levels lack it",
+        (true, Some(Older::Refuses)) if !matches!(field.ty, Type::Optional(_)) => {
+            "restricts, so it must be optional, for a sender that does not say"
+        }
+        (true, Some(_)) if defaults_to_handle(protocol, &field.ty) => {
+            "has a handle older levels lack, so it must be optional"
+        }
+        (true, Some(Older::LeavesOut)) if restricts(protocol, &field.ty) => {
+            "holds a field that restricts, so it needs `@restricts` too"
+        }
+        (false, None) | (true, Some(_)) => return Ok(()),
+    };
+    Err(Error::at(field.at, format!("{} {problem}", field.name)))
+}
+
+/// Whether the default of `ty` holds a handle.
+fn defaults_to_handle(protocol: &Protocol, ty: &Type) -> bool {
+    match ty {
+        Type::Handle(_) => true,
+        Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
+            Decl::Struct { name, fields, .. } if name == n => fields
+                .iter()
+                .any(|field| defaults_to_handle(protocol, &field.ty)),
+            Decl::Union { name, variants, .. } if name == n => variants
+                .first()
+                .is_some_and(|variant| defaults_to_handle(protocol, &variant.ty)),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// Whether `field` is, or holds, one that an older level refuses.
+fn restricts_in(protocol: &Protocol, field: &Field) -> bool {
+    field.older == Some(Older::Refuses) || restricts(protocol, &field.ty)
+}
+
+/// Whether a value of `ty` can hold a field that restricts.
+fn restricts(protocol: &Protocol, ty: &Type) -> bool {
+    match ty {
+        Type::Handle(_) | Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) => false,
+        Type::List(item, _) | Type::Optional(item) => restricts(protocol, item),
+        Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
+            Decl::Struct { name, fields, .. } if name == n => {
+                fields.iter().any(|field| restricts_in(protocol, field))
+            }
+            Decl::Union { name, variants, .. } if name == n => variants
+                .iter()
+                .any(|variant| restricts(protocol, &variant.ty)),
+            _ => false,
+        }),
+    }
+}
+
+/// Field names, types and levels of what is there from level `start`: a field
+/// added later goes after the others.
+fn fields(
+    protocol: &Protocol,
+    context: &Context,
+    start: u64,
+    fields: &[Field],
+) -> Result<(), Error> {
     let mut seen = BTreeSet::new();
     let mut level = protocol.since;
     for field in fields {
@@ -633,6 +701,7 @@ fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<()
                 ),
             ));
         }
+        older(protocol, start, field)?;
         level = field_level;
     }
     let shape = context.fields(fields);
@@ -674,9 +743,22 @@ fn method(protocol: &Protocol, context: &Context, method: &Method) -> Result<(),
             ),
         ));
     }
-    fields(protocol, context, &method.params)?;
+    let start = method.since.unwrap_or(protocol.since);
+    fields(protocol, context, start, &method.params)?;
+    let told = if method.event {
+        Some(&method.params)
+    } else {
+        method.reply.as_ref()
+    };
+    let mut told = told.into_iter().flatten();
+    if let Some(field) = told.find(|field| restricts_in(protocol, field)) {
+        return Err(Error::at(
+            field.at,
+            format!("{} restricts, which only a request can", field.name),
+        ));
+    }
     if let Some(reply) = &method.reply {
-        fields(protocol, context, reply)?;
+        fields(protocol, context, start, reply)?;
     }
     if let Some(error) = &method.error {
         let fits = protocol.decls.iter().any(|decl| {
