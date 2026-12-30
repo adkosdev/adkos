@@ -719,6 +719,10 @@ fn the_disk_password_is_changed_with_the_old_one_or_the_code() {
             "error: weak password, use eight characters with letters and digits, or fourteen letters, not a common word\n",
         ),
         (
+            failed(Failure::ShortWithoutTpm),
+            "error: without a tpm the disk password needs fourteen characters: several words do\n",
+        ),
+        (
             failed(Failure::OpenedByCode),
             "error: the disk was opened with its recovery code, so the tpm keeps its secret: restart and type the disk password, or forgot if nobody knows it\n",
         ),

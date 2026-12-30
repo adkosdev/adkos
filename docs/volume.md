@@ -280,12 +280,13 @@ is refused.
   characters, not only digits, and not in a list of common passwords. `users` also asks
   for a digit in one under fourteen characters, and for letters that do not
   just repeat and are not all within two characters.
-  `policy` 2: without the TPM, at least fourteen characters or a generated
-  five-word phrase, since the search then needs only the disk. `policy` 3: a
+  `policy` 2: without the TPM, the same and at least fourteen characters, which a
+  generated five-word phrase has, since the search then needs only the disk. `policy` 3: a
   password with a firmware TPM or one whose bus is not protected, stricter
   than 1 and fixed by the time Argon2id takes on the slowest reference
   machine. 0 is for slots without a password. A stricter rule later takes a
-  new number and asks for a new password; it does not change the format.
+  new number, which does not change the format; a slot made under an earlier
+  rule still opens and keeps its number until its password is changed.
 - **The hint.** The first two bytes of BLAKE2b-256 of the account's name,
   keyed with the volume id, or 0 for a slot of no account.
   It lets an unlock try only the matching slots. It reveals sixteen bits of the

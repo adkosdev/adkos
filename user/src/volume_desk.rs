@@ -47,9 +47,14 @@ use settling::{Pending, Waiting};
 use setup::{New, nothing_shown};
 
 const ROOT: &str = records::ROOT;
-/// The rule a disk password is accepted under, as its slot records it:
-/// [`strong_pin`].
-const PASSWORD_RULE: u8 = 1;
+/// The rule a disk password with the TPM is accepted under, as its slot records
+/// it: [`strong_pin`].
+const RULE_WITH_TPM: u8 = 1;
+/// The rule of one without the TPM: also [`MIN_ALONE`] characters, since whoever
+/// has a copy of the disk searches it with no other factor.
+const RULE_ALONE: u8 = 2;
+/// The fewest characters of a disk password without the TPM.
+const MIN_ALONE: usize = 14;
 /// Why a locked disk's machine secret is not released yet: its seal needs the
 /// disk secret, which is not typed yet.
 const PENDING: Failure = "pending";
@@ -629,7 +634,11 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         }
         let password = Password {
             hint: NO_ACCOUNT,
-            policy: PASSWORD_RULE,
+            policy: if blob.is_empty() {
+                RULE_ALONE
+            } else {
+                RULE_WITH_TPM
+            },
             cost: secret.cost,
         };
         let slot = if blob.is_empty() {
@@ -692,11 +701,12 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             }
         };
         let server = password.is_empty();
-        let opened = if !server && !is_password(password) {
-            Err("weak password")
+        let taken = if server {
+            Ok(())
         } else {
-            self.open_reseal(&locked.stored, code)
+            check_password(password, self.tpm.is_some())
         };
+        let opened = taken.and_then(|()| self.open_reseal(&locked.stored, code));
         let opened = match opened {
             Ok(opened) => opened,
             Err(failure) => {
@@ -1225,10 +1235,17 @@ fn prove_owner(
     owner_key(system, header, attempts, typed, machine).map(drop)
 }
 
-/// Whether the disk takes `text` as a password: a [`strong_pin`], and not one
-/// with the shape of a recovery code, which the prompt would take it for.
-fn is_password(text: &str) -> bool {
-    strong_pin(text.as_bytes()) && parse_code(text.as_bytes()).is_none()
+/// Refuses `text` as the password of a disk, `with_tpm` or without: it has to be
+/// a [`strong_pin`], long enough alone, and not of the shape of a recovery code,
+/// which the prompt would take it for.
+fn check_password(text: &str, with_tpm: bool) -> Result<(), Failure> {
+    if !with_tpm && text.chars().count() < MIN_ALONE {
+        return Err("short without a tpm");
+    }
+    if !strong_pin(text.as_bytes()) || parse_code(text.as_bytes()).is_some() {
+        return Err("weak password");
+    }
+    Ok(())
 }
 
 /// The key of the volume with `header`, once `typed` proves its owner.

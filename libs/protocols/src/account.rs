@@ -152,6 +152,9 @@ pub enum Failure {
     OpenedByCode,
     /// The disk can only be read on this boot (see `Disk`).
     OnlyRead,
+    /// Without a TPM a disk password needs fourteen characters, since a copy
+    /// of the disk is all that a search for it takes.
+    ShortWithoutTpm,
 }
 
 impl Failure {
@@ -185,6 +188,7 @@ impl Failure {
             Self::WrongCode => 25,
             Self::OpenedByCode => 26,
             Self::OnlyRead => 27,
+            Self::ShortWithoutTpm => 28,
         }
     }
 
@@ -218,6 +222,7 @@ impl Failure {
             25 => Some(Self::WrongCode),
             26 => Some(Self::OpenedByCode),
             27 => Some(Self::OnlyRead),
+            28 => Some(Self::ShortWithoutTpm),
             _ => None,
         }
     }
@@ -1839,6 +1844,7 @@ mod tests {
             round_trip!(Failure::WrongCode, level);
             round_trip!(Failure::OpenedByCode, level);
             round_trip!(Failure::OnlyRead, level);
+            round_trip!(Failure::ShortWithoutTpm, level);
             round_trip!(CreateRequest::default(), level);
             round_trip!(CreateResponse::default(), level);
             round_trip!(UnlockRequest::default(), level);

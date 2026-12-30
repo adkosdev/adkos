@@ -33,7 +33,7 @@ use crate::scenarios::{
 use crate::slots;
 
 /// The password of the disk once it is sealed again.
-const NEW_PASSWORD: &str = "kestrel42x";
+const NEW_PASSWORD: &str = "kestrel42xylem";
 /// The file swtpm replaces with each state of the TPM that outlives a power
 /// loss.
 const STATE_FILE: &str = "tpm2-00.permall";
