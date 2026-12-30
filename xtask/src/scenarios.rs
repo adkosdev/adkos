@@ -339,6 +339,7 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("reports_an_nmi_in_an_entry", reports_an_nmi_in_an_entry),
     ("reports_missing_kernel", reports_missing_kernel),
+    ("restarts_a_loader_that_hangs", restarts_a_loader_that_hangs),
     ("restarts_on_a_machine_check", restarts_on_a_machine_check),
     (
         "restarts_once_the_kernel_fails",
@@ -6114,10 +6115,14 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     session.expect("adkos: drivers started").map(drop)
 }
 
+/// The error stays for its minute, with no restart meanwhile, and the loader
+/// returns to the firmware.
 fn reports_missing_kernel(esp: &Path) -> Result {
     fs::remove_file(esp.join(KERNEL_PATH))?;
     let mut session = boot(esp, 128)?;
     session.expect("adkos-boot: error: cannot read \\adkos\\kernel")?;
+    session.allow(Duration::from_secs(70));
+    session.expect("BdsDxe: failed to start")?;
     session.reject("adkos: hello")
 }
 
@@ -6213,6 +6218,35 @@ fn stays_stopped_once_the_kernel_fails_in_test_mode(esp: &Path) -> Result {
         return Err("the machine restarts in test mode".into());
     }
     every_cpu_stopped(&session)
+}
+
+/// When a loader that hangs restarts: after 60 seconds, which a busy host may stretch, and well
+/// before the five minutes the firmware gives by itself.
+const LOADER_RESTARTS: Range<Duration> = Duration::from_secs(50)..Duration::from_secs(150);
+
+/// A loader whose disk stops answering has the firmware restart the machine
+/// within a minute, and boots once the disk answers.
+fn restarts_a_loader_that_hangs(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).restarts().boot()?;
+    session.expect("BdsDxe: starting")?;
+    session.monitor("block_set_io_throttle esp 1 0 0 0 0 0")?;
+    if !session.monitor("info block esp")?.contains("bps=1 ") {
+        return Err("the disk still answers".into());
+    }
+    let (hung, resets) = (Instant::now(), session.first_cpu_resets());
+    while session.first_cpu_resets() == resets {
+        if hung.elapsed() >= LOADER_RESTARTS.end {
+            return Err("nothing restarted the machine".into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let waited = hung.elapsed();
+    if waited < LOADER_RESTARTS.start {
+        return Err(format!("the machine restarted after {waited:?}").into());
+    }
+    session.allow(waited);
+    session.monitor("block_set_io_throttle esp 0 0 0 0 0 0")?;
+    session.expect("adkos: drivers started").map(drop)
 }
 
 /// Every CPU has its interrupts masked at each look, which a CPU that runs
@@ -6572,7 +6606,24 @@ const A_DAY: &[(&str, &[&str])] = &[
     ("cd", &[]),
     ("rm /srv/web/site.conf --dry", &["/srv/web/site.conf"]),
     ("get /srv/web/site.conf", &["port 80"]),
+    ("new /srv/año.txt text=\"café, 5 €\"", &["ok"]),
+    ("get /srv/año.txt", &["café, 5 €"]),
+    ("ls /srv | where name like añ* | count", &["count=1"]),
+    ("rm /srv/año.txt --force", &["audit: --force", "ok"]),
 ];
+
+/// `text` as the shell logs it, with what is not ASCII as `\u{f1}`.
+fn logged(text: &str) -> String {
+    let mut line = String::new();
+    for letter in text.chars() {
+        if letter.is_ascii() {
+            line.push(letter);
+        } else {
+            line.extend(letter.escape_unicode());
+        }
+    }
+    line
+}
 
 /// The lines of [`A_DAY`], typed one by one, are answered as written there.
 fn answers_what_a_day_asks(esp: &Path) -> Result {
@@ -6582,16 +6633,16 @@ fn answers_what_a_day_asks(esp: &Path) -> Result {
     session.allow(READ_TIME * u32::try_from(A_DAY.len())?);
     for (line, answers) in A_DAY {
         session.type_serial(&format!("{line}\r"))?;
-        session.expect(&format!("{SHELL_SAYS}> {line}"))?;
+        session.expect(&format!("{SHELL_SAYS}> {}", logged(line)))?;
         for answer in *answers {
             session
-                .expect(&format!("{SHELL_SAYS}{answer}"))
+                .expect(&format!("{SHELL_SAYS}{}", logged(answer)))
                 .map_err(|error| format!("{line}: {error}"))?;
         }
     }
     for lost in [
-        "unlock user anaé\rhunter2\r",
-        "rm /srv/web/site.confé --force\r",
+        "unlock user ana日\rhunter2\r",
+        "rm /srv/web/site.confe\u{301} --force\r",
     ] {
         session.type_serial(lost)?;
         session.expect(&format!(

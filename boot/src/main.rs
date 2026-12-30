@@ -48,6 +48,11 @@ use uefi::{Firmware, Handle, PAGE, PAGE_SIZE, Status, SystemTable};
 
 const _: () = assert!(arch::MACHINE.page_size().get() == PAGE);
 
+/// How long each step of the loader may take before the firmware restarts the machine: the
+/// enrolment of keys, what comes before the first base slot, each slot it tries, and from the
+/// verified images to `ExitBootServices`. It is ample for images of a few tens of megabytes, read
+/// 4 KiB at a time.
+const STEP_SECONDS: usize = 60;
 /// How long a boot error stays on the screen before the loader returns to
 /// the firmware, which often clears the screen at once with its own message.
 const ERROR_SECONDS: usize = 60;
@@ -237,13 +242,16 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     for page in arch::FIRMWARE_PARAMETERS {
         firmware.reserve_page(page);
     }
+    firmware.restart_within(STEP_SECONDS);
     firmware.use_native_mode();
     enrol::apply(&firmware);
+    firmware.restart_within(STEP_SECONDS);
     say!(&firmware, "adkos-boot: loading {KERNEL_PATH}");
     let supported = arch::prepare_cpu().map_err(BootError::CpuUnsupported);
     let prepared = supported
         .and_then(|()| verified(&firmware))
         .and_then(|verified| {
+            firmware.restart_within(STEP_SECONDS);
             let kernel = load_kernel(&firmware, verified.kernel)?;
             let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
                 .map_err(BootError::CommandLineUnreadable)?;
@@ -259,6 +267,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     match prepared {
         Ok(handoff) => handoff.start(firmware),
         Err(error) => {
+            firmware.restart_within(0);
             say!(&firmware, "adkos-boot: error: {error}");
             say!(
                 &firmware,
