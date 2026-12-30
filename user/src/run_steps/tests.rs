@@ -5,6 +5,7 @@ use alloc::vec;
 use core::cell::RefCell;
 
 use adkos_console::STOP;
+use adkos_protocols::directory::Failure;
 use adkos_shell::files::Place;
 
 use super::*;
@@ -23,7 +24,7 @@ struct Shelf {
     /// Why no program starts.
     refuses: Option<Error>,
     /// The program and the signature, each with why it cannot be read.
-    files: [Option<file::Fault>; 2],
+    files: [Option<files::Fault>; 2],
     asked: RefCell<Vec<String>>,
     released: RefCell<Vec<u64>>,
 }
@@ -52,7 +53,7 @@ impl Programs for Shelf {
         self.released.borrow_mut().push(handle);
     }
 
-    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault> {
+    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, files::Fault> {
         assert_eq!(path, "/apps/tool");
         let (fault, bytes) = if suffix == b".sig" {
             (self.files[1], "+signature")
@@ -103,13 +104,13 @@ fn a_program_that_does_not_start_leaves_no_handle_behind() {
         refuses: Some(Error::NotFound),
         ..Shelf::default()
     };
-    let missing = file::Fault::Failed(file::Failure::NotFound);
-    let lost = file::Fault::Channel(Error::PeerClosed);
+    let missing = files::Fault::Failed(files::Refusal::Directory(Failure::NotFound));
+    let lost = files::Fault::Channel(Error::PeerClosed);
     let unread = |files| Shelf {
         files,
         ..Shelf::default()
     };
-    let not_found = file::explain(file::Failure::NotFound);
+    let not_found = files::explain(files::Refusal::Directory(Failure::NotFound));
     let not_handed = "the files service did not hand over the program";
     for (shelf, name, why, asked) in [
         (&refused, "hello", unstarted(Error::NotFound), 1),

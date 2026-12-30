@@ -229,7 +229,8 @@ and calls answered by transaction. `call` sends a request and waits for its
 answer, `ask` also decodes the answer or its typed failure, `answer`
 replies to a request, and `accept` answers a `hello` or returns the level
 of the channel a request is served at. `adkos::file`
-wraps the `file` protocol in one function per method,
+wraps the `file` protocol in one function per method, `adkos::files` calls
+`directory` and `open_file`,
 `adkos_user::account` gives `account` calls their failure reasons, and
 `adkos::socket` calls `socket` on the channel or, with `ask_lane`
 underneath, on a lane, and `adkos_user::block` does the same for `block`,

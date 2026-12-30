@@ -4,17 +4,19 @@
 //! Attack: `mutants user/src/shell_loop.rs`
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_console::Editor;
 use adkos_crypto::Secret;
+use adkos_protocols::directory::Failure;
 use adkos_shell::Echo;
 use adkos_shell::asked::{Asked, asked};
 use adkos_shell::disk;
 use adkos_shell::files::Place;
 use adkos_shell::run::Launch;
-use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, LARGEST, deliver, on_file};
+use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, deliver, on_file};
 use adkos_shell::system::Query;
 use zeroize::Zeroize;
 
@@ -25,9 +27,8 @@ use crate::net_steps::{self, Network};
 use crate::prompt;
 use crate::protocol::{self, patience};
 use crate::run_steps::{self, Program, Programs};
-use crate::storage::whole;
 use crate::terminal::{Device, Terminal};
-use crate::{Child, Error, MAX_MESSAGE, file, then_wiped};
+use crate::{Child, Error, MAX_MESSAGE, files, then_wiped};
 
 /// The boot's modes in which the shell starts with something else than a
 /// prompt. In any other, install mode or an unknown one, the disk and the
@@ -37,7 +38,7 @@ const MODE_TEST: u64 = 1;
 
 /// The terminal's device and what the shell reaches besides.
 pub trait Machine: Device + Programs {
-    type Files: Files<Fault = file::Fault>;
+    type Files: Files<Fault = files::Fault>;
     type Installer: Installer;
     type Network: Network;
     type Program: Program;
@@ -197,31 +198,45 @@ fn show_records(
     )
 }
 
-/// An entry of a directory as the steps on files take it.
+/// What `about` tells of the entry `name` as the steps on files take it.
 #[must_use]
-pub fn entry<'a>(found: &file::Entry<'a>) -> Entry<'a> {
+pub fn entry<'a>(name: &'a str, about: &files::About) -> Entry<'a> {
     Entry {
-        name: found.name.0,
-        kind: if found.kind == file::Kind::Directory {
+        name,
+        kind: if about.kind == files::Kind::Directory {
             Kind::Directory
         } else {
             Kind::File
         },
-        size: found.size,
+        size: about.size,
     }
 }
 
-/// The whole of the file at `path`, `suffix` added to its name, up to
-/// [`LARGEST`] bytes. `get` appends what a file holds from an offset on.
-pub fn read(
-    path: &str,
-    suffix: &[u8],
-    mut get: impl FnMut(&str, u64, &mut Vec<u8>) -> Result<usize, file::Fault>,
-) -> Result<Vec<u8>, file::Fault> {
-    let name = [path.as_bytes(), suffix].concat();
-    let name = core::str::from_utf8(&name).map_err(|_| file::Fault::Channel(Error::BadAddress))?;
-    whole(LARGEST, |offset, into| get(name, offset, into))?
-        .ok_or(file::Fault::Channel(Error::NoMemory))
+/// Hands `each` the entries that `gather` finds, in the order of the bytes of
+/// their names, also when it fails.
+pub fn sorted(
+    gather: impl FnOnce(&mut Vec<(String, files::About)>) -> Result<(), files::Fault>,
+    each: &mut dyn FnMut(Entry<'_>),
+) -> Result<(), files::Fault> {
+    let mut found = Vec::new();
+    let gathered = gather(&mut found);
+    found.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
+    for (name, about) in &found {
+        each(entry(name, about));
+    }
+    gathered
+}
+
+/// Removes a file or an empty directory with `remove`, which takes the kind of
+/// what is to go. A file is tried first, as what is damaged is one.
+pub fn remove_either(
+    remove: impl Fn(files::Kind) -> Result<(), files::Fault>,
+) -> Result<(), files::Fault> {
+    let is_directory = files::Refusal::Directory(Failure::IsDirectory);
+    match remove(files::Kind::File) {
+        Err(fault) if fault == files::Fault::Failed(is_directory) => remove(files::Kind::Directory),
+        removed => removed,
+    }
 }
 
 /// Why the kernel's namespace did not answer a query.

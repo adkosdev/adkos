@@ -3,6 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+use adkos_protocols::directory::Failure;
 use adkos_shell::steps::{Asks, Person};
 
 use super::*;
@@ -184,20 +185,20 @@ fn only_yes_typed_after_the_question_goes_on() {
 
 #[test]
 fn a_fault_of_the_files_says_why() {
-    let gone = file::Fault::Failed(file::Failure::NotFound);
-    let explained = file::explain(file::Failure::NotFound);
+    let gone = files::Fault::Failed(files::Refusal::Directory(Failure::NotFound));
+    let explained = files::explain(files::Refusal::Directory(Failure::NotFound));
     for (fault, why) in [
         (gone, explained),
         (
-            file::Fault::Status(0x1f),
+            files::Fault::Status(0x1f),
             "the files service answered status 0x1f",
         ),
         (
-            file::Fault::Channel(Error::PeerClosed),
+            files::Fault::Channel(Error::PeerClosed),
             "no storage: the files service has ended; its last line says why",
         ),
         (
-            file::Fault::Channel(Error::NoMemory),
+            files::Fault::Channel(Error::NoMemory),
             "the files service did not answer: NoMemory",
         ),
     ] {

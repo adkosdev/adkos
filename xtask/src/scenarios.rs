@@ -2025,38 +2025,28 @@ fn writes_through_a_stop_with_a_write_in_flight(esp: &Path) -> Result {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kept {
     Whole,
-    /// Created, with the start of its text or none of it.
-    Started,
     Missing,
 }
 
 /// What a file of `text` is, from the size the volume lists for it, if it
 /// lists it, and from what the shell printed of it, if anything; nothing if
-/// it holds anything but the start of its text.
+/// it holds anything but its text, a part of it too.
 fn kept(size: Option<usize>, printed: Option<&str>, text: &str) -> Option<Kept> {
     let Some(size) = size else {
         return Some(Kept::Missing);
     };
-    let printed = printed.unwrap_or_default();
-    if printed.len() != size || !text.starts_with(printed) {
-        None
-    } else if size == text.len() {
-        Some(Kept::Whole)
-    } else {
-        Some(Kept::Started)
-    }
+    let is_whole = size == text.len() && printed == Some(text);
+    is_whole.then_some(Kept::Whole)
 }
 
 /// The first file that breaks the order the volume keeps: whole files, then
-/// at most one started, then missing ones, with every file the shell had
-/// `finished` whole.
+/// missing ones, with every file the shell had `finished` whole.
 fn first_misplaced(kept: &[Kept], finished: usize) -> Option<usize> {
     (0..kept.len()).find(|&index| {
         let before = index
             .checked_sub(1)
             .map_or(Kept::Whole, |before| kept[before]);
-        let after_a_started = before == Kept::Started && kept[index] == Kept::Started;
-        kept[index] < before || after_a_started || (index < finished && kept[index] != Kept::Whole)
+        kept[index] < before || (index < finished && kept[index] != Kept::Whole)
     })
 }
 
@@ -2398,7 +2388,6 @@ fn uses_the_console(session: &mut Session) -> Result {
         "> ls | pick name",
         "name",
         "bin",
-        "users",
         "notes",
     ];
     session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
@@ -2631,8 +2620,7 @@ fn acts_on_patterns(session: &mut Session) -> Result {
 
 /// What a person who keeps a web server types every day, as far as the
 /// shell can write it yet: move into its directory, keep a copy of its
-/// configuration before changing it, put that back though an earlier write
-/// was cut short, and see what takes the most room and find files by name,
+/// configuration before changing it, put that back, and see what takes the most room and find files by name,
 /// both in one directory until `--deep` is built.
 fn keeps_a_web_server(session: &mut Session) -> Result {
     session.type_serial(concat!(
@@ -2651,7 +2639,7 @@ fn keeps_a_web_server(session: &mut Session) -> Result {
         "cp web.conf web.conf.bak\rset web.conf text=listen-443 --force\r",
         "ls | where name like *.conf* | count\r",
         "ls | where name like *.conf* | sort name | pick name\r",
-        "get web.conf.bak\rnew .web.conf.0.adkos-new text=cut-short\r",
+        "get web.conf.bak\r",
         "cp web.conf.bak web.conf --force\rget web.conf\rcd /\r",
     ))?;
     for line in [
@@ -4988,7 +4976,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.type_serial(&format!(
         "unlock user ana\rwrong\runlock user ana\r{DISK_PASSWORD}\r"
     ))?;
-    session.type_serial("get ~/notes\rget /users/ana/key\rls / | pick name\r")?;
+    session.type_serial("get ~/notes\rget /users/ana/key\rls / | where name = users | count\r")?;
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for line in [
         "> set ~/notes",
@@ -5008,8 +4996,8 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "top secret",
         "> get /users/ana/key",
         "error: that place is kept by the users service; the shell cannot reach it",
-        "> ls / | pick name",
-        "users",
+        "> ls / | where name = users | count",
+        "count=0",
     ] {
         session.expect(&says(line))?;
     }
@@ -6555,10 +6543,10 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_file_is_whole_started_or_missing() {
+    fn a_cut_file_is_whole_or_missing() {
         assert_eq!(kept(Some(5), Some("whole"), "whole"), Some(Kept::Whole));
-        assert_eq!(kept(Some(3), Some("who"), "whole"), Some(Kept::Started));
-        assert_eq!(kept(Some(0), None, "whole"), Some(Kept::Started));
+        assert_eq!(kept(Some(3), Some("who"), "whole"), None);
+        assert_eq!(kept(Some(0), None, "whole"), None);
         assert_eq!(kept(None, None, "whole"), Some(Kept::Missing));
         assert_eq!(kept(Some(4), Some("hole"), "whole"), None);
         assert_eq!(kept(Some(5), None, "whole"), None);
@@ -6588,13 +6576,11 @@ mod tests {
 
     #[test]
     fn cut_files_keep_their_order() {
-        use Kept::{Missing, Started, Whole};
-        assert_eq!(first_misplaced(&[Whole, Whole, Started, Missing], 2), None);
+        use Kept::{Missing, Whole};
+        assert_eq!(first_misplaced(&[Whole, Whole, Missing, Missing], 2), None);
         assert_eq!(first_misplaced(&[Missing, Missing], 0), None);
-        assert_eq!(first_misplaced(&[Whole, Started, Started], 0), Some(2));
         assert_eq!(first_misplaced(&[Missing, Whole], 0), Some(1));
-        assert_eq!(first_misplaced(&[Started, Whole], 0), Some(1));
-        assert_eq!(first_misplaced(&[Whole, Started, Missing], 2), Some(1));
+        assert_eq!(first_misplaced(&[Whole, Missing], 2), Some(1));
     }
 
     #[test]
