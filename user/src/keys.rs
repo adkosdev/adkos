@@ -5,7 +5,7 @@
 
 use adkos_console::Ahead;
 pub use adkos_hid::Typed;
-use adkos_hid::{Held, Press};
+use adkos_hid::{Held, Layout, MOST_WRITTEN, Press, Writer};
 use zeroize::Zeroize;
 
 use crate::input::{Event, Held as Told, KeyEvent, PressEvent};
@@ -45,13 +45,11 @@ pub fn typed(event: Event) -> Option<Typed> {
     }
 }
 
-/// The most bytes that one key sends.
-const MOST_SENT: usize = 4;
-
 /// The bytes of the last key read that nobody took yet.
 #[derive(Default)]
 struct Sent {
-    bytes: [u8; MOST_SENT],
+    writer: Writer,
+    bytes: [u8; MOST_WRITTEN],
     waiting: usize,
 }
 
@@ -60,14 +58,16 @@ impl Sent {
         let byte;
         let sent = match key {
             Typed::Byte(typed) => {
+                self.writer.forget();
                 byte = [typed];
-                byte.as_slice()
+                [byte.as_slice(), &[]]
             }
-            Typed::Press(press) => press.sent(),
+            Typed::Press(press) => self.writer.write(press),
         };
-        self.waiting = sent.len().min(MOST_SENT);
-        for (place, &byte) in self.bytes.iter_mut().zip(sent) {
+        self.waiting = 0;
+        for (place, &byte) in self.bytes.iter_mut().zip(sent.into_iter().flatten()) {
             *place = byte;
+            self.waiting = self.waiting.saturating_add(1);
         }
     }
 
@@ -102,6 +102,12 @@ pub struct Typing {
 }
 
 impl Typing {
+    /// Reads the keys as a keyboard with `layout` prints them from now on,
+    /// but not those that [`Self::stops`] kept.
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.sent.writer = Writer::new(layout);
+    }
+
     /// Whether `key`, typed while a program runs, stops it, which forgets the
     /// keys typed before; any other is kept for the next line.
     pub fn stops(&mut self, key: Typed) -> bool {
@@ -127,10 +133,11 @@ impl Typing {
     }
 }
 
-/// Forgets every key.
+/// Forgets every key, and not the layout.
 impl Zeroize for Typing {
     fn zeroize(&mut self) {
         self.ahead.zeroize();
+        self.sent.writer.forget();
         self.sent.bytes.zeroize();
         self.sent.waiting = 0;
     }
@@ -196,6 +203,50 @@ mod tests {
         assert_eq!(typing.next_byte(|| Ok::<_, ()>(press(UP, false))), Ok(0x1b));
         typing.zeroize();
         assert_eq!(all(&mut typing, &[]), b"");
+    }
+
+    #[test]
+    fn a_layout_stays_when_the_keys_are_forgotten() {
+        const ACUTE: u8 = 0x34;
+        const E: u8 = 0x08;
+        let mut typing = Typing::default();
+        typing.set_layout(Layout::Spanish);
+        assert!(!typing.stops(press(ACUTE, false)));
+        assert!(!typing.stops(press(E, false)));
+        assert!(!typing.stops(press(ACUTE, false)));
+        let typed = [press(UP, false), press(ACUTE, false), press(E, false)];
+        assert_eq!(all(&mut typing, &typed), "é´\x1b[Aé".as_bytes());
+        assert!(!typing.stops(press(ACUTE, false)));
+        typing.zeroize();
+        let typed = [press(E, false), press(ACUTE, false), press(E, false)];
+        assert_eq!(all(&mut typing, &typed), "eé".as_bytes());
+        for stop in [press(C, true), Typed::Byte(3)] {
+            assert!(!typing.stops(press(ACUTE, false)));
+            assert!(typing.stops(stop));
+            assert_eq!(all(&mut typing, &[press(E, false)]), b"e");
+        }
+    }
+
+    /// A line refuses a sign that it cannot show.
+    #[test]
+    fn a_line_takes_every_sign_of_a_layout() {
+        for layout in Layout::ALL {
+            for usage in 0x04..=0x64 {
+                for (shift, right_alt) in [(false, false), (true, false), (false, true)] {
+                    let held = Held {
+                        shift,
+                        right_alt,
+                        ..Held::default()
+                    };
+                    let signs = str::from_utf8(Press { usage, held }.sent(layout)).unwrap();
+                    let mut signs = signs.chars().filter(|sign| !sign.is_ascii());
+                    assert!(
+                        signs.all(adkos_console::typable),
+                        "{usage:#x} in {layout:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// An arrow that meets a full queue goes with the line it is on.

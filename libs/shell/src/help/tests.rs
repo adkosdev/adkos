@@ -2,6 +2,8 @@ extern crate std;
 
 use std::string::{String, ToString};
 
+use adkos_hid::Layout;
+
 use super::{DISKS, FILES, HOME, Help, NET, OTHERS, QUERIES, Refused, Step, USERS, ask};
 use crate::danger::Level;
 use crate::grammar::Line;
@@ -140,4 +142,11 @@ fn the_levels_read_as_words() {
     assert_eq!(Level::Normal.to_string(), "normal");
     assert_eq!(Level::Destructive.to_string(), "destructive");
     assert_eq!(Level::Irreversible.to_string(), "irreversible");
+}
+
+#[test]
+fn every_keyboard_layout_is_named() {
+    let names: std::vec::Vec<_> = Layout::ALL.iter().map(|layout| layout.name()).collect();
+    let form = std::format!("set dev input layout={}", names.join("|"));
+    assert!(QUERIES.iter().any(|step| step.form == form), "{form}");
 }

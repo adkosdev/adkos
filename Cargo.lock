@@ -234,6 +234,9 @@ dependencies = [
 [[package]]
 name = "adkos-shell"
 version = "0.1.0"
+dependencies = [
+ "adkos-hid",
+]
 
 [[package]]
 name = "adkos-sign"

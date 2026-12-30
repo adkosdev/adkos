@@ -10,6 +10,7 @@ use core::fmt::{self, Write};
 
 use adkos_console::Editor;
 use adkos_crypto::Secret;
+use adkos_hid::Layout;
 use adkos_shell::Echo;
 use adkos_shell::asked::{Asked, asked};
 use adkos_shell::disk;
@@ -150,6 +151,15 @@ fn execute(
         }
         Asked::Disk(disk::Ask::Erase(erase)) => {
             install_steps::erase_disk(&shell.device.installer(), erase, shell)
+        }
+        Asked::Layout(layout) => {
+            shell.set_layout(layout);
+            writeln!(
+                shell,
+                "the keyboard layout is {} until the machine stops; at each boot the password of the disk is typed in {}",
+                layout.name(),
+                Layout::default().name()
+            )
         }
         Asked::Run(launch) => run(&launch, session.of_grant(launch.grant), reply, shell),
         Asked::Help(help) => write!(shell, "{help}"),
