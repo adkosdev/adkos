@@ -31,8 +31,8 @@ pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
     wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
 }
 
-/// One byte of what is typed, as a serial terminal sends it: printable
-/// ASCII, a newline for enter, 8 for backspace, 3 for Ctrl+C, and the VT
+/// One byte of what is typed, as a serial terminal sends it: the UTF-8
+/// of a character, a newline for enter, 8 for backspace, 3 for Ctrl+C, and the VT
 /// sequences of the arrows (`ESC [ A` to `ESC [ D`), home (`ESC [ H`), end
 /// (`ESC [ F`) and delete (`ESC [ 3 ~`), one byte per event.
 pub const KEY: u32 = 0;

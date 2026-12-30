@@ -51,6 +51,8 @@ const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
 const RESOLVING: Limit = Limit::new(0, 1);
+/// The levels of `socket` this service answers.
+const LEVELS: protocol::Speaks = socket::speaks::<{ socket::SINCE }>();
 const EPHEMERAL: u32 = 49152;
 const EPHEMERAL_PORTS: u32 = u16::MAX as u32 + 1 - EPHEMERAL;
 const WAITING: usize = 264;
@@ -451,8 +453,7 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
         let Some(wait) = client.pending else {
             continue;
         };
-        let levels = socket::speaks::<{ socket::SINCE }>();
-        let Ok(level) = client.session.speak(levels) else {
+        let Ok(level) = client.session.speak(LEVELS) else {
             client.pending = None;
             continue;
         };
@@ -617,14 +618,13 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         return Served::Busy;
     };
     let session = &mut clients[index].session;
-    let levels = socket::speaks::<{ socket::SINCE }>();
     let level = if carried {
         session
-            .speak(levels)
+            .speak(LEVELS)
             .inspect_err(|code| respond(&clients[index], (&header, 0), carried, Err(*code)))
             .ok()
     } else {
-        protocol::accept(channel, session, &header, body, levels).unwrap_or(None)
+        protocol::accept(channel, session, &header, body, LEVELS).unwrap_or(None)
     };
     let Some(level) = level else {
         moved.into_iter().for_each(release);

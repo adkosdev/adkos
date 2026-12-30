@@ -350,7 +350,8 @@ struct BootServicesTable {
     exit_boot_services: unsafe extern "efiapi" fn(Handle, usize) -> Status,
     get_next_monotonic_count: usize,
     stall: unsafe extern "efiapi" fn(usize) -> Status,
-    watchdog_driver_and_open_protocol: [usize; 7],
+    set_watchdog_timer: unsafe extern "efiapi" fn(usize, u64, usize, *const u16) -> Status,
+    driver_and_open_protocol: [usize; 6],
     locate_handle_buffer: unsafe extern "efiapi" fn(
         u32,
         *const Guid,
@@ -533,6 +534,9 @@ struct File {
     flush: unsafe extern "efiapi" fn(*mut Self) -> Status,
 }
 
+/// What the firmware may log when the timer runs out; it keeps the codes up
+/// to 0xffff for itself.
+const WATCHDOG_CODE: u64 = 0x1_0000;
 const FILE_MODE_READ: u64 = 1;
 const FILE_MODE_WRITE: u64 = 2;
 const END_OF_FILE: u64 = u64::MAX;
@@ -671,6 +675,17 @@ impl Firmware {
         // SAFETY: boot services are still available, and Stall only waits.
         let status = unsafe { (self.boot_services.stall)(microseconds) };
         status == Status::SUCCESS
+    }
+
+    /// Has the firmware restart the machine unless this is called again
+    /// within `seconds`, or never for 0. A firmware that refuses keeps its
+    /// own limit, five minutes from the start of the loader, and one that
+    /// hangs with its own timers stopped does not restart.
+    pub fn restart_within(&self, seconds: usize) {
+        // SAFETY: boot services are still available, and no data goes with the timer.
+        let _ = unsafe {
+            (self.boot_services.set_watchdog_timer)(seconds, WATCHDOG_CODE, 0, ptr::null())
+        };
     }
 
     pub fn print(&self, text: &str) {
@@ -1201,23 +1216,31 @@ impl Firmware {
     /// The bytes of the file at `path` on the loader's partition; none for an empty file, as the
     /// firmware allocates no pages for it.
     pub fn read_file(&self, path: &str) -> Result<&'static [u8], Status> {
-        let file = self.open(&file_name(path)?, FILE_MODE_READ)?;
-        let contents = self.read_all(file);
-        // SAFETY: `file` was opened by the firmware and is closed once.
-        unsafe { ((*file).close)(file) };
-        contents
+        self.with_file(path, FILE_MODE_READ, |file| self.read_all(file))
     }
 
     /// Writes each of `writes`, an offset and the bytes to put there, to
     /// the file at `path` on the loader's partition, flushing after each.
     pub fn write_file(&self, path: &str, writes: &[(usize, &[u8])]) -> Result<(), Status> {
-        let file = self.open(&file_name(path)?, FILE_MODE_READ | FILE_MODE_WRITE)?;
-        let written = writes
-            .iter()
-            .try_for_each(|&(offset, bytes)| Self::write_at(file, offset, bytes));
+        self.with_file(path, FILE_MODE_READ | FILE_MODE_WRITE, |file| {
+            writes
+                .iter()
+                .try_for_each(|&(offset, bytes)| Self::write_at(file, offset, bytes))
+        })
+    }
+
+    /// What `work` does with the file at `path`, open in `mode` meanwhile.
+    fn with_file<T>(
+        &self,
+        path: &str,
+        mode: u64,
+        work: impl FnOnce(*mut File) -> Result<T, Status>,
+    ) -> Result<T, Status> {
+        let file = self.open(&file_name(path)?, mode)?;
+        let done = work(file);
         // SAFETY: `file` was opened by the firmware and is closed once.
         unsafe { ((*file).close)(file) };
-        written
+        done
     }
 
     fn write_at(file: *mut File, offset: usize, bytes: &[u8]) -> Result<(), Status> {

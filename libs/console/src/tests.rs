@@ -256,20 +256,110 @@ fn a_line_tells_of_text_it_does_not_have_until_it_is_replaced() {
     editor.finish(true);
     for (typed, line, missed) in [
         ("rm caf\x1b[1;5C\x01\x7f\x1b\x7f", &b"rm ca"[..], None),
-        ("rm café", b"rm caf", Some(Character)),
-        ("é\x7f\x7frm", b"rm", Some(Character)),
+        ("rm caf\u{e9}", "rm caf\u{e9}".as_bytes(), None),
+        ("rm cafe\u{301}", b"rm cafe", Some(Character)),
+        ("rm \u{65e5}a", b"rm a", Some(Character)),
+        ("rm a\u{a0}\u{ad}", b"rm a", Some(Character)),
+        ("\t\x7f\x7frm", b"rm", Some(Character)),
         ("rm a\tb", b"rm ab", Some(Character)),
         ("rm a\x1b1", b"rm a", Some(Character)),
         ("rm a\x1b[é", b"rm a", Some(Character)),
         ("rm a\x1b\x1b[Db", b"rm ba", None),
-        ("ñ\x1b[A", b"ls", None),
-        ("ñ\x1b[A\x1b[Bé", b"", Some(Character)),
+        ("rm\x1b[H\x7f\x1b[D\x1b[F\x1b[Ca", b"rma", None),
+        ("\t\x1b[A", b"ls", None),
+        ("\t\x1b[A\x1b[B\t", b"", Some(Character)),
     ] {
         type_keys(&mut editor, typed.as_bytes(), 20);
         assert_eq!((editor.line(), editor.missed()), (line, missed), "{typed}");
         editor.finish(false);
         assert_eq!(editor.missed(), None, "{typed}");
     }
+}
+
+/// The first byte of a letter whose others do not come is lost, and what
+/// comes in their place is not.
+#[test]
+fn a_letter_cut_short_is_missed() {
+    for (typed, line) in [
+        (&b"a\xc3b"[..], &b"ab"[..]),
+        (b"a\xe2\x82\x1b[Db", b"ba"),
+        (b"a\xa9", b"a"),
+        (b"a\xc3\xc3\xb1", "a\u{f1}".as_bytes()),
+        (b"a\xff", b"a"),
+    ] {
+        let mut editor = super::Editor::new();
+        type_keys(&mut editor, typed, 4);
+        let missed = Some(super::Missed::Character);
+        assert_eq!((editor.line(), editor.missed()), (line, missed));
+    }
+    let mut editor = super::Editor::new();
+    assert!(type_keys(&mut editor, b"a\xc3\n", 4).1);
+    assert_eq!(editor.missed(), Some(super::Missed::Character));
+    assert!(!holds(&editor, b"\xc3"));
+    type_keys(&mut editor, b"\xf0\x9f\x94", 4);
+    assert!(holds(&editor, b"\xf0\x9f\x94"));
+    editor.finish(false);
+    assert!(!holds(&editor, b"\xf0"), "nothing of a secret is left");
+}
+
+#[test]
+fn letters_of_several_bytes_are_edited_whole() {
+    let mut editor = super::Editor::new();
+    let keys = "\u{f1}\u{20ac}\u{e9}a\x1b[D\x1b[D\x7f\u{fa}\x1b[C\x1b[3~\x1b[Hb\x1b[3~";
+    let (cells, _) = type_keys(&mut editor, keys.as_bytes(), 8);
+    assert_eq!(core::str::from_utf8(editor.line()), Ok("b\u{fa}\u{e9}"));
+    assert_eq!(cells.text()[0], "> b\u{fa}\u{e9}   ");
+    assert_eq!(cells.cursor, Some((3, 0)));
+    assert!(!holds(&editor, b"\x82"), "nothing of the euro is left");
+}
+
+/// Whatever is typed, the line is text of characters that can be typed, and
+/// the screen shows it.
+#[test]
+fn any_keys_leave_a_line_that_the_screen_shows() {
+    let pieces = [
+        "\x1b[C", "\x1b[D", "\x1b[D", "\x1b[H", "\x1b[F", "\x1b[3~", "\x7f", "a", "\u{f1}",
+        "\u{20ac}", "\u{e9}", " b", "\u{301}", "\x1b[A",
+    ];
+    let mut seed = 1_u32;
+    let rounds = if cfg!(miri) { 2 } else { 400 };
+    for _ in 0..rounds {
+        let mut editor = super::Editor::new();
+        let mut keys = Vec::new();
+        for _ in 0..40 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let [_, broken, pick, _] = seed.to_le_bytes();
+            let piece = pieces[usize::from(pick) % pieces.len()].as_bytes();
+            keys.extend_from_slice(&piece[usize::from(broken % 16 == 0)..]);
+        }
+        let (cells, _) = type_keys(&mut editor, &keys, 50);
+        let line = core::str::from_utf8(editor.line()).unwrap();
+        assert!(line.chars().all(super::typable), "{line}");
+        let shown = cells.text().concat();
+        assert_eq!(shown.trim_end(), std::format!("> {line}").trim_end());
+        let after = editor.line().len();
+        type_keys(&mut editor, "\u{f1}".as_bytes(), 50);
+        assert_eq!(editor.line().len(), after + 2);
+    }
+}
+
+/// The names of files are in this form, so a line needs no change to name
+/// one.
+#[test]
+fn a_line_is_in_normalization_form_c() {
+    let last = if cfg!(miri) { '\u{ff}' } else { char::MAX };
+    let typed: Vec<char> = (char::MIN..=last)
+        .filter(|&typed| super::typable(typed))
+        .collect();
+    let firsts = if cfg!(miri) { &typed[..1] } else { &typed };
+    for first in firsts {
+        for second in &typed {
+            let pair = std::format!("{first}{second}");
+            assert!(unicode_normalization::is_nfc(&pair), "{pair}");
+        }
+    }
+    let drawn = |letter: &char| glyph(*letter) != glyph('?') || *letter == '?';
+    assert!(typed.iter().all(drawn) && typed.contains(&'\u{f1}'));
 }
 
 #[test]

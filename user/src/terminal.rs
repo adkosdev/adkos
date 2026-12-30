@@ -2,6 +2,7 @@
 //!
 //! Attack: `mutants user/src/terminal.rs`
 
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_console::{Ahead, Editor, MAX_LINE, Missed};
@@ -13,6 +14,9 @@ use crate::prompt::{self, Console, Keys, MAX_PRINTED, Printed, confirmed};
 use crate::run_steps::{Followed, Running, follow};
 use crate::{Error, FOREVER, MAX_MESSAGE, Text, files, protocol};
 
+/// The most bytes that one byte of a line takes in the log: the two of `\u{f1}`
+/// take six.
+const ESCAPED: usize = 3;
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 
 /// What a terminal is made of.
@@ -84,11 +88,36 @@ impl<D: Device> Write for Terminal<D> {
     /// Prints each line that ends.
     fn write_str(&mut self, text: &str) -> fmt::Result {
         self.line.add(text, |line| {
-            self.device.log(line).map_err(|_| fmt::Error)?;
+            log(&self.device, core::str::from_utf8(line).unwrap_or_default())?;
             self.screen = self.screen && show_line(&self.device, line);
             Ok(())
         })
     }
+}
+
+/// Refuses the line of `editor` when it is a secret, which is not `shown`,
+/// that not every keyboard can type.
+fn plain(editor: &Editor, shown: bool) -> Result<(), Missed> {
+    if shown || editor.line().is_ascii() {
+        Ok(())
+    } else {
+        Err(Missed::Secret)
+    }
+}
+
+/// Writes `line` to the log, which holds only ASCII, with any other character
+/// as `\u{f1}`, so that the log tells one name from another.
+fn log(device: &impl Device, line: &str) -> fmt::Result {
+    let mut text = Secret::new(Vec::with_capacity(ESCAPED.saturating_mul(line.len())));
+    for letter in line.chars() {
+        let held = text.expose_mut();
+        if letter.is_ascii() {
+            held.extend(u8::try_from(letter));
+        } else {
+            held.extend(letter.escape_unicode().flat_map(u8::try_from));
+        }
+    }
+    device.log(text.expose()).map_err(|_| fmt::Error)
 }
 
 /// Shows `line` in one write that also ends it, and says whether the screen
@@ -131,7 +160,11 @@ impl<D: Device> Console for Terminal<D> {
         shown: bool,
     ) -> Result<&'l str, fmt::Error> {
         let mut editor = Editor::new();
-        while let Err(missed) = prompt::type_line(self, &mut editor, shown).ok_or(fmt::Error)? {
+        while let Err(missed) = prompt::type_line(self, &mut editor, shown)
+            .ok_or(fmt::Error)?
+            .and_then(|()| plain(&editor, shown))
+        {
+            editor.finish(false);
             self.refuse(missed)?;
             writeln!(self, "type it again:")?;
         }
@@ -151,7 +184,10 @@ impl<D: Device> steps::Asks for Terminal<D> {
     fn log(&mut self, line: fmt::Arguments<'_>) -> fmt::Result {
         let mut text = Text::<{ 2 * MAX_LINE }>::new();
         text.write_fmt(line)?;
-        self.device.log(text.as_bytes()).map_err(|_| fmt::Error)
+        log(
+            &self.device,
+            core::str::from_utf8(text.as_bytes()).unwrap_or_default(),
+        )
     }
 }
 
