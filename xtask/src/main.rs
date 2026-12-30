@@ -103,17 +103,19 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask report <before> <after>
        cargo xtask nightly [<stage>...]
        cargo xtask vet [--update]
-       cargo xtask release --root-public <file>
+       cargo xtask release --root-public <file> [--profile <file>]
 
 commands:
   build      build the loader and the kernel into an EFI system partition
   release    build a release's payload (loader, kernel, initrd and release
              record, unsigned) into target/payload, the same bytes on any
-             machine, trusting the root public key in <file>; prints and
-             writes target/payload.sha512
+             machine, trusting the root public key in <file>; `--profile`
+             optimises it with that profile instead of the stored one; prints
+             and writes target/payload.sha512
   reproduce  build the payload here and in a second checkout of HEAD at
-             another path, and fail unless the bytes match; on a mismatch the
-             second payload stays in target/reproduce (nightly)
+             another path, with a toy profile and as a release is built, and
+             fail unless the bytes match; on a mismatch the second payload
+             stays in target/reproduce (nightly)
   run        build and boot adkos in QEMU: the screen in a window when there
              is a desktop, the serial console (kernel log) on stdio
   test       run host unit tests and boot scenarios in QEMU

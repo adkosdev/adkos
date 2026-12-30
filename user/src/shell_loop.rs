@@ -19,7 +19,7 @@ use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, deliver, on_file};
 use adkos_shell::system::Query;
 use zeroize::Zeroize;
 
-use crate::account_steps::{Unlocked, Users};
+use crate::account_steps::{self, Unlocked, Users};
 use crate::install_steps::{self, Installer};
 use crate::lending::Lent;
 use crate::net_steps::{self, Network};
@@ -153,7 +153,7 @@ fn execute(
         }
         Asked::Run(launch) => run(&launch, session.of_grant(launch.grant), reply, shell),
         Asked::Help(help) => write!(shell, "{help}"),
-        Asked::Records(query) => show_records(&query, here, reply, shell),
+        Asked::Records(query) => show_records(&query, session, here, reply, shell),
         Asked::File(request) => on_file(&shell.device.files(), &request, here, shell),
     }
 }
@@ -190,16 +190,23 @@ fn run(
 /// Runs `ls`, `get` or `help` on a kind with records.
 fn show_records(
     asked: &Query<'_>,
+    session: &Unlocked<impl Users>,
     here: &Place,
     reply: &mut [u8; MAX_MESSAGE],
     shell: &mut Terminal<impl Machine>,
 ) -> fmt::Result {
-    let disks;
+    let (held, listed);
     let records = if asked.on_disks() {
-        disks = install_steps::disks(&shell.device.installer());
-        match &disks {
+        held = install_steps::disks(&shell.device.installer());
+        match &held {
             Ok(records) => records.as_str(),
             Err(_) => return writeln!(shell, "error: {}", install_steps::UNLISTED),
+        }
+    } else if asked.on_users() {
+        listed = session.accounts();
+        match &listed {
+            Ok(records) => records.as_str(),
+            Err(fault) => return account_steps::refused(*fault, shell),
         }
     } else {
         let path = format!("{}", asked.path());

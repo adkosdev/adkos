@@ -2,6 +2,7 @@
 //! from a volume in memory, which takes many minutes under Miri.
 #![cfg(not(miri))]
 
+use alloc::string::String;
 use alloc::{format, vec};
 use core::cell::{Cell, RefCell};
 
@@ -165,6 +166,10 @@ impl Service for Served<'_> {
     }
 
     fn write_over(&self, _: &str, _: &[u8]) -> Result<(), files::Fault> {
+        unreachable!()
+    }
+
+    fn directories(&self, _: &str, _: usize) -> Result<Vec<String>, files::Fault> {
         unreachable!()
     }
 
