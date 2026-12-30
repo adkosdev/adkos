@@ -22,7 +22,11 @@
 //! With `--since`, only the limits a change touches are mutated: the rows
 //! that are new or differ from the merge base's, and the rows whose
 //! constant or tests are in a file the change touches, or whose constant a
-//! file it touches names. A change that touches none runs nothing.
+//! file it touches names. Of a file generated from the IDL, or one where the
+//! change reaches only test functions, only the items that changed count:
+//! the rest is as it was, and a change of the generator, which writes every
+//! protocol again, would run them all. A change that touches none runs
+//! nothing.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,28 +53,83 @@ pub fn run_since(workspace: &Path, since: &str) -> Result {
     let base = age::merge_base(since)?;
     let before = limits::rows_at(&base)?;
     let names = age::git(&["diff", "--name-only", &base, "HEAD"])?;
-    let source = |file: &str| {
-        let rust = Path::new(file).extension().is_some_and(|kind| kind == "rs");
-        let text = rust.then(|| fs::read_to_string(workspace.join(file)).ok());
-        text.flatten().unwrap_or_default()
-    };
-    let changed: Vec<(&str, String)> = names.lines().map(|file| (file, source(file))).collect();
+    let now = |file: &str| fs::read_to_string(workspace.join(file)).unwrap_or_default();
+    let then = |file: &str| age::git(&["show", &format!("{base}:{file}")]).unwrap_or_default();
+    let changed: Vec<Changed> = names
+        .lines()
+        .map(|file| match Path::new(file).extension() {
+            Some(kind) if kind == "rs" => Changed::new(file, &then(file), &now(file)),
+            _ => Changed::new(file, "", ""),
+        })
+        .collect();
     run_rows(workspace, |row| touched(row, &before, &changed))
 }
 
+/// What a change reaches of a file.
+struct Changed<'a> {
+    file: &'a str,
+    /// Its text, or only the items that changed if the rest cannot depend on
+    /// them.
+    text: String,
+    whole: bool,
+}
+
+impl<'a> Changed<'a> {
+    fn new(file: &'a str, before: &str, after: &str) -> Self {
+        let (old, new) = (items(before), items(after));
+        let gone = old.iter().filter(|item| !new.contains(item));
+        let added = new.iter().filter(|item| !old.contains(item));
+        let differ: Vec<&str> = gone.chain(added).copied().collect();
+        let is_test = |item: &&str| {
+            item.starts_with("#[test]\n") && item.find("\n}") == item.len().checked_sub(2)
+        };
+        let whole = !after.starts_with(crate::idl::MARK)
+            && (differ.is_empty() || !differ.iter().all(is_test));
+        let text = if whole {
+            after.to_owned()
+        } else {
+            differ.join("\n")
+        };
+        Self { file, text, whole }
+    }
+
+    fn names(&self, name: &str) -> bool {
+        identifiers(&self.text).contains(&name)
+    }
+}
+
+/// The items of `source`, formatted Rust: a blank line parts two where what
+/// follows is not indented.
+fn items(source: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut start = 0;
+    for (at, _) in source.match_indices("\n\n") {
+        if source[at + 2..].starts_with(|c: char| !c.is_whitespace()) {
+            items.push(source[start..at].trim_end());
+            start = at + 2;
+        }
+    }
+    items.push(source[start..].trim_end());
+    items
+}
+
 /// Whether `row` is new or differs from the rows `before`, or one of the
-/// `changed` files, each with its text if it is Rust, holds its constant or one of its
-/// tests, or names the constant.
-fn touched(row: &Row, before: &[Row], changed: &[(&str, String)]) -> bool {
-    let items = std::iter::once(&row.constant).chain(row.tests.iter().flatten());
-    let files: Vec<&str> = items
-        .filter_map(|item| item.split_once("::"))
-        .map(|(file, _)| file)
+/// `changed` files holds its constant or one of its tests, or names the
+/// constant.
+fn touched(row: &Row, before: &[Row], changed: &[Changed<'_>]) -> bool {
+    let places: Vec<(&str, &str)> = std::iter::once(&row.constant)
+        .chain(row.tests.iter().flatten())
+        .filter_map(|place| place.split_once("::"))
         .collect();
-    let name = row.constant.rsplit("::").next().unwrap_or_default();
-    let holds =
-        |(file, text): &(&str, String)| files.contains(file) || identifiers(text).contains(&name);
-    !before.contains(row) || changed.iter().any(holds)
+    let constant = row.constant.rsplit("::").next().unwrap_or_default();
+    let reached = |change: &Changed<'_>| {
+        change.names(constant)
+            || places
+                .iter()
+                .filter(|(file, _)| *file == change.file)
+                .any(|(_, name)| change.whole || change.names(name))
+    };
+    !before.contains(row) || changed.iter().any(reached)
 }
 
 fn run_rows(workspace: &Path, chosen: impl Fn(&Row) -> bool) -> Result {
@@ -484,7 +543,7 @@ mod tests {
             kept(),
             row("libs/b/src/lib.rs::MAX_B", "libs/b/src/lib.rs::old"),
         ];
-        let file = |path: &'static str, text: &str| (path, text.to_owned());
+        let file = |path: &'static str, text: &str| Changed::new(path, "", text);
         assert!(!touched(
             &kept(),
             &before,
@@ -508,6 +567,38 @@ mod tests {
             "libs/c/src/lib.rs::c_is_bounded",
         );
         assert!(touched(&added, &before, &[]));
+    }
+
+    #[test]
+    fn a_generated_file_or_a_test_alone_reaches_only_what_changed_in_it() {
+        let row = Row {
+            constant: "libs/a/src/lib.rs::MAX_A".to_owned(),
+            tests: Some(vec!["libs/a/src/tests.rs::a_is_bounded".to_owned()]),
+        };
+        let reaches = |file, before: &str, after: &str| {
+            let rows = std::slice::from_ref(&row);
+            touched(&row, rows, &[Changed::new(file, before, after)])
+        };
+        let bound = "pub fn full(n: usize) -> bool {\n    let _ = 0;\n\n    n >= MAX_A\n}\n";
+        let written = format!("pub const MAX_A: usize = 1;\n\n{bound}");
+        let generated = format!("{} from `a`.\n\n{written}", crate::idl::MARK);
+        let more = "\npub const FLOOR: u32 = 0;\n";
+        let lib = "libs/a/src/lib.rs";
+        assert!(reaches(lib, &written, &(written.clone() + more)));
+        assert!(!reaches(lib, &generated, &(generated.clone() + more)));
+        assert!(reaches(lib, &generated, &generated.replace(">=", ">")));
+        assert!(reaches(lib, &generated, &generated.replace(bound, "")));
+
+        let test = |name: &str, body: &str| format!("#[test]\nfn {name}() {{\n    {body};\n}}\n");
+        let kept = test("a_is_bounded", "full(MAX_A)") + "\n";
+        let tests = kept.clone() + &test("other", "one()");
+        let file = "libs/a/src/tests.rs";
+        assert!(!reaches(file, &tests, &tests.replace("one", "two")));
+        assert!(reaches(file, &tests, &tests.replace("full", "fill")));
+        assert!(reaches(file, &tests, &tests.replace(&kept, "")));
+        assert!(reaches(file, &tests, &format!("fn one() {{}}\n\n{tests}")));
+        let helped = tests.clone() + "fn one() {}\n";
+        assert!(reaches(file, &tests, &helped));
     }
 
     #[test]
