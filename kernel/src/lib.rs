@@ -780,6 +780,11 @@ const USB: u32 = 17;
 const MORE_USB: core::ops::Range<u32> = 26..process::FIRST_LAUNCHED;
 const USERS: u32 = 18;
 const SELFTEST: u32 = 19;
+/// The service `selftest` crashes to time how long it takes to answer again:
+/// `fault`, as the check's process that is restarted, which ended before, and
+/// the argument with which it answers.
+const ANSWERS: u32 = FAULT_RESTARTED;
+const ANSWERS_ARGUMENT: u64 = 10;
 /// `selftest`'s argument holds the shell's process id below this bit, the
 /// number of its reports channels from it, and from [`SELFTEST_TPM`] the
 /// TPM's [`tpm::Tpm::argument`], zero without one.
@@ -1035,7 +1040,7 @@ fn start_drivers(
         for (&id, &zone) in usb.iter().zip(&zones) {
             system.grant(id, zone, both);
         }
-        supervisor::supervise(system, &drivers, &hardware);
+        supervisor::supervise(system, &drivers, &hardware, mode);
     });
     let driver = |id| driver_argument(interrupts.iter().filter(|e| e.0 == id).count(), mode);
     let mut arguments = Vec::from([
@@ -1044,6 +1049,7 @@ fn start_drivers(
         (DISPLAY, driver(DISPLAY)),
         (SHELL, mode as u64),
         (late_dma::PROCESS, late_dma::ARGUMENT),
+        (ANSWERS, ANSWERS_ARGUMENT),
     ]);
     arguments.extend(hardware.iter().map(|entry| (entry.0, driver(entry.0))));
     arguments.push((SELFTEST, selftest_argument(usb.len(), tpm.ok())));
@@ -1146,7 +1152,7 @@ fn services(
     let mut services = Vec::from([(INPUT, "input"), (SHELL, "shell")]);
     match mode {
         Mode::Normal => services.extend([(FILES, "files"), (USERS, "users")]),
-        Mode::SelfTest => services.push((SELFTEST, "selftest")),
+        Mode::SelfTest => services.extend([(SELFTEST, "selftest"), (ANSWERS, "fault")]),
         Mode::Install => services.push((FILES, "install")),
         Mode::Closed => {}
     }
@@ -1161,7 +1167,7 @@ fn services(
 }
 
 /// The console, the boot log, the channel on which it tells the shell it is
-/// done, one channel to the reports zone of each of the `controllers` USB
+/// done, one to the service it crashes ([`ANSWERS`]), one channel to the reports zone of each of the `controllers` USB
 /// controllers, the TPM's register page and the pages of a CRB's command and
 /// response buffers, the TPM event log (empty without one), and, when
 /// there is a display, the shell's text channel
@@ -1178,6 +1184,9 @@ fn grant_selftest<L: Locks>(
     system.grant(SELFTEST, Object::Console, Rights::WRITE);
     system.grant(SELFTEST, Object::Record(Record::BootLog), Rights::READ);
     system.grant(SELFTEST, done, Rights::WRITE);
+    let [asks, answers] = system.channel();
+    system.grant(SELFTEST, asks, Rights::READ.with(Rights::WRITE));
+    system.grant(ANSWERS, answers, Rights::READ.with(Rights::WRITE));
     let zones = (0..controllers)
         .map(|_| {
             let [reports, zone] = system.channel();
@@ -2533,7 +2542,7 @@ mod tests {
         platform.masks.insert(0x8000_0010 | address, 0xffff_c000);
         platform.iommu = Some(vec![4]);
         platform.user_flaw = Some(UserFlaw::Running);
-        let names = ["input", "shell", "selftest", "nvme"];
+        let names = ["input", "shell", "selftest", "fault", "nvme"];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
@@ -2573,7 +2582,7 @@ mod tests {
         }
         platform.iommu = Some(vec![5]);
         platform.user_flaw = Some(UserFlaw::Running);
-        let names = ["input", "shell", "selftest", "net"];
+        let names = ["input", "shell", "selftest", "fault", "net"];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
@@ -3596,7 +3605,7 @@ mod tests {
         }
         platform.iommu = Some(vec![2, 4]);
         platform.user_flaw = Some(UserFlaw::Running);
-        let names = ["input", "shell", "selftest", "xhci"];
+        let names = ["input", "shell", "selftest", "fault", "xhci"];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
@@ -3665,7 +3674,7 @@ mod tests {
     fn test_mode_names_the_display_and_gives_it_the_test_flag() {
         let mut platform = FakePlatform::new();
         platform.user_flaw = Some(UserFlaw::Running);
-        let names = ["input", "shell", "selftest", "display"];
+        let names = ["input", "shell", "selftest", "fault", "display"];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
@@ -4145,7 +4154,7 @@ mod tests {
         platform.iommu = Some(vec![2, 3]);
         platform.probe = Some((true, true));
         platform.user_flaw = Some(UserFlaw::Running);
-        let names = ["input", "shell", "selftest", "xhci"];
+        let names = ["input", "shell", "selftest", "fault", "xhci"];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,

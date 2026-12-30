@@ -8,6 +8,7 @@ use core::cmp::Reverse;
 
 use adkos_bytes::{Fields, le};
 
+pub mod fpdt;
 pub mod io_apic;
 pub mod registers;
 pub mod resources;
