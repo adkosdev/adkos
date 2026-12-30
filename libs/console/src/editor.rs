@@ -170,7 +170,8 @@ pub struct Editor {
     line: Line,
     cursor: usize,
     keys: Keys,
-    /// The bytes of a character read so far, zero past them.
+    /// The bytes of a character read so far, wiped once it is whole or the line
+    /// ends.
     letter: [u8; 4],
     history: History,
     back: usize,
@@ -182,7 +183,6 @@ pub struct Editor {
 impl Drop for Editor {
     fn drop(&mut self) {
         self.line.bytes.zeroize();
-        self.letter.zeroize();
         for line in &mut self.history.lines {
             line.bytes.zeroize();
         }
