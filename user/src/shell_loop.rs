@@ -86,8 +86,15 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
     let mut editor = Editor::new();
     loop {
         let shown = shell.prompt();
-        if prompt::type_line(shell, &mut editor, shown).is_none() {
-            return Stopped::Keys;
+        match prompt::type_line(shell, &mut editor, shown) {
+            None => return Stopped::Keys,
+            Some(Ok(())) => {}
+            Some(Err(missed)) => {
+                if shell.refuse(missed).is_err() {
+                    return Stopped::Console;
+                }
+                continue;
+            }
         }
         let line = Secret::new(Vec::from(editor.line()));
         let text = core::str::from_utf8(line.expose()).unwrap_or_default();

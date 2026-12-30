@@ -5,15 +5,17 @@
 //! `\n` or `\r` for enter, 8 or 127 for backspace, and the VT sequences of
 //! the arrows (`ESC [ A` to `ESC [ D`), home (`ESC [ H`), end (`ESC [ F`) and
 //! delete (`ESC [ 3 ~`); `ESC O` starts the same sequences. Other keys and
-//! sequences, `ESC [ 1 ; 5 C` among them, are ignored whole. The echo uses
-//! only the sequences that [`Grid`](crate::Grid) reads.
+//! sequences, `ESC [ 1 ; 5 C` among them, are ignored whole. Text that the
+//! line cannot take is told by [`Editor::missed`], since what is left of the
+//! line may ask for something else. The echo uses only the sequences that
+//! [`Grid`](crate::Grid) reads.
 //!
 //! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
 //! mutants
 
 use zeroize::Zeroize;
 
-/// The longest line an [`Editor`] holds; longer input is dropped.
+/// The longest line an [`Editor`] holds; one with more is [`Missed::End`].
 pub const MAX_LINE: usize = 160;
 /// How many past lines an [`Editor`] remembers.
 pub const HISTORY: usize = 32;
@@ -25,6 +27,16 @@ const ESCAPE: u8 = 0x1b;
 /// key the editor reads sends.
 const OTHER: u8 = 0xff;
 const BLANKS: [u8; MAX_LINE] = [b' '; MAX_LINE];
+
+/// What was typed on a line and is not in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missed {
+    /// A tab, a character that is not ASCII, or one typed after Escape, which
+    /// a terminal also sends for one typed with Alt.
+    Character,
+    /// What did not fit in [`MAX_LINE`].
+    End,
+}
 
 /// Where the editor is inside a VT sequence: `Sequence` carries its one
 /// digit, 0 for none or [`OTHER`].
@@ -124,6 +136,7 @@ pub struct Editor {
     history: History,
     back: usize,
     changed: Option<usize>,
+    missed: Option<Missed>,
 }
 
 /// Wipes the line being typed and every past line, which may hold a secret.
@@ -155,6 +168,7 @@ impl Editor {
             },
             back: 0,
             changed: None,
+            missed: None,
         }
     }
 
@@ -162,6 +176,14 @@ impl Editor {
     #[must_use]
     pub fn line(&self) -> &[u8] {
         self.line.text()
+    }
+
+    /// What was typed first of what the line does not have, up to its end or
+    /// to a past line taken in its place. Deleting what the line does have
+    /// does not bring it back.
+    #[must_use]
+    pub const fn missed(&self) -> Option<Missed> {
+        self.missed
     }
 
     /// Every byte the editor holds: the line being typed, then each past
@@ -181,16 +203,16 @@ impl Editor {
         let (cursor, len) = (self.cursor, self.line.len);
         let keys = core::mem::replace(&mut self.keys, Keys::Text);
         match (keys, key) {
-            (Keys::Text, b'\n' | b'\r') => {
+            (_, b'\n' | b'\r') => {
                 move_cursor(echo, len.saturating_sub(cursor), b'C');
                 echo(b"\n");
                 return true;
             }
-            (Keys::Text, ESCAPE) => self.keys = Keys::Escape,
+            (Keys::Text | Keys::Escape, ESCAPE) => self.keys = Keys::Escape,
             (Keys::Escape, b'[' | b'O') => self.keys = Keys::Sequence(0),
             (Keys::Sequence(0), b'0'..=b'9') => self.keys = Keys::Sequence(key),
             (Keys::Sequence(_), b' '..=b'?') => self.keys = Keys::Sequence(OTHER),
-            (Keys::Sequence(number), _) => self.sequence(number, key),
+            (Keys::Sequence(number), b'@'..=b'~') => self.sequence(number, key),
             (Keys::Text, BACKSPACE | DELETE) => {
                 if let Some(left) = cursor.checked_sub(1) {
                     self.cursor = left;
@@ -198,6 +220,7 @@ impl Editor {
                 }
             }
             (Keys::Text, b' '..=b'~') => self.insert(key),
+            (_, b'\t' | 0x80..) | (Keys::Escape, b' '..=b'~') => self.miss(Missed::Character),
             _ => {}
         }
         if let Some(from) = self.changed.take() {
@@ -218,6 +241,7 @@ impl Editor {
         self.line.bytes.zeroize();
         self.line.len = 0;
         (self.cursor, self.back, self.keys) = (0, 0, Keys::Text);
+        self.missed = None;
     }
 
     fn sequence(&mut self, number: u8, key: u8) {
@@ -241,7 +265,13 @@ impl Editor {
         if self.line.insert(self.cursor, key) {
             self.mark(self.cursor);
             self.cursor = self.cursor.saturating_add(1);
+        } else {
+            self.miss(Missed::End);
         }
+    }
+
+    fn miss(&mut self, missed: Missed) {
+        self.missed = self.missed.or(Some(missed));
     }
 
     /// Removes the byte at the cursor, if there is one.
@@ -258,6 +288,7 @@ impl Editor {
             return;
         };
         (self.line, self.cursor, self.back) = (line, line.len, back);
+        self.missed = None;
         self.mark(0);
     }
 

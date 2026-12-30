@@ -107,7 +107,9 @@ protocol account = 8 @since(0) {
     @9 erase(item: string<MAX_NAME>) -> () ! Failure;
     /// Like `set`, but readable after the first unlock since boot.
     @10 keep(item: string<MAX_NAME>, text: string<MAX_ITEM>) -> (sealed: u32) ! Failure;
-    /// Sets a new password with the recovery code, and unlocks.
+    /// Sets a new password with the recovery code, and unlocks. An empty `new`
+    /// only unlocks, on a volume that is only read, and is `weak_password` on
+    /// any other, before the code is tried.
     @11 recover(name: string<MAX_NAME>, code: string<MAX_CODE>, new: string<MAX_SECRET>)
         -> (session: handle<account>) ! Failure;
     /// Writes `text` at `offset`, at most the item's size, sealed in its class.

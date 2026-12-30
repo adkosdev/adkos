@@ -34,7 +34,7 @@ mod font;
 
 pub use ahead::{Ahead, MAX_AHEAD, STOP};
 pub use boot_log::BootLog;
-pub use editor::{Editor, HISTORY, MAX_LINE};
+pub use editor::{Editor, HISTORY, MAX_LINE, Missed};
 
 /// The width of a glyph in pixels.
 pub const WIDTH: usize = 10;

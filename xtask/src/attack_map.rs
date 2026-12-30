@@ -236,7 +236,6 @@ const STARTING_PENDING: &[&str] = &[
     "libs/sign/src/mldsa.rs",
     "libs/sign/src/sha512.rs",
     "libs/sign/src/slhdsa.rs",
-    "libs/tpm/src/endorsement.rs",
     "libs/tpm/src/probe.rs",
     "user/src/account.rs",
     "user/src/bin/ahci.rs",

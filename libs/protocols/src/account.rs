@@ -745,7 +745,9 @@ impl wire::Wire<'_> for KeepResponse {
     }
 }
 
-/// Sets a new password with the recovery code, and unlocks.
+/// Sets a new password with the recovery code, and unlocks. An empty `new`
+/// only unlocks, on a volume that is only read, and is `weak_password` on
+/// any other, before the code is tried.
 ///
 /// Fails with [`Failure`].
 pub const RECOVER: u32 = 11;
