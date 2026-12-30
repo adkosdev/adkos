@@ -613,9 +613,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         .and_then(|bytes| Header::decode(bytes).ok())
         .filter(|(header, _)| header.protocol == socket::PROTOCOL && header.kind == Kind::Request);
     let Some((header, body)) = decoded.filter(|_| !carried || moved.is_none()) else {
-        if let Some(moved) = moved {
-            release(moved);
-        }
+        moved.into_iter().for_each(release);
         return Served::Busy;
     };
     let session = &mut clients[index].session;
@@ -629,18 +627,14 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         protocol::accept(channel, session, &header, body, levels).unwrap_or(None)
     };
     let Some(level) = level else {
-        if let Some(moved) = moved {
-            release(moved);
-        }
+        moved.into_iter().for_each(release);
         return Served::Busy;
     };
     let client = &clients[index];
     let request = match Request::decode(&header, body, moved.as_slice(), level) {
         Ok(request) if !carried || socket::on_lane(request.method()) => request,
         failed => {
-            if let Some(moved) = moved {
-                release(moved);
-            }
+            moved.into_iter().for_each(release);
             let code = match failed {
                 Err(adkos_wire::Error::Method) => status::UNKNOWN_METHOD,
                 Err(_) => status::BAD_MESSAGE,
