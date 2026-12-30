@@ -89,7 +89,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
        cargo xtask scenarios [<name>]
-       cargo xtask chaos [--seed <n>] [--boots <n> | --kept] [--release | --kasan]
+       cargo xtask chaos [--seed <n> [--shrink]] [--boots <n> | --kept] [--release | --kasan]
        cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
        cargo xtask verify-crates <rev>
@@ -130,7 +130,10 @@ commands:
              skipped=<n>`, and a failed boot prints the command that boots
              its machine again; `--kept` boots instead every seed kept in
              xtask/chaos-seeds/, one file per seed that once failed, and
-             ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`
+             ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`;
+             `--shrink` looks for a plainer machine that fails as the
+             seed's does, booting each `--boots` times, and prints its line
+             for that folder
   bench      `bench net` measures the network from the host against the
              scenarios image's echo in test mode, or with `--peer` against any echo
              server on UDP and TCP at that address, 5 seconds a measure
@@ -234,6 +237,7 @@ commands:
              vet, which fail if their tool is missing: minutes, for every
              pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
+             the kept chaos seeds in release and under KASAN,
              coverage, miri, loom, secret-flow, a short fuzz, then verify: for
              every merge (the workflow adds timing at night)
   ci         same as ci-full
@@ -446,6 +450,9 @@ fn ci_full() -> Result {
     scenarios::run_all(Profile::from_flag(false))?;
     scenarios::run_all(Profile::from_flag(true))?;
     scenarios::run_all(Profile::Kasan)?;
+    for profile in [Profile::Release, Profile::Kasan] {
+        chaos::run(profile, &["--kept".to_owned()])?;
+    }
     coverage()?;
     miri::miri(&miri::Options::default())?;
     miri::big_endian(&[])?;

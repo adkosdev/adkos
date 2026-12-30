@@ -100,8 +100,19 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   `protocol::accept` uses with the `Speaks` (levels and name) of the
   server.
 - **Layout by level.** Fields are only ever added at the end of a struct or a
-  parameter list, with a higher `@since`. At level L a field from a later
-  level is left out when encoding and takes its default value when decoding.
+  parameter list, with a higher `@since`, and then `@restricts` or
+  `@droppable`, which the generator demands. At level L a field from a later
+  level takes its default value when decoding, so that value must mean what
+  messages meant without the field. A handle has no such value, so it is added
+  as optional. When encoding, one that is `@droppable` is left out. One that
+  `@restricts`, such as `read_only`, must be optional: `None` says that the
+  sender asks for no such limit, and any other value, `false` and `0` included,
+  is refused with `Level` where it cannot be sent, so nobody widens it unseen.
+  Only a request can restrict: the handles that an answer or an event brings
+  hold their own rights, and one that could not be sent would leave its caller
+  waiting. The level is all this checks: a service that decodes a message and
+  builds another names every field it knows, and offers no level whose fields
+  it does not handle.
   Values, bits, variants and methods from a later level are refused at L.
 - **Deprecation.** A method, event, field, value, bit or variant marked
   `@deprecated(N)` or `@deprecated(N, other)`, before or after its
@@ -146,7 +157,7 @@ protocol file = 5 @since(0) {
         name: string<MAX_NAME>;
         kind: Kind;
         size: u64;
-        modified: u64 @since(3);
+        modified: u64 @since(3) @droppable;
     }
 
     union Where {
