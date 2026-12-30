@@ -5289,8 +5289,8 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 
 /// A disk that starts to refuse every write opens to be read, once the person
 /// types its recovery code: the files are there, an account's too, nothing
-/// changes them and the boot counter stays, so the disk opens with its password
-/// alone once it takes writes again.
+/// changes them, nor a program that they are lent to, and the boot counter
+/// stays, so the disk opens with its password alone once it takes writes again.
 fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -5328,6 +5328,11 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     worn.type_serial("get ~/note\rset ~/new text=lost\r")?;
     worn.expect(&format!("{SHELL_SAYS}hers"))?;
     worn.expect("on this boot it can only be read")?;
+    for (place, kept) in [("/note", "kept"), ("~/note", "hers")] {
+        worn.type_serial(&format!("run shout with {place}\rget {place}\r"))?;
+        worn.expect("shout could not write")?;
+        worn.expect(&format!("{SHELL_SAYS}{kept}"))?;
+    }
     drop(worn);
     let mut again = machine.boot()?;
     opens_the_disk(&mut again, DISK_PASSWORD)?;

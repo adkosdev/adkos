@@ -260,6 +260,7 @@ fn the_account_says_why_an_item_is_not_there() {
         (accounts::Failure::NotFound, Failure::Gone),
         (accounts::Failure::Locked, Failure::Refused),
         (accounts::Failure::StorageFull, Failure::NoRoom),
+        (accounts::Failure::OnlyRead, Failure::ReadOnly),
         (accounts::Failure::Tampered, Failure::Failed),
     ] {
         let told = told.value();
