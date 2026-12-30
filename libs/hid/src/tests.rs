@@ -51,7 +51,7 @@ fn a_keyboard_endpoint_is_never_the_control_endpoint_or_empty() {
 }
 
 #[test]
-fn a_key_sends_what_is_printed_on_it_with_and_without_shift() {
+fn a_key_sends_its_sign_with_and_without_shift() {
     for (usage, plain, shift) in [
         (0x04, b"a", b"A"),
         (0x1d, b"z", b"Z"),
@@ -71,6 +71,8 @@ fn a_key_sends_what_is_printed_on_it_with_and_without_shift() {
         (0x62, b"0", b"0"),
         (0x63, b".", b"."),
         (0x64, b"<", b">"),
+        (0x67, b"=", b"="),
+        (0x86, b"=", b"="),
     ] {
         assert_eq!(sent(usage, false, false), plain, "{usage:#x}");
         assert_eq!(sent(usage, true, false), shift, "{usage:#x}");
@@ -88,15 +90,16 @@ fn every_key_that_writes_sends_something() {
         .into_iter()
         .chain(0x39..=0x49)
         .chain([0x4b, 0x4e, 0x53]);
-    let beyond = (0x65..=0x84).chain([0x86, 0x88]);
+    let beyond = [0x65, 0x66].into_iter().chain(0x68..=0x84).chain([0x88]);
     assert_eq!(silent, not_text.chain(beyond).collect::<Vec<_>>());
     for usage in [0x85, 0x87, 0x89] {
         assert!(!sent(usage, true, false).is_ascii(), "{usage:#x}");
     }
 }
 
-/// Both keyboards send the same: every usage that sends something but 0x32,
-/// which a PS/2 keyboard tells of as 0x31, has a scancode of its own.
+/// Both keyboards send the same: every usage that sends something has a
+/// scancode of its own but 0x32, which a PS/2 keyboard tells of as 0x31, and
+/// the 0x86 of a terminal's keypad.
 #[test]
 fn a_ps2_keyboard_has_the_same_keys() {
     let codes = (0..=u8::MAX).flat_map(|code| [(code, false), (code, true)]);
@@ -105,7 +108,7 @@ fn a_ps2_keyboard_has_the_same_keys() {
         .collect();
     usages.sort_unstable();
     let sending: Vec<u8> = (0..=u8::MAX)
-        .filter(|&usage| usage != 0x32 && !sent(usage, false, false).is_empty())
+        .filter(|&usage| ![0x32, 0x86].contains(&usage) && !sent(usage, false, false).is_empty())
         .collect();
     assert_eq!(usages, sending);
 }
@@ -126,7 +129,7 @@ fn a_ps2_keyboard_types_its_rows_in_order() {
         typed(1..=0x39, true),
         b"!@#$%^&*()_+\x08\tQWERTYUIOP{}\nASDFGHJKL:\"~|ZXCVBNM<>?* "
     );
-    assert_eq!(typed(0x3a..=0x7f, false), b"789-456+1230.<\xff\xff\xff");
+    assert_eq!(typed(0x3a..=0x7f, false), b"789-456+1230.<=\xff\xff\xff");
     let extended = [0x1c, 0x35, 0x47, 0x48, 0x4b, 0x4d, 0x4f, 0x50, 0x53];
     let sent: Vec<u8> = extended
         .into_iter()

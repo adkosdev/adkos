@@ -14,10 +14,11 @@ const STOP: &[u8] = b"\x03";
 /// The keys that send text, in the US layout: the usage of the first of a
 /// row, and what each sends without and with shift. The keypad always sends
 /// its digits, and the key next to the left shift that European keyboards
-/// add, 0x64, the signs that most of them print on it. The keys that only
-/// Japanese and Brazilian keyboards have send a byte that is not ASCII, so
-/// that a line refuses them and no key is lost with no word.
-const ROWS: [(u8, &[u8], &[u8]); 7] = [
+/// add, 0x64, the signs that most of them print on it; 0x32 is the place of
+/// 0x31 on those. The keys that only Japanese and Brazilian keyboards have
+/// send a byte that is not ASCII, so that a line refuses them instead of
+/// losing them with no word.
+const ROWS: [(u8, &[u8], &[u8]); 8] = [
     (
         0x04,
         b"abcdefghijklmnopqrstuvwxyz",
@@ -26,7 +27,8 @@ const ROWS: [(u8, &[u8], &[u8]); 7] = [
     (0x1e, b"1234567890\n", b"!@#$%^&*()\n"),
     (0x2a, b"\x08\t -=[]\\\\;'`,./", b"\x08\t _+{}||:\"~<>?"),
     (0x54, b"/*-+\n1234567890.<", b"/*-+\n1234567890.>"),
-    (0x85, b"\xff", b"\xff"),
+    (0x67, b"=", b"="),
+    (0x85, b"\xff=", b"\xff="),
     (0x87, b"\xff", b"\xff"),
     (0x89, b"\xff", b"\xff"),
 ];
@@ -44,7 +46,7 @@ const EDITING: [(u8, &[u8]); 7] = [
 ];
 
 /// The usages of the scancodes of set 1, from the first of each row.
-const SCANCODES: [(u8, &[u8]); 9] = [
+const SCANCODES: [(u8, &[u8]); 10] = [
     (
         0x02,
         &[
@@ -73,6 +75,7 @@ const SCANCODES: [(u8, &[u8]); 9] = [
         ],
     ),
     (0x56, &[0x64]),
+    (0x59, &[0x67]),
     (0x73, &[0x87]),
     (0x7d, &[0x89, 0x85]),
 ];
