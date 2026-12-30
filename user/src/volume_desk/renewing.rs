@@ -11,7 +11,6 @@ use adkos_vault::Key;
 use adkos_vault::disk_secret::{CODE, code_text, parse_code};
 use adkos_vault::header::{Header, Kind as RecordKind, Slot};
 
-use super::settling::ONLY_READ;
 use super::setup::{WRONG_CODE, is_end};
 use super::{
     Answer, Disk, Failure, Machine, MachineSecret, NO_STORAGE, OldSeal, Revocation, Storage,
@@ -31,6 +30,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// no copy of the header from before opens with the old password. Without
     /// a TPM such a copy still does.
     pub(super) fn renew_disk(&mut self, proof: &str, password: &str) -> Result<Answer, Failure> {
+        self.desk.check_writable()?;
         let machine = self.machine()?;
         if !is_password(password) {
             return Err("weak password");
@@ -47,9 +47,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// password or the code it has, and answers it. The disk does not change
     /// until [`Self::confirm_disk_code`].
     pub(super) fn new_disk_code(&mut self, proof: &str) -> Result<Answer, Failure> {
-        if matches!(self.machine, Err(ONLY_READ)) {
-            return Err(ONLY_READ);
-        }
+        self.desk.check_writable()?;
         self.prove_open(proof)?;
         let code = self.random_secret::<CODE>()?;
         let code = shown(code_text(code.expose()).expose())?;

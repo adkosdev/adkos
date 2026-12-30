@@ -1,5 +1,7 @@
-use super::settling::ONLY_READ;
 use super::*;
+use crate::account_desk::ONLY_READ;
+use adkos_protocols::account::{GetRequest, SetRequest};
+use adkos_wire::Text;
 
 /// What the TPM keeps that a boot may change.
 fn kept_by_the_tpm(world: &World) -> (Option<u64>, (u64, u64), Vec<u32>) {
@@ -26,8 +28,7 @@ fn a_volume_that_cannot_record_the_counter_is_only_read_with_the_recovery_code()
     assert_eq!(start(&mut desk, &recovery), Ok(()));
     assert_eq!(state(&mut desk), State::Open);
     assert!(world.disk.serving.get() && world.chip.borrow().capped);
-    assert!(world.told("users unavailable reason=only read"));
-    assert_eq!(unlock(&mut desk), Err(ONLY_READ));
+    assert_eq!(unlock(&mut desk), Ok(()));
     assert_eq!(create(&mut desk, "eva", PASSWORD), Err(ONLY_READ));
     let renewed = desk.renew_disk(PASSWORD, OTHER_PASSWORD).map(drop);
     assert_eq!(renewed, Err(ONLY_READ));
@@ -53,13 +54,14 @@ fn an_older_volume_only_read_needs_the_code_for_each() {
     assert_eq!(start(&mut desk, &recovery), Err(ONLY_READ));
     assert!(!world.disk.serving.get());
     assert_eq!(start(&mut desk, &recovery), Ok(()));
-    assert_eq!(unlock(&mut desk), Err(ONLY_READ));
+    assert_eq!(unlock(&mut desk), Ok(()));
     assert_eq!(kept_by_the_tpm(&world), tpm);
     assert_eq!(start(&mut world.boot(), PASSWORD), Err("out of step"));
 }
 
 /// A release that raises the values the loader enforces opens the volume too,
-/// and raises nothing, whether or not the disk took the header it needs.
+/// and raises nothing, whether or not the disk took the header it needs, so it
+/// opens no account.
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn an_update_raises_nothing_over_a_volume_only_read() {
@@ -72,7 +74,10 @@ fn an_update_raises_nothing_over_a_volume_only_read() {
         assert_eq!(start(&mut desk, PASSWORD), Err(ONLY_READ));
         assert_eq!(start(&mut desk, &recovery), Ok(()));
         assert_eq!(values(&world), (3, 5));
-        assert_eq!(unlock(&mut desk), Err(ONLY_READ));
+        assert_eq!(unlock(&mut desk), Err(NOT_RAISED));
+        assert!(
+            !world.told("users warning release index lags the release seen: check the TPM's bus")
+        );
         world.disk.unwritable.set(false);
         world.disk.worn.set(false);
         assert_eq!(opens(&world, PASSWORD), Ok(()), "{worn}");
@@ -103,7 +108,6 @@ fn a_disk_sealed_again_that_is_only_read_opens_next_with_the_header_it_has() {
             assert_eq!(start(&mut world.boot(), &secret), Ok(()));
         }
         assert_eq!(state(&mut desk), State::Open);
-        assert_eq!(unlock(&mut desk), Err(ONLY_READ));
         let Disk::Open(header) = &desk.disk else {
             panic!("the disk is not open");
         };
@@ -127,6 +131,7 @@ fn a_password_replaced_on_a_volume_only_read_no_longer_opens_an_older_header() {
     assert_eq!(revocations(&world).len(), 2);
     assert_eq!(start(&mut desk, &recovery), Ok(()));
     assert_eq!(revocations(&world).len(), 1);
+    assert_eq!(unlock(&mut desk), Err("tpm changed"));
     assert_eq!(start(&mut world.boot(), OTHER_PASSWORD), Err(ONLY_READ));
     *world.disk.copies.borrow_mut() = before;
     assert_eq!(start(&mut world.boot(), PASSWORD), Err("reseal"));
@@ -134,15 +139,14 @@ fn a_password_replaced_on_a_volume_only_read_no_longer_opens_an_older_header() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
-fn a_tpm_that_is_not_capped_is_told_and_the_disk_is_only_read_all_the_same() {
+fn a_tpm_that_is_not_capped_opens_no_account_of_a_volume_only_read() {
     let (world, recovery) = ready();
     world.disk.unwritable.set(true);
     world.fail("cap", "extend");
     let mut desk = world.boot();
     assert_eq!(start(&mut desk, PASSWORD), Err(ONLY_READ));
     assert_eq!(start(&mut desk, &recovery), Ok(()));
-    assert!(world.told("users warning the tpm may still release the disk secret reason=extend"));
-    assert_eq!(unlock(&mut desk), Err(ONLY_READ));
+    assert_eq!(unlock(&mut desk), Err("extend"));
     let code = desk.new_disk_code(&recovery).map(drop);
     assert_eq!(code, Err(ONLY_READ));
 }
@@ -157,4 +161,94 @@ fn files_that_ends_before_it_only_reads_leaves_the_disk_closed() {
     world.disk.gone.set(true);
     assert_eq!(start(&mut desk, &recovery), Err(NO_STORAGE));
     assert_eq!(state(&mut desk), State::Failed);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn an_account_of_a_volume_only_read_shows_what_it_has_and_changes_nothing() {
+    let (world, recovery) = ready();
+    let mut desk = world.boot();
+    start(&mut desk, PASSWORD).unwrap();
+    unlock(&mut desk).unwrap();
+    let set = |text| {
+        let set = SetRequest::default().with_item(Text("note"));
+        Request::Set(set.with_text(Text(text)))
+    };
+    desk.handle_session("ana", &set("kept")).unwrap();
+
+    world.disk.unwritable.set(true);
+    world.disk.writes_left.set(Some(0));
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err(ONLY_READ));
+    assert_eq!(start(&mut desk, &recovery), Ok(()));
+    let get = Request::Get(GetRequest::default().with_item(Text("note")));
+    assert!(desk.handle_session("ana", &get).is_err(), "still locked");
+    unlock(&mut desk).unwrap();
+    let Ok(Answer::Data(text)) = desk.handle_session("ana", &get) else {
+        panic!("the item is not read");
+    };
+    assert_eq!(text.expose()[..], *b"kept");
+    let changed = desk.handle_session("ana", &set("lost")).map(drop);
+    assert_eq!(changed, Err(ONLY_READ));
+}
+
+/// The count goes on from the one the volume has, and starts again from it on
+/// every boot.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn wrong_passwords_wait_on_a_volume_only_read_too() {
+    let (world, recovery) = ready();
+    let guess = |desk: &mut Service<'_>, password| {
+        let unlock = UnlockRequest::default().with_name(Text("ana"));
+        let unlock = Request::Unlock(unlock.with_password(Text(password)));
+        desk.handle(&unlock).map(drop)
+    };
+    let mut desk = world.boot();
+    start(&mut desk, PASSWORD).unwrap();
+    assert_eq!(guess(&mut desk, WRONG_PASSWORD), Err(WRONG));
+    world.disk.unwritable.set(true);
+    world.disk.writes_left.set(Some(0));
+    for _ in 0..2 {
+        let mut desk = world.boot();
+        assert_eq!(start(&mut desk, PASSWORD), Err(ONLY_READ));
+        assert_eq!(start(&mut desk, &recovery), Ok(()));
+        for _ in 0..2 {
+            assert_eq!(guess(&mut desk, WRONG_PASSWORD), Err(WRONG));
+        }
+        assert_eq!(guess(&mut desk, PASSWORD), Err(records::WAIT));
+    }
+    world.disk.unwritable.set(false);
+    world.disk.writes_left.set(None);
+    let mut desk = world.boot();
+    start(&mut desk, PASSWORD).unwrap();
+    assert_eq!(unlock(&mut desk), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn an_older_release_opens_no_account_of_a_volume_only_read() {
+    let (world, recovery) = ready();
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    world.kernel.enforced.set(Some((3, 4)));
+    world.disk.unwritable.set(true);
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err(ONLY_READ));
+    assert_eq!(start(&mut desk, &recovery), Ok(()));
+    assert_eq!(unlock(&mut desk), Err(NEWER_SEEN));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_volume_only_read_stages_no_secure_boot_key() {
+    const STAGED: &str = "users secure boot staged generation=0";
+    let (world, recovery) = ready();
+    world.kernel.secure_boot.set(Some(0));
+    world.disk.unwritable.set(true);
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err(ONLY_READ));
+    assert_eq!(start(&mut desk, &recovery), Ok(()));
+    assert!(!world.told(STAGED));
+    world.disk.unwritable.set(false);
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    assert!(world.told(STAGED));
 }

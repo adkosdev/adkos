@@ -441,8 +441,9 @@ While `files` waits for its answer, `users` serves the shell, which asks
   writes](../volume.md#an-older-disk)). `files` asks `users` (`only_read` of
   `idl/volume.adl`) instead of asking it to move the counter, and the shell says
   what that means and asks for the recovery code, as for `out_of_step`. With it
-  the files can be read, every change answers `only_read`, and the accounts
-  stay unavailable (`users unavailable reason=only read`).
+  the files can be read, every change answers `only_read`, and accounts
+  whose password opens them unlock to read their items: `users` then keeps the counts of wrong passwords in
+  memory, going on from those on the disk.
 - `failed`: the disk could not be set up or opened (a refused volume, a TPM
   error); the shell goes on without it. When `files` refuses a volume that
   `users` opened before the boot counter moves (not sealed, or with a header

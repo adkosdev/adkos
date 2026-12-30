@@ -12,15 +12,15 @@ use adkos_crypto::Secret;
 use adkos_vault::header::{Header, SECRET, Secret32};
 use adkos_wire as wire;
 
-use super::{Disk, Failure, Machine, NO_STORAGE, Storage, VolumeDesk, answers, release};
+use super::{
+    Disk, Failure, Machine, NO_STORAGE, NOT_RAISED, Storage, VolumeDesk, answers, release,
+};
+use crate::account_desk::ONLY_READ;
 use crate::chip::{Chip, MachineSecret};
 use crate::{MAX_MESSAGE, seal as sealing, volume};
 
 /// The volume records another epoch than the boot counter's.
 pub(super) const OUT_OF_STEP: Failure = "out of step";
-/// The volume cannot record the boot counter, so nothing is written in it, and
-/// no account opens: the count of its wrong passwords could not be kept.
-pub(super) const ONLY_READ: Failure = "only read";
 
 /// A volume whose key `files` has and does not serve yet.
 pub(super) struct Pending {
@@ -159,8 +159,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     }
 
     /// Answers the `request` of `files` to serve the volume to be read only, and
-    /// opens the disk so. No account opens in it. The TPM is capped as on any
-    /// other boot, and drops the seals that a header the disk took replaced.
+    /// opens the disk so. Accounts open in it to be read, but under a release
+    /// whose raise it leaves for another boot. The TPM is capped as on any
+    /// other, and drops the seals that a header the disk took replaced.
     fn serve_to_read(
         &mut self,
         request: &wire::Header,
@@ -174,14 +175,16 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         }
         let sealed = seal_of(&pending.header);
         let auth = pending.auth.as_ref().map_or(&[][..], |auth| auth.expose());
-        if let Err(failure) = pending.machine.and_then(|_| self.cap(&sealed, auth)) {
-            self.desk.system.say(format_args!(
-                "users warning the tpm may still release the disk secret reason={failure}"
-            ));
-        }
-        self.release_lags = false;
+        let machine = pending
+            .machine
+            .and_then(|machine| self.cap(&sealed, auth).map(|()| machine));
+        let machine = match pending.raise {
+            Some(_) => machine.and(Err(NOT_RAISED)),
+            None => release::unless_older(pending.older, machine),
+        };
+        self.desk.only_read();
         let header = if kept { pending.before } else { pending.header };
-        self.finish(Disk::Open(header), Err(ONLY_READ));
+        self.finish(Disk::Open(header), machine);
         if !kept && !pending.older {
             self.remove_replaced_revocation();
         }

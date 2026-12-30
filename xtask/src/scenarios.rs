@@ -5288,9 +5288,9 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 }
 
 /// A disk that starts to refuse every write opens to be read, once the person
-/// types its recovery code: the files are there, nothing changes them, no
-/// account opens and the boot counter stays, so the disk opens with its password
-/// alone, account and all, once it takes writes again.
+/// types its recovery code: the files are there, an account's too, nothing
+/// changes them and the boot counter stays, so the disk opens with its password
+/// alone once it takes writes again.
 fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -5302,6 +5302,9 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     first.expect(SHELL_READY)?;
     first.type_serial("set /note text=kept\rget /note\r")?;
     first.expect(&format!("{SHELL_SAYS}kept"))?;
+    unlocks_the_first_user(&mut first)?;
+    first.type_serial("set ~/note text=hers\rget ~/note\r")?;
+    first.expect(&format!("{SHELL_SAYS}hers"))?;
     drop(first);
     let error = qemu::DiskError {
         write: true,
@@ -5316,13 +5319,15 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     worn.type_serial(&format!("{code}\r"))?;
     worn.expect("adkos: process 9 says disk open")?;
     worn.sees("adkos: process 14 says files serves the volume to be read only")?;
-    worn.sees("adkos: process 18 says users unavailable reason=only read")?;
+    worn.sees("adkos: process 18 says users ok tpm=yes")?;
     worn.expect(SHELL_READY)?;
     worn.type_serial("get /note\rset /new text=lost\r")?;
     worn.expect(&format!("{SHELL_SAYS}kept"))?;
     worn.expect("the volume takes no changes")?;
-    worn.type_serial(&format!("unlock user ana\r{DISK_PASSWORD}\r"))?;
-    worn.expect("no account opens on this boot")?;
+    unlocks_the_first_user(&mut worn)?;
+    worn.type_serial("get ~/note\rset ~/new text=lost\r")?;
+    worn.expect(&format!("{SHELL_SAYS}hers"))?;
+    worn.expect("on this boot it can only be read")?;
     drop(worn);
     let mut again = machine.boot()?;
     opens_the_disk(&mut again, DISK_PASSWORD)?;
