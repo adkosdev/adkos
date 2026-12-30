@@ -319,8 +319,10 @@ fn the_first_request_fixes_the_level_of_a_channel() {
         Accepted::Hello(Err(status::LATE_HELLO))
     );
     assert_eq!(session.speak(levels(1, 1)), Ok(3));
+    assert_eq!(session.level(), Some(3));
 
     let mut silent = Session::default();
+    assert_eq!(silent.level(), None);
     assert_eq!(silent.accept(7, &[], LEVELS), Accepted::Serve(1));
     assert_eq!(
         silent.accept(control::HELLO, &bytes[..len], LEVELS),
