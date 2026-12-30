@@ -423,12 +423,17 @@ impl Deferred {
 }
 
 /// Sends `answer` to `request`, on the lane when the request came on it.
-fn respond(client: &Client, request: &Header, carried: bool, answer: Result<Outcome<'_>, u32>) {
+fn respond(
+    client: &Client,
+    (request, level): (&Header, u32),
+    carried: bool,
+    answer: Result<Outcome<'_>, u32>,
+) {
     if request.transaction == 0 {
         return;
     }
     let mut bytes = [0; MAX_MESSAGE];
-    let Ok(len) = serve::encode(request, answer, &mut bytes) else {
+    let Ok(len) = serve::encode(request, answer, (level, &mut bytes)) else {
         return;
     };
     #[expect(
@@ -446,7 +451,7 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
         let Some(wait) = client.pending else {
             continue;
         };
-        let levels = socket::speaks(socket::SINCE);
+        let levels = socket::speaks::<{ socket::SINCE }>();
         let Ok(level) = client.session.speak(levels) else {
             client.pending = None;
             continue;
@@ -461,7 +466,7 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
             client.pending = None;
             respond(
                 client,
-                &wait.header,
+                (&wait.header, level),
                 wait.carried,
                 answer.map_err(Failure::value),
             );
@@ -614,11 +619,11 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         return Served::Busy;
     };
     let session = &mut clients[index].session;
-    let levels = socket::speaks(socket::SINCE);
+    let levels = socket::speaks::<{ socket::SINCE }>();
     let level = if carried {
         session
             .speak(levels)
-            .inspect_err(|code| respond(&clients[index], &header, carried, Err(*code)))
+            .inspect_err(|code| respond(&clients[index], (&header, 0), carried, Err(*code)))
             .ok()
     } else {
         protocol::accept(channel, session, &header, body, levels).unwrap_or(None)
@@ -641,7 +646,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
                 Err(_) => status::BAD_MESSAGE,
                 Ok(_) => Failure::Refused.value(),
             };
-            respond(client, &header, carried, Err(code));
+            respond(client, (&header, level), carried, Err(code));
             return Served::Busy;
         }
     };
@@ -668,7 +673,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     };
     respond(
         &clients[index],
-        &header,
+        (&header, level),
         carried,
         answer.map_err(Failure::value),
     );

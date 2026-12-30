@@ -16,7 +16,7 @@ use crate::account::{
     NewDiskCodeResponse, PasswordResponse, RenewRecoveryResponse, ResealResponse, SetResponse,
     SetupResponse, UnlockResponse,
 };
-use crate::client::{self, Client};
+use crate::client::{self, Asked, Client};
 use crate::{Error, refusal};
 
 type Failure = &'static str;
@@ -57,23 +57,24 @@ pub fn answer_message(
     if header.kind != Kind::Request {
         return Ok(());
     }
-    let levels = account::speaks(account::SINCE);
+    let levels = account::speaks::<{ account::SINCE }>();
     let level = match session.accept(header.method, body, levels) {
         Accepted::Serve(level) => level,
+        Accepted::Hello(_) if header.transaction == 0 => return Ok(()),
         Accepted::Hello(agreed) => {
-            return send(client, header, agreed.as_ref().map_err(|code| *code));
+            return send(client, (header, 0), agreed.as_ref().map_err(|code| *code));
         }
     };
     let answer = match Request::decode(header, body, &[], level) {
         Ok(request) => serve(&request),
         Err(_) if header.transaction == 0 => return Ok(()),
-        Err(wire::Error::Method) => return fail(client, header, status::UNKNOWN_METHOD),
-        Err(_) => return fail(client, header, status::BAD_MESSAGE),
+        Err(wire::Error::Method) => return fail(client, (header, level), status::UNKNOWN_METHOD),
+        Err(_) => return fail(client, (header, level), status::BAD_MESSAGE),
     };
     let sent = if header.transaction == 0 {
         Ok(false)
     } else {
-        reply(client, header, &answer).map(|()| true)
+        reply(client, (header, level), &answer).map(|()| true)
     };
     if let Ok(Answer::Claimed(_, session) | Answer::Session(session)) = answer
         && sent != Ok(true)
@@ -86,7 +87,7 @@ pub fn answer_message(
 /// Sends `answer` to `request` in its wire form; of a failure, only its code.
 fn reply(
     client: &impl Client,
-    request: &Header,
+    request: Asked<'_>,
     answer: &Result<Answer, Failure>,
 ) -> Result<(), Error> {
     let answer = match answer {
@@ -151,16 +152,16 @@ fn reply(
     }
 }
 
-fn fail(client: &impl Client, request: &Header, code: u32) -> Result<(), Error> {
+fn fail(client: &impl Client, request: Asked<'_>, code: u32) -> Result<(), Error> {
     send::<u32>(client, request, Err(code))
 }
 
 fn send<'a, T: Wire<'a>>(
     client: &impl Client,
-    request: &Header,
+    (request, level): Asked<'_>,
     result: Result<&T, u32>,
 ) -> Result<(), Error> {
-    client::answer(client, request, result, account::SINCE)
+    client::answer(client, request, result, level)
 }
 
 #[cfg(test)]

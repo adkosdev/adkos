@@ -137,11 +137,12 @@ impl<'g, L: Lender> Lent<'g, L> {
             return;
         }
         let (session, speaks) = match header.protocol {
-            program::PROTOCOL => (&mut self.program, program::speaks(program::SINCE)),
-            socket::PROTOCOL => (&mut self.sockets, socket::speaks(socket::SINCE)),
+            program::PROTOCOL => (&mut self.program, program::speaks::<{ program::SINCE }>()),
+            socket::PROTOCOL => (&mut self.sockets, socket::speaks::<{ socket::SINCE }>()),
             _ => return,
         };
         match session.accept(header.method, body, speaks) {
+            Accepted::Hello(_) if header.transaction == 0 => {}
             Accepted::Hello(agreed) => {
                 self.tell(&header, agreed.as_ref().map_err(|code| *code), 0);
             }
@@ -168,7 +169,7 @@ impl<'g, L: Lender> Lent<'g, L> {
             Ok(_) => Err(status::UNKNOWN_METHOD),
             Err(error) => Err(undecoded(error)),
         };
-        self.hand(header, lent, |object| {
+        self.hand((header, level), lent, |object| {
             program::LentResponse::default().with_object(object)
         });
     }
@@ -198,7 +199,7 @@ impl<'g, L: Lender> Lent<'g, L> {
             Ok(_) => Err(refused),
             Err(error) => Err(undecoded(error)),
         };
-        self.hand(header, lent, |channel| {
+        self.hand((header, level), lent, |channel| {
             socket::NetworkResponse::default().with_channel(channel)
         });
     }
@@ -207,14 +208,14 @@ impl<'g, L: Lender> Lent<'g, L> {
     /// closes the handle if it does not reach the program.
     fn hand<'a, T: Wire<'a>, H>(
         &self,
-        header: &Header,
+        (header, level): (&Header, u32),
         lent: Result<u64, u32>,
         response: impl FnOnce(Handle<H>) -> T,
     ) {
         match lent {
             Ok(handle) => {
                 let response = response(Handle::new(handle));
-                if header.transaction == 0 || self.answer(header, Ok(&response), 0).is_err() {
+                if header.transaction == 0 || self.answer(header, Ok(&response), level).is_err() {
                     self.lender.release(handle);
                 }
             }

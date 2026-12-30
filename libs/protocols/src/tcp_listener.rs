@@ -27,15 +27,11 @@ pub const SINCE: u32 = 0;
 /// The lowest API level still safe to serve.
 pub const FLOOR: u32 = 0;
 
-/// What a server of this protocol speaks that knows its levels up to `max`.
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
 #[must_use]
-pub const fn speaks(max: u32) -> wire::control::Speaks<'static> {
-    wire::control::Speaks {
-        first: SINCE,
-        floor: FLOOR,
-        max,
-        name: None,
-    }
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
 }
 
 pub const MAX_IP: usize = 16;

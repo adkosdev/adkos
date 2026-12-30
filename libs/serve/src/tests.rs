@@ -296,7 +296,7 @@ fn every_socket_outcome_encodes() {
     ];
     let mut bytes = [0; adkos_wire::MAX_MESSAGE];
     for outcome in outcomes {
-        let len = encode(&header, outcome, &mut bytes).unwrap();
+        let len = encode(&header, outcome, (socket::SINCE, &mut bytes)).unwrap();
         let (replied, body) = Header::decode(&bytes[..len]).unwrap();
         assert_eq!(replied.transaction, 1);
         if let Err(code) = outcome {

@@ -121,7 +121,7 @@ fn look_at(
 fn serve(attached: &Attached) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let mut session = protocol::Session::default();
-    let levels = install::speaks(install::SINCE);
+    let levels = install::speaks::<{ install::SINCE }>();
     loop {
         let Ok((header, body, moved)) = protocol::wait_message(SHELL, &mut buffer) else {
             return 0;

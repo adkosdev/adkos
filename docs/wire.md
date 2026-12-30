@@ -105,7 +105,9 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   that servers answer: a `hello` that reaches no higher gets `0xFFFF_0002`,
   and so does any request of a client that sent none, if the first level is
   below the floor. A server takes its floor from the generated
-  `speaks(<highest level it knows>)`.
+  `speaks::<HIGHEST>()`, with the highest level it knows. That does not
+  compile while the server knows none above the floor, and `Request::decode`
+  refuses a lower level by itself.
 - **Layout by level.** Fields are only ever added at the end of a struct or a
   parameter list, with a higher `@since`. At level L a field from a later
   level is left out when encoding and takes its default value when decoding.

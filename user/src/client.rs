@@ -11,6 +11,9 @@ use crate::{Error, MAX_MESSAGE};
 /// handle it carried.
 pub type Message<'b> = (Header, &'b [u8], Option<u64>);
 
+/// A request and the level its answer is encoded at.
+pub(crate) type Asked<'a> = (&'a Header, u32);
+
 /// The other end of the channel a request came on.
 pub trait Client {
     /// Sends `message`. A `handle` that goes with it stays here when this

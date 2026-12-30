@@ -57,7 +57,7 @@ fn hello(buffer: &mut [u8; MAX_MESSAGE]) -> Option<u32> {
     if header.kind != Kind::Request || header.protocol != echo::PROTOCOL || header.method != HELLO {
         return None;
     }
-    let levels = echo::speaks(echo::SINCE);
+    let levels = echo::speaks::<{ echo::SINCE }>();
     let Accepted::Hello(agreed) = Session::default().accept(HELLO, body, levels) else {
         return None;
     };

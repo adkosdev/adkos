@@ -246,4 +246,12 @@ fn a_channel_agrees_its_level_once() {
     let asker = Asker::default();
     answer_message(&asker, &mut session, (&header, &hello), unserved).unwrap();
     assert_eq!(asker.error(), status::LATE_HELLO);
+
+    let asker = Asker::default();
+    let one_way = Header {
+        transaction: 0,
+        ..header
+    };
+    answer_message(&asker, &mut session, (&one_way, &hello), unserved).unwrap();
+    assert!(asker.got.borrow().is_empty());
 }

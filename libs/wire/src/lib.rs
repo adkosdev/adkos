@@ -207,6 +207,28 @@ pub mod control {
         pub name: Option<&'n str>,
     }
 
+    impl<'n> Speaks<'n> {
+        /// The levels `FLOOR` to `MAX` of a protocol whose first is `FIRST`,
+        /// which must be in order for this to compile.
+        #[must_use]
+        pub const fn levels<const FIRST: u32, const FLOOR: u32, const MAX: u32>(
+            name: Option<&'n str>,
+        ) -> Self {
+            const {
+                assert!(
+                    FIRST <= FLOOR && FLOOR <= MAX,
+                    "the server knows no level that is still safe to serve"
+                );
+            }
+            Self {
+                first: FIRST,
+                floor: FLOOR,
+                max: MAX,
+                name,
+            }
+        }
+    }
+
     impl Hello<'_> {
         /// The highest level in both ranges, which a server answers with.
         #[must_use]
@@ -261,6 +283,12 @@ pub mod control {
                 });
             self.level = agreed.ok().map(|welcome| welcome.level);
             Accepted::Hello(agreed)
+        }
+
+        /// The channel's level, once its first request fixed it.
+        #[must_use]
+        pub const fn level(&self) -> Option<u32> {
+            self.level
         }
 
         /// The channel's level, fixing it at the protocol's first level if no

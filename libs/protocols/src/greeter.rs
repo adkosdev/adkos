@@ -24,15 +24,11 @@ pub const FLOOR: u32 = 1;
 /// before they serve anything.
 pub const NAME: &str = "dev.adkos.example.greeter";
 
-/// What a server of this protocol speaks that knows its levels up to `max`.
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
 #[must_use]
-pub const fn speaks(max: u32) -> wire::control::Speaks<'static> {
-    wire::control::Speaks {
-        first: SINCE,
-        floor: FLOOR,
-        max,
-        name: Some(NAME),
-    }
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(Some(NAME))
 }
 
 /// Says hello back.

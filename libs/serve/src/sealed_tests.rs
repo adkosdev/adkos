@@ -73,7 +73,13 @@ impl<'d> Service<'d> {
             transaction: 9,
         };
         let asked = (&header, request);
-        let len = answer(&mut self.files, &mut self.lent, asked, &mut self.bytes).unwrap();
+        let len = answer(
+            &mut self.files,
+            &mut self.lent,
+            asked,
+            (sealed::SINCE, &mut self.bytes),
+        )
+        .unwrap();
         let (head, body) = Header::decode(&self.bytes[..len]).unwrap();
         assert_eq!((head.method, head.transaction), (request.method(), 9));
         if head.kind == adkos_wire::Kind::Error {
