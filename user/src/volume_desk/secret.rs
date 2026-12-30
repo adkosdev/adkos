@@ -39,16 +39,6 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         tpm.mode()
     }
 
-    /// A record of the measured boot the machine secret `sealed` was sealed
-    /// in: the hash of its bank and PCRs 4 and 7 there, the loader the
-    /// firmware ran and the Secure Boot state; `None` without a TPM.
-    pub(super) fn boot_record(&mut self, sealed: &[u8]) -> Result<Option<Vec<u8>>, Failure> {
-        let (Some(tpm), Some(blob)) = (self.tpm.as_mut(), adkos_tpm::unpin(sealed)) else {
-            return Ok(None);
-        };
-        tpm.boot_record(blob.profile.hash).map(Some)
-    }
-
     /// A new machine secret for a seal: random with a TPM, and all zeros
     /// without one, where nothing seals it.
     pub(super) fn new_machine_secret(&mut self) -> Result<MachineSecret, Failure> {
@@ -62,7 +52,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// a new [revocation index](Self::define_revocation) and to the release
     /// index (see [TPM hardening](../../../docs/tpm.md#rollback)): the one the
     /// `old` seal's writer writes, as it stands, when this TPM holds it, or
-    /// else one a [new writer](Self::new_writer) writes.
+    /// else one a [new writer](Self::new_writer) writes. When `old` names the
+    /// boot it must be made on, a device on the TPM's bus that answers another
+    /// one gets no seal.
     pub(super) fn fresh(
         &mut self,
         machine: MachineSecret,
@@ -70,16 +62,16 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         header: &Header,
         old: Option<OldSeal<'_>>,
     ) -> Result<Seal, Failure> {
-        let Some(tpm) = self.tpm.as_mut() else {
+        if self.tpm.is_none() {
             return Ok(Seal {
                 machine,
                 sealed: SealedBlob::default(),
                 writer: None,
                 revocation: 0,
-                mode: Mode::Strict,
+                boot: None,
             });
-        };
-        let boot = tpm.sealable()?;
+        }
+        let same_boot = old.as_ref().and_then(|old| old.boot);
         let kept = match old {
             Some(old) => self
                 .kept_writer(&old)?
@@ -89,21 +81,41 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         if let Some((kept, _)) = &kept {
             self.release_lags = self.desk.system.enforced_release() != Some(kept.values);
         }
+        let bank = kept.as_ref().and_then(|(_, pinned)| pinned.as_ref());
+        let bank = bank.map(|pinned| pinned.profile.hash);
+        let boot = self.tpm.as_mut().ok_or("gone")?.sealable(bank, false)?;
+        if same_boot.is_some_and(|recorded| !boot.may_be(recorded)) {
+            return Err("tampered");
+        }
         let (writer, proved) = match kept {
             Some((kept, pinned)) => (kept, pinned.ok_or(NOT_HELD)?),
             None => self.proved_writer(boot.hash, boot.mode)?,
         };
-        let revocation = self.define_revocation(header, &writer, &proved)?;
+        self.seal_with((machine, auth), boot, header, writer, &proved)
+    }
+
+    /// The `machine` secret of the volume with `header`, sealed with `auth` to
+    /// `boot`, to the release index that `writer` writes and to a new
+    /// [revocation index](Self::define_revocation), under the `proved` primary.
+    pub(super) fn seal_with(
+        &mut self,
+        (machine, auth): (MachineSecret, &[u8]),
+        boot: Sealable,
+        header: &Header,
+        writer: Writer,
+        proved: &Pinned,
+    ) -> Result<Seal, Failure> {
+        let revocation = self.define_revocation(header, &writer, proved)?;
         let required = revocation.required(&writer.name, writer.values, 0);
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let sealed = tpm.seal((&machine, auth), &boot, required, None, &proved)?;
+        let sealed = tpm.seal((&machine, auth), &boot, required, None, proved)?;
         self.pinned = Pinned::of(&sealed.blob);
         Ok(Seal {
             machine,
             sealed,
             writer: Some(writer),
             revocation: revocation.number,
-            mode: boot.mode,
+            boot: Some(boot),
         })
     }
 
@@ -112,7 +124,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// does not (see [`Chip::writer_release`]), so a new writer replaces it.
     /// Any other failure is answered, so the reseal fails and can be tried
     /// again rather than drop the key the firmware may trust.
-    fn kept_writer(&mut self, old: &OldSeal<'_>) -> Result<Option<Writer>, Failure> {
+    pub(super) fn kept_writer(&mut self, old: &OldSeal<'_>) -> Result<Option<Writer>, Failure> {
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         match tpm.writer_release(old.sealed, old.writer) {
             Ok(values) => Ok(Some(Writer {
@@ -187,33 +199,23 @@ pub(super) fn seal_slots(
     (values, raised): ((u64, u64), Option<(u64, u64)>),
     pinned: &Pinned,
 ) -> Result<Header, Failure> {
-    let boot = same_mode(
-        tpm.sealable()?,
-        sealing::mode_value(header.record(RecordKind::Mode, 0)),
-    )?;
+    let boot = tpm.sealable(Some(pinned.profile.hash), false)?;
     let profile = header.tpm_profile().ok_or("tampered")?;
     let revocation = Revocation::of(header, &profile);
     let mut changed = header.clone();
     for slot in header.slots(RecordKind::TpmPassword) {
         let auth = header.slot_auth(slot.id(), machine).ok_or("tampered")?;
-        let bit = slot.sealed().ok_or("tampered")?.bit;
-        let required = revocation.required(writer, values, bit);
+        let kept = slot.sealed().ok_or("tampered")?;
+        let required = revocation.required(writer, values, kept.bit);
+        if !boot.is_sealed_by(&kept.branches, required) {
+            return Err("tampered");
+        }
         let sealed = tpm.seal((machine, auth.expose()), &boot, required, raised, pinned)?;
         sealing::slot(&sealed.blob, sealed.branches)
             .and_then(|sealed| changed.seal_again(slot.id(), sealed))
             .ok_or("corrupt seal")?;
     }
     Ok(changed)
-}
-
-/// `boot`, when it measured the mode the volume header `recorded`; a
-/// header can only be sealed again in its own mode.
-fn same_mode(boot: Sealable, recorded: Option<u8>) -> Result<Sealable, Failure> {
-    if recorded == Some(boot.mode.value()) {
-        Ok(boot)
-    } else {
-        Err("tampered")
-    }
 }
 
 /// The boot counter for a volume sealed again, and whether the volume

@@ -3,7 +3,6 @@
 //!
 //! Attack: pending AUD-2, account logic moved to a library with host tests
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
 pub use adkos_protocols::account::*;
@@ -52,13 +51,26 @@ pub const fn reason(failure: Failure) -> &'static str {
         Failure::StorageCorrupt => "storage corrupt",
         Failure::NoStorage => "no storage: the files service has ended; its last line says why",
         Failure::Unavailable => "unavailable",
-        Failure::WeakPassword => "weak password, use eight characters with letters and digits",
+        Failure::WeakPassword => {
+            "weak password, use eight characters with letters and digits, or fourteen letters, not a common word"
+        }
+        Failure::ShortWithoutTpm => {
+            "without a tpm the disk password needs fourteen characters: several words do"
+        }
         Failure::TpmChanged => "tpm changed, type the recovery code",
         Failure::BootOptions => {
             "boot options keep the tpm secret: remove them or type the recovery code"
         }
         Failure::Reseal => "tpm changed, the disk recovery code seals the disk again",
         Failure::FirstUnlock => "first unlock, set a password",
+        Failure::OutOfStep => "the disk is not as this machine left it",
+        Failure::OnlyRead => {
+            "the disk takes no writes, or refused its new seal: on this boot it can only be read"
+        }
+        Failure::WrongCode => "that is not the end of the code",
+        Failure::OpenedByCode => {
+            "the disk was opened with its recovery code, so the tpm keeps its secret: restart and type the disk password, or forgot if nobody knows it"
+        }
         _ => "unknown failure",
     }
 }
@@ -85,9 +97,9 @@ pub const MAX_PAGES: u32 = if cfg!(miri) { 1 << 8 } else { 1 << 16 };
 /// whether more follow, and `remove` removes one. It asks for [`MAX_PAGES`]
 /// pages at most, whatever the service that lists them answers: false says
 /// that a page without names promised more, or that more followed the last.
-pub fn remove_all<E>(
-    mut first: impl FnMut() -> Result<(Vec<String>, bool), E>,
-    mut remove: impl FnMut(&str) -> Result<(), E>,
+pub fn remove_all<N, E>(
+    mut first: impl FnMut() -> Result<(Vec<N>, bool), E>,
+    mut remove: impl FnMut(&N) -> Result<(), E>,
 ) -> Result<bool, E> {
     for _ in 0..MAX_PAGES {
         let (names, more) = first()?;

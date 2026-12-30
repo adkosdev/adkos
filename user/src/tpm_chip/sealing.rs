@@ -126,14 +126,26 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         })
     }
 
-    /// The bank [`Self::bank`] picks, PCRs 4, 7 and 12 there and the mode
-    /// the loader measured, when this boot may seal: PCR 15 is not extended
-    /// yet, there are no boot options, and PCRs 4 and 12 were measured,
-    /// since another system could reach unmeasured values.
-    pub(super) fn sealable(&mut self) -> Result<Sealable, Failure> {
-        let (hash, [manager, secure, measured, options, _, cap]) = self.bank()?;
-        if cap.iter().any(|&byte| byte != 0) {
-            return Err("pcr 15 in use");
+    /// The `bank`, or the one [`Self::bank`] picks, PCRs 4, 7 and 12 there and
+    /// the mode the loader measured, when this boot may seal: PCR 15 is
+    /// extended only when it `is_capped`, there are no boot options, and PCRs
+    /// 4 and 12 were measured, since another system could reach unmeasured
+    /// values.
+    pub(super) fn sealable(
+        &mut self,
+        bank: Option<Hash>,
+        is_capped: bool,
+    ) -> Result<Sealable, Failure> {
+        let (hash, [manager, secure, measured, options, _, cap]) = match bank {
+            Some(hash) => (hash, self.pcrs(hash)?),
+            None => self.bank()?,
+        };
+        if cap.iter().any(|&byte| byte != 0) != is_capped {
+            return Err(if is_capped {
+                "not capped"
+            } else {
+                "pcr 15 in use"
+            });
         }
         let mode = self.installed_mode(hash, &options)?;
         if [&manager, &measured]

@@ -1,6 +1,6 @@
 //! A disk in memory, for a volume built or checked without a disk.
 //!
-//! Attack: `fuzz serve_file`
+//! Attack: `fuzz serve_directory`
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;

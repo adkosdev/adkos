@@ -23,8 +23,8 @@ pub trait Channels {
     /// Lets a message to `channel` bring at most `most` handles.
     fn limit(&self, channel: u64, most: usize);
     /// Waits until one of `channels` holds a message or is closed, and says
-    /// which.
-    fn ready(&self, channels: &[u64]) -> Result<usize, Error>;
+    /// which; `None` once the clock reaches `until`.
+    fn ready(&self, channels: &[u64], until: u64) -> Result<Option<usize>, Error>;
     /// The message on `channel`, which [`Self::ready`] named, with the handle
     /// it carried. It waits for nothing, so no session holds the others.
     fn receive<'b>(
@@ -40,16 +40,20 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// account. The buffer is wiped after each message, which may carry a
     /// password or an item's text, and so is the stack that answering it
     /// used, where keys were moved and hashed. All that a request makes `users`
-    /// wait for is bounded together, however many answers it takes.
+    /// wait for is bounded together, however many answers it takes. In between,
+    /// the volume is anchored when it is due.
     pub fn serve(&mut self, channels: &impl Channels, shell: u64) {
         channels.limit(shell, MESSAGE_HANDLES);
         let mut buffer = Secret::new([0; MAX_MESSAGE]);
         let mut wire = protocol::Session::default();
         loop {
+            then_wiped(|| protocol::within(patience::VOLUME, || self.anchor_if_due()));
             let sessions = self.desk.sessions().iter().map(|session| session.channel);
             let open: Vec<_> = core::iter::once(shell).chain(sessions).collect();
-            let Ok(ready) = channels.ready(&open) else {
-                return;
+            let ready = match channels.ready(&open, self.next_anchor_check()) {
+                Ok(Some(ready)) => ready,
+                Ok(None) => continue,
+                Err(_) => return,
             };
             let answer = || match ready.checked_sub(1) {
                 None => {

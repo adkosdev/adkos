@@ -61,22 +61,29 @@ impl Header {
         self.password_slots(NO_ACCOUNT).into_iter().next()
     }
 
-    /// Checks that `typed` opens a slot only the machine's owner holds: the
-    /// recovery slot when it has the shape of a code, or the disk's password
-    /// slot with the `machine` secret. A server's disk secret, typed at every
-    /// boot, has the shape of a code too, so it proves nothing.
+    /// The volume key, when `typed` opens a slot only the machine's owner
+    /// holds: the recovery slot when it has the shape of a code, or the disk's
+    /// password slot with the `machine` secret. A server's disk secret, typed
+    /// at every boot, has the shape of a code too, so it proves nothing.
     ///
     /// # Errors
     ///
     /// [`Refused::NoMemory`] when `typed` was never checked.
-    pub fn proves_owner(&self, typed: &[u8], machine: &Secret32) -> Result<(), Refused> {
+    pub fn owner_key(&self, typed: &[u8], machine: &Secret32) -> Result<Secret<Key>, Refused> {
         let key = if let Some(code) = parse_code(typed) {
             self.recover(code.expose())
         } else {
             let slot = self.disk_slot().ok_or(Refused::Wrong)?;
             slot.volume_key(&slot.stretch(typed)?, slot.needed(machine))
         };
-        key.map(drop).ok_or(Refused::Wrong)
+        key.ok_or(Refused::Wrong)
+    }
+
+    /// Removes every recovery slot.
+    pub fn remove_recovery_slots(&mut self) {
+        for slot in self.slots(Kind::Recovery) {
+            self.remove_slot(slot.id());
+        }
     }
 
     /// Removes every password slot, with the records of their auth values.
@@ -153,13 +160,16 @@ mod tests {
         let header = header();
         let text = code_text(&CODE);
         let other = code_text(&[6; SECRET]);
-        assert_eq!(header.proves_owner(TYPED, &machine()), Ok(()));
-        assert_eq!(header.proves_owner(text.expose(), &machine()), Ok(()));
+        let key = |typed: &[u8], machine: Secret32| {
+            let key = header.owner_key(typed, &machine);
+            key.map(|key| *key.expose())
+        };
+        assert_eq!(key(TYPED, machine()), Ok(KEY));
+        assert_eq!(key(text.expose(), machine()), Ok(KEY));
         let wrong = Err(Refused::Wrong);
-        assert_eq!(header.proves_owner(other.expose(), &machine()), wrong);
-        assert_eq!(header.proves_owner(b"hunter43", &machine()), wrong);
-        let machine = Secret::new([4; SECRET]);
-        assert_eq!(header.proves_owner(TYPED, &machine), wrong);
+        assert_eq!(key(other.expose(), machine()), wrong);
+        assert_eq!(key(b"hunter43", machine()), wrong);
+        assert_eq!(key(TYPED, Secret::new([4; SECRET])), wrong);
     }
 
     #[test]
@@ -176,10 +186,8 @@ mod tests {
         let slot = header.disk_slot().unwrap();
         let typed = slot.stretch(secret.expose()).unwrap();
         assert_eq!(slot.volume_key(&typed, None).unwrap().expose(), &KEY);
-        assert_eq!(
-            header.proves_owner(secret.expose(), &machine()),
-            Err(Refused::Wrong)
-        );
+        let refused = header.owner_key(secret.expose(), &machine());
+        assert_eq!(refused.err(), Some(Refused::Wrong));
     }
 
     #[test]
@@ -191,9 +199,20 @@ mod tests {
         assert_eq!(claimed.recover(&CODE).unwrap().expose(), &KEY);
         header.remove_password_slots();
         assert!(header.disk_slot().is_none());
-        assert_eq!(header.proves_owner(TYPED, &machine()), Err(Refused::Wrong));
+        let refused = header.owner_key(TYPED, &machine());
+        assert_eq!(refused.err(), Some(Refused::Wrong));
         assert_eq!(header.recover(&CODE).unwrap().expose(), &KEY);
         assert!(header.recover(&[6; SECRET]).is_none());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Argon2id takes too long")]
+    fn without_its_recovery_slots_only_the_password_opens_a_volume() {
+        let mut header = header();
+        header.remove_recovery_slots();
+        assert!(header.recover(&CODE).is_none());
+        let key = header.owner_key(TYPED, &machine()).ok().unwrap();
+        assert_eq!(key.expose(), &KEY);
     }
 
     #[test]
@@ -208,7 +227,8 @@ mod tests {
         header.wrap_slot(&new, &factor, &KEY, &RANDOM).unwrap();
         let slot = header.disk_slot().unwrap();
         assert!(slot.needed(&machine()).is_none());
-        assert_eq!(header.proves_owner(TYPED, &machine()), Ok(()));
+        let key = header.owner_key(TYPED, &machine()).ok().unwrap();
+        assert_eq!(key.expose(), &KEY);
         header.remove_password_slots();
         assert!(header.disk_slot().is_none());
     }

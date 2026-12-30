@@ -106,3 +106,19 @@ fn a_producer_stalled_mid_message_never_hides_a_published_one() {
     assert_eq!(out[..len], bytes[..len]);
     assert_eq!(ring.pop(&mut out), None);
 }
+
+#[kani::proof]
+#[kani::unwind(9)]
+fn a_message_taken_back_leaves_the_ring_as_it_was() {
+    let start: u32 = kani::any();
+    let words: [AtomicU32; WORDS] = shared_words(start, 0, start, || 0);
+    let Some(ring) = Ring::new(&words) else {
+        return;
+    };
+    let (stale, len) = message();
+    assert_eq!(ring.push_and_tell(&stale[..len], || Err(())), Err(()));
+    assert_eq!(words[HEAD].load(Ordering::Relaxed), start);
+    assert_eq!(words[LOCK].load(Ordering::Relaxed), 0);
+    let mut out = [0; LONGEST];
+    assert_eq!(ring.pop(&mut out), None);
+}

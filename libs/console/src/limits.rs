@@ -13,7 +13,7 @@ use zeroize::Zeroize;
 
 use super::{
     Ahead, Cell, DEFAULT, Editor, Grid, MAX_AHEAD, MAX_COLUMNS, MAX_LINE, MAX_ROWS, MAX_VALUES,
-    Screen,
+    Missed, Screen,
 };
 
 /// A screen that only checks every draw lands inside the grid it serves.
@@ -121,22 +121,24 @@ fn an_edited_line_stops_at_max_line() {
     for _ in 0..MAX_LINE {
         assert!(!editor.key(b'a', &mut echo));
     }
-    assert_eq!(editor.line().len(), MAX_LINE);
+    assert_eq!((editor.line().len(), editor.missed()), (MAX_LINE, None));
     let mut echoed = 0;
     for count in [1, 10 * MAX_LINE, millions] {
         for _ in 0..count {
             assert!(!editor.key(b'b', &mut |bytes: &[u8]| echoed += bytes.len()));
         }
         assert_eq!(editor.line(), &[b'a'; MAX_LINE][..], "{count}");
+        assert_eq!(editor.missed(), Some(Missed::End));
     }
     assert_eq!(echoed, 0);
     assert!(!editor.key(0x7f, &mut echo));
     assert_eq!(editor.line().len(), MAX_LINE - 1);
+    assert_eq!(editor.missed(), Some(Missed::End));
     assert!(editor.key(b'\n', &mut echo));
     editor.finish(true);
     assert!(editor.line().is_empty());
     assert!(!editor.key(b'c', &mut echo));
-    assert_eq!(editor.line(), b"c");
+    assert_eq!((editor.line(), editor.missed()), (&b"c"[..], None));
 }
 
 /// The keys read from `ahead` until `later`, those typed once the program

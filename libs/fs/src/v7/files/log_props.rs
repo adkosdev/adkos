@@ -264,6 +264,38 @@ fn a_volume_to_read_only_shows_what_the_log_has() {
     assert_eq!(disk.operations, before);
 }
 
+/// The disk refuses a commit, at each of its writes, and the volume is then only
+/// read: what it had is there, and nothing more reaches the disk.
+#[test]
+fn a_volume_only_read_after_a_failed_commit_writes_nothing_more() {
+    for left in 0..30 {
+        let mut disk = Disk::default();
+        let mut files = fresh(&mut disk, MIN_BLOCKS);
+        files.create_with("a", &[5; 5000], 1).unwrap();
+        files.volume.device().left = Some(left);
+        let is_recorded = files.record_boot(9, 9).is_ok();
+        files.volume.device().left = None;
+        assert!(!files.is_only_read());
+        files.only_read();
+        assert!(files.is_only_read());
+        let before = files.volume.device().operations;
+        let (a, _) = files.lookup("a").unwrap();
+        let mut content = vec![0; 5001];
+        assert_eq!(files.read(a, 0, &mut content), Ok(5000));
+        assert_eq!(content[..5000], [5; 5000]);
+        assert_eq!(files.write(a, 0, &[1], 2), Err(Error::ReadOnly));
+        assert_eq!(files.create_with("b", &[1], 2), Err(Error::ReadOnly));
+        assert_eq!(files.remove("a", 2), Err(Error::ReadOnly));
+        assert_eq!(files.record_boot(10, 9), Err(Error::ReadOnly));
+        assert_eq!(files.volume.device().operations, before, "{left}");
+        assert!(!after_a_mount(&mut files).is_empty());
+        if is_recorded {
+            return;
+        }
+    }
+    panic!("the commit never went through");
+}
+
 /// Once the log cannot be written nothing says what it has until it is read
 /// again, and the files then have the last operation or not.
 #[test]

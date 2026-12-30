@@ -28,6 +28,8 @@ pub mod install;
 pub mod install_steps;
 pub mod keyboard_controller;
 pub mod lending;
+pub mod lent_files;
+pub mod lent_item;
 pub mod measure;
 pub mod net_steps;
 pub mod own_key;

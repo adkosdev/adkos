@@ -168,33 +168,69 @@ fn each_action_asks_for_its_secrets_and_says_what_was_done() {
             "recovery key for ana:\nnew password for ana:\ntype it again:\nrecovered ana\n".into(),
         ),
     ] {
-        let users = scripted([given]);
+        let recovers = action == Account::Recover;
+        let asked = recovers.then(|| (failed(Failure::WeakPassword), ""));
+        let (answers, passwords): (Vec<_>, Vec<_>) =
+            asked.into_iter().chain([(given, new)]).unzip();
+        let users = scripted(answers);
         let mut unlocked = Unlocked::new(&users);
         let person = on_ana(&mut unlocked, action, typed);
         assert_eq!(person.seen, seen, "{action:?}");
         assert!(person.shown.iter().all(|&shown| !shown), "{action:?}");
-        assert_eq!(
-            *users.calls.borrow(),
-            [call(None, action, typed[0], new)],
-            "{action:?}"
-        );
+        let calls = passwords.iter().map(|new| call(None, action, typed[0], new));
+        assert_eq!(*users.calls.borrow(), calls.collect::<Vec<_>>());
         let opens = (action == Account::Recover).then_some(9);
         assert_eq!(unlocked.of("ana"), opens, "{action:?}");
     }
 }
 
 #[test]
-fn new_passwords_that_differ_ask_nothing_of_the_service() {
+fn new_passwords_that_differ_set_none() {
     for action in [Account::Password, Account::Recover] {
-        let users = scripted([]);
+        let users = scripted([failed(Failure::WeakPassword)]);
         let person = on_ana(
             &mut Unlocked::new(&users),
             action,
             &["old", "fresh", "frosh"],
         );
         assert!(person.seen.ends_with("error: passwords differ\n"));
-        assert!(users.calls.borrow().is_empty());
+        let with_a_new = |(_, call): &(_, String)| call.contains("fresh");
+        assert!(!users.calls.borrow().iter().any(with_a_new));
     }
+}
+
+#[test]
+fn a_recovery_key_opens_an_account_to_read_without_a_new_password() {
+    let users = scripted([session(9)]);
+    let mut unlocked = Unlocked::new(&users);
+    let person = on_ana(&mut unlocked, Account::Recover, &["key"]);
+    assert_eq!(
+        person.seen,
+        "recovery key for ana:\nunlocked ana to read, password unchanged\n"
+    );
+    let asked = [call(None, Account::Recover, "key", "")];
+    assert_eq!(*users.calls.borrow(), asked);
+    assert_eq!(unlocked.of("ana"), Some(9));
+
+    let users = scripted([failed(Failure::WrongPassword)]);
+    let mut unlocked = Unlocked::new(&users);
+    let person = on_ana(&mut unlocked, Account::Recover, &["guess"]);
+    assert!(person.seen.starts_with("recovery key for ana:\nerror: "));
+    assert_eq!(unlocked.of("ana"), None);
+
+    let users = scripted([session(9)]);
+    let mut unlocked = Unlocked::new(&users);
+    let mut person = Person::stuck(&["key"]);
+    let recover = Request {
+        action: Account::Recover,
+        ..ANA
+    };
+    let reply = &mut [0; MAX_MESSAGE];
+    unlocked
+        .user(&recover, Care::default(), reply, &mut person)
+        .unwrap();
+    let told = "error: the keys typed before could not be dropped\nunlocked ana to read";
+    assert!(person.seen.contains(told), "a password typed ahead");
 }
 
 const SET: Action<'static> = Action::Set {
@@ -494,7 +530,8 @@ fn a_disk_asks_until_it_is_open() {
         disk(accounts::Disk::Open),
     ]);
     let person = open(&users, &["guess", "right"]);
-    let asked = "disk locked: type its password or recovery code\n";
+    let asked =
+        "disk locked: type its password or recovery code, or forgot to set a new password\n";
     assert_eq!(
         person.seen,
         format!("{asked}error: wrong password\n{asked}disk open\n")
@@ -506,6 +543,68 @@ fn a_disk_asks_until_it_is_open() {
 }
 
 #[test]
+fn a_disk_that_takes_no_writes_says_so_before_it_asks_for_the_code() {
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::OnlyRead),
+        disk(accounts::Disk::OnlyRead),
+        answer(accounts::StartResponse::default()),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["pass", "forgot"]);
+    let reason = accounts::reason(Failure::OnlyRead);
+    assert!(reason.starts_with("the disk takes no writes"));
+    assert_eq!(
+        person.seen,
+        format!("{LOCKED}\nerror: {reason}\n{ONLY_READ}\ndisk open\n")
+    );
+    let start =
+        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text("forgot")));
+    assert_eq!(users.calls.borrow()[3], (None, format!("{start:?}")));
+}
+
+#[test]
+fn only_a_reseal_may_have_changed_a_disk_only_read() {
+    let fault = Fault::Failed(Failure::OnlyRead);
+    assert!(!may_be_done(fault));
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::OnlyRead),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["forgot", "yes", "code", "new", "new"]);
+    let reason = accounts::reason(Failure::OnlyRead);
+    let told = format!("error: {reason}\n{OLD_OR_NEW}\n");
+    assert!(person.seen.ends_with(&told), "{}", person.seen);
+}
+
+#[test]
+fn a_disk_out_of_step_says_what_going_on_with_it_means() {
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::OutOfStep),
+        disk(accounts::Disk::OutOfStep),
+        failed(Failure::WrongPassword),
+        disk(accounts::Disk::OutOfStep),
+        answer(accounts::StartResponse::default()),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["pass", "guess", "code"]);
+    let locked =
+        "disk locked: type its password or recovery code, or forgot to set a new password\n";
+    assert_eq!(
+        person.seen,
+        format!(
+            "{locked}error: the disk is not as this machine left it\n{OUT_OF_STEP}\nerror: wrong password\n{OUT_OF_STEP}\ndisk open\n"
+        )
+    );
+    assert_eq!(person.shown, [false; 3]);
+    let start =
+        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text("code")));
+    assert_eq!(users.calls.borrow()[5], (None, format!("{start:?}")));
+}
+
+#[test]
 fn a_disk_the_service_cannot_open_stays_closed() {
     let users = scripted([failed(Failure::Unavailable)]);
     assert_eq!(
@@ -514,11 +613,16 @@ fn a_disk_the_service_cannot_open_stays_closed() {
     );
 }
 
+fn made() -> Answer {
+    Box::new(|bytes, handles| {
+        let made = accounts::SetupResponse::default().with_recovery(Text("co-de"));
+        encoded(&made, bytes, handles)
+    })
+}
+
 fn set_up(account: &'static str) -> Answer {
     Box::new(move |bytes, handles| {
-        let set = accounts::SetupResponse::default()
-            .with_recovery(Text("code"))
-            .with_account(Text(account));
+        let set = accounts::ConfirmResponse::default().with_account(Text(account));
         encoded(&set, bytes, handles)
     })
 }
@@ -533,25 +637,35 @@ fn a_new_disk_is_set_up_with_its_first_user() {
             disk(accounts::Disk::New),
             disk(accounts::Disk::New),
             disk(accounts::Disk::New),
+            made(),
+            failed(Failure::WrongCode),
             set_up(account),
             disk(accounts::Disk::Open),
         ]);
-        let person = open(&users, &["", "ana", "pass", "pess", "ana", "pass", "pass"]);
+        let person = open(
+            &users,
+            &["", "ana", "pass", "pess", "ana", "pass", "pass", "ed", "de"],
+        );
+        let shown = format!("disk recovery code: co-de\n{WRITE_IT_DOWN}\n");
         let name = "new disk: type the first user's name\n";
         let twice = "password for ana, which also opens the disk:\ntype it again:\n";
         assert_eq!(
             person.seen,
             format!(
-                "{name}error: type a name\n{name}{twice}error: passwords differ\n{name}{twice}{said}disk recovery code: code\n"
+                "{name}error: type a name\n{name}{twice}error: passwords differ\n{name}{twice}{shown}error: that is not the end of the code\n{shown}{said}"
             )
         );
-        assert_eq!(person.shown, [true, true, false, false, true, false, false]);
+        let shown = [true, true, false, false, true, false, false, true, true];
+        assert_eq!(person.shown, shown);
         let setup = accounts::Request::Setup(
             accounts::SetupRequest::default()
                 .with_name(Text("ana"))
                 .with_password(Text("pass")),
         );
         assert_eq!(users.calls.borrow()[3], (None, format!("{setup:?}")));
+        let confirm =
+            accounts::Request::Confirm(accounts::ConfirmRequest::default().with_end(Text("de")));
+        assert_eq!(users.calls.borrow()[5], (None, format!("{confirm:?}")));
     }
 }
 
@@ -574,7 +688,7 @@ fn a_changed_tpm_takes_the_recovery_code_and_a_new_password() {
         "pass", "code", "", "", "pass", "code", "new", "now", "pass", "code", "new", "new",
     ];
     let person = open(&users, &typed);
-    let asked = "disk locked: type its password or recovery code\ntpm changed: type the disk recovery code; each user may then need their recovery key\nnew disk password:\ntype it again:\n";
+    let asked = "disk locked: type its password or recovery code, or forgot to set a new password\ntpm changed: type the disk recovery code; each user may then need their recovery key\nnew disk password:\ntype it again:\n";
     assert_eq!(
         person.seen,
         format!(
@@ -588,6 +702,147 @@ fn a_changed_tpm_takes_the_recovery_code_and_a_new_password() {
             .with_password(Text("new")),
     );
     assert_eq!(users.calls.borrow()[6], (None, format!("{seals:?}")));
+}
+
+#[test]
+fn the_disk_password_is_changed_with_the_old_one_or_the_code() {
+    let asked = "to change the disk password, the one it has or the disk recovery code:\nnew disk password:\ntype it again:\n";
+    let renewed = || answer(accounts::RenewDiskResponse::default());
+    for (given, seen) in [
+        (
+            renewed(),
+            "disk password changed: the old one no longer opens this disk; no user's password changed\n",
+        ),
+        (failed(Failure::WrongPassword), "error: wrong password\n"),
+        (
+            failed(Failure::WeakPassword),
+            "error: weak password, use eight characters with letters and digits, or fourteen letters, not a common word\n",
+        ),
+        (
+            failed(Failure::ShortWithoutTpm),
+            "error: without a tpm the disk password needs fourteen characters: several words do\n",
+        ),
+        (
+            failed(Failure::OpenedByCode),
+            "error: the disk was opened with its recovery code, so the tpm keeps its secret: restart and type the disk password, or forgot if nobody knows it\n",
+        ),
+        (
+            failed(Failure::StorageDevice),
+            "error: storage device\nif the disk was already being changed, the next boot takes the old one or the new one\n",
+        ),
+    ] {
+        let users = scripted([given]);
+        let mut person = Person::typing(&["old", "fresh", "fresh"]);
+        Unlocked::new(&users).disk_password(&mut person).unwrap();
+        assert_eq!(person.seen, format!("{asked}{seen}"));
+        assert_eq!(person.shown, [false; 3]);
+        let change = accounts::Request::RenewDisk(
+            accounts::RenewDiskRequest::default()
+                .with_proof(Text("old"))
+                .with_password(Text("fresh")),
+        );
+        assert_eq!(*users.calls.borrow(), [(None, format!("{change:?}"))]);
+    }
+    for (typed, seen) in [
+        (["old", "fresh", "frseh"], "error: passwords differ\n"),
+        (["old"; 3], "error: that is the password it has\n"),
+    ] {
+        let users = scripted([]);
+        let mut person = Person::typing(&typed);
+        Unlocked::new(&users).disk_password(&mut person).unwrap();
+        assert_eq!(person.seen, format!("{asked}{seen}"));
+        assert!(users.calls.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_new_disk_code_is_shown_until_its_end_is_typed_back() {
+    const ASKED: &str = "to change the disk recovery code, the disk password or the code it has:\n";
+    const SHOWN: &str = "new disk recovery code: 1111-2222\nwrite it down: it replaces the old one once you type its last nine characters; an empty line keeps the old one\n";
+    let made = || answer_with_code("1111-2222");
+    let users = scripted([
+        made(),
+        failed(Failure::WrongCode),
+        answer(accounts::ConfirmDiskCodeResponse::default()),
+    ]);
+    let mut person = Person::typing(&["pass", "1111", "2222"]);
+    Unlocked::new(&users).disk_recovery(&mut person).unwrap();
+    assert_eq!(
+        person.seen,
+        format!(
+            "{ASKED}{SHOWN}error: that is not the end of the code\n{SHOWN}disk recovery code changed: the old one no longer opens this disk, but it opens a copy made before; if someone else may have both, install again\n"
+        )
+    );
+    assert_eq!(person.shown, [false, true, true]);
+    let confirms = accounts::Request::ConfirmDiskCode(
+        accounts::ConfirmDiskCodeRequest::default()
+            .with_proof(Text("pass"))
+            .with_end(Text("2222")),
+    );
+    assert_eq!(users.calls.borrow()[2], (None, format!("{confirms:?}")));
+
+    let users = scripted([made(), answer(accounts::ConfirmDiskCodeResponse::default())]);
+    let mut person = Person::typing(&["pass", ""]);
+    Unlocked::new(&users).disk_recovery(&mut person).unwrap();
+    assert_eq!(person.seen, format!("{ASKED}{SHOWN}nothing changed\n"));
+    assert_eq!(users.calls.borrow().len(), 2);
+
+    let users = scripted([failed(Failure::WrongPassword)]);
+    let mut person = Person::typing(&["pass"]);
+    Unlocked::new(&users).disk_recovery(&mut person).unwrap();
+    assert_eq!(person.seen, format!("{ASKED}error: wrong password\n"));
+
+    let users = scripted([made(), failed(Failure::StorageDevice)]);
+    let mut person = Person::typing(&["pass", "2222"]);
+    Unlocked::new(&users).disk_recovery(&mut person).unwrap();
+    assert!(person.seen.ends_with(
+        "error: storage device\nif the disk was already being changed, the next boot takes the old one or the new one\n"
+    ));
+}
+
+fn answer_with_code(code: &'static str) -> Answer {
+    Box::new(move |bytes, handles| {
+        let made = accounts::NewDiskCodeResponse::default().with_recovery(Text(code));
+        encoded(&made, bytes, handles)
+    })
+}
+
+#[test]
+fn a_forgotten_disk_password_is_replaced_with_the_recovery_code() {
+    const ASKED: &str = "disk locked: type its password or recovery code, or forgot to set a new password\na new disk password takes the disk recovery code. Each user then needs their own recovery key: the files of one without it are lost\nset a new disk password? type yes\n";
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        disk(accounts::Disk::Locked),
+        answer_resealed(),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(
+        &users,
+        &["forgot", "no", "forgot", "yes", "code", "new", "new"],
+    );
+    assert_eq!(
+        person.seen,
+        format!(
+            "{ASKED}nothing changed\n{ASKED}type the disk recovery code:\nnew disk password:\ntype it again:\ndisk open and sealed again\n"
+        )
+    );
+    assert_eq!(
+        person.shown,
+        [false, true, false, true, false, false, false]
+    );
+    let seals = accounts::Request::Reseal(
+        accounts::ResealRequest::default()
+            .with_code(Text("code"))
+            .with_password(Text("new")),
+    );
+    assert_eq!(users.calls.borrow()[2], (None, format!("{seals:?}")));
+    let users = scripted([
+        disk(accounts::Disk::OutOfStep),
+        failed(Failure::WrongPassword),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["forgot"]);
+    assert!(person.seen.ends_with("error: wrong password\n"));
 }
 
 fn answer_resealed() -> Answer {

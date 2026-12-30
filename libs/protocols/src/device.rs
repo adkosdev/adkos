@@ -11,6 +11,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -48,11 +51,14 @@ pub enum Class {
     Camera,
     /// Encodes or decodes pictures.
     Video,
-    /// A USB-C port: roles, power and what its lanes carry.
+    /// USB-C ports: roles, power and what their lanes carry.
     UsbC,
     /// Compares a finger or a face inside the sensor.
     Biometric,
     Midi,
+    /// The machine as a USB device of another.
+    UsbFunction,
+    Bluetooth,
 }
 
 impl Class {
@@ -77,6 +83,8 @@ impl Class {
             Self::UsbC => 14,
             Self::Biometric => 15,
             Self::Midi => 16,
+            Self::UsbFunction => 17,
+            Self::Bluetooth => 18,
         }
     }
 
@@ -101,6 +109,8 @@ impl Class {
             14 => Some(Self::UsbC),
             15 => Some(Self::Biometric),
             16 => Some(Self::Midi),
+            17 => Some(Self::UsbFunction),
+            18 => Some(Self::Bluetooth),
             _ => None,
         }
     }
@@ -114,34 +124,6 @@ impl wire::Wire<'_> for Class {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Class {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true,
-        ]) {
-            1 => Self::Block,
-            2 => Self::Network,
-            3 => Self::Display,
-            4 => Self::Input,
-            5 => Self::Audio,
-            6 => Self::Serial,
-            7 => Self::Clock,
-            8 => Self::PowerSource,
-            9 => Self::Sensor,
-            10 => Self::Compute,
-            11 => Self::Wireless,
-            12 => Self::Camera,
-            13 => Self::Video,
-            14 => Self::UsbC,
-            15 => Self::Biometric,
-            16 => Self::Midi,
-            _ => Self::Other,
-        }
     }
 }
 
@@ -195,20 +177,6 @@ impl wire::Wire<'_> for Bus {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Bus {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
-            1 => Self::Pci,
-            2 => Self::Usb,
-            3 => Self::Virtio,
-            4 => Self::I2c,
-            5 => Self::Spi,
-            _ => Self::Platform,
-        }
     }
 }
 
@@ -271,18 +239,6 @@ impl<'a> wire::Wire<'a> for Identity<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Identity<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            class: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            bus: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            vendor: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            model: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// A protocol the device serves, with the levels it speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -332,17 +288,6 @@ impl wire::Wire<'_> for Served {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Served {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            protocol: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            min: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            max: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum State {
@@ -389,17 +334,6 @@ impl wire::Wire<'_> for State {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for State {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Recovering,
-            2 => Self::Gone,
-            _ => Self::Working,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Status {
@@ -438,16 +372,6 @@ impl wire::Wire<'_> for Status {
             state: wire::Wire::decode(decoder)?,
             generation: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Status {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            state: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            generation: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -499,18 +423,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Busy,
-            2 => Self::Gone,
-            3 => Self::Recovering,
-            _ => Self::NotServed,
-        }
-    }
-}
-
 pub const IDENTIFY: u32 = 1;
 
 /// The request of [`IDENTIFY`].
@@ -519,13 +431,6 @@ pub const IDENTIFY: u32 = 1;
 pub struct IdentifyRequest;
 
 wire::empty!(IdentifyRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for IdentifyRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`IDENTIFY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -556,15 +461,6 @@ impl<'a> wire::Wire<'a> for IdentifyResponse<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for IdentifyResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            identity: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Those a client may open. What a driver serves only to the base, such as
 /// `device_power`, is not among them.
 pub const PROTOCOLS: u32 = 2;
@@ -575,13 +471,6 @@ pub const PROTOCOLS: u32 = 2;
 pub struct ProtocolsRequest;
 
 wire::empty!(ProtocolsRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ProtocolsRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`PROTOCOLS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -609,15 +498,6 @@ impl wire::Wire<'_> for ProtocolsResponse {
         Ok(Self {
             served: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ProtocolsResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            served: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -653,15 +533,6 @@ impl wire::Wire<'_> for OpenRequest {
         Ok(Self {
             protocol: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            protocol: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -704,16 +575,6 @@ impl wire::Wire<'_> for OpenResponse {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for OpenResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            channel: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            generation: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 pub const STATUS: u32 = 5;
 
 /// The request of [`STATUS`].
@@ -722,13 +583,6 @@ pub const STATUS: u32 = 5;
 pub struct StatusRequest;
 
 wire::empty!(StatusRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StatusRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`STATUS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -756,15 +610,6 @@ impl wire::Wire<'_> for StatusResponse {
         Ok(Self {
             status: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StatusResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            status: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -798,15 +643,6 @@ impl wire::Wire<'_> for ChangedEvent {
         Ok(Self {
             status: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            status: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -850,15 +686,6 @@ impl wire::Wire<'_> for LeaseRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LeaseRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            wait: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`LEASE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -885,15 +712,6 @@ impl wire::Wire<'_> for LeaseResponse {
         Ok(Self {
             lease: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LeaseResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            lease: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -961,19 +779,6 @@ impl Request {
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
             Self::Status(body) => wire::message(header, body, level, bytes, handles),
             Self::Lease(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Protocols(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Status(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Lease(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Identify(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -1062,13 +867,6 @@ impl Event {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1108,6 +906,8 @@ mod tests {
             round_trip!(Class::UsbC, level);
             round_trip!(Class::Biometric, level);
             round_trip!(Class::Midi, level);
+            round_trip!(Class::UsbFunction, level);
+            round_trip!(Class::Bluetooth, level);
             round_trip!(Bus::Platform, level);
             round_trip!(Bus::Pci, level);
             round_trip!(Bus::Usb, level);
@@ -1140,9 +940,9 @@ mod tests {
 
     #[test]
     fn what_a_level_lacks_is_refused_there() {
-        assert_eq!(Class::from_value(17), None);
+        assert_eq!(Class::from_value(19), None);
         assert_eq!(
-            wire::decode::<Class>(&17_u32.to_le_bytes(), &[], LATEST),
+            wire::decode::<Class>(&19_u32.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
         assert_eq!(Bus::from_value(6), None);

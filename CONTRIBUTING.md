@@ -62,8 +62,11 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   no crate already used does it, and link its repository. The project checks
   that it is the real crate and not a look-alike name, how long it has been
   published, who maintains it and its audits, and adds it itself.
-  Inside the project, a new external crate or version needs an audit
-  (`cargo vet certify`); host tooling may instead get an exemption in its workspace's `supply-chain/config.toml`.
+  Inside the project, a new external crate or version needs an imported audit, a
+  trusted publisher, an audit of ours of what changed since an audited version
+  (`cargo vet certify`), or an exemption with its reason in its workspace's
+  `supply-chain/config.toml`; one compiled into an image gets an exemption only
+  by step 2 of [audited code](docs/dependencies.md).
   The audits imported from other organizations are kept, without their
   authors' email addresses, in `supply-chain/imports.lock`, so `cargo xtask vet`
   needs no network; `cargo xtask vet --update` fetches them again, which a
@@ -87,12 +90,18 @@ every commit message, sign-offs included, its body.
 ## A person signs off every commit
 
 Using an LLM is expected here, not a problem. Say in the description which
-parts it wrote. But a person always answers for the code: you have read it,
-you understand it, and you may submit it under the project's licence.
+parts it wrote. But a person always answers for the code. When you send a
+change from outside the project, that is you: you have read all of it, you
+understand it, and you may submit it under the project's licence.
 
-You state this with the [Developer Certificate of Origin](https://developercertificate.org/):
-every commit ends with a `Signed-off-by` line with your real name and the
-same address as the commit's author.
+The project's own changes are mostly written by LLMs under the direction of the
+maintainer, who answers for them, and an agent that took no part in writing
+the code audits each one before it is merged.
+
+Whoever answers for a change signs it off under the
+[Developer Certificate of Origin](https://developercertificate.org/). From
+outside the project, every commit ends with a `Signed-off-by` line with your
+real name and the same address as the commit's author.
 
 ```sh
 git commit -s                   # adds: Signed-off-by: Your Name <you@example.org>

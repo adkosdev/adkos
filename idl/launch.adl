@@ -1,0 +1,62 @@
+/// Starts programs, for a client that may: a launcher, a shell, or a program
+/// that runs others. The session serves it. What a client may start, and what
+/// that gets at most, is up to the profile, and a client never gets a handle of
+/// what it started: it is told how that ends.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol launch = 46 @since(0) {
+    const MAX_NAME = 128;
+
+    /// The most a program may use, out of what the client may. What is absent
+    /// is left to the session; a 0 is none.
+    struct Limits {
+        /// In bytes.
+        memory: u64?;
+        handles: u32?;
+        messages: u32?;
+        programs: u32?;
+    }
+
+    /// A signed program in a file. It runs as part of the capsule of the
+    /// client: it spends from what that one has and ends with it, but reaches
+    /// only what the client lends it.
+    ///
+    /// The session does not trust the file: it copies it once to memory that the
+    /// client pays for, checks and starts that copy, and serves others
+    /// meanwhile.
+    struct FromFile {
+        file: handle<open_file>;
+        /// Its first argument. Nobody else takes it for what the program is.
+        name: string<MAX_NAME>;
+        limits: Limits;
+    }
+
+    union Program {
+        /// A capsule, by its identifier: `org.example.calc`. The profile and
+        /// its manifest say what it may use, and it goes on when the client
+        /// ends.
+        @1 capsule: string<MAX_NAME>;
+        @2 file: FromFile;
+    }
+
+    enum Failure : u32 {
+        /// There is none, or this client may not start it: which of the two is
+        /// not told.
+        not_found = 1,
+        /// `limits` asks for more than the client may use.
+        refused = 2,
+        /// Too many programs of this client wait to start, or too many
+        /// channels are lent.
+        full = 3,
+        /// The profile has two of that identifier, by different publishers.
+        ambiguous = 4,
+    }
+
+    /// A program to start, to say what it is given. It starts with nothing: not
+    /// even what the client has itself, unless the client says so.
+    /// If this fails, a handle sent with it is closed.
+    @1 prepare(program: Program) -> (prepared: handle<launch_program>) ! Failure;
+    /// Another channel as this one, to lend to a program that starts others.
+    /// What starts through it counts as started by this client.
+    @2 lend() -> (launch: handle<launch>) ! Failure;
+}

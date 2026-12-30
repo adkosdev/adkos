@@ -1,11 +1,11 @@
 use super::rust::{PROOF_BODY, PROOF_UNWIND, camel, literal};
-use super::{compile, registry};
+use super::{Compiled, MARK, compile, leftovers, registry};
 
 /// The protocols a test protocol's handles may name.
-const KNOWN: &[&str] = &["file"];
+const KNOWN: &[&str] = &["echo"];
 
 fn error(source: &str) -> String {
-    match compile(source, "test", false, KNOWN) {
+    match compile(source, "test", false, KNOWN, 0) {
         Ok(_) => panic!("accepted:\n{source}"),
         Err(error) => error.to_string(),
     }
@@ -21,11 +21,28 @@ fn a_small_protocol_compiles() {
         "/// Doc.\nconst MAX = 0x1_0;\nenum E : u32 { a = 1, b = 2 @since(2), }\n\
          @1 go(name: string<MAX>, more: vec<u8, 2>?) -> (ok: bool) ! E;",
     );
-    let (name, code, id) = compile(&source, "test", false, KNOWN).unwrap();
+    let Compiled { name, code, id, .. } = compile(&source, "test", false, KNOWN, 0).unwrap();
     assert_eq!((name.as_str(), id), ("demo", 3));
     assert!(code.contains("pub const MAX: usize = 16;"));
     assert!(code.contains("Fails with [`E`]."));
     assert!(code.contains("pub enum Request<'a>"));
+}
+
+#[test]
+fn the_arbitrary_impls_are_in_a_module_of_their_own() {
+    let source = wrap(
+        "enum E : u8 { a = 1, b = 2 }\nbits F : u8 { x = 1 }\nstruct S { e: E; f: F; }\n\
+         @1 go(s: S) -> ();",
+    );
+    let Compiled {
+        code, arbitrary, ..
+    } = compile(&source, "test", false, KNOWN, 0).unwrap();
+    assert!(code.contains("#[cfg(feature = \"arbitrary\")]\nmod arbitrary;"));
+    assert!(!code.contains("Arbitrary"));
+    for name in ["E", "F", "S", "GoRequest", "Request"] {
+        let start = format!("impl wire::arbitrary::Arbitrary<'_> for {name} {{");
+        assert_eq!(arbitrary.matches(&start).count(), 1, "{name}");
+    }
 }
 
 #[test]
@@ -166,7 +183,7 @@ fn the_checker_refuses_more_handles_than_a_message_carries() {
         "{got}"
     );
     let fits = wrap("struct H { a: handle; } struct S { a: vec<H, 16>; }");
-    assert!(compile(&fits, "t.adl", false, KNOWN).is_ok());
+    assert!(compile(&fits, "t.adl", false, KNOWN, 0).is_ok());
 }
 
 /// The constant a server gives `call::ADMIT` counts replies, events, nested
@@ -180,7 +197,7 @@ fn a_module_says_the_most_handles_a_message_brings() {
         ("struct H { a: handle; } @1 event e(a: vec<H, 3>);", 3),
         ("@1 go(x: u8) -> (); lane { go, }", 1),
     ] {
-        let (_, code, _) = compile(&wrap(body), "t.adl", false, KNOWN).unwrap();
+        let Compiled { code, .. } = compile(&wrap(body), "t.adl", false, KNOWN, 0).unwrap();
         let line = format!("pub const MESSAGE_HANDLES: usize = {most};");
         assert!(code.contains(&line), "{body}");
     }
@@ -191,13 +208,14 @@ fn identifiers_are_split_between_the_system_and_tests() {
     assert!(
         error("protocol demo = 0xE0000000 @since(1) {}").ends_with("demo must be below 0xe0000000")
     );
-    assert!(compile("protocol demo = 3 @since(1) {}", "test", true, KNOWN).is_err());
+    assert!(compile("protocol demo = 3 @since(1) {}", "test", true, KNOWN, 0).is_err());
     assert!(
         compile(
             "protocol demo = 0xF0000001 @since(1) {}",
             "test",
             true,
-            KNOWN
+            KNOWN,
+            0
         )
         .is_ok()
     );
@@ -210,7 +228,8 @@ fn identifiers_are_split_between_the_system_and_tests() {
 #[test]
 fn third_party_protocols_go_by_a_reverse_domain_name() {
     let named = |name: &str| format!("protocol greeter = \"{name}\" @since(1) {{ @1 greet(); }}");
-    let (_, code, id) = compile(&named("dev.adkos.example.greeter"), "test", true, KNOWN).unwrap();
+    let Compiled { code, id, .. } =
+        compile(&named("dev.adkos.example.greeter"), "test", true, KNOWN, 0).unwrap();
     assert_eq!(id, 0xE000_0000);
     assert!(
         code.contains("pub const PROTOCOL: u32 = 0xe000_0000;"),
@@ -225,7 +244,16 @@ fn third_party_protocols_go_by_a_reverse_domain_name() {
             .ends_with("greeter takes its number from idl/registry, not a name")
     );
     let long = format!("com.example.{}", "a".repeat(85));
-    assert!(compile(&named("io.github.some_user.greeter_2"), "test", true, KNOWN).is_ok());
+    assert!(
+        compile(
+            &named("io.github.some_user.greeter_2"),
+            "test",
+            true,
+            KNOWN,
+            0
+        )
+        .is_ok()
+    );
     for bad in [
         "adkos.greeter",
         "Dev.adkos.greeter",
@@ -238,13 +266,13 @@ fn third_party_protocols_go_by_a_reverse_domain_name() {
         "",
         &long,
     ] {
-        let got = compile(&named(bad), "test", true, KNOWN)
+        let got = compile(&named(bad), "test", true, KNOWN, 0)
             .map(|_| ())
             .unwrap_err()
             .to_string();
         assert!(got.contains("must be a reverse domain"), "{bad}: {got}");
     }
-    assert!(compile(&named(&long[1..]), "test", true, KNOWN).is_ok());
+    assert!(compile(&named(&long[1..]), "test", true, KNOWN, 0).is_ok());
     assert!(
         error("protocol greeter = \"dev.adkos.greeter @since(1) {}")
             .ends_with("the text has no closing `\"`")
@@ -254,21 +282,32 @@ fn third_party_protocols_go_by_a_reverse_domain_name() {
             .ends_with("expected a number or a quoted name, found `greeter`")
     );
     let clash = "protocol greeter = \"dev.adkos.greeter\" @since(1) { const NAME = 1; }";
-    let got = compile(clash, "test", true, KNOWN)
+    let got = compile(clash, "test", true, KNOWN, 0)
         .map(|_| ())
         .unwrap_err()
         .to_string();
     assert!(got.ends_with("NAME is declared twice"), "{got}");
-    assert!(compile(&wrap("@1 name();"), "test", false, KNOWN).is_ok());
+    assert!(compile(&wrap("@1 name();"), "test", false, KNOWN, 0).is_ok());
 }
 
 #[test]
-fn the_registry_only_grows() {
+fn the_registry_goes_by_name_and_gives_each_number_once() {
     assert_eq!(
-        registry("# comment\n1 echo\n\n2 input # trailing\n"),
-        Ok(vec![(1, "echo".to_owned()), (2, "input".to_owned())])
+        registry("# comment\n2 echo\n\n1 input # trailing\n"),
+        Ok(vec![(2, "echo".to_owned()), (1, "input".to_owned())])
     );
-    for bad in ["2 a\n1 b", "1 a\n2 a", "1", "x a", "1 a b", "3758096384 a"] {
+    for bad in [
+        "1 b\n2 a",
+        "1 a\n2 a",
+        "1 a\n1 b",
+        "1 a\n3 b",
+        "0 a",
+        "2 a",
+        "1",
+        "x a",
+        "1 a b",
+        "3758096384 a",
+    ] {
         assert!(registry(bad).is_err(), "{bad}");
     }
 }
@@ -289,6 +328,69 @@ fn the_generated_code_in_the_repository_is_up_to_date() {
 }
 
 #[test]
+fn the_types_of_a_protocol_can_be_in_modules_of_their_own() {
+    let source = "/// What it is.\n///\n/// Attack: `fuzz demo`\nprotocol demo = 3 @since(1) {\n\
+                  const MAX = 2;\nenum E : u8 { a = 1 }\nstruct S { all: vec<E, MAX>; }\n\
+                  @1 go(s: S) -> ();\n}\n";
+    let compiled = |apart| compile(source, "test", false, KNOWN, apart).unwrap();
+    let whole = compiled(0);
+    assert!(whole.types.is_empty());
+    for (apart, of_enum) in [(1, 0), (2, 1)] {
+        let compiled = compiled(apart);
+        assert_eq!(compiled.types.len(), apart);
+        assert!(compiled.code.contains("mod types;\n\npub use types::*;"));
+        assert!(compiled.code.contains("pub const MAX"));
+        for types in &compiled.types {
+            assert!(types.contains("//! Attack: `fuzz demo`") && !types.contains("What it is"));
+        }
+        for (item, file) in [("pub enum E ", of_enum), ("pub struct S ", 0)] {
+            assert!(whole.code.contains(item) && !compiled.code.contains(item));
+            let holds: Vec<bool> = compiled
+                .types
+                .iter()
+                .map(|types| types.contains(item))
+                .collect();
+            assert_eq!(holds.iter().position(|holds| *holds), Some(file));
+            assert_eq!(holds.iter().filter(|holds| **holds).count(), 1);
+        }
+        assert_eq!(whole.arbitrary, compiled.arbitrary);
+    }
+}
+
+#[test]
+fn the_messages_of_a_protocol_with_many_values_get_a_test_of_their_own() {
+    let split = |values: usize| {
+        let members: Vec<String> = (0..values).map(|n| format!("m{n} = {n}")).collect();
+        let members = members.join(", ");
+        let source = format!(
+            "/// What it is.\n///\n/// Attack: `fuzz demo`\nprotocol demo = 3 @since(1) {{\n\
+             enum E : u8 {{ {members} }}\n@1 go(e: E) -> ();\n}}\n"
+        );
+        let compiled = compile(&source, "test", false, KNOWN, 0).unwrap();
+        compiled.code.contains("fn every_message_round_trips")
+    };
+    assert!(!split(88));
+    assert!(split(89));
+}
+
+#[test]
+fn only_generated_files_that_no_protocol_has_are_leftovers() {
+    let root = std::env::temp_dir().join(format!("adkos-idl-{}", std::process::id()));
+    let file = |name: &str| root.join(name);
+    std::fs::create_dir_all(file("gone")).unwrap();
+    let marked = format!("{MARK} from `idl/gone.adl`. Do not edit.\n");
+    for name in ["kept.rs", "gone.rs", "gone/arbitrary.rs"] {
+        std::fs::write(file(name), &marked).unwrap();
+    }
+    std::fs::write(file("gone/by_hand.rs"), "//! Written by hand.\n").unwrap();
+    let found = leftovers(&root, &[(file("kept.rs"), marked)]);
+    std::fs::remove_dir_all(&root).unwrap();
+    let mut found = found.unwrap();
+    found.sort();
+    assert_eq!(found, [file("gone/arbitrary.rs"), file("gone.rs")]);
+}
+
+#[test]
 fn the_example_in_the_wire_format_document_compiles() {
     let doc = std::fs::read_to_string(crate::build::workspace().join("docs/wire.md")).unwrap();
     let example = doc
@@ -296,17 +398,18 @@ fn the_example_in_the_wire_format_document_compiles() {
         .nth(1)
         .and_then(|rest| rest.split("```").next())
         .unwrap();
-    let (name, _, id) = compile(example, "docs/wire.md", false, KNOWN).unwrap();
+    let Compiled { name, id, .. } = compile(example, "docs/wire.md", false, KNOWN, 0).unwrap();
     assert_eq!((name.as_str(), id), ("file", 5));
 }
 
 #[test]
 fn a_lane_lists_calls_without_handles() {
-    let (_, code, _) = compile(
+    let Compiled { code, .. } = compile(
         &wrap("@1 go(x: u8) -> ();\n@2 stop() -> ();\n/// Doc.\nlane { go, stop, }"),
         "test",
         false,
         KNOWN,
+        0,
     )
     .unwrap();
     assert!(code.contains("pub const LANE: [u32; 2] = [GO, STOP];"));
@@ -338,16 +441,20 @@ fn a_lane_lists_calls_without_handles() {
 }
 
 #[test]
-fn every_message_without_text_or_long_lists_gets_a_kani_proof() {
+fn every_message_that_cbmc_can_take_gets_a_kani_proof() {
     let source = wrap(
-        "struct Named { label: string<4>; }\nunion Either { @1 n: Named; @2 x: u8; }\n\
+        "struct S { at: u64?; }\nstruct Two { a: u64; b: u8; }\nstruct Named { label: string<4>; }\nunion Either { @1 n: Named; @2 x: u8; }\n\
          @1 go(x: u8, data: bytes<4>) -> (name: Named);\n\
          @2 pick(e: Either) -> (all: vec<u16, 2>?);\n\
          @3 event changed(label: string<4>);\n\
          @4 event moved(at: u64);\n\
-         @5 many() -> (all: vec<u8, 5>);",
+         @5 many() -> (all: vec<u8, 5>);\n\
+         @6 send(all: vec<u8, 2>, at: u64?) -> (at: u64?, to: u8?);\n\
+         @7 each(all: vec<S, 2>) -> ();\n\
+         @8 maybe(all: vec<S, 2>?) -> ();\n\
+         @9 wide(all: vec<Two, 2>) -> (all: vec<u64, 4>);",
     );
-    let (_, code, _) = compile(&source, "test", false, KNOWN).unwrap();
+    let Compiled { code, .. } = compile(&source, "test", false, KNOWN, 0).unwrap();
     let (_, proofs) = code.split_once("mod proofs").unwrap();
     let unwind = format!("#[kani::unwind({PROOF_UNWIND})]");
     let names: Vec<&str> = proofs
@@ -358,7 +465,16 @@ fn every_message_without_text_or_long_lists_gets_a_kani_proof() {
         .collect();
     assert_eq!(
         names,
-        ["go_request", "pick_response", "moved_event", "many_request"]
+        [
+            "go_request",
+            "pick_response",
+            "moved_event",
+            "many_request",
+            "send_response",
+            "each_response",
+            "maybe_response",
+            "wide_response"
+        ]
     );
     assert!(code.contains(&format!("wire::decodes_back!(GoRequest, {PROOF_BODY});")));
 }
@@ -370,7 +486,7 @@ fn deprecated_items_name_their_level_and_replacement() {
          struct S { x: u8 @deprecated(3); }\n\
          @1 go() @since(1) @deprecated(2, run);\n@2 run();",
     );
-    let (_, code, _) = compile(&source, "test", false, KNOWN).unwrap();
+    let Compiled { code, .. } = compile(&source, "test", false, KNOWN, 0).unwrap();
     assert!(code.contains("#[deprecated(note = \"since level 2: use `C` instead\")]"));
     assert!(code.contains("#[deprecated(note = \"since level 3: kept only for older programs\")]"));
     assert!(code.contains("#[deprecated(note = \"since level 2: use `RUN` instead\")]"));
@@ -435,7 +551,7 @@ fn the_checker_refuses_a_deprecation_that_cannot_hold() {
 #[test]
 fn a_replacement_may_be_deprecated_later() {
     let body = "enum E : u8 { a = 1, b = 2 @deprecated(2, c), c = 3 @deprecated(5, d), d = 4 }";
-    assert!(compile(&wrap(body), "test", false, KNOWN).is_ok());
+    assert!(compile(&wrap(body), "test", false, KNOWN, 0).is_ok());
 }
 
 #[test]
@@ -451,7 +567,8 @@ fn bits_fit_in_a_wit_flags() {
             &wrap(&format!("bits B : u64 {{ {} }}", members(32))),
             "test",
             false,
-            KNOWN
+            KNOWN,
+            0
         )
         .is_ok()
     );
@@ -464,22 +581,23 @@ fn bits_fit_in_a_wit_flags() {
 #[test]
 fn handles_carry_what_they_refer_to() {
     let source = wrap(
-        "@1 go(memory: handle<memory>, any: handle<channel>, back: handle<demo>, other: handle<file>?, raw: handle);",
+        "@1 go(memory: handle<memory>, any: handle<channel>, back: handle<demo>, other: handle<echo>?, raw: handle, point: handle<timeline>);",
     );
-    let (_, code, _) = compile(&source, "test", false, KNOWN).unwrap();
+    let Compiled { code, .. } = compile(&source, "test", false, KNOWN, 0).unwrap();
     for typed in [
         "memory: wire::Handle<wire::kind::Memory>",
         "any: wire::Handle<wire::kind::Channel>",
         "back: wire::Handle<Endpoint>",
-        "other: Option<wire::Handle<crate::file::Endpoint>>",
+        "other: Option<wire::Handle<crate::echo::Endpoint>>",
         "raw: wire::Handle,",
+        "point: wire::Handle<wire::kind::Timeline>",
     ] {
         assert!(code.contains(typed), "{typed}");
     }
     for target in ["Memory", "gone"] {
         let found = error(&wrap(&format!("@1 go(x: handle<{target}>);")));
         let wanted = format!(
-            "handle<{target}> must name `memory`, `channel` or a protocol generated with this one"
+            "handle<{target}> must name `memory`, `channel`, `timeline` or a protocol generated with this one"
         );
         assert!(found.ends_with(&wanted), "{found}");
     }

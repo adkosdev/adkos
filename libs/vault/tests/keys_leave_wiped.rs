@@ -6,20 +6,39 @@
 //! capacity), and reading those is exactly what the scan is for, so Miri,
 //! which rightly reports such reads as undefined, does not run this file.
 #![cfg(not(miri))]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "sizes and values the test sets itself"
+)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
+use adkos_crypto::derive;
 use adkos_fs::v7::inode::Kind;
-use adkos_vault::file_key::{FileKey, OWN_KEY, Place};
+use adkos_vault::file_key::{Class, ClassKey, FileKey, OWN_KEY, Place};
 use adkos_vault::header::Suite;
 use adkos_vault::keyring::Keyring;
-use adkos_vault::{KEY, Secret};
+use adkos_vault::{KEY, Key, Secret};
 
-/// Key and name bytes no other data in these tests holds.
-const MARKS: [u8; 7] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, b'Q'];
+/// The byte that fills the name no other data in these tests holds.
+const NAME_MARK: u8 = b'Q';
+/// A name of them alone.
+const NAME: &str = concat!(
+    "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+    "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+);
+const NAMES: &[&str] = &["ana", "bo", "cy", "di", "ed", "fe"];
+const CLASSES: [Class; 2] = [Class::Unlocked, Class::AfterFirstUnlock];
 
+/// The keys of the ring, which the scan looks for.
+static KEYS: OnceLock<[Key; 12]> = OnceLock::new();
 static LEFT_BEHIND: AtomicBool = AtomicBool::new(false);
+/// Only one test looks at what is left behind at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 struct Scanning;
 
@@ -37,8 +56,7 @@ unsafe impl GlobalAlloc for Scanning {
         // made and the reads are not optimised away. The caller's contract is
         // passed on as it is.
         unsafe {
-            let bytes = (0..layout.size()).map(|offset| block.add(offset).read_volatile());
-            if holds_a_key(bytes) {
+            if holds_a_secret(layout.size(), |offset| block.add(offset).read_volatile()) {
                 LEFT_BEHIND.store(true, Ordering::SeqCst);
             }
             System.dealloc(block, layout);
@@ -49,45 +67,73 @@ unsafe impl GlobalAlloc for Scanning {
 #[global_allocator]
 static ALLOCATOR: Scanning = Scanning;
 
-/// Whether `bytes` hold a run of `KEY` equal bytes that is one of the marks.
-/// It allocates nothing, as it runs inside the allocator.
-fn holds_a_key(bytes: impl Iterator<Item = u8>) -> bool {
-    let mut run: (u8, usize) = (0, 0);
-    for byte in bytes {
-        run = if byte == run.0 {
-            (byte, run.1.saturating_add(1))
-        } else {
-            (byte, 1)
-        };
-        if run.1 >= KEY && MARKS.contains(&byte) {
-            return true;
+/// Whether the `len` bytes that `byte` reads hold one of [`KEYS`] or a run of the
+/// name's. It allocates nothing, as it runs inside the allocator.
+fn holds_a_secret(len: usize, byte: impl Fn(usize) -> u8) -> bool {
+    let keys = KEYS.get().map_or(&[][..], |keys| keys);
+    (0..(len + 1).saturating_sub(KEY)).any(|start| {
+        let is = |secret: &dyn Fn(usize) -> u8| (0..KEY).all(|at| byte(start + at) == secret(at));
+        is(&|_| NAME_MARK) || keys.iter().any(|key| is(&|at| key[at]))
+    })
+}
+
+const fn account(number: u8) -> Key {
+    [0xa0 + number; KEY]
+}
+
+/// The key of a class as [`ClassKey`] derives it.
+fn class_key(account: &Key, class: Class) -> Key {
+    derive(
+        account,
+        &[],
+        &[b"adkos-crypt5 class\0", &[class as u8][..]].concat(),
+    )
+}
+
+fn watch_the_keys() {
+    KEYS.get_or_init(|| {
+        let both = |number| CLASSES.map(|class| class_key(&account(number), class));
+        let mut keys = [[0; KEY]; 12];
+        for (place, key) in keys.iter_mut().zip((0..6).flat_map(both)) {
+            *place = key;
         }
-    }
-    false
+        keys
+    });
 }
 
 #[test]
 fn keys_that_leave_the_ring_leave_no_copy() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap();
+    watch_the_keys();
     {
         let mut keys = Keyring::default();
-        for (name, mark) in ["ana", "bo", "cy", "di", "ed", "fe"].into_iter().zip(MARKS) {
-            keys.unlock(name, &Secret::new([mark; KEY])).unwrap();
+        for (name, number) in NAMES.iter().zip(0..) {
+            keys.unlock(name, &Secret::new(account(number))).unwrap();
         }
         keys.lock("ana");
         keys.lock("bo");
         keys.forget("cy");
-        keys.unlock("di", &Secret::new([MARKS[3]; KEY])).unwrap();
+        keys.unlock("di", &Secret::new(account(3))).unwrap();
     }
     nothing_left_behind();
 }
 
-/// `Q` is the mark of this test.
+/// Without this, a change of how keys are derived would leave the scan looking
+/// for nothing.
+#[test]
+fn the_scan_sees_a_key_that_is_not_wiped() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap();
+    watch_the_keys();
+    for class in CLASSES {
+        let key = ClassKey::new(&account(0), class);
+        drop(Box::new(ManuallyDrop::new(key)));
+        assert!(LEFT_BEHIND.swap(false, Ordering::SeqCst), "{class:?}");
+    }
+}
+
 #[test]
 fn a_name_sealed_and_opened_leaves_no_copy() {
-    const NAME: &str = concat!(
-        "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
-        "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
-    );
+    let _alone = ONE_AT_A_TIME.lock().unwrap();
     let place = Place {
         suite: Suite::AesXts,
         volume: [1; 32],

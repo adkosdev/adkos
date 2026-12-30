@@ -3,10 +3,23 @@
     reason = "the sample deprecates items to test the generator"
 )]
 
+mod accelerators;
+mod accessibility;
 mod buses;
 mod classes;
 mod devices;
+mod displays;
+mod files;
+mod internet;
+mod launches;
 mod limits;
+mod networks;
+mod sealed;
+mod surfaces;
+mod terminals;
+mod time;
+mod transfer;
+mod videos;
 
 extern crate std;
 

@@ -116,7 +116,7 @@ in full. Waves of the staged rollout happen inside `stable`.
 | package | how a capsule is distributed: a signed manifest listing blobs by hash |
 | profile | the signed configuration that decides which capsules run and how they connect |
 | route, session | who serves each protocol to whom, and the tree a login starts |
-| protocol | an IDL interface, a lowercase name (`file`, `power_source`) with an identifier in `idl/registry` that is never reused; third-party protocols take the publisher's reverse domain as prefix |
+| protocol | an IDL interface, a lowercase name (`directory`, `power_source`) with an identifier in `idl/registry` that is never reused; third-party protocols take the publisher's reverse domain as prefix |
 | level | an API level, as above |
 | `cargo adkos` | the developer tool ([developing](developers.md)) |
 | `adkos-*` | the Rust crates of the repository, except the `xtask` build tool |

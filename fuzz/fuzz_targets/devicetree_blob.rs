@@ -22,7 +22,8 @@ const MAX_SIZE: usize = 2 << 20;
 /// structure block from the start of the body to a word the first two bytes
 /// pick, the strings block after it.
 fn shaped(data: &[u8]) -> Vec<u8> {
-    let pick = data.first().copied().map_or(0, usize::from) << 8 | data.get(1).copied().map_or(0, usize::from);
+    let pick = data.first().copied().map_or(0, usize::from) << 8
+        | data.get(1).copied().map_or(0, usize::from);
     let body = data.get(2..).unwrap_or_default();
     let structure_size = (pick % (body.len() + 1)) & !3;
     let structure = HEADER + RESERVATIONS;

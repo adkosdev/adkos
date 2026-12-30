@@ -270,7 +270,7 @@ fn a_removal_cut_short_leaves_nothing_that_opens_the_next_account() {
     let disk = Disk::new();
     let code = accounts(&disk, 1).create_pending("ana", &MACHINE).unwrap();
     let (recovery, _) = claim(&disk, code.expose(), 2).unwrap();
-    disk.write("/users/ana/files/note", b"text").unwrap();
+    disk.write("/users/ana/home/note", b"text").unwrap();
     removes_all(&disk, recovery.expose());
     disk.write("/users/ana/pending", b"left by a claim cut short")
         .unwrap();
@@ -297,7 +297,7 @@ fn removes_all(disk: &Disk, recovery: &str) {
                 Err(NOT_FOUND),
                 "the old account's code finds nothing in the new one"
             );
-            assert_eq!(disk.read("/users/ana/files/note"), Err(NOT_FOUND));
+            assert_eq!(disk.read("/users/ana/home/note"), Err(NOT_FOUND));
         },
     );
     let whole = disk.clone();
