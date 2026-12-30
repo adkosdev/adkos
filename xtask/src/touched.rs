@@ -48,6 +48,17 @@ pub fn packages<'a>(since: &str, among: &[&'a str]) -> Result<Vec<&'a str>> {
         .collect())
 }
 
+/// The packages of `among` whose own files the changes from `since` to
+/// `HEAD` touch.
+pub fn changed<'a>(since: &str, among: &[&'a str]) -> Result<Vec<&'a str>> {
+    let owners = owners(&changed_files(since)?, &workspace_packages()?);
+    Ok(among
+        .iter()
+        .copied()
+        .filter(|name| owners.contains(*name))
+        .collect())
+}
+
 fn changed_files(since: &str) -> Result<Vec<String>> {
     let output = std::process::Command::new("git")
         .current_dir(build::workspace())
@@ -114,6 +125,14 @@ fn package_of(package: &Value, root: &str) -> Result<Package> {
     })
 }
 
+/// The names of the packages that hold the changed files.
+fn owners(changed: &[String], packages: &[Package]) -> BTreeSet<String> {
+    changed
+        .iter()
+        .filter_map(|file| owner(file, packages))
+        .collect()
+}
+
 /// The names of the packages the changed files reach.
 fn reached(changed: &[String], packages: &[Package]) -> BTreeSet<String> {
     let every = changed.iter().any(|file| {
@@ -127,10 +146,7 @@ fn reached(changed: &[String], packages: &[Package]) -> BTreeSet<String> {
             .map(|package| package.name.clone())
             .collect();
     }
-    let mut reached: BTreeSet<String> = changed
-        .iter()
-        .filter_map(|file| owner(file, packages))
-        .collect();
+    let mut reached = owners(changed, packages);
     loop {
         let dependents: Vec<String> = packages
             .iter()
