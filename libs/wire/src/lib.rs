@@ -369,12 +369,11 @@ impl<'a> Encoder<'a> {
     }
 
     /// Checks that a field which restricts, and which this level lacks, may be
-    /// left out: only while it has its default.
-    pub fn leave_out<T: Default + PartialEq>(&self, field: &T) -> Result<(), Error> {
-        if *field == T::default() {
-            Ok(())
-        } else {
-            Err(Error::Level)
+    /// left out: only while it says nothing.
+    pub const fn leave_out<T>(&self, field: &Option<T>) -> Result<(), Error> {
+        match field {
+            Some(_) => Err(Error::Level),
+            None => Ok(()),
         }
     }
 
