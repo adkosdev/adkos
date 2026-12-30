@@ -528,7 +528,7 @@ impl<L: Locks> Process<L> {
     const fn may_queue(&self, queued: usize) -> bool {
         match queued {
             0 => self.messages > 0,
-            1..CHANNEL_DEPTH => self.messages > self.unread,
+            _ if queued < CHANNEL_DEPTH => self.messages > self.unread,
             _ => false,
         }
     }
