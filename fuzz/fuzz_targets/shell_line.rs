@@ -95,6 +95,7 @@ fuzz_target!(|data: &[u8]| {
     }
     match disk::ask(&line) {
         Some(Ok(disk::Ask::Install(install))) => assert!(!install.disk.is_empty(), "{text:?}"),
+        Some(Ok(disk::Ask::Erase(erase))) => assert!(!erase.disk.is_empty(), "{text:?}"),
         Some(Ok(disk::Ask::Check | disk::Ask::Password | disk::Ask::Recovery)) | None => {}
         Some(Err(refused)) => _ = refused.to_string(),
     }

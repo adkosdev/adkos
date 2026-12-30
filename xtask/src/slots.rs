@@ -3,7 +3,7 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use adkos_bytes::Fields;
-use adkos_gpt::{BLOCK, Disk, ESP, Partition, Slot, TABLE_BUFFER, Table, installed};
+use adkos_gpt::{BLOCK, Disk, ESP, Header, Partition, Slot, TABLE_BUFFER, Table, installed};
 use adkos_vault::header::{COPY, Copies, read};
 
 use crate::Result;
@@ -190,6 +190,47 @@ pub fn header_sector(path: &Path, place: usize) -> Result<u64> {
     let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
     let data = table.sole(adkos_gpt::DATA).ok_or("no data partition")?;
     Ok(data.first + u64::try_from(place * COPY / BLOCK)?)
+}
+
+/// Both copies of the volume header of the installed disk at `path`.
+pub fn volume_headers(path: &Path) -> Result<Vec<u8>> {
+    let first = header_sector(path, 0)?;
+    let mut copies = vec![0; 2 * COPY];
+    if !Sparse::open(path)?.read(first, &mut copies) {
+        return Err("cannot read the volume header".into());
+    }
+    Ok(copies)
+}
+
+/// Fails unless the disk at `path` has two tables without a partition and only
+/// zeros where both copies of its volume header were, from the sector `header`.
+pub fn is_erased(path: &Path, header: u64) -> Result {
+    let mut disk = Sparse::open(path)?;
+    let mut copies = vec![1; 2 * COPY];
+    if !disk.read(header, &mut copies) || copies.iter().any(|&byte| byte != 0) {
+        return Err("the erased disk keeps its volume header".into());
+    }
+    let last = disk.last_block();
+    for at in [1, last] {
+        let mut block = [0; BLOCK];
+        let read = disk.read(at, &mut block);
+        let table = Header::parse(&block, at)
+            .filter(|_| read)
+            .ok_or("no table")?;
+        let mut entries = vec![1; installed::TABLE];
+        let first = if at == last {
+            last - blocks(&entries)
+        } else {
+            2
+        };
+        if !disk.read(first, &mut entries) || !table.entries_valid(&entries) {
+            return Err("bad table on the erased disk".into());
+        }
+        if entries.iter().any(|&byte| byte != 0) {
+            return Err("the erased disk keeps a partition".into());
+        }
+    }
+    Ok(())
 }
 
 /// Replaces the volume header of the installed disk at `path` with what
