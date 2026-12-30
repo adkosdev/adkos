@@ -5392,7 +5392,8 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
 
 /// A new TPM needs the disk sealed again, and the disk refuses the header with
 /// the new seal, though it takes other writes: it opens to be read once the
-/// person types its recovery code again, and takes the seal on a later boot.
+/// person types its recovery code again, an account's files with its recovery
+/// key, and takes the seal on a later boot.
 fn reads_a_disk_that_refuses_its_new_seal_with_a_tpm(esp: &Path) -> Result {
     const NEW_PASSWORD: &str = "kestrel42x";
     if !qemu::has_tpm() {
@@ -5401,10 +5402,13 @@ fn reads_a_disk_that_refuses_its_new_seal_with_a_tpm(esp: &Path) -> Result {
     let new = Machine::new(esp.to_path_buf()).tpm();
     let machine = new.clone().kept_disk();
     let mut first = new.boot()?;
-    let (_, code) = sets_up_the_disk(&mut first)?;
+    let (key, code) = sets_up_the_disk(&mut first)?;
     first.expect(SHELL_READY)?;
     first.type_serial("set /note text=kept\rget /note\r")?;
     first.expect(&format!("{SHELL_SAYS}kept"))?;
+    unlocks_the_first_user(&mut first)?;
+    first.type_serial("set ~/note text=hers\rget ~/note\r")?;
+    first.expect(&format!("{SHELL_SAYS}hers"))?;
     drop(first);
     fs::remove_dir_all(machine.tpm_state())?;
     let reseal = format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r");
@@ -5428,6 +5432,10 @@ fn reads_a_disk_that_refuses_its_new_seal_with_a_tpm(esp: &Path) -> Result {
     worn.type_serial("get /note\rset /new text=lost\r")?;
     worn.expect(&format!("{SHELL_SAYS}kept"))?;
     worn.expect("the volume takes no changes")?;
+    worn.type_serial(&format!("unlock user ana recovery\r{key}\r"))?;
+    worn.expect("unlocked ana to read, password unchanged")?;
+    worn.type_serial("get ~/note\r")?;
+    worn.expect(&format!("{SHELL_SAYS}hers"))?;
     drop(worn);
     let mut again = machine.boot()?;
     opens_the_disk(&mut again, DISK_PASSWORD)?;

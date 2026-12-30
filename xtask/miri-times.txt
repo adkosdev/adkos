@@ -147,7 +147,7 @@
 92 adkos-shell::limits the_shell_lists_max_records_and_refuses_more
 412 adkos-sign tests::either_broken_half_rejects_the_signature
 149 adkos-sign tests::hybrid_keys_and_signatures_interoperate
-412 adkos-tpm endorsement::tests::a_credential_is_made_as_the_specification_makes_it
+412 adkos-tpm endorsement::tests::the_certifier_is_wrapped_to_the_endorsement_key_as_the_specification_says
 482 adkos-tpm genuine::tests::a_chain_to_another_root_or_none_is_refused
 400 adkos-tpm genuine::tests::a_changed_or_cut_certificate_is_refused
 741 adkos-tpm genuine::tests::a_manufacturers_ek_certificate_proves_its_key

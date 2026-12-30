@@ -157,7 +157,8 @@ never shows, logs or repeats one typed after them.
 Accounts follow the grammar: `new user <name>` creates an encrypted user,
 `unlock user <name>` and `lock user <name>` open and close it, `set user
 <name> password` changes its password, `unlock user <name> recovery` opens
-it with its recovery key and sets a new password, `new user <name>
+it with its recovery key and sets a new password (on a disk only read it
+only opens it), `new user <name>
 recovery` takes the user's password and shows a new recovery key, after
 which the old one no longer works, and `rm user <name>` removes it. `rm
 user` is irreversible: the shell asks the person to type the name back,

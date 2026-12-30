@@ -699,3 +699,48 @@ fn an_account_never_unlocked_is_not_claimed_on_a_volume_only_read() {
         ONLY_READ
     );
 }
+
+/// The machine secret is another one, as after the disk is sealed again.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_recovery_key_opens_an_account_of_a_volume_only_read_and_changes_nothing() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    let (recovery, _) = office.with("ana", PASSWORD);
+    office.on_item("ana", &set("note", "kept")).ok().unwrap();
+    let machine = [4; 32];
+    for _ in 0..4 {
+        let empty = office.ask_with(&recover("ana", "guess", ""), &machine);
+        assert_eq!(
+            refused(empty),
+            "weak password",
+            "not tried: it takes writes"
+        );
+    }
+    assert!(office.unlock("ana", PASSWORD).is_ok(), "nor counted");
+
+    let files = core::mem::take(&mut office.desk.files);
+    office.desk = Desk::new(files, &system, CHEAP);
+    office.desk.only_read();
+    let by_password = office.ask_with(&unlock("ana", PASSWORD), &machine);
+    assert_eq!(refused(by_password), "tpm changed");
+    let changes = office.ask_with(&recover("ana", &recovery, NEW), &machine);
+    assert_eq!(refused(changes), ONLY_READ);
+    let recovered = office.ask_with(&recover("ana", &recovery, ""), &machine);
+    assert!(session(recovered).is_ok());
+    assert_eq!(office.get("ana", "note").unwrap(), b"kept");
+    let set = office.on_item("ana", &set("note", "lost"));
+    assert_eq!(refused(set), ONLY_READ);
+    assert!(!office.desk.take_revoked());
+
+    for _ in 0..3 {
+        let wrong = office.ask_with(&recover("ana", "guess", ""), &machine);
+        assert_eq!(refused(wrong), "wrong password");
+    }
+    let waits = office.ask_with(&recover("ana", &recovery, ""), &machine);
+    assert_eq!(refused(waits), records::WAIT);
+
+    let files = core::mem::take(&mut office.desk.files);
+    office.desk = Desk::new(files, &system, CHEAP);
+    assert!(office.unlock("ana", PASSWORD).is_ok(), "nothing was bound");
+}

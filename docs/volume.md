@@ -504,11 +504,12 @@ seal.
 - Accounts open to be read. The count of wrong passwords goes on from the one the
   volume has, in memory, so the waits are the same during the boot and start from
   the volume's again on the next. That gives whoever has the recovery code no more
-  tries than putting an older copy back on every boot does. An account
-  whose own password does not open it yet, since it was never unlocked or the
-  disk was sealed again with a new machine secret, stays closed, as every account
-  does after an update that raises the release, since the raise waits for the disk
-  ([known debt](debt.md#known-debt)).
+  tries than putting an older copy back on every boot does. After the disk was
+  sealed again with a new machine secret no password opens its account, and the
+  account's recovery key does, without a new password, since nothing can be
+  stored. An account never unlocked stays closed, as every account does after an
+  update that raises the release, since the raise waits for the disk ([known
+  debt](debt.md#known-debt)).
 - The TPM is capped as on any other boot, and its release index is not raised nor
   its lockout auth set. What a reseal did in it before stays, and the seals it replaced are dropped if the disk took the
   new header.
