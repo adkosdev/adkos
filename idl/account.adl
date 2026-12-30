@@ -33,6 +33,10 @@ protocol account = 8 @since(0) {
         /// for the recovery code to go on with it as it is, in `start`, or
         /// in `reseal` when that made a server's secret it has yet to answer.
         out_of_step = 5,
+        /// `start` or `reseal` opened the disk, but it takes no writes, so it
+        /// cannot record the boot counter. It waits for the recovery code, as
+        /// one `out_of_step` does, to be read only, without its accounts.
+        only_read = 6,
     }
 
     /// Why a request failed; the shell prints each as a short reason.
@@ -77,6 +81,8 @@ protocol account = 8 @since(0) {
         /// The recovery code opened the disk on this boot, so the TPM keeps the
         /// secret that the accounts and a new disk password need.
         opened_by_code = 26,
+        /// The disk can only be read on this boot (see `Disk`).
+        only_read = 27,
     }
 
     /// Creates an account that waits for its first unlock, with no password
@@ -118,7 +124,8 @@ protocol account = 8 @since(0) {
         -> (recovery: string<DISK_CODE>, secret: string<DISK_CODE>)
         ! Failure;
     /// Opens a locked disk with its password, a server's secret or the
-    /// recovery code. One `out_of_step` takes only the recovery code.
+    /// recovery code. One `out_of_step` or `only_read` takes only the recovery
+    /// code.
     @15 start(secret: string<MAX_SECRET>) -> () ! Failure;
     /// Opens a locked disk that `start` answered `reseal`, after a new
     /// loader, firmware or TPM, or a boot counter the TPM lost, with its

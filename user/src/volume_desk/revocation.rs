@@ -81,11 +81,18 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         Ok(next)
     }
 
-    /// Deletes the index that the open volume's header does not name, once
-    /// the volume was accepted: after a reseal, that of the seals replaced.
+    /// [`Self::remove_replaced_revocation`], once the volume was accepted with
+    /// its machine secret.
     pub(super) fn remove_old_revocation(&mut self) {
-        let (Some(tpm), Disk::Open(header), Ok(_)) = (&mut self.tpm, &self.disk, &self.machine)
-        else {
+        if self.machine.is_ok() {
+            self.remove_replaced_revocation();
+        }
+    }
+
+    /// Deletes the index that the open volume's header does not name: after a
+    /// reseal, that of the seals replaced.
+    pub(super) fn remove_replaced_revocation(&mut self) {
+        let (Some(tpm), Disk::Open(header)) = (&mut self.tpm, &self.disk) else {
             return;
         };
         let Some(profile) = header.tpm_profile() else {

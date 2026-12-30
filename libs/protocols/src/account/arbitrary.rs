@@ -12,11 +12,12 @@ use super::*;
 
 impl wire::arbitrary::Arbitrary<'_> for Disk {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true]) {
             1 => Self::New,
             2 => Self::Locked,
             3 => Self::Failed,
             4 => Self::OutOfStep,
+            5 => Self::OnlyRead,
             _ => Self::Open,
         }
     }
@@ -26,7 +27,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true, true, true, true, true,
         ]) {
             1 => Self::BadName,
             2 => Self::Exists,
@@ -52,6 +53,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             22 => Self::OutOfStep,
             23 => Self::WrongCode,
             24 => Self::OpenedByCode,
+            25 => Self::OnlyRead,
             _ => Self::BadRequest,
         }
     }

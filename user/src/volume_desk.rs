@@ -43,7 +43,7 @@ pub use lockout::report as report_lockout;
 use revocation::Revocation;
 use secret::counter_for_reseal;
 pub use serving::Channels;
-use settling::{OutOfStep, Pending};
+use settling::{Pending, Waiting};
 use setup::{New, nothing_shown};
 
 const ROOT: &str = records::ROOT;
@@ -100,13 +100,13 @@ pub trait Machine: Boot + Clone {
 
 /// What the encrypted disk waits for; `New` and `Locked` keep the request
 /// of `files` until the shell gives a disk secret, with the bytes of the
-/// partition, `OutOfStep` until it gives the recovery code, and `Open` keeps the
+/// partition, `Waiting` until it gives the recovery code, and `Open` keeps the
 /// volume header, whose slots prove the machine's owner.
 enum Disk {
     Open(Header),
     New(New),
     Locked(Locked),
-    OutOfStep(OutOfStep),
+    Waiting(Waiting),
     Failed,
 }
 
@@ -505,7 +505,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             Disk::Open(_) => account::Disk::Open,
             Disk::New(..) => account::Disk::New,
             Disk::Locked(_) => account::Disk::Locked,
-            Disk::OutOfStep(_) => account::Disk::OutOfStep,
+            Disk::Waiting(ref held) if held.is_only_read() => account::Disk::OnlyRead,
+            Disk::Waiting(_) => account::Disk::OutOfStep,
             Disk::Failed => account::Disk::Failed,
         }
     }
@@ -682,8 +683,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 }
                 locked
             }
-            Disk::OutOfStep(held) if held.shows_secret() && password.is_empty() => {
-                return self.adopt(held, code).map(resealed_answer);
+            Disk::Waiting(held) if held.shows_secret() && password.is_empty() => {
+                return self.go_on(held, code).map(resealed_answer);
             }
             other => {
                 self.disk = other;
@@ -905,8 +906,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     fn start(&mut self, typed: &str) -> Result<Answer, Failure> {
         let mut locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
             Disk::Locked(locked) => locked,
-            Disk::OutOfStep(held) if !held.shows_secret() => {
-                return self.adopt(held, typed).map(|_| Answer::Done);
+            Disk::Waiting(held) if !held.shows_secret() => {
+                return self.go_on(held, typed).map(|_| Answer::Done);
             }
             other => {
                 self.disk = other;

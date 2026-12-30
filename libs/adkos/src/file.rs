@@ -223,6 +223,7 @@ pub const fn explain(failure: Failure) -> &'static str {
         Failure::TooLarge => {
             "it is larger than one step of the files service takes; write less at a time"
         }
+        Failure::OnlyRead => "it can only be read",
         Failure::Denied => "that place is kept by the users service; the shell cannot reach it",
         _ => "the files service refused it for a reason newer than this shell",
     }

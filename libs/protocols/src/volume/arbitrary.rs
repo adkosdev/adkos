@@ -107,13 +107,28 @@ impl wire::arbitrary::Arbitrary<'_> for ResealResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for OnlyReadRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            kept: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for OnlyReadResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for Request {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true]) {
             1 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Advance(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Adopt(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             4 => Self::Reseal(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            5 => Self::OnlyRead(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::New(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

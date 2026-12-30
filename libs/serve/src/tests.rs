@@ -598,7 +598,10 @@ fn file_system_errors_become_file_failures() {
             file::Failure::Corrupt,
         ),
         (adkos_fs::v7::volume::Error::Full, file::Failure::Full),
-        (adkos_fs::v7::volume::Error::ReadOnly, file::Failure::Denied),
+        (
+            adkos_fs::v7::volume::Error::ReadOnly,
+            file::Failure::OnlyRead,
+        ),
     ] {
         assert_eq!(crate::file::failure(error), failure);
     }
