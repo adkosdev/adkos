@@ -8,7 +8,7 @@ use adkos_gpt::{BLOCK, Disk, Slot, TABLE_BUFFER, Table};
 use adkos_keys::List;
 
 use crate::uefi::{Firmware, PAGE_SIZE};
-use crate::{BootError, Image, check};
+use crate::{BootError, Image, STEP_SECONDS, check};
 
 const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
 const SIGNATURE_AT: usize = BLOCK;
@@ -80,6 +80,7 @@ pub fn boot(
         #[expect(clippy::indexing_slicing, reason = "start returns an index into slots")]
         let (index, chosen) = (indices[chosen], &mut slots[chosen]);
         let slot = *chosen;
+        firmware.restart_within(STEP_SECONDS);
         let facts = Facts {
             confirmed: slot.successful,
             data,

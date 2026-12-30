@@ -32,6 +32,13 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    keeps it on the screen for 60 seconds before it returns to the firmware,
    since many firmwares clear the screen at once with a message of their own
    (`Boot Failed`).
+   When a step hangs instead, on a disk that stops answering for example, the
+   firmware's watchdog timer restarts the machine: the loader gives 60 seconds to
+   the enrolment of keys, to what comes before the first base slot, to each slot
+   it tries and to what follows the verified images, in place of the five minutes
+   the firmware gives. It turns the timer off while an error is on the screen, and
+   before ExitBootServices, since some firmware leaves it running under the OS, so
+   a hang there restarts nothing ([Known debt](../debt/restarts-without-end.md)).
 3. It reads the optional `\adkos\cmdline` boot options and the firmware
    clock (UEFI `GetTime`, local time on most PCs), and finds the SMBIOS
    entry point. The kernel names the machine from the manufacturer, product
