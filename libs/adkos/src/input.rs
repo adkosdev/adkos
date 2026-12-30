@@ -63,7 +63,7 @@ pub const MAX_DROPPED: usize = 4096;
 const QUIET: u64 = 100;
 
 /// Drops the keys already waiting and those that go on coming without a
-/// pause of [`QUIET`], so that a confirmation reads only what is typed after
+/// pause of 100 ms, so that a confirmation reads only what is typed after
 /// it is asked. More than [`MAX_DROPPED`] of them is
 /// [`Error::TimedOut`]: the keys keep coming, so no answer can be trusted.
 pub fn drop_pending(channel: u64) -> Result<(), Error> {

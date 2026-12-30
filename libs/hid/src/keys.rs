@@ -1,4 +1,4 @@
-//! Attack: `libs/hid/src/tests.rs::any_report_and_any_scancode_send_a_few_bytes`
+//! Attack: `libs/hid/src/keys.rs::any_report_and_any_scancode_send_a_few_bytes`
 
 //! What the keys of a keyboard send: a USB one tells of them by HID usage,
 //! and a PS/2 one by scancodes that [`usage_of`] turns into usages.
@@ -139,6 +139,31 @@ pub fn pressed(previous: &[u8; REPORT], report: &[u8; REPORT], mut key: impl FnM
                 .iter()
                 .copied()
                 .for_each(&mut key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A keyboard says anything: each of its six keys sends one short sequence
+    /// at most, and every scancode is a key or nothing.
+    #[test]
+    fn any_report_and_any_scancode_send_a_few_bytes() {
+        for modifiers in 0..=u8::MAX {
+            for usage in 0..=u8::MAX {
+                let mut keys = 0;
+                let report = [modifiers, 0, usage, usage, usage, usage, usage, usage];
+                pressed(&[0; 8], &report, |_| keys += 1);
+                assert!(keys <= 6 * 4, "{usage:#x}");
+            }
+        }
+        for code in 0..=u8::MAX {
+            for extended in [false, true] {
+                let usage = usage_of(code, extended);
+                assert!(usage.is_none_or(|usage| !sent(usage, false, false).is_empty()));
+            }
         }
     }
 }

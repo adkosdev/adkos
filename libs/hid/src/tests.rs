@@ -110,26 +110,6 @@ fn a_ps2_keyboard_has_the_same_keys() {
     assert_eq!(usages, sending);
 }
 
-/// A keyboard says anything: each of its six keys sends one short sequence
-/// at most, and every scancode is a key or nothing.
-#[test]
-fn any_report_and_any_scancode_send_a_few_bytes() {
-    for modifiers in 0..=u8::MAX {
-        for usage in 0..=u8::MAX {
-            let mut keys = 0;
-            let report = [modifiers, 0, usage, usage, usage, usage, usage, usage];
-            pressed(&[0; 8], &report, |_| keys += 1);
-            assert!(keys <= 6 * 4, "{usage:#x}");
-        }
-    }
-    for code in 0..=u8::MAX {
-        for extended in [false, true] {
-            let usage = usage_of(code, extended);
-            assert!(usage.is_none_or(|usage| !sent(usage, false, false).is_empty()));
-        }
-    }
-}
-
 #[test]
 fn a_ps2_keyboard_types_its_rows_in_order() {
     let typed = |codes: core::ops::RangeInclusive<u8>, shifted| -> Vec<u8> {
