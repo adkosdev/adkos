@@ -331,9 +331,9 @@ write it over.
   cannot stand in for the encrypted disk. When no disk holds a volume,
   `files` prints `files found no file system` and ends, which closes its
   channel to `users`; `users` then leaves the disk closed (`users
-  unavailable reason=no storage`). Without the memory to look at a disk it
-  ends the same way, and says that instead (`files failed at memory:
-  NoMemory`);
+  unavailable reason=no storage`). Without the memory to
+  open the channel to a disk, and no volume on those before it, it ends the
+  same way and says that instead (`files failed at memory: NoMemory`);
 - a volume that does not open once its key is asked for ends `files` the
   same way, after one line that says why: it is damaged (`files cannot
   mount the volume: it is damaged`), the disk failed to read or write it,

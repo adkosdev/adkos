@@ -39,8 +39,8 @@ const MAX_DISKS: u64 = 4;
 const TELL_AGAIN: u64 = 100;
 type Disk = disk_parts::Span<block::Client>;
 type Staging = disk_parts::Staging<block::Client>;
-/// A disk that holds something, by its place.
-type Look = (u64, Disk, Option<Staging>, Held);
+/// The place of a disk that holds something, its two parts and what it holds.
+type Found = (u64, Disk, Option<Staging>, Held);
 
 /// The users service on `channel`, served `staging` while it decides on a
 /// volume it opens, as it reads what it staged there
@@ -196,11 +196,12 @@ fn main(argument: u64) -> u64 {
 ///
 /// # Errors
 ///
-/// When there is no memory to look, which says nothing of what is on it.
-fn look_at(index: u64, token: u64) -> Result<Option<Look>, Failure> {
+/// When there is no memory to open the channel to its driver, which says nothing
+/// of what the disk holds.
+fn look_at(index: u64, token: u64) -> Result<Option<Found>, Failure> {
     let client = match block::Client::open(FIRST_DISK.saturating_add(index)) {
-        Err(error @ adkos_user::Error::NoMemory) => return Err(error).step("memory"),
-        client => client.ok(),
+        Err(error) if error == adkos_user::Error::NoMemory => return Err(error).step("memory"),
+        opened => opened.ok(),
     };
     let known = client.and_then(|client| client.sectors().map(|sectors| (client, sectors)));
     Ok(known.and_then(|(client, sectors)| {
@@ -213,7 +214,8 @@ fn look_at(index: u64, token: u64) -> Result<Option<Look>, Failure> {
 /// Mounts the first disk with an encrypted volume, after confirming a trial
 /// base slot, with `users`' client of that disk's staging partition on
 /// `staging_channel`. Disks without a volume are skipped, and only the first
-/// volume is asked for: when it does not mount, `files` says why and ends,
+/// volume is asked for, so none after a disk that there was no memory to look at:
+/// when it does not mount, `files` says why and ends,
 /// which closes its channel and ends the wait of `users`, and `users` then
 /// refuses to open the disk. Kept out of `main` so its frame
 /// is gone while `files` serves.
@@ -222,11 +224,9 @@ fn mount_first(
     token: u64,
     (users, staging_channel): (u64, u64),
 ) -> Result<Option<Mounted>, ()> {
-    let mut found = Vec::new();
-    for index in 0..disks.min(MAX_DISKS) {
-        let look = protocol::within(patience::LOOK, || look_at(index, token));
-        found.extend(look.map_err(|failure| report(CONSOLE, "files", failure))?);
-    }
+    let looks = (0..disks.min(MAX_DISKS))
+        .map(|index| protocol::within(patience::LOOK, || look_at(index, token)));
+    let (found, unseen) = volume_mount::before_unseen(looks);
     for (index, disk, staging, mut held) in found {
         if held.is_unfinished(disk.bytes()) {
             log(
@@ -274,7 +274,10 @@ fn mount_first(
         }
         return Ok(Some((files, staging)));
     }
-    Ok(None)
+    unseen.map_or(Ok(None), |failure| {
+        report(CONSOLE, "files", failure);
+        Err(())
+    })
 }
 
 /// Shared memory readers lend with `map`, which files writes through its handle.

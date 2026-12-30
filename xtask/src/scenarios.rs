@@ -2939,8 +2939,8 @@ const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
 const FILES_OUT_OF_MEMORY: &str = "adkos: audit process 14 exceeded its memory budget";
 /// How every line of `files` begins.
 const FILES_SAY: &str = "adkos: process 14 says files ";
-/// What `files` says when it had no memory to look at a disk, instead of that
-/// the disk holds nothing.
+/// What `files` says when it had no memory to open the channel to a disk, instead
+/// of that the disk holds nothing.
 const FILES_LACK_MEMORY: &str = "adkos: process 14 says files failed at memory: NoMemory";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
@@ -3139,8 +3139,9 @@ fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     }
     session.sees(&format!("{SHELL_SAYS}shell ready"))?;
     session.settle()?;
-    if session.saw(FILES_LACK_MEMORY).is_none() {
-        session.reject(FILES_SAY)?;
+    let mut said = session.saw_all(FILES_SAY);
+    if let Some(line) = said.find(|line| !line.contains(FILES_LACK_MEMORY)) {
+        return Err(format!("files lacked memory and went on to {line:?}").into());
     }
     no_panic_or_exception(session)
 }
