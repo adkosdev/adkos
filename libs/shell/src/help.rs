@@ -286,7 +286,7 @@ fn of_word(word: &str) -> Option<Help> {
 }
 
 /// Every step built.
-fn steps() -> impl Iterator<Item = &'static Step> {
+pub fn steps() -> impl Iterator<Item = &'static Step> {
     let files = FILES.iter().chain(&HOME);
     let kinds = files
         .chain(&USERS)
