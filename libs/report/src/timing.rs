@@ -1,7 +1,7 @@
 //! How long the boot stages took and how memory is spent, from the
 //! kernel's own lines in a boot log. Of the lines programs wrote, which
 //! start with `adkos: process <id> says`, only these are read: `ping`'s and
-//! `pong`'s, by the fixed process ids the kernel's user-mode check gives them, and what a page of DMA memory cost a driver, by the process id the
+//! `pong`'s, by the fixed process ids the kernel's user-mode check gives them, how late a program woke, by the one its `wakes` check gives it, and what a page of DMA memory cost a driver, by the process id the
 //! kernel says it started the driver as.
 //!
 //! Attack: none, formats values the system measured itself into the test-mode
@@ -60,6 +60,10 @@ pub const TIMING_KEYS: &[&str] = &[
     "user-mode-wake-elsewhere",
     "stress-wake-here",
     "stress-wake-elsewhere",
+    "wakes-ms",
+    "busy-wake-ns",
+    "busy-wake-slowest-ns",
+    "busy-wake-tries",
 ];
 
 /// How a `selftest` boot's log starts the line on which `ping`, process 5,
@@ -70,6 +74,11 @@ const ROUND_TRIPS: &str = "adkos: process 5 says ping rtt-ns=";
 /// How the log starts the line on which `pong`, process 6, the kernel's
 /// `PONG`, gives its kernel entries for each ping it answered.
 const PONG_ENTRIES: &str = "adkos: process 6 says pong entries=";
+
+/// How the log starts the line on which the program of the kernel's `wakes`
+/// check that sleeps, process 20, the kernel's `SLEEPER`, says how late it
+/// woke while every CPU was busy.
+const WAKES: &str = "adkos: process 20 says stress wakes ";
 
 /// The keys of the memory section.
 pub const MEMORY_KEYS: &[&str] = &[
@@ -93,6 +102,7 @@ const STAGES: &[(&str, &str)] = &[
     ("threads", "threads-ms"),
     ("user-mode", "user-mode-ms"),
     ("stress", "stress-ms"),
+    ("wakes", "wakes-ms"),
     ("drivers", "drivers-ms"),
 ];
 
@@ -193,6 +203,20 @@ pub fn round_trips(log: &str) -> Vec<(&'static str, String)> {
         line_after(log, PONG_ENTRIES).map(|entries| ("ipc-pong-entries", String::from(entries)));
     fields.extend(pong);
     fields
+}
+
+/// How late a program woke from its sleep while every CPU was busy, in
+/// nanoseconds: the spread, the slowest of all and how many there were.
+#[must_use]
+pub fn wakes(log: &str) -> Vec<(&'static str, String)> {
+    words(
+        line_after(log, WAKES).unwrap_or_default(),
+        &[
+            ("late-ns=", "busy-wake-ns"),
+            ("slowest-ns=", "busy-wake-slowest-ns"),
+            ("tries=", "busy-wake-tries"),
+        ],
+    )
 }
 
 /// The spread of the cycles the kernel took to give a driver one page its

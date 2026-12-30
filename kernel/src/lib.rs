@@ -15,6 +15,7 @@ pub mod lock;
 mod lock_times;
 mod log;
 mod memory;
+mod options;
 pub mod pci;
 pub mod process;
 pub mod random;
@@ -27,6 +28,7 @@ mod supervisor;
 mod terminal;
 pub mod topology;
 pub mod tpm;
+mod wakes;
 mod warnings;
 mod zones;
 
@@ -359,17 +361,24 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 .map(|count| format!("processes={count} aslr=yes"));
             report(platform, "user-mode", user)?;
             stage.done(platform, "user-mode")?;
-            log_lock_cycles(platform, "user-mode")?;
+            lock_times::log(platform, "user-mode")?;
             let asked = options.clone().any(|option| option == STRESS_OPTION);
             if selftest || (asked && testing(mode)) {
                 let stress = stress::check(platform, boot.initrd, deadline, false)
                     .map(|count| format!("processes={count}"));
                 report(platform, "stress", stress)?;
                 stage.done(platform, "stress")?;
-                log_lock_cycles(platform, "stress")?;
+                lock_times::log(platform, "stress")?;
                 log_switches(platform)?;
             }
-            if selftest && let Some(minutes) = options.clone().find_map(soak::minutes) {
+            let long = options.clone().find_map(soak::minutes);
+            if selftest {
+                let wakes =
+                    wakes::check(platform, boot.initrd, &hardware, deadline, long.is_some());
+                report(platform, "wakes", wakes)?;
+                stage.done(platform, "wakes")?;
+            }
+            if selftest && let Some(minutes) = long {
                 writeln!(platform, "adkos: long test minutes={minutes}")?;
                 let long = soak::check(platform, boot.initrd, deadline, minutes);
                 report(platform, "long", long)?;
@@ -384,23 +393,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         }
         None => writeln!(platform, "adkos: no timer")?,
     }
-    let known = [STRESS_OPTION, SELFTEST_OPTION, ECHO_OPTION];
-    for option in options.filter(|option| !known.contains(option)) {
-        if soak::minutes(option).is_some() {
-            if !selftest {
-                writeln!(platform, "adkos: {option} needs test mode")?;
-            }
-            continue;
-        }
-        match option.strip_prefix("fault=").and_then(Fault::parse) {
-            Some(_) if !testing(mode) => writeln!(platform, "adkos: {option} needs test mode")?,
-            Some(fault) => {
-                writeln!(platform, "adkos: injecting {option}")?;
-                platform.inject(fault);
-            }
-            None => writeln!(platform, "adkos: unknown boot option {option:.64}")?,
-        }
-    }
+    options::take_the_rest(platform, boot.command_line, mode)?;
     writeln!(platform, "adkos: idle")
 }
 
@@ -666,15 +659,6 @@ enum UserCheckError {
 fn log_switches(platform: &mut impl Platform) -> fmt::Result {
     match platform.switches() {
         Some(switches) => writeln!(platform, "{switches}"),
-        None => Ok(()),
-    }
-}
-
-/// Logs the lock cycles of the calls made during `stage`, when the platform
-/// times them.
-fn log_lock_cycles(platform: &mut impl Platform, stage: &str) -> fmt::Result {
-    match platform.take_lock_cycles() {
-        Some(cycles) => writeln!(platform, "{}", cycles.line(stage)),
         None => Ok(()),
     }
 }
@@ -2702,6 +2686,13 @@ mod tests {
              adkos: check stress ok processes=6\n\
              adkos: time stress ms=\n\
              adkos: switches cpus=1 count=13 cleared=none registers=none\n\
+             adkos: process 21 code=0xf00000000 stack=0xf0000000000 exited code=0\n\
+             adkos: process 22 code=0x1000000000 stack=0x100000000000 exited code=0\n\
+             adkos: process 23 code=0x1100000000 stack=0x110000000000 exited code=0\n\
+             adkos: process 24 code=0x1200000000 stack=0x120000000000 exited code=0\n\
+             adkos: process 20 code=0x1300000000 stack=0x130000000000 exited code=0\n\
+             adkos: check wakes ok processes=5 seconds=3\n\
+             adkos: time wakes ms=\n\
              adkos: memory free=81916 KiB before drivers\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: time drivers ms=\n\
@@ -2927,6 +2918,37 @@ mod tests {
         assert!(matches!(
             stress::check(&mut FakePlatform::new(), missing, 10, false),
             Err(UserCheckError::MissingProgram("stress"))
+        ));
+    }
+
+    #[test]
+    fn the_wake_check_keeps_each_cpu_busy_for_longer_than_a_program_sleeps() {
+        let run = |cpus, long| {
+            let mut platform = FakePlatform::new();
+            let hardware = Hardware {
+                online: cpus,
+                ..HARDWARE
+            };
+            let said = wakes::check(&mut platform, initrd(), &hardware, 10, long).unwrap();
+            (platform.launched, said)
+        };
+        let (launched, said) = run(1, false);
+        let (busy, sleeps) = (4000 << 40, 1 << 33 | 3000 << 40);
+        assert_eq!(launched, [(21, busy + 21), (22, busy + 22), (20, sleeps)]);
+        assert_eq!(said, "processes=3 seconds=3");
+        let (cpus, processes) = if cfg!(miri) {
+            (2, 5)
+        } else {
+            (u32::try_from(cores::MAX_CPUS).unwrap(), 80)
+        };
+        let (launched, said) = run(cpus, true);
+        assert_eq!(said, format!("processes={processes} seconds=60"));
+        assert!(launched.iter().all(|&(id, _)| id < process::FIRST_LAUNCHED));
+        let mut failing = FakePlatform::new();
+        failing.user_flaw = Some(UserFlaw::Wrong(20));
+        assert!(matches!(
+            wakes::check(&mut failing, initrd(), &HARDWARE, 10, false),
+            Err(UserCheckError::Unexpected(20, _))
         ));
     }
 
