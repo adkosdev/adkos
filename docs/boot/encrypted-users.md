@@ -642,6 +642,10 @@ accepted` or `refused reason=...`. `rm user <name>` deletes the user's files, ke
 and counter and frees their blocks, which stay encrypted, and `rm ~/<file>` erases one
 file of the user unlocked; it asks first, and so does `set` before replacing one.
 
+`users` lists the accounts to the shell without a proof (`ls user`): their
+names, and whether each is unlocked, locked, waits for its first unlock, is
+broken or could not be read. A session learns nothing of the other accounts.
+
 Not done yet: disk slots for users created after the first, a server's disk
 secret that can be changed for another, a recovery key that can be printed, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
 is not restarted, so its accounts stay closed until a reboot.

@@ -165,6 +165,7 @@
 360 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification_with_sha384
 83 adkos-user account_desk::tests::a_claim_without_a_channel_can_be_made_again
 64 adkos-user account_desk::tests::a_name_that_could_leave_its_home_is_refused
+113 adkos-user account_desk::tests::the_accounts_are_listed_by_name_each_with_what_it_waits_for
 81 adkos-user disk_parts::tests::a_disk_that_fails_while_a_slot_is_confirmed_keeps_both_slots
 31 adkos-user disk_parts::tests::a_long_transfer_goes_in_pieces_and_arrives_whole
 42 adkos-user disk_parts::tests::a_partition_missing_repeated_or_overlapped_is_not_used

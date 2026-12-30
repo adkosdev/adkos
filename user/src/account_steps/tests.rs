@@ -896,3 +896,66 @@ fn a_name_the_shell_takes_is_one_the_service_takes() {
         assert_eq!(named, adkos_vault::account::valid(name), "{name}");
     }
 }
+
+/// A page of `list` with `count` accounts named after `first`.
+fn page(first: usize, count: usize, more: bool) -> Answer {
+    Box::new(move |bytes, handles| {
+        let names: Vec<_> = (first..)
+            .take(count)
+            .map(|at| format!("u{at:03}"))
+            .collect();
+        let accounts: Vec<_> = names
+            .iter()
+            .map(|name| accounts::Account::default().with_name(Text(name)))
+            .map(|account| account.with_state(accounts::State::Locked))
+            .collect();
+        let listed = adkos_wire::List::from_slice(&accounts).unwrap();
+        let page = accounts::ListResponse::default().with_accounts(listed);
+        encoded(&page.with_more(more), bytes, handles)
+    })
+}
+
+fn list_after(after: &str) -> (Option<u64>, String) {
+    let list = accounts::ListRequest::default().with_after(Text(after));
+    (None, format!("{:?}", accounts::Request::List(list)))
+}
+
+#[test]
+fn the_accounts_come_page_after_page_until_the_last() {
+    let users = scripted([page(0, 2, true), page(2, 1, false)]);
+    let unlocked = Unlocked::new(&users);
+    let records = "name=u000 state=locked\nname=u001 state=locked\nname=u002 state=locked\n";
+    assert_eq!(unlocked.accounts().as_deref(), Ok(records));
+    assert_eq!(*users.calls.borrow(), [list_after(""), list_after("u001")]);
+}
+
+#[test]
+fn a_service_that_always_lists_more_accounts_is_not_asked_for_ever() {
+    let users = scripted([page(0, 0, true)]);
+    let refused = Err(Fault::Channel(Error::Unknown));
+    assert_eq!(Unlocked::new(&users).accounts(), refused, "an empty page");
+    let users = scripted([page(1, 1, true), page(1, 1, true)]);
+    assert_eq!(Unlocked::new(&users).accounts(), refused, "the same page");
+    let most = accounts::MAX_LISTED;
+    let users = scripted((0..9).map(|at| page(at * most, most, true)));
+    let records = Unlocked::new(&users).accounts().unwrap();
+    assert!(records.lines().count() > MAX_RECORDS);
+    assert_eq!(users.calls.borrow().len(), MAX_RECORDS / most + 1);
+    let users = scripted([failed(Failure::NoStorage)]);
+    let refused = Unlocked::new(&users).accounts();
+    assert_eq!(refused, Err(Fault::Failed(Failure::NoStorage)));
+}
+
+#[test]
+fn each_state_has_a_word_of_its_own() {
+    use accounts::State;
+    for (state, word) in [
+        (State::FirstUnlock, "first-unlock"),
+        (State::Locked, "locked"),
+        (State::Unlocked, "unlocked"),
+        (State::Broken, "broken"),
+        (State::Unread, "unread"),
+    ] {
+        assert_eq!(word_of(state), word);
+    }
+}

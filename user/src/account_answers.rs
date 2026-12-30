@@ -9,10 +9,10 @@ use alloc::vec::Vec;
 use adkos_crypto::Secret;
 use adkos_protocols::account::Request;
 use adkos_wire::control::{Accepted, Session};
-use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, Text, Wire, status};
+use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, List, Text, Wire, status};
 
 use crate::account::{
-    self, ClaimResponse, ConfirmResponse, CreateResponse, DiskResponse, GetResponse,
+    self, ClaimResponse, ConfirmResponse, CreateResponse, DiskResponse, GetResponse, ListResponse,
     NewDiskCodeResponse, PasswordResponse, RenewRecoveryResponse, ResealResponse, SetResponse,
     SetupResponse, StartResponse, UnlockResponse,
 };
@@ -39,6 +39,8 @@ pub enum Answer {
     Data(Secret<Vec<u8>>),
     Sealed(u64),
     Disk(account::Disk),
+    /// The name and the state of each account, and whether more follow.
+    Accounts(Vec<(String, account::State)>, bool),
     Setup {
         recovery: Secret<String>,
         secret: Secret<String>,
@@ -135,6 +137,19 @@ fn reply(
             request,
             Ok(&DiskResponse::default().with_state(*state)),
         ),
+        Answer::Accounts(accounts, more) => {
+            let mut listed = List::default();
+            for (name, state) in accounts {
+                let account = account::Account::default()
+                    .with_name(Text(name))
+                    .with_state(*state);
+                listed.push(account).map_err(|_| Error::BadCall)?;
+            }
+            let response = ListResponse::default()
+                .with_accounts(listed)
+                .with_more(*more);
+            send(client, request, Ok(&response))
+        }
         Answer::Setup { recovery, secret } => {
             let response = SetupResponse::default()
                 .with_recovery(Text(recovery.expose()))

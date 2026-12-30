@@ -120,6 +120,8 @@ pub(crate) struct Machine {
     line: [u8; MAX_LINE],
     len: usize,
     pub(crate) physical_offset: u64,
+    /// The CPU's counter when the loader started, if the loader said.
+    loader_started: Option<u64>,
 }
 
 impl Write for Machine {
@@ -198,6 +200,10 @@ impl Platform for Machine {
 
     fn milliseconds(&self) -> u64 {
         clock()
+    }
+
+    fn since_loader(&self) -> Option<u64> {
+        Arch::milliseconds_between(self.loader_started?, Arch::timestamp())
     }
 
     fn switches(&self) -> Option<adkos_report::records::Switches> {
@@ -718,6 +724,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
         say!(Serial::console(), "adkos: incompatible boot information");
         Arch::halt()
     };
+    let entered = Arch::timestamp();
     Arch::start_boot_cpu(info.physical_offset);
     let console = console::start(info);
     let loader_random = info.random().map(entropy::start).is_some();
@@ -730,6 +737,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
         line: [0; MAX_LINE],
         len: 0,
         physical_offset: info.physical_offset,
+        loader_started: info.loader_started(),
     };
     let given = if loader_random { "yes" } else { "no" };
     say!(machine, "adkos: random bytes from the loader={given}");
@@ -789,6 +797,12 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     }
     log_self_checks(&mut machine);
     let hardware = discover(&mut machine, memory, info, framebuffer);
+    if let Some(ms) = info
+        .loader_started()
+        .and_then(|started| Arch::milliseconds_between(started, entered))
+    {
+        say!(machine, "adkos: loader to kernel ms={ms}");
+    }
     log_hardware(&mut machine, memory, info.smbios());
     let name = machine.name(memory, info.smbios(), smbios::SYSTEM);
     let name = name.as_ref().map_or(&[][..], smbios::Name::as_bytes);

@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos_fs::v7::Block;
@@ -49,6 +50,16 @@ impl Service for Files {
 
     fn new_directory(&self, path: &str) -> Result<(), Fault> {
         files::make(self.0, below(path))
+    }
+
+    fn directories(&self, path: &str, most: usize) -> Result<Vec<String>, Fault> {
+        let mut names = Vec::new();
+        files::enter(self.0, below(path), Rights::READ)?.each(most, |entry| {
+            if entry.about.kind == files::Kind::Directory {
+                names.push(String::from(entry.name.0));
+            }
+        })?;
+        Ok(names)
     }
 
     fn remove(&self, path: &str) -> Result<(), Fault> {
