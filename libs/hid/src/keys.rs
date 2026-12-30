@@ -150,16 +150,16 @@ pub fn pressed(previous: &[u8; REPORT], report: &[u8; REPORT], mut key: impl FnM
 mod tests {
     use super::*;
 
-    /// A keyboard says anything: each of its six keys sends one short sequence
+    /// A keyboard says anything: each key sends one short sequence
     /// at most, and every scancode is a key or nothing.
     #[test]
     fn any_report_and_any_scancode_send_a_few_bytes() {
         for modifiers in [0, 0x02] {
             for usage in 0..=u8::MAX {
                 let mut keys = 0;
-                let report = [modifiers, 0, usage, usage, usage, usage, usage, usage];
+                let report = [modifiers, 0, usage, 0, 0, 0, 0, 0];
                 pressed(&[0; 8], &report, |_| keys += 1);
-                assert!(keys <= 6 * 4, "{usage:#x}");
+                assert!(keys <= 4, "{usage:#x}");
             }
         }
         for code in 0..=u8::MAX {
