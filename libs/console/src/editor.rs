@@ -31,7 +31,8 @@ const BLANKS: [u8; MAX_LINE] = [b' '; MAX_LINE];
 /// What was typed on a line and is not in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Missed {
-    /// A tab, or a character that is not ASCII.
+    /// A tab, a character that is not ASCII, or one typed after Escape, which
+    /// a terminal also sends for one typed with Alt.
     Character,
     /// What did not fit in [`MAX_LINE`].
     End,
@@ -202,16 +203,16 @@ impl Editor {
         let (cursor, len) = (self.cursor, self.line.len);
         let keys = core::mem::replace(&mut self.keys, Keys::Text);
         match (keys, key) {
-            (Keys::Text, b'\n' | b'\r') => {
+            (_, b'\n' | b'\r') => {
                 move_cursor(echo, len.saturating_sub(cursor), b'C');
                 echo(b"\n");
                 return true;
             }
-            (Keys::Text, ESCAPE) => self.keys = Keys::Escape,
+            (Keys::Text | Keys::Escape, ESCAPE) => self.keys = Keys::Escape,
             (Keys::Escape, b'[' | b'O') => self.keys = Keys::Sequence(0),
             (Keys::Sequence(0), b'0'..=b'9') => self.keys = Keys::Sequence(key),
             (Keys::Sequence(_), b' '..=b'?') => self.keys = Keys::Sequence(OTHER),
-            (Keys::Sequence(number), _) => self.sequence(number, key),
+            (Keys::Sequence(number), b'@'..=b'~') => self.sequence(number, key),
             (Keys::Text, BACKSPACE | DELETE) => {
                 if let Some(left) = cursor.checked_sub(1) {
                     self.cursor = left;
@@ -219,7 +220,7 @@ impl Editor {
                 }
             }
             (Keys::Text, b' '..=b'~') => self.insert(key),
-            (Keys::Text, b'\t' | 0x80..) => self.miss(Missed::Character),
+            (_, b'\t' | 0x80..) | (Keys::Escape, b' '..=b'~') => self.miss(Missed::Character),
             _ => {}
         }
         if let Some(from) = self.changed.take() {

@@ -6399,10 +6399,17 @@ fn answers_what_a_day_asks(esp: &Path) -> Result {
                 .map_err(|error| format!("{line}: {error}"))?;
         }
     }
-    session.type_serial("rm /srv/web/site.confé --force\rget /srv/web/site.conf\r")?;
-    session.expect(&format!(
-        "{SHELL_SAYS}error: nothing was done: the line has"
-    ))?;
+    for lost in [
+        "unlock user anaé\rhunter2\r",
+        "rm /srv/web/site.confé --force\r",
+    ] {
+        session.type_serial(lost)?;
+        session.expect(&format!(
+            "{SHELL_SAYS}error: nothing was done: the line has"
+        ))?;
+    }
+    session.reject("hunter2")?;
+    session.type_serial("get /srv/web/site.conf\r")?;
     session.expect(&format!("{SHELL_SAYS}port 80"))?;
     session.reject("panic")
 }

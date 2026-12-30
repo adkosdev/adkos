@@ -20,7 +20,8 @@ pub trait Console: Write {
     /// what is typed after it.
     fn drop_pending(&mut self) -> Result<(), Error>;
     /// The line the person types next, trimmed, echoed when `shown`. One
-    /// that lost something is asked for again.
+    /// that lost something is asked for again, once the keys typed after it
+    /// are dropped.
     fn ask<'l>(&mut self, line: &'l mut [u8; MAX_LINE], shown: bool)
     -> Result<&'l str, fmt::Error>;
 }
@@ -110,12 +111,13 @@ pub trait Keys {
     fn echo(&mut self, bytes: &[u8]);
 }
 
-/// Why a line that lost what `missed` tells is refused.
+/// Why a line that lost what `missed` tells is refused, which
+/// [`Terminal::refuse`](crate::terminal::Terminal::refuse) says.
 #[must_use]
 pub const fn refusal(missed: Missed) -> &'static str {
     match missed {
         Missed::Character => {
-            "nothing was done: the line has a tab or a character that is not ASCII, such as an accented letter, which cannot be typed here yet"
+            "nothing was done: the line has a tab, a character that is not ASCII, such as an accented letter, or one typed after Escape or with Alt, and none of them can be typed here yet"
         }
         Missed::End => "nothing was done: the line is longer than the 160 characters it can have",
     }
@@ -152,23 +154,6 @@ pub fn type_line(
             return Some(missed.map_or(Ok(()), Err));
         }
     }
-}
-
-/// Reads a line into `line` as [`type_line`] does, with no history, and asks
-/// for it again while it lost something.
-pub fn read_line<'l>(
-    keys: &mut (impl Keys + Write),
-    line: &'l mut [u8; MAX_LINE],
-    shown: bool,
-) -> Result<&'l [u8], fmt::Error> {
-    let mut editor = Editor::new();
-    while let Err(missed) = type_line(keys, &mut editor, shown).ok_or(fmt::Error)? {
-        writeln!(keys, "error: {}; type it again", refusal(missed))?;
-    }
-    let typed = editor.line();
-    let copied = line.get_mut(..typed.len()).ok_or(fmt::Error)?;
-    copied.copy_from_slice(typed);
-    Ok(copied)
 }
 
 /// Shows `prompt` and returns the secret typed after it, never echoed.

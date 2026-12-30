@@ -58,8 +58,13 @@ pub fn take(channel: u64) -> Result<u8, Error> {
 /// keys cannot keep it from returning.
 pub const MAX_DROPPED: usize = 4096;
 
-/// Drops the keys already waiting, so that a confirmation reads only what
-/// is typed after it is asked. More than [`MAX_DROPPED`] of them is
+/// How long no key comes, in milliseconds, once a text that is pasted has
+/// ended: a serial line brings its keys one by one, each long before this.
+const QUIET: u64 = 100;
+
+/// Drops the keys already waiting and those that go on coming without a
+/// pause of [`QUIET`], so that a confirmation reads only what is typed after
+/// it is asked. More than [`MAX_DROPPED`] of them is
 /// [`Error::TimedOut`]: the keys keep coming, so no answer can be trusted.
 pub fn drop_pending(channel: u64) -> Result<(), Error> {
     let mut buffer = [0; MAX_MESSAGE];
@@ -69,7 +74,11 @@ pub fn drop_pending(channel: u64) -> Result<(), Error> {
                 super::release(handle);
             }
             Ok(_) => {}
-            Err(Error::WouldBlock) => return Ok(()),
+            Err(Error::WouldBlock) => match super::wait_any(&[channel], super::deadline(QUIET)) {
+                Ok(_) => {}
+                Err(Error::TimedOut) => return Ok(()),
+                Err(error) => return Err(error),
+            },
             Err(error) => return Err(error),
         }
     }

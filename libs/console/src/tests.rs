@@ -255,10 +255,13 @@ fn a_line_tells_of_text_it_does_not_have_until_it_is_replaced() {
     type_keys(&mut editor, b"ls\n", 20);
     editor.finish(true);
     for (typed, line, missed) in [
-        ("rm caf\x1b[1;5C\x01\x7f\x1bx", &b"rm ca"[..], None),
+        ("rm caf\x1b[1;5C\x01\x7f\x1b\x7f", &b"rm ca"[..], None),
         ("rm café", b"rm caf", Some(Character)),
         ("é\x7f\x7frm", b"rm", Some(Character)),
         ("rm a\tb", b"rm ab", Some(Character)),
+        ("rm a\x1b1", b"rm a", Some(Character)),
+        ("rm a\x1b[é", b"rm a", Some(Character)),
+        ("rm a\x1b\x1b[Db", b"rm ba", None),
         ("ñ\x1b[A", b"ls", None),
         ("ñ\x1b[A\x1b[Bé", b"", Some(Character)),
     ] {
@@ -266,6 +269,18 @@ fn a_line_tells_of_text_it_does_not_have_until_it_is_replaced() {
         assert_eq!((editor.line(), editor.missed()), (line, missed), "{typed}");
         editor.finish(false);
         assert_eq!(editor.missed(), None, "{typed}");
+    }
+}
+
+#[test]
+fn enter_ends_a_line_inside_a_sequence_too() {
+    for typed in [&b"rm a\x1b\r"[..], b"rm a\x1b[\n", b"rm a\x1b[1\n"] {
+        let mut editor = super::Editor::new();
+        assert!(type_keys(&mut editor, typed, 20).1);
+        assert_eq!((editor.line(), editor.missed()), (&b"rm a"[..], None));
+        editor.finish(true);
+        type_keys(&mut editor, b"ls", 20);
+        assert_eq!(editor.line(), b"ls");
     }
 }
 

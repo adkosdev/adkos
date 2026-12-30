@@ -90,7 +90,7 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
             None => return Stopped::Keys,
             Some(Ok(())) => {}
             Some(Err(missed)) => {
-                if writeln!(shell, "error: {}", prompt::refusal(missed)).is_err() {
+                if shell.refuse(missed).is_err() {
                     return Stopped::Console;
                 }
                 continue;
