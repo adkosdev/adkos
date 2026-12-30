@@ -32,11 +32,11 @@ const OUT_OF_STEP: &str = "this disk is not as this machine left it: it is an ol
 what was written, or the tpm was put back. Passwords changed and accounts removed since then are \
 back as they were. To go on with it, type the disk recovery code";
 
-/// What the shell asks for when the disk takes no writes.
-const ONLY_READ: &str = "this disk takes no writes: it may be worn out or damaged, or a newer \
-release changed it. What it has can be read, each user's own too if their password opens it, but \
-nothing can be changed until it takes them again. Copy what you need. To read it, type the disk \
-recovery code";
+/// What the shell asks for when the disk takes no writes, or not its new seal.
+const ONLY_READ: &str = "this disk takes no writes, or refused its new seal: it may be worn out or \
+damaged, or a newer release changed it. What it has can be read, but nothing can be changed until \
+it takes them again. Each user's own can be read too, unless the disk was sealed again. Copy what \
+you need. To read it, type the disk recovery code";
 
 /// What the person types in place of a disk password nobody knows.
 const FORGOT: &str = "forgot";

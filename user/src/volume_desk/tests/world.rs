@@ -72,6 +72,10 @@ pub(super) struct Disk {
     key: RefCell<Vec<u8>>,
     /// It cannot store a header it is given.
     pub(super) worn: Cell<bool>,
+    /// The header it is given next seals it again.
+    resealing: Cell<bool>,
+    /// It asks for the counter to move on without the header that seals it again.
+    pub(super) moves_on: Cell<bool>,
     /// Its volume cannot record the boot counter.
     pub(super) unwritable: Cell<bool>,
     /// It says that it stored a header it did not.
@@ -169,6 +173,7 @@ impl Disk {
     }
 
     fn open(&self, answer: &volume::OpenResponse<'_>) {
+        self.resealing.set(false);
         assert_eq!(answer.key.0, &self.key.borrow()[..]);
         if self.header().generation() < self.lowest.get() {
             if let Some(header) = answer.header {
@@ -222,7 +227,10 @@ impl Disk {
             self.serving.set(true);
             return;
         }
-        if self.unwritable.get() {
+        if adopts && !self.unwritable.get() {
+            self.epoch.set(epoch);
+        }
+        if self.unwritable.get() || (kept && self.resealing.get() && !self.moves_on.get()) {
             let read = volume::OnlyReadRequest::default().with_kept(kept);
             self.ask(&volume::Request::OnlyRead(read));
             return;
@@ -361,6 +369,7 @@ impl Client for &Disk {
             volume::NEW => self.set_up(&wire::decode(body, handles, volume::SINCE).unwrap()),
             volume::OPEN => self.open(&wire::decode(body, handles, volume::SINCE).unwrap()),
             volume::RESEAL => {
+                self.resealing.set(true);
                 let answer: volume::ResealResponse =
                     wire::decode(body, handles, volume::SINCE).unwrap();
                 let [stored] = self.given(answer.header.raw(), [answer.length]);

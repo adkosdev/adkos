@@ -413,8 +413,9 @@ While `files` waits for its answer, `users` serves the shell, which asks
   the volume header`), so a power loss before it leaves the old header,
   which is sealed again on the next boot, or, when only the counter was lost
   and the volume recorded the new one, opens with the old password (before that
-  record it is out of step, and asks for the recovery code); a header it cannot write refuses
-  the disk for that boot. The shell prints `disk open and sealed again`. A
+  record it is out of step, and asks for the recovery code). The shell prints `disk open and sealed again`. A disk that refuses the
+  header can only be read on that boot (`files cannot seal the disk again: the
+  disk refused its header`). A
   seal that is corrupt or from an earlier release, or a disk in the previous
   format, which cannot take a new header, is not sealed again: the shell
   prints `tpm changed, type the recovery code`, the recovery code opens the
@@ -438,7 +439,8 @@ While `files` waits for its answer, `users` serves the shell, which asks
   answers the new secret.
 - `only_read`: the disk opened, but it takes no writes, so its volume cannot
   record the boot counter ([a disk that takes no
-  writes](../volume.md#an-older-disk)). `files` asks `users` (`only_read` of
+  writes](../volume.md#an-older-disk)), or it refused the header it was sealed
+  again with. `files` asks `users` (`only_read` of
   `idl/volume.adl`) instead of asking it to move the counter, and the shell says
   what that means and asks for the recovery code, as for `out_of_step`. With it
   the files can be read, every change answers `only_read`, and accounts

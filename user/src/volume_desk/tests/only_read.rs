@@ -252,3 +252,43 @@ fn a_volume_only_read_stages_no_secure_boot_key() {
     assert_eq!(opens(&world, PASSWORD), Ok(()));
     assert!(world.told(STAGED));
 }
+
+/// The rest of the disk takes writes: the files can be read, and the next boot
+/// goes on with the header the disk has.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_disk_that_does_not_store_its_new_seal_is_only_read() {
+    let (world, recovery) = ready();
+    world.replace_tpm();
+    world.disk.worn.set(true);
+    let mut desk = world.boot();
+    assert_eq!(
+        reseal(&mut desk, &recovery, OTHER_PASSWORD).map(drop),
+        Err(ONLY_READ)
+    );
+    assert_eq!(state(&mut desk), State::OnlyRead);
+    assert!(!world.disk.serving.get());
+    let counter = world.chip.borrow().counter;
+    assert_eq!(start(&mut desk, &recovery), Ok(()));
+    assert!(world.disk.serving.get());
+    assert_eq!(unlock(&mut desk), Err("tpm changed"));
+    assert_eq!(create(&mut desk, "eva", PASSWORD), Err(ONLY_READ));
+    assert_eq!(world.chip.borrow().counter, counter);
+    world.disk.worn.set(false);
+    assert!(resealed(&world, &recovery).is_ok());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn the_counter_does_not_move_for_a_disk_without_its_new_seal() {
+    let (world, recovery) = ready();
+    let counter = world.chip.borrow().counter;
+    world.disk.worn.set(true);
+    world.disk.moves_on.set(true);
+    let mut desk = world.boot();
+    let refused = reseal(&mut desk, &recovery, PASSWORD).map(drop);
+    assert_eq!(refused, Err("disk header not stored"));
+    assert_eq!(state(&mut desk), State::Failed);
+    assert_eq!(world.chip.borrow().counter, counter);
+    assert!(!world.disk.serving.get());
+}
