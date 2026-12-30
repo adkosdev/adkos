@@ -398,6 +398,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         crate::setup_cuts::survives_a_power_cut_sealing_to_a_new_tpm,
     ),
     (
+        "survives_losing_the_tpm_in_the_first_setup",
+        survives_losing_the_tpm_in_the_first_setup,
+    ),
+    (
         "throttles_passwords_on_a_full_volume",
         throttles_passwords_on_a_full_volume,
     ),
@@ -2819,6 +2823,12 @@ fn no_echo(session: &Session) -> Result {
 /// machine, so that a draw loses it before, during or after them.
 pub const LATEST_TPM_LOSS: Duration = Duration::from_secs(8);
 
+/// The TPM fails while the disk is set up, and once the shell is ready.
+fn survives_losing_the_tpm_in_the_first_setup(esp: &Path) -> Result {
+    survives_losing_the_tpm(Machine::new(esp.to_path_buf()), Duration::ZERO)?;
+    survives_losing_the_tpm(Machine::new(esp.to_path_buf()), LATEST_TPM_LOSS)
+}
+
 /// Boots a new machine with a TPM, types the first user's name and
 /// passwords, and `after` that the TPM fails, as a chip that breaks: swtpm
 /// is killed and QEMU fails every later TPM command. The shell gets ready
@@ -2892,12 +2902,13 @@ fn opens_or_makes_the_disk(session: &mut Session) -> Result {
     }
 }
 
-/// The shell answers `ls /`, with the names it lists or with an error.
+/// The shell answers how many entries `ls /` lists, none on a new disk, or
+/// says an error.
 fn answers_a_command(session: &mut Session) -> Result {
-    session.type_serial("ls / | pick name\r")?;
-    session.expect("adkos: process 9 says > ls / | pick name")?;
+    session.type_serial("ls / | count\r")?;
+    session.expect("adkos: process 9 says > ls / | count")?;
     let answer = session.expect("adkos: process 9 says ")?;
-    if answer.trim_end().ends_with(" says name") || answer.contains(" says error: ") {
+    if answer.contains(" says count=") || answer.contains(" says error: ") {
         Ok(())
     } else {
         Err(format!("the shell answered ls with {answer:?}").into())
