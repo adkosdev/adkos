@@ -445,6 +445,7 @@ fn each_line_goes_to_the_service_of_its_step() {
         ("check sys", "machine"),
         ("install disk sda --dry", "machine"),
         ("erase disk sda", "install"),
+        ("ls user", "users"),
         ("ls disk", "install"),
         ("run hello", "spawn hello after > run hello"),
         ("ls sys mem", "kernel /sys/mem"),
@@ -456,6 +457,13 @@ fn each_line_goes_to_the_service_of_its_step() {
         let asked = desk.asked();
         assert_eq!(asked.first().map(String::as_str), Some(service), "{line}");
     }
+}
+
+#[test]
+fn a_list_of_accounts_that_cannot_be_read_is_refused_not_empty() {
+    let seen = desk(&["ls user"]).typed();
+    let refused = "error: the users service could not be reached";
+    assert!(seen.contains(refused), "{seen}");
 }
 
 #[test]

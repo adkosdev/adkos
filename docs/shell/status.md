@@ -156,6 +156,15 @@ new recovery code and replaces the old one once the person types its last
 group back; an empty line leaves the old one. A copy of the disk made before
 still opens with the old code. Neither line takes another word, and the shell
 never shows, logs or repeats one typed after them.
+`ls user` lists the accounts of an open disk as records `name state`, in the
+order of their names and with the filters, `--json` and `>` of any other: the
+state is `unlocked` while the shell has its session, `locked`, `first-unlock`
+until its user sets a password, `broken` when no password opens it, as after a
+power cut while it was made, or `unread` when the disk or the memory failed while
+its records were read. `rm user <name>` clears away a `broken` account. Like
+every other list, it shows at most 64 records, before any filter, and refuses
+more. It takes no proof, so whoever is at the shell learns the names of the
+accounts.
 Accounts follow the grammar: `new user <name>` creates an encrypted user,
 `unlock user <name>` and `lock user <name>` open and close it, `set user
 <name> password` changes its password, `unlock user <name> recovery` opens
@@ -166,8 +175,8 @@ which the old one no longer works, and `rm user <name>` removes it. `rm
 user` is irreversible: the shell asks the person to type the name back,
 `--force` does not skip that, and `--dry` only shows the account; the
 other lines on a user take neither. A name has 1 to 32 letters a to z,
-digits, `-` and `_`, and a line on a user takes only its name and those words: the
-shell never shows, logs or repeats another word, which may be a password
+digits, `-` and `_`, and a line on a user, other than `ls user`, takes only its name
+and those words: the shell never shows, logs or repeats another word, which may be a password
 typed by mistake. The shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
 command line, and for `new user` and `rm user` the proof `users` wants (the disk

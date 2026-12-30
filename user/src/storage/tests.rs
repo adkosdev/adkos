@@ -6,6 +6,7 @@ use core::cell::{Cell, RefCell};
 use adkos_wire::{Handle, Header, Kind};
 
 use super::*;
+use crate::account_desk::Files as _;
 use crate::volume_desk::Storage as _;
 
 const HANDLE: u64 = 9;
@@ -29,6 +30,8 @@ struct Service {
     /// What it was last given: a message or both headers.
     given: RefCell<Vec<u8>>,
     released: Cell<u64>,
+    /// How many more entries every directory has than it lists.
+    more: Cell<usize>,
     /// The copy of the header it was told to replace first.
     place: Cell<Option<u8>>,
 }
@@ -84,6 +87,21 @@ impl super::Service for Service {
         }
         self.kept.borrow_mut().insert(path.to_string(), None);
         Ok(())
+    }
+
+    fn directories(&self, path: &str, most: usize) -> Result<Vec<String>, Fault> {
+        self.works()?;
+        let kept = self.kept.borrow();
+        let below = kept.iter().filter(|(_, held)| held.is_none());
+        let inside = below.filter_map(|(at, _)| at.strip_prefix(path)?.strip_prefix('/'));
+        let names: Vec<_> = inside.map(ToString::to_string).collect();
+        if names.is_empty() {
+            return Err(Fault::Failed(NONE));
+        }
+        if names.len().saturating_add(self.more.get()) > most {
+            return Err(Fault::Channel(Error::NoMemory));
+        }
+        Ok(names)
     }
 
     fn remove(&self, path: &str) -> Result<(), Fault> {
@@ -295,4 +313,36 @@ fn the_headers_go_both_ways_whole() {
     assert!(storage.headers().is_err());
     assert_eq!(storage.replace_header(0, b"header"), Err("storage"));
     assert_eq!(storage.0.released.get(), HANDLE);
+}
+
+#[test]
+fn the_homes_are_the_directories_of_the_accounts_and_none_before_the_first() {
+    let storage = Storage(Service::default());
+    assert_eq!(storage.homes(), Ok(Vec::new()));
+    for name in ["ana", "eva"] {
+        storage.directory(&alloc::format!("{ROOT}/{name}")).unwrap();
+    }
+    storage.write("/users/file", b"no home").unwrap();
+    assert_eq!(storage.homes(), Ok(vec!["ana".into(), "eva".into()]));
+    storage.0.fault.set(Some(Fault::Channel(Error::PeerClosed)));
+    assert_eq!(storage.homes(), Err(NO_STORAGE));
+}
+
+#[test]
+fn more_accounts_than_are_listed_list_none() {
+    let storage = Storage(Service::default());
+    storage.directory("/users/ana").unwrap();
+    for (more, listed) in [
+        (0, true),
+        (MAX_HOMES - 1, true),
+        (MAX_HOMES, false),
+        (10 * MAX_HOMES, false),
+        (usize::MAX - 1, false),
+    ] {
+        storage.0.more.set(more);
+        assert_eq!(storage.homes().is_ok(), listed, "{more}");
+    }
+    assert_eq!(storage.homes(), Err(NO_MEMORY));
+    storage.0.more.set(0);
+    assert_eq!(storage.homes(), Ok(vec!["ana".into()]));
 }

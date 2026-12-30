@@ -15,8 +15,8 @@ use adkos_wire::Text;
 use super::release::NEWER_SEEN;
 use super::*;
 use crate::account::{
-    ConfirmRequest, CreateRequest, Disk as State, DiskRequest, ResealRequest, SetupRequest,
-    StartRequest, UnlockRequest,
+    ConfirmRequest, CreateRequest, Disk as State, DiskRequest, ListRequest, ResealRequest,
+    SetupRequest, StartRequest, UnlockRequest,
 };
 use crate::tests::machine::Kernel;
 use world::{PARTITION, ROOT_KEY, WithTheKey, World};
@@ -57,6 +57,14 @@ fn setup(desk: &mut Service<'_>, name: &str, password: &str) -> Result<[String; 
     let [recovery, secret] = make(desk, name, password)?;
     let account = confirm(desk, end_of(&recovery))?;
     Ok([recovery, secret, account])
+}
+
+/// How many accounts `desk` lists.
+fn listed(desk: &mut Service<'_>) -> Result<usize, Failure> {
+    match desk.handle(&Request::List(ListRequest::default()))? {
+        Answer::Accounts(accounts, false) => Ok(accounts.len()),
+        _ => panic!("no list"),
+    }
 }
 
 fn start(desk: &mut Service<'_>, secret: &str) -> Result<(), Failure> {
@@ -145,6 +153,7 @@ fn a_disk_set_up_opens_with_its_password_on_every_boot() {
     let world = World::default();
     let mut desk = world.boot();
     assert_eq!(state(&mut desk), State::New);
+    assert_eq!(listed(&mut desk), Err(NO_STORAGE));
     assert_eq!(start(&mut desk, PASSWORD), Err("bad request"));
     let [recovery, secret, account] = setup(&mut desk, "ana", PASSWORD).unwrap();
     assert!(!recovery.is_empty() && secret.is_empty() && !account.is_empty());
@@ -159,11 +168,13 @@ fn a_disk_set_up_opens_with_its_password_on_every_boot() {
         let counted = world.chip.borrow().counter;
         let mut desk = world.boot();
         assert_eq!(state(&mut desk), State::Locked);
+        assert_eq!(listed(&mut desk), Err(NO_STORAGE));
         assert_eq!(unlock(&mut desk), Err("starting"));
         assert_eq!(start(&mut desk, WRONG_PASSWORD), Err(WRONG));
         assert_eq!(state(&mut desk), State::Locked);
         assert!(!world.disk.serving.get());
         assert_eq!(start(&mut desk, PASSWORD), Ok(()));
+        assert_eq!(listed(&mut desk), Ok(1));
         assert_eq!(state(&mut desk), State::Open);
         assert_eq!(unlock(&mut desk), Ok(()));
         assert_eq!(world.chip.borrow().counter, counted.unwrap().checked_add(1));

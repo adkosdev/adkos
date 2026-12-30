@@ -104,7 +104,8 @@ pub const HOME: [Step; 3] = [
 ];
 
 /// The steps on `user`.
-pub const USERS: [Step; 7] = [
+pub const USERS: [Step; 8] = [
+    step("ls user", "lists the accounts: name state", Level::Normal),
     step(
         "new user <name>",
         "creates an encrypted account",
@@ -285,7 +286,7 @@ fn of_word(word: &str) -> Option<Help> {
 }
 
 /// Every step built.
-fn steps() -> impl Iterator<Item = &'static Step> {
+pub fn steps() -> impl Iterator<Item = &'static Step> {
     let files = FILES.iter().chain(&HOME);
     let kinds = files
         .chain(&USERS)
