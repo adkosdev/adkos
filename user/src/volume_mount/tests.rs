@@ -686,6 +686,34 @@ fn a_disk_is_sealed_again_once_its_volume_took_the_header() {
     assert_eq!(boot(&disk, &mut users), Err(NO_SEAL));
 }
 
+/// The rest of the disk takes writes, but the volume is only read, in step with
+/// the counter as it stays, whether or not that one is new.
+#[test]
+fn a_disk_that_refuses_the_header_it_is_sealed_again_with_is_only_read() {
+    for counter in [None, Some(40)] {
+        let (disk, mut users) = with_a_file();
+        users.adopt = counter.is_some();
+        users.counter = counter.unwrap_or(users.counter);
+        let counter = users.counter;
+        users.header = Some((0, changed()));
+        users.reseals = Some(0);
+        disk.0.borrow_mut().broken = 0..COPY_BLOCKS;
+        assert_eq!(boot(&disk, &mut users), Err(NOT_SEALED));
+        users.person.reads = true;
+        let machine = Machine::default();
+        let mut files = open(disk.clone(), &held(&disk), &mut users, &machine).unwrap();
+        assert_eq!(users.person.asked_to_read, [true; 2]);
+        assert_eq!((users.counter, users.kept.len()), (counter, 2));
+        assert_eq!(content(&mut files), b"kept");
+        let refused = files.create_with("/b", b"b", 0);
+        assert_eq!(refused, Err(Error::ReadOnly));
+        drop(files);
+        disk.0.borrow_mut().broken = 0..0;
+        users.adopt = false;
+        assert_eq!(boot(&disk, &mut users), Ok(counter + 1));
+    }
+}
+
 #[test]
 fn a_volume_records_the_generation_of_the_header_on_the_disk() {
     let recorded = |broken: core::ops::Range<usize>| {
@@ -1001,12 +1029,19 @@ fn a_disk_that_no_longer_reads_either_is_not_offered() {
 #[test]
 #[cfg_attr(miri, ignore = "a boot for each write takes too long")]
 fn a_disk_worn_out_at_any_write_of_a_boot_is_still_read() {
+    for reseals in [None, Some(0)] {
+        wears_out_at_each_write(reseals);
+    }
+}
+
+fn wears_out_at_each_write(reseals: Option<usize>) {
     let (disk, before) = with_a_file();
     let mut told = [false; 2];
     for writes in 0.. {
         let disk = disk.copy();
         let mut users = owner(before.counter);
         users.header = Some((0, changed()));
+        users.reseals = reseals;
         users.person.reads = true;
         disk.lose_power_after(writes);
         let mut has_asked = false;

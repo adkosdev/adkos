@@ -260,6 +260,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         raises_the_release_index_with_the_persistent_tpm_key,
     ),
     (
+        "reads_a_disk_that_refuses_its_new_seal_with_a_tpm",
+        reads_a_disk_that_refuses_its_new_seal_with_a_tpm,
+    ),
+    (
         "reads_a_disk_that_takes_no_writes_with_a_tpm",
         reads_a_disk_that_takes_no_writes_with_a_tpm,
     ),
@@ -5337,6 +5341,53 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     again.type_serial("get /note\r")?;
     again.expect(&format!("{SHELL_SAYS}kept"))?;
     unlocks_the_first_user(&mut again)
+}
+
+/// A new TPM needs the disk sealed again, and the disk refuses the header with
+/// the new seal, though it takes other writes: it opens to be read once the
+/// person types its recovery code again, and takes the seal on a later boot.
+fn reads_a_disk_that_refuses_its_new_seal_with_a_tpm(esp: &Path) -> Result {
+    const NEW_PASSWORD: &str = "kestrel42x";
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let new = Machine::new(esp.to_path_buf()).tpm();
+    let machine = new.clone().kept_disk();
+    let mut first = new.boot()?;
+    let (_, code) = sets_up_the_disk(&mut first)?;
+    first.expect(SHELL_READY)?;
+    first.type_serial("set /note text=kept\rget /note\r")?;
+    first.expect(&format!("{SHELL_SAYS}kept"))?;
+    drop(first);
+    fs::remove_dir_all(machine.tpm_state())?;
+    let reseal = format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r");
+    let error = qemu::DiskError {
+        write: true,
+        sector: Some(slots::header_sector(&machine.disk(), 1)?),
+        once: false,
+    };
+    let mut worn = machine.clone().disk_error(error).boot()?;
+    opens_the_disk(&mut worn, DISK_PASSWORD)?;
+    worn.expect(RESEAL_PROMPT)?;
+    worn.type_serial(&reseal)?;
+    worn.expect("adkos: process 9 says this disk takes no writes")?;
+    worn.sees(
+        "adkos: process 14 says files cannot seal the disk again: the disk refused its header",
+    )?;
+    worn.reject("files ok")?;
+    worn.type_serial(&format!("{code}\r"))?;
+    worn.expect("adkos: process 9 says disk open")?;
+    worn.expect(SHELL_READY)?;
+    worn.type_serial("get /note\rset /new text=lost\r")?;
+    worn.expect(&format!("{SHELL_SAYS}kept"))?;
+    worn.expect("the volume takes no changes")?;
+    drop(worn);
+    let mut again = machine.boot()?;
+    opens_the_disk(&mut again, DISK_PASSWORD)?;
+    again.expect(RESEAL_PROMPT)?;
+    again.type_serial(&reseal)?;
+    again.expect("adkos: process 9 says disk open and sealed again")?;
+    Ok(())
 }
 
 /// On OVMF's Secure Boot firmware in setup mode, the first boot stages the

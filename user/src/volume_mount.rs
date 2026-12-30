@@ -32,6 +32,7 @@ const READ_ONLY: Refusal =
     b"files cannot record the boot counter in the volume: a newer release changed it";
 const SERVED_TO_READ: &[u8] = b"files serves the volume to be read only";
 const NO_KEY: Refusal = b"files was refused the volume key";
+const NOT_SEALED: Refusal = b"files cannot seal the disk again: the disk refused its header";
 const NO_SEAL: Refusal = b"files was refused a new seal of the disk";
 const NO_HEADER: Refusal = b"files does not take the volume header";
 const NOT_FORMATTED: Refusal = b"files cannot format the disk";
@@ -184,8 +185,9 @@ pub fn open<D: Part>(
 /// new boot counter is adopted as the volume's epoch, and so is one the volume
 /// is out of step with, once the person agrees. `users` seals a disk again
 /// only once the volume took its header, so an older one costs nothing. A
-/// volume that cannot record the counter is only read, once the person agrees
-/// (see [`serve_to_read`]).
+/// volume that cannot record the counter, or whose disk refuses the header it
+/// is sealed again with, is only read, once the person agrees (see
+/// [`serve_to_read`]).
 fn mount_encrypted<D: Part>(
     disk: D,
     copies: &[Vec<u8>; 2],
@@ -205,12 +207,14 @@ fn mount_encrypted<D: Part>(
     if header.generation() < recorded.header_generation {
         return Err(OLD_HEADER);
     }
+    let resealed = opened.settled.is_none();
     let settled = opened.settled.or_else(|| users.reseal()).ok_or(NO_SEAL)?;
     let mut epoch = recorded.epoch;
     if settled.adopt || agreed(epoch, settled.epoch, users, system)? {
         epoch = settled.epoch;
         if let Err(error) = files.record_boot(epoch, recorded.header_generation) {
-            return serve_to_read(files, error, settled.header.is_some(), users, system);
+            let kept = settled.header.is_some();
+            return serve_to_read(files, unrecorded(error), kept, users, system);
         }
     }
     let next = next_epoch(epoch, settled.epoch)?;
@@ -222,11 +226,14 @@ fn mount_encrypted<D: Part>(
             in_force = changed_generation;
         }
     }
+    if resealed && is_kept {
+        return serve_to_read(files, NOT_SEALED, true, users, system);
+    }
     if next.is_some() || in_force != recorded.header_generation {
         let recorded = files.record_boot(next.unwrap_or(epoch), in_force);
         match recorded {
             Err(error) if next.is_some() => {
-                return serve_to_read(files, error, is_kept, users, system);
+                return serve_to_read(files, unrecorded(error), is_kept, users, system);
             }
             Err(error) => system.say(unrecorded(error)),
             Ok(()) => {}
@@ -258,19 +265,18 @@ fn agreed(
     }
 }
 
-/// The mounted `files`, to be read only since `error` kept the boot counter from
-/// being recorded, once the person agrees. The boot counter stays, so the
+/// The mounted `files`, to be read only for what `refusal` says, once the person
+/// agrees. The boot counter stays, so the
 /// volume is still in step on the next boot, and nothing is written, which a
 /// copy of the disk made before would undo unseen. `kept` says whether the disk
 /// has its header before.
 fn serve_to_read<D: Part>(
     mut files: Volume<D>,
-    error: Error,
+    refusal: Refusal,
     kept: bool,
     users: &mut impl Users,
     system: &impl System,
 ) -> Result<Volume<D>, Refusal> {
-    let refusal = unrecorded(error);
     system.say(refusal);
     files.only_read();
     files.superblock().map_err(unmounted)?;
