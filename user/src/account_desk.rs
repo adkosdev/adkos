@@ -2,7 +2,7 @@
 //! secret is released: making, unlocking, changing and removing them, their
 //! items, and the sessions open for them.
 //!
-//! Attack: `mutants user/src/account_desk.rs`
+//! Attack: `mutants user/src/account_desk.rs`, `fuzz serve_account`
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
