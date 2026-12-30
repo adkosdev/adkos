@@ -1,4 +1,4 @@
-//! `ls disk` and `install disk` at the shell: what the person is shown and
+//! `ls disk`, `install disk` and `erase disk` at the shell: what the person is shown and
 //! asked before a disk is erased, and what the install service is asked then.
 //!
 //! Attack: `mutants user/src/install_steps.rs`
@@ -9,9 +9,10 @@ use core::fmt;
 use adkos_console::MAX_LINE;
 use adkos_protocols::block::SECTOR;
 use adkos_protocols::install::{
-    DisksRequest, DisksResponse, Failure, InstallRequest, InstallResponse, Mode, Request,
+    Contents, DisksRequest, DisksResponse, EraseRequest, EraseResponse, Failure, InstallRequest,
+    InstallResponse, MODEL, Mode, Request,
 };
-use adkos_shell::disk::{Install, InstallMode, disk_record, machine_problem};
+use adkos_shell::disk::{Erase, Install, InstallMode, disk_record, machine_problem};
 use adkos_wire::{Text, Wire};
 
 use crate::prompt::Console;
@@ -22,6 +23,22 @@ type Fault = protocol::Fault<Failure>;
 
 /// What the shell says when the install service lists no disks.
 pub const UNLISTED: &str = "the install service did not list the disks";
+
+/// What `erase disk` says first of a disk that holds a volume.
+const VOLUME: &str = "holds an adkos volume, or one that cannot be read: erased, no password or \
+code opens it again, but they still open a copy made before";
+
+/// What `erase disk` says first of a disk that holds none.
+const NO_VOLUME: &str = "holds no adkos volume: its partition table goes, but other tools may \
+still read most of what is on it";
+
+/// What `erase disk` says first of a disk that may hold one it cannot find.
+const UNLISTED_VOLUME: &str = "has no partition table that can be read whole: an adkos volume that \
+it held may still open after this, with its password or code";
+
+/// What `erase disk` says last of such a disk.
+const EMPTIED: &str = "has an empty partition table now; an adkos volume that it held may still \
+open, with its password or code";
 
 /// The install service, and the kernel's record of the machine.
 pub trait Installer {
@@ -98,37 +115,12 @@ pub fn install_disk(
     if request.dry {
         return Ok(());
     }
-    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
-    let Ok(listed) = ask_disks(installer, &mut reply, &mut slot) else {
-        return writeln!(console, "error: {UNLISTED}");
-    };
-    let Some(disk) = listed
-        .disks
-        .as_slice()
-        .iter()
-        .find(|disk| disk.name.0 == request.disk)
-    else {
-        return install_fault(Fault::Failed(Failure::NotFound), console);
-    };
-    let what = match (disk.serial.0.is_empty(), disk.model.0.is_empty()) {
-        (false, _) => "the end of its serial number that ls disk shows",
-        (true, false) => "its model as ls disk shows it",
-        (true, true) => "its name",
-    };
-    let size = disk.sectors.saturating_mul(SECTOR as u64);
-    if let Some(warning) = request.mode.warning() {
-        writeln!(console, "{warning}")?;
-    }
-    if console.drop_pending().is_err() {
-        return writeln!(console, "error: the keys typed before could not be dropped");
-    }
-    writeln!(
-        console,
-        "this erases {} ({size} bytes); to go on, type {what}:",
-        request.disk
-    )?;
     let mut typed = [0; MAX_LINE];
-    let confirmation = console.ask(&mut typed, true)?;
+    let warning = request.mode.warning();
+    let asked = ask_confirmation(installer, request.disk, warning, &mut typed, console)?;
+    let Some(confirmation) = asked else {
+        return Ok(());
+    };
     match ask_install(installer, request, Some(confirmation), console) {
         Ok(()) => writeln!(console, "installed on {}", request.disk),
         Err(Fault::Channel(_)) => writeln!(
@@ -140,6 +132,103 @@ pub fn install_disk(
     }
 }
 
+/// `erase disk`: says whether the disk holds a volume, and unless `--dry` asks
+/// the person to type back what names the disk for good and erases it.
+pub fn erase_disk(
+    installer: &impl Installer,
+    request: Erase<'_>,
+    console: &mut impl Console,
+) -> fmt::Result {
+    let Erase { disk, dry } = request;
+    match ask_erase(installer, disk, None) {
+        Ok(Contents::None) => writeln!(console, "{disk} {NO_VOLUME}")?,
+        Ok(Contents::Volume) => writeln!(console, "{disk} {VOLUME}")?,
+        Ok(_) => writeln!(console, "{disk} {UNLISTED_VOLUME}")?,
+        Err(fault) => return install_fault(fault, console),
+    }
+    if dry {
+        return Ok(());
+    }
+    let mut typed = [0; MAX_LINE];
+    let asked = ask_confirmation(installer, disk, None, &mut typed, console)?;
+    let Some(confirmation) = asked else {
+        return Ok(());
+    };
+    match ask_erase(installer, disk, Some(confirmation)) {
+        Ok(Contents::Volume | Contents::None) => writeln!(console, "erased {disk}"),
+        Ok(_) => writeln!(console, "{disk} {EMPTIED}"),
+        Err(Fault::Channel(_) | Fault::Failed(Failure::Failed)) => writeln!(
+            console,
+            "error: {disk} did not take it all, so what it held may still open; erase it again"
+        ),
+        Err(fault) => install_fault(fault, console),
+    }
+}
+
+/// Asks `install` to erase `disk` once `confirmation` names it, or without one
+/// only whether it would, and answers what the disk held.
+fn ask_erase(
+    installer: &impl Installer,
+    disk: &str,
+    confirmation: Option<&str>,
+) -> Result<Contents, Fault> {
+    let call = Request::Erase(
+        EraseRequest::default()
+            .with_name(Text(disk))
+            .with_confirmation(Text(confirmation.unwrap_or_default()))
+            .with_dry(confirmation.is_none()),
+    );
+    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+    let answer: EraseResponse = installer.call(&call, &mut reply, &mut slot)?;
+    Ok(answer.held)
+}
+
+/// Asks the person, after `warning`, to type back what names the disk `name`
+/// for good. `None` when it could not be asked, or what was typed is too long to
+/// name any disk, which `console` says.
+fn ask_confirmation<'t>(
+    installer: &impl Installer,
+    name: &str,
+    warning: Option<&str>,
+    typed: &'t mut [u8; MAX_LINE],
+    console: &mut impl Console,
+) -> Result<Option<&'t str>, fmt::Error> {
+    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+    let Ok(listed) = ask_disks(installer, &mut reply, &mut slot) else {
+        return writeln!(console, "error: {UNLISTED}").map(|()| None);
+    };
+    let Some(disk) = listed
+        .disks
+        .as_slice()
+        .iter()
+        .find(|disk| disk.name.0 == name)
+    else {
+        return install_fault(Fault::Failed(Failure::NotFound), console).map(|()| None);
+    };
+    let what = match (disk.serial.0.is_empty(), disk.model.0.is_empty()) {
+        (false, _) => "the end of its serial number that ls disk shows",
+        (true, false) => "its model as ls disk shows it",
+        (true, true) => "its name",
+    };
+    let size = disk.sectors.saturating_mul(SECTOR as u64);
+    if let Some(warning) = warning {
+        writeln!(console, "{warning}")?;
+    }
+    if console.drop_pending().is_err() {
+        return writeln!(console, "error: the keys typed before could not be dropped")
+            .map(|()| None);
+    }
+    writeln!(
+        console,
+        "this erases {name} ({size} bytes); to go on, type {what}:"
+    )?;
+    let confirmation = console.ask(typed, true)?;
+    if confirmation.len() > MODEL {
+        return install_fault(Fault::Failed(Failure::Unconfirmed), console).map(|()| None);
+    }
+    Ok(Some(confirmation))
+}
+
 /// Writes why `install` refused a step.
 fn install_fault(fault: Fault, console: &mut impl Console) -> fmt::Result {
     match fault {
@@ -149,7 +238,7 @@ fn install_fault(fault: Fault, console: &mut impl Console) -> fmt::Result {
         Fault::Status(_) => {
             writeln!(
                 console,
-                "error: only the install image installs; this one does not"
+                "error: only the install image installs on a disk or erases one; this one does not"
             )
         }
         Fault::Channel(error) => writeln!(

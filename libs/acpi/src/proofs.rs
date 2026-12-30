@@ -18,7 +18,7 @@ fn fadt_timer_ports_are_never_zero() {
     let table: [u8; 224] = kani::any();
     let len = kani::any_where(|len: &usize| *len <= 224);
     if let Some(timer) = parse_fadt(&table[..len]) {
-        assert_ne!(timer.port, 0);
+        assert_ne!(timer.port.number(), 0);
     }
 }
 

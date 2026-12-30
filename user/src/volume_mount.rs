@@ -27,9 +27,8 @@ pub type Refusal = &'static [u8];
 
 const OUT_OF_STEP: Refusal = b"files refused a volume out of step with the boot counter";
 const OLD_HEADER: Refusal = b"files refused a volume header older than its volume";
-const RECORD_EPOCH: Refusal = b"files cannot record the boot counter in the volume";
-const READ_ONLY: Refusal =
-    b"files cannot record the boot counter in the volume: a newer release changed it";
+const NOT_WRITTEN: Refusal = b"files cannot write in the volume";
+const READ_ONLY: Refusal = b"files cannot write in the volume: a newer release changed it";
 const SERVED_TO_READ: &[u8] = b"files serves the volume to be read only";
 const NO_KEY: Refusal = b"files was refused the volume key";
 const NOT_SEALED: Refusal = b"files cannot seal the disk again: the disk refused its header";
@@ -55,12 +54,12 @@ pub trait Users {
     /// Whether the person agrees that the volume, which is out of step with
     /// the boot counter, takes the counter's value.
     fn adopt(&mut self) -> bool;
-    /// Whether the person agrees that the volume, which cannot record the boot
-    /// counter, is only read on this boot; told whether the disk `kept` its
-    /// header before.
+    /// Whether the volume, which cannot record this boot, is only read on it,
+    /// which the person has to agree to when the boot counter is checked; told
+    /// whether the disk `kept` its header before.
     fn only_read(&mut self, kept: bool) -> bool;
     /// Moves the boot counter on, told whether the disk `kept` its header
-    /// before, and answers its new value.
+    /// before, and answers its new value, or 0 when it is not checked.
     fn advance(&mut self, kept: bool) -> Option<u64>;
 }
 
@@ -186,8 +185,7 @@ pub fn open<D: Part>(
 /// is out of step with, once the person agrees. `users` seals a disk again
 /// only once the volume took its header, so an older one costs nothing. A
 /// volume that cannot record the counter, or whose disk refuses the header it
-/// is sealed again with, is only read, once the person agrees (see
-/// [`serve_to_read`]).
+/// is sealed again with, is only read (see [`serve_to_read`]).
 fn mount_encrypted<D: Part>(
     disk: D,
     copies: &[Vec<u8>; 2],
@@ -229,17 +227,10 @@ fn mount_encrypted<D: Part>(
     if resealed && is_kept {
         return serve_to_read(files, NOT_SEALED, true, users, system);
     }
-    if next.is_some() || in_force != recorded.header_generation {
-        let recorded = files.record_boot(next.unwrap_or(epoch), in_force);
-        match recorded {
-            Err(error) if next.is_some() => {
-                return serve_to_read(files, unrecorded(error), is_kept, users, system);
-            }
-            Err(error) => system.say(unrecorded(error)),
-            Ok(()) => {}
-        }
+    if let Err(error) = files.record_boot(next.unwrap_or(epoch), in_force) {
+        return serve_to_read(files, unrecorded(error), is_kept, users, system);
     }
-    if next.is_some() && users.advance(is_kept) != next {
+    if users.advance(is_kept) != Some(next.unwrap_or(0)) {
         return Err(b"files cannot move the boot counter");
     }
     Ok(files)
@@ -266,7 +257,7 @@ fn agreed(
 }
 
 /// The mounted `files`, to be read only for what `refusal` says, once the person
-/// agrees. The boot counter stays, so the
+/// agrees when the boot counter is checked. The boot counter stays, so the
 /// volume is still in step on the next boot, and nothing is written, which a
 /// copy of the disk made before would undo unseen. `kept` says whether the disk
 /// has its header before.
@@ -292,7 +283,7 @@ fn serve_to_read<D: Part>(
 const fn unrecorded(error: Error) -> Refusal {
     match error {
         Error::ReadOnly => READ_ONLY,
-        _ => RECORD_EPOCH,
+        _ => NOT_WRITTEN,
     }
 }
 

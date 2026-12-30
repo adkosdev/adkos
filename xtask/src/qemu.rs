@@ -1534,6 +1534,10 @@ impl Session {
                 '|' => "shift-backslash",
                 '>' => "shift-dot",
                 '=' => "equal",
+                '\t' => "tab",
+                '*' => "kp_multiply",
+                '+' => "kp_add",
+                '<' => "less",
                 '\x03' => "ctrl-c",
                 key => &key.to_string(),
             };
@@ -1742,6 +1746,13 @@ impl Session {
     fn instruction_pointer(&self) -> Result<String> {
         let registers = self.monitor_within("info registers", STATE_PATIENCE)?;
         instruction_pointer(&registers).ok_or_else(|| "no instruction pointer".into())
+    }
+
+    /// Whether QEMU's log says the guest triple faulted, which it does only
+    /// under TCG.
+    pub fn triple_faulted(&self) -> bool {
+        fs::read_to_string(reset_log(&self.monitor))
+            .is_ok_and(|resets| resets.contains("Triple fault"))
     }
 
     fn first_cpu_resets(&self) -> usize {

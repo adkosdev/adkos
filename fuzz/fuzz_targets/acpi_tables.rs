@@ -214,10 +214,13 @@ fn check_topology(memory: &Memory) {
     }
 }
 
-/// The FADT's timer has a port.
+/// The FADT's timer and its reset register have a port.
 fn check_fadt(memory: &Memory) {
     if let Ok(Some(timer)) = adkos_acpi::pm_timer(memory, RSDP) {
-        assert_ne!(timer.port, 0);
+        assert_ne!(timer.port.number(), 0);
+    }
+    if let Ok(Some(reset)) = adkos_acpi::reset_register(memory, RSDP) {
+        assert_ne!(reset.port.number(), 0);
     }
     let _ = adkos_acpi::keyboard_controller(memory, RSDP);
 }

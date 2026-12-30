@@ -1,7 +1,7 @@
 //! From the answer that opens the volume until `files` serves it: the boot
 //! counter moves on, or the volume waits for the recovery code: one out of step
 //! with the counter, to go on as it is, and one that cannot record it, to be
-//! read only.
+//! read only. One whose counter is not checked waits for nothing.
 //!
 //! Attack: `mutants user/src/volume_desk/settling.rs`
 
@@ -94,12 +94,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         &mut self,
         mut pending: Pending,
     ) -> Result<Option<Secret<String>>, Failure> {
-        let next = if pending.epoch == 0 {
-            Ok(Next::Moved { kept: false })
-        } else {
-            self.next_step(pending.may_keep)
-        };
-        match next {
+        match self.next_step(&pending) {
             Ok(Next::Moved { kept }) => match self.desk.files.serving() {
                 Ok(()) => {
                     let secret = pending.secret.take();
@@ -111,6 +106,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             Ok(Next::Agree(request, Awaits::Step)) if pending.adopted => {
                 answers::refuse(&self.desk.files, &request);
                 self.fail(OUT_OF_STEP)
+            }
+            Ok(Next::Agree(request, Awaits::Reading { kept })) if pending.epoch == 0 => {
+                self.serve_to_read(&request, pending, kept)
             }
             Ok(Next::Agree(request, awaits)) => {
                 let failure = match awaits {
@@ -161,7 +159,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// Answers the `request` of `files` to serve the volume to be read only, and
     /// opens the disk so. Accounts open in it to be read, but under a release
     /// whose raise it leaves for another boot. The TPM is capped as on any
-    /// other, and drops the seals that a header the disk took replaced.
+    /// other, and drops the seals that a header the disk took replaced, unless
+    /// the boot counter was not checked: the header may then be an older one, and
+    /// the seals of the current disk the ones to drop.
     fn serve_to_read(
         &mut self,
         request: &wire::Header,
@@ -183,9 +183,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             None => release::unless_older(pending.older, machine),
         };
         self.desk.only_read();
+        let is_checked = pending.epoch != 0;
         let header = if kept { pending.before } else { pending.header };
         self.finish(Disk::Open(header), machine);
-        if !kept && !pending.older {
+        if is_checked && !kept && !pending.older {
             self.remove_replaced_revocation();
         }
         Ok(pending.secret)
@@ -223,7 +224,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// Answers the next request of `files`: to move the boot counter on,
     /// refused when it kept its header before and may not. One that needs the
     /// person is left to the caller.
-    fn next_step(&mut self, may_keep: bool) -> Result<Next, Failure> {
+    fn next_step(&mut self, pending: &Pending) -> Result<Next, Failure> {
         let mut buffer = [0; MAX_MESSAGE];
         let (header, body) = self.receive(&mut buffer)?;
         let request = volume::Request::decode(&header, body, &[], LEVEL);
@@ -233,9 +234,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 let kept = asked.kept;
                 return Ok(Next::Agree(header, Awaits::Reading { kept }));
             }
-            Ok(volume::Request::Advance(advance)) if advance.kept && !may_keep => {
+            Ok(volume::Request::Advance(advance)) if advance.kept && !pending.may_keep => {
                 (true, Err("disk header not stored"))
             }
+            Ok(volume::Request::Advance(advance)) if pending.epoch == 0 => (advance.kept, Ok(0)),
             Ok(volume::Request::Advance(advance)) => {
                 let epoch = match (&mut self.tpm, &self.pinned) {
                     (Some(tpm), Some(pinned)) => tpm.advance(pinned),

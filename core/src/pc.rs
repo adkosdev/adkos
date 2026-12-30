@@ -17,7 +17,7 @@ use crate::console::{self, Serial};
 #[cfg(kasan)]
 use crate::kasan;
 use crate::user::{self, System};
-use crate::{entropy, fadt, heap, iommu, log, pci, scheduler, screen, sync};
+use crate::{entropy, fadt, heap, iommu, log, pci, scheduler, screen, stop, sync};
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, Buses, MemoryRegion};
 use adkos_kernel::Message;
@@ -25,8 +25,8 @@ use adkos_kernel::clock::tsc::LogLine;
 use adkos_kernel::pci::Config;
 use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{
-    Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, FreeFrames, Hardware, Plan, Platform, Use,
-    Work, ZONE_MAPS, Zones, logged, say,
+    Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, FreeFrames, Hardware, MAX_LINE, Plan, Platform,
+    Use, Work, ZONE_MAPS, Zones, logged, say,
 };
 use adkos_report::records;
 use zeroize::Zeroize;
@@ -116,10 +116,8 @@ pub(crate) fn room_for(pages: u64, tables: u64) -> bool {
     free.program.saturating_add(free.guard) >= pages && free.tables >= tables
 }
 
-const LINE: usize = 256;
-
 pub(crate) struct Machine {
-    line: [u8; LINE],
+    line: [u8; MAX_LINE],
     len: usize,
     pub(crate) physical_offset: u64,
 }
@@ -127,13 +125,13 @@ pub(crate) struct Machine {
 impl Write for Machine {
     #[expect(
         clippy::indexing_slicing,
-        reason = "`len` goes back to 0 when it reaches `LINE`"
+        reason = "`len` goes back to 0 when it reaches `MAX_LINE`"
     )]
     fn write_str(&mut self, text: &str) -> fmt::Result {
         for byte in text.bytes() {
             self.line[self.len] = byte;
             self.len = self.len.saturating_add(1);
-            if byte == b'\n' || self.len == LINE {
+            if byte == b'\n' || self.len == MAX_LINE {
                 let _guard = user::OUTPUT.lock();
                 Serial::write_bytes(&self.line[..self.len]);
                 self.len = 0;
@@ -729,7 +727,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     scheduler::place_stacks(entropy::layout_word());
     place_registers(entropy::layout_word());
     let mut machine = Machine {
-        line: [0; LINE],
+        line: [0; MAX_LINE],
         len: 0,
         physical_offset: info.physical_offset,
     };
@@ -744,6 +742,9 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
         say!(machine, "adkos: boot options are not UTF-8, ignoring them");
         ""
     });
+    if adkos_kernel::selftest(command_line) {
+        stop::stay_stopped();
+    }
     if !start_frames(&mut machine, memory) {
         say!(
             machine,
@@ -806,8 +807,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
-    say!(Serial::console(), "adkos: panic: {info}");
-    Arch::halt()
+    stop::after(|| say!(Serial::console(), "adkos: panic: {info}"))
 }
 
 /// Logs the kernel's checks of its own page tables, of its image and of its
