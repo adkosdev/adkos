@@ -8,6 +8,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -70,18 +73,6 @@ impl wire::Wire<'_> for Scale {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Scale {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Tai,
-            2 => Self::Unzoned,
-            3 => Self::Arbitrary,
-            _ => Self::Utc,
-        }
     }
 }
 
@@ -167,26 +158,12 @@ impl wire::Wire<'_> for Abilities {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Abilities {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            scale: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            resolution: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            settable: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            adjusts: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            wakes: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            turns_on: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Reading {
     /// In the scale of the clock.
     pub nanoseconds: u64,
-    /// When it was read, in nanoseconds of the monotonic clock.
+    /// When it was read, in nanoseconds of the `boot` clock.
     pub at: u64,
     /// How far apart the two may be, for the time the reading took and
     /// the resolution of the clock. A driver may wait for the next step
@@ -231,17 +208,6 @@ impl wire::Wire<'_> for Reading {
             at: wire::Wire::decode(decoder)?,
             within: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Reading {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            at: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            within: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -293,18 +259,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Refused,
-            2 => Self::Failed,
-            3 => Self::Unset,
-            _ => Self::Unsupported,
-        }
-    }
-}
-
 pub const ABILITIES: u32 = 4;
 
 /// The request of [`ABILITIES`].
@@ -313,13 +267,6 @@ pub const ABILITIES: u32 = 4;
 pub struct AbilitiesRequest;
 
 wire::empty!(AbilitiesRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for AbilitiesRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`ABILITIES`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -350,15 +297,6 @@ impl wire::Wire<'_> for AbilitiesResponse {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for AbilitiesResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            abilities: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 ///
 /// Fails with [`Failure`].
 pub const READ: u32 = 5;
@@ -369,13 +307,6 @@ pub const READ: u32 = 5;
 pub struct ReadRequest;
 
 wire::empty!(ReadRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -403,15 +334,6 @@ impl wire::Wire<'_> for ReadResponse {
         Ok(Self {
             reading: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            reading: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -460,29 +382,12 @@ impl wire::Wire<'_> for SetRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SetRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            at: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct SetResponse;
 
 wire::empty!(SetResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SetResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Has the clock run faster, or slower if negative, by so many parts in
 /// 10^12, from its own rate and not from the last change.
@@ -519,28 +424,12 @@ impl wire::Wire<'_> for AdjustRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for AdjustRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            rate: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`ADJUST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct AdjustResponse;
 
 wire::empty!(AdjustResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for AdjustResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The clock jumped, other than by a `set` or an `adjust` of this client:
 /// another set it, or the machine was virtual and stood still. It is sent
@@ -553,13 +442,6 @@ pub const CHANGED: u32 = 8;
 pub struct ChangedEvent;
 
 wire::empty!(ChangedEvent);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Wakes the machine at a time of the clock, or turns it on; absent, no
 /// longer. The clock has one such time: this replaces it, and it stays
@@ -597,28 +479,12 @@ impl wire::Wire<'_> for WakeRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WakeRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`WAKE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct WakeResponse;
 
 wire::empty!(WakeResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WakeResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The time of `wake` came, which is told so that it is not taken for a
 /// later one. If nobody was there, it is told to the next client.
@@ -650,15 +516,6 @@ impl wire::Wire<'_> for RangEvent {
         Ok(Self {
             nanoseconds: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RangEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -726,19 +583,6 @@ impl Request {
             Self::Set(body) => wire::message(header, body, level, bytes, handles),
             Self::Adjust(body) => wire::message(header, body, level, bytes, handles),
             Self::Wake(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Set(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Adjust(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Wake(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Abilities(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -827,16 +671,6 @@ impl Event {
         match self {
             Self::Changed(body) => wire::message(header, body, level, bytes, handles),
             Self::Rang(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Rang(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

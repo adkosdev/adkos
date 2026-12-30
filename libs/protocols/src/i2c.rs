@@ -7,6 +7,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -65,16 +68,6 @@ impl wire::Wire<'_> for Direction {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Direction {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Read,
-            _ => Self::Write,
-        }
-    }
-}
-
 /// One part of a transfer, after its own start condition.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -111,16 +104,6 @@ impl wire::Wire<'_> for Operation {
             direction: wire::Wire::decode(decoder)?,
             length: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Operation {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            direction: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            length: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -176,18 +159,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Absent,
-            2 => Self::Rejected,
-            3 => Self::Failed,
-            _ => Self::Refused,
-        }
-    }
-}
-
 /// The bus speed in hertz, and the most bytes of one operation.
 ///
 /// Fails with [`Failure`].
@@ -199,13 +170,6 @@ pub const DESCRIBE: u32 = 1;
 pub struct DescribeRequest;
 
 wire::empty!(DescribeRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DescribeRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`DESCRIBE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -243,16 +207,6 @@ impl wire::Wire<'_> for DescribeResponse {
             hertz: wire::Wire::decode(decoder)?,
             length: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DescribeResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            hertz: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            length: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -307,16 +261,6 @@ impl<'a> wire::Wire<'a> for TransferRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for TransferRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            operations: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`TRANSFER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -343,15 +287,6 @@ impl<'a> wire::Wire<'a> for TransferResponse<'a> {
         Ok(Self {
             data: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for TransferResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -415,16 +350,6 @@ impl<'a> Request<'a> {
         match self {
             Self::Describe(body) => wire::message(header, body, level, bytes, handles),
             Self::Transfer(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Transfer(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Describe(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

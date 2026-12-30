@@ -1,0 +1,52 @@
+/// The time of day, for programs. The time service of the base serves it, which
+/// follows the clocks of the machine (`clock`) and whatever else the owner lets
+/// it. A program gets it from `program`. `docs/time.md` tells which clock is for
+/// what.
+///
+/// A program asks once and then reckons the time itself, until it is told that
+/// it changed or the machine slept. Nobody sets the time here: that is up to the
+/// owner of the machine.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol time = 55 @since(0) {
+    const MAX_VERSION = 16;
+
+    /// The time of day when the `boot` clock was at `at`. When that one is at
+    /// `b`, the time is `nanoseconds + d + d * rate / 1_000_000_000`, where `d` is
+    /// `b - at`: it may be negative, and the product needs 128 bits.
+    struct Reading {
+        /// Nanoseconds since 1970-01-01 in UTC, with no leap seconds: one is
+        /// spread evenly from the noon before it to the noon after.
+        nanoseconds: u64;
+        at: u64;
+        /// Rounded, as the exact one would tell this machine from others.
+        rate: i32;
+        /// How far from the truth it may be, until `changed`. Absent if nobody
+        /// vouches for it, neither the owner nor a source that proves who it
+        /// is: then it is what the machine kept while it was off or, if that is
+        /// nothing or older, the date of the release.
+        within: u64?;
+    }
+
+    enum Failure : u32 {
+        /// The machine has no data of time zones.
+        no_zones = 1,
+        /// Too many of the directories that it gave are open.
+        full = 2,
+    }
+
+    /// The best reading there is. After a sleep it is answered once the service
+    /// has read its clocks again.
+    @1 now() -> (reading: Reading);
+    /// What this channel was last told no longer holds: it is off by more than
+    /// its `within`, somebody set the time, or it is vouched for only now or no
+    /// longer. The time may go back. It is sent once until the next `now`.
+    @2 event changed();
+    /// The rules of the time zones, to read: a directory with a `TZif` file for
+    /// each name of the IANA database, also those that only stand for another,
+    /// such as `Europe/Madrid`, and the version they are, such as `2026c`. It
+    /// stays as it is when a new one comes.
+    @3 zones() -> (zones: handle<directory>, version: string<MAX_VERSION>) ! Failure;
+    /// There is a new version of them. It is sent once until the next `zones`.
+    @4 event new_zones();
+}

@@ -4,18 +4,24 @@
 //!
 //! Attack: `mutants user/src/account_desk.rs`
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use core::fmt;
 
 use adkos_crypto::{Cost, Secret};
 use adkos_protocols::account::{MESSAGE_HANDLES, Request};
+use adkos_vault::Key;
 use adkos_vault::account::manage::{Accounts, Homes, Owner, owner_may_remove};
-use adkos_vault::account::{self as records, Attempt, NO_MEMORY, Record, valid};
+use adkos_vault::account::{self as records, Attempt, NO_MEMORY, Record, Store, valid};
 use adkos_vault::attempts::Attempts;
-use adkos_vault::items;
+use adkos_vault::disk_secret::strong_pin;
+use adkos_vault::file_key::Class;
+use adkos_vault::header::Suite;
+pub use adkos_vault::home::Random;
+use adkos_vault::home::{self, Home};
 use adkos_vault::keyring::Keyring;
-use adkos_vault::{AFTER_FIRST_UNLOCK, FILE_RANDOM, Key, UNLOCKED};
 
 use crate::account;
 use crate::account_answers::Answer;
@@ -23,15 +29,15 @@ use crate::protocol::Session;
 
 type Failure = &'static str;
 
-/// Fresh random bytes, or why there are none.
-pub type Random<'r> = &'r mut dyn FnMut(&mut [u8]) -> Result<(), Failure>;
-
 const BAD_REQUEST: Failure = "bad request";
+/// Nothing is written in the volume on this boot.
+pub(crate) const ONLY_READ: Failure = "only read";
 
-/// The accounts' files.
+/// The accounts' files: their records, and their items.
 pub trait Files: Homes {
-    /// Removes the file at `path`, which must be there.
-    fn erase(&self, path: &str) -> Result<(), Failure>;
+    /// What keeps the items.
+    type Items: home::Store;
+    fn items(&self) -> &Self::Items;
 }
 
 /// The clock, the channels and the log of the service.
@@ -55,6 +61,30 @@ pub struct UserSession {
     pub wire: Session,
 }
 
+/// The counts of wrong passwords of a volume that is only read, each under the
+/// path of the file that would hold it. They go on from what the volume has.
+type Counts = RefCell<BTreeMap<String, Vec<u8>>>;
+
+/// The accounts' files on a volume that is only read: a write stays in memory,
+/// for [`records::check`], which writes nothing but its counts.
+struct Counted<'a, F> {
+    files: &'a F,
+    counts: &'a Counts,
+}
+
+impl<F: Store> Store for Counted<'_, F> {
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        let count = self.counts.borrow().get(path).cloned();
+        count.map_or_else(|| self.files.read(path), Ok)
+    }
+
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+        let mut counts = self.counts.borrow_mut();
+        counts.insert(String::from(path), Vec::from(data));
+        Ok(())
+    }
+}
+
 /// The accounts, the keys of the unlocked ones and their sessions.
 #[expect(
     missing_debug_implementations,
@@ -68,6 +98,10 @@ pub struct Desk<F, S> {
     keys: Keyring,
     attempts: Attempts,
     sessions: Vec<UserSession>,
+    /// Whether a way into an account was taken away, or may have been.
+    revoked: bool,
+    /// The counts of wrong passwords, once the volume is only read.
+    only_read: Option<Counts>,
 }
 
 /// Says that a secret went unchecked for want of memory, which is neither
@@ -87,9 +121,26 @@ impl<F: Files, S: System> Desk<F, S> {
             system,
             cost,
             keys: Keyring::default(),
+            revoked: false,
             attempts,
             sessions: Vec::new(),
+            only_read: None,
         }
+    }
+
+    /// Only reads the volume from here on: accounts still unlock with their
+    /// password or their recovery key, to read their items, and any other request is refused.
+    pub fn only_read(&mut self) {
+        self.only_read = Some(Counts::default());
+    }
+
+    /// Refuses what would write in a volume that is only read.
+    ///
+    /// # Errors
+    ///
+    /// That it is.
+    pub fn check_writable(&self) -> Result<(), Failure> {
+        self.only_read.as_ref().map_or(Ok(()), |_| Err(ONLY_READ))
     }
 
     /// The accounts on the disk, with new keys and codes from `random`.
@@ -129,6 +180,14 @@ impl<F: Files, S: System> Desk<F, S> {
         if !valid(name) {
             return Err(records::BAD_NAME);
         }
+        let reads = match request {
+            Request::Unlock(_) => true,
+            Request::Recover(recover) => recover.new.0.is_empty(),
+            _ => false,
+        };
+        if !reads {
+            self.check_writable()?;
+        }
         let owner = |password| Owner {
             name,
             password,
@@ -144,13 +203,15 @@ impl<F: Files, S: System> Desk<F, S> {
             }
             Request::Unlock(unlock) if self.accounts(random).is_pending(name)? => {
                 self.check(owner(unlock.password.0), Record::Pending)?;
+                self.check_writable()?;
                 Err("first unlock")
             }
             Request::Unlock(unlock) => {
                 let key = self.check(owner(unlock.password.0), Record::Key)?;
                 self.open_session(name, &key).map(Answer::Session)
             }
-            Request::Claim(claim) if !claim.password.0.is_empty() => {
+            Request::Claim(claim) => {
+                check_new(claim.password.0)?;
                 let ends = self.system.channel().ok_or(NO_MEMORY)?;
                 match self.claim(owner(claim.password.0), claim.code.0, random) {
                     Ok((code, key)) => self
@@ -162,21 +223,30 @@ impl<F: Files, S: System> Desk<F, S> {
                     }
                 }
             }
-            Request::Password(change) if !change.new.0.is_empty() => {
+            Request::Password(change) => {
+                check_new(change.new.0)?;
                 let key = self.check(owner(change.old.0), Record::Key)?;
+                self.revoked = true;
                 self.accounts(random)
                     .set_password(owner(change.new.0), key.expose())?;
                 Ok(Answer::Done)
             }
             Request::RenewRecovery(renew) => {
                 let key = self.check(owner(renew.password.0), Record::Key)?;
+                self.revoked = true;
                 self.accounts(random)
                     .renew_recovery(name, machine, key.expose())
                     .map(Answer::Renewed)
             }
-            Request::Recover(recover) if !recover.new.0.is_empty() => {
+            Request::Recover(recover) if self.only_read.is_some() => {
+                let key = self.check(owner(recover.code.0), Record::Recovery)?;
+                self.open_session(name, &key).map(Answer::Session)
+            }
+            Request::Recover(recover) => {
+                check_new(recover.new.0)?;
                 let key = self.check(owner(recover.code.0), Record::Recovery)?;
                 self.keys.room_for(name)?;
+                self.revoked = true;
                 self.accounts(random)
                     .bind(owner(recover.new.0), recover.code.0, key.expose())?;
                 self.open_session(name, &key).map(Answer::Session)
@@ -187,6 +257,7 @@ impl<F: Files, S: System> Desk<F, S> {
                 }
                 let proved = self.prove_self_or_owner(owner(remove.proof.0), prove_owner);
                 self.record("remove", name, proved)?;
+                self.revoked = true;
                 self.end_sessions(name);
                 self.keys.forget(name);
                 self.accounts(random).remove(name)?;
@@ -196,41 +267,52 @@ impl<F: Files, S: System> Desk<F, S> {
         }
     }
 
-    /// Answers a request on the session of account `name`: only its items.
+    /// Whether, since it was last asked, a way into an account was taken away,
+    /// or may have been before something failed.
+    pub const fn take_revoked(&mut self) -> bool {
+        core::mem::replace(&mut self.revoked, false)
+    }
+
+    /// Answers a request on the session of account `name`: only its items, on
+    /// the volume of that `suite` and id.
     pub fn handle_session(
         &self,
         name: &str,
         request: &Request<'_>,
+        (suite, volume): (Suite, [u8; 32]),
         random: Random<'_>,
     ) -> Result<Answer, Failure> {
-        let mut fresh = || {
-            let mut bytes: Secret<[u8; FILE_RANDOM]> = Secret::unfilled();
-            random(bytes.expose_mut()).map(|()| bytes)
+        if !matches!(request, Request::Get(_)) {
+            self.check_writable()?;
+        }
+        let home = Home {
+            store: self.files.items(),
+            suite,
+            volume,
+            name,
+            keys: &self.keys,
         };
-        let (files, keys) = (&self.files, &self.keys);
         let sealed = match request {
             Request::Get(get) => {
-                let (_, text) = items::load(files, keys, (name, get.item.0))?;
+                let (_, text) = home.load(get.item.0)?;
                 return Ok(Answer::Data(text));
             }
             Request::Erase(erase) => {
-                let path = items::path(name, erase.item.0)?;
-                keys.key(name)?;
-                files.erase(&path)?;
+                home.erase(erase.item.0)?;
                 return Ok(Answer::Done);
             }
             Request::Set(set) => {
-                let text = (set.text.0.as_bytes(), UNLOCKED);
-                items::store(files, keys, (name, set.item.0), text, &mut fresh)
+                let text = (set.text.0.as_bytes(), Class::Unlocked);
+                home.save(set.item.0, text, random)
             }
             Request::Keep(keep) => {
-                let text = (keep.text.0.as_bytes(), AFTER_FIRST_UNLOCK);
-                items::store(files, keys, (name, keep.item.0), text, &mut fresh)
+                let text = (keep.text.0.as_bytes(), Class::AfterFirstUnlock);
+                home.save(keep.item.0, text, random)
             }
             Request::Write(write) => {
-                let offset = usize::try_from(write.offset).map_err(|_| items::PAST_THE_END)?;
+                let offset = usize::try_from(write.offset).map_err(|_| home::PAST_THE_END)?;
                 let text = (offset, write.text.0.as_bytes());
-                items::write_at(files, keys, (name, write.item.0), text, &mut fresh)
+                home.write_at(write.item.0, text, random)
             }
             _ => return Err(BAD_REQUEST),
         };
@@ -245,13 +327,14 @@ impl<F: Files, S: System> Desk<F, S> {
             password: owner.password.as_bytes(),
             machine: owner.machine,
         };
-        check(
-            &self.files,
-            &self.system,
-            &mut self.attempts,
-            attempt,
-            self.cost,
-        )
+        let (system, attempts, cost) = (&self.system, &mut self.attempts, self.cost);
+        match &self.only_read {
+            Some(counts) => {
+                let files = &self.files;
+                check(&Counted { files, counts }, system, attempts, attempt, cost)
+            }
+            None => check(&self.files, system, attempts, attempt, cost),
+        }
     }
 
     /// The first unlock of the pending account `owner`, which `code` proves.
@@ -281,6 +364,7 @@ impl<F: Files, S: System> Desk<F, S> {
                 attempt,
                 self.cost,
             )?;
+            self.revoked = true;
             self.keys.room_for(owner.name)
         })
     }
@@ -382,10 +466,19 @@ impl<F: Files, S: System> Desk<F, S> {
     }
 }
 
+/// Refuses a new password that is easy to guess.
+fn check_new(password: &str) -> Result<(), Failure> {
+    if strong_pin(password.as_bytes()) {
+        Ok(())
+    } else {
+        Err("weak password")
+    }
+}
+
 /// The key `attempt` opens, told apart in the log when there was no memory to
 /// try it.
 fn check(
-    files: &impl Files,
+    files: &impl Store,
     system: &impl System,
     attempts: &mut Attempts,
     attempt: Attempt<'_>,

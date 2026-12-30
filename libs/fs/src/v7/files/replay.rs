@@ -328,7 +328,9 @@ impl<D: Device> Files<D> {
 
     fn redo_add_name(&mut self, directory: u64, name: &Name) -> Result<(), Error> {
         let mut inode = self.directory(directory)?;
-        self.used(name.inode)?;
+        let named = self.used(name.inode)?;
+        check(inode.naming().takes(&name.name))?;
+        check(named.has_key() || !inode.has_key())?;
         check(self.find_name(&inode, &name.name)?.is_none())?;
         let directory = owner(directory, &inode);
         self.add_name(directory, &mut inode, &name.name, name.inode)?;

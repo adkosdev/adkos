@@ -12,9 +12,11 @@ use adkos_fs::v7::files::Files;
 use adkos_fs::v7::memory::Memory;
 use adkos_fs::v7::volume::{Error, Identity, New, Volume};
 use adkos_fs::v7::{BLOCK, KEY};
-use adkos_protocols::file;
-use adkos_serve::file::{LentMemory, answer};
-use adkos_wire::{Bytes, Handle, Text};
+use adkos_protocols::{directory, open_file};
+use adkos_serve::channels::Channels;
+use adkos_serve::directory::{Pairs, Service};
+use adkos_serve::open_file::Memories;
+use adkos_wire::{Bytes, Handle, Header, Kind, MAX_HANDLES, MAX_MESSAGE, Text};
 
 thread_local! {
     static HELD: Cell<isize> = const { Cell::new(0) };
@@ -77,25 +79,95 @@ fn new_files(memory: &mut Memory) -> Result<Files<&mut Memory>, Error> {
     Volume::create(memory, keys, identity, &new).and_then(Files::mount)
 }
 
-/// Lent memory that takes what fits and drops the rest.
-struct Window([u8; 64]);
+/// Channels by number, of which none is really open, and one memory lent.
+struct Ends {
+    made: u64,
+    lent: [u8; 1024],
+}
 
-impl LentMemory for Window {
-    fn write(&mut self, _: u64, offset: u64, bytes: &[u8]) -> bool {
-        let at = usize::try_from(offset).unwrap_or(usize::MAX);
-        let room = self.0.get_mut(at..).unwrap_or_default();
-        let len = bytes.len().min(room.len());
-        room.get_mut(..len)
-            .zip(bytes.get(..len))
-            .map(|(room, bytes)| room.copy_from_slice(bytes))
-            .is_some()
+impl Pairs for Ends {
+    fn pair(&mut self) -> Option<[u64; 2]> {
+        self.made = self.made.checked_add(2)?;
+        Some([self.made, self.made.checked_add(1)?])
+    }
+
+    fn close(&mut self, _: u64) {}
+}
+
+impl Memories for Ends {
+    fn size(&mut self, _: u64) -> Option<u64> {
+        Some(self.lent.len() as u64)
+    }
+
+    fn read(&mut self, _: u64, at: u64, bytes: &mut [u8]) -> bool {
+        let from = usize::try_from(at).ok().and_then(|at| self.lent.get(at..));
+        let from = from.and_then(|from| from.get(..bytes.len()));
+        from.map(|from| bytes.copy_from_slice(from)).is_some()
+    }
+
+    fn write(&mut self, _: u64, at: u64, bytes: &[u8]) -> bool {
+        let into = usize::try_from(at)
+            .ok()
+            .and_then(|at| self.lent.get_mut(at..));
+        let into = into.and_then(|into| into.get_mut(..bytes.len()));
+        into.map(|into| into.copy_from_slice(bytes)).is_some()
+    }
+
+    fn end(&mut self, _: u64) {}
+}
+
+/// What `files` keeps while it serves the shell.
+struct Served<'d> {
+    files: Files<&'d mut Memory>,
+    channels: Channels,
+    ends: Ends,
+}
+
+impl<'d> Served<'d> {
+    fn ask(&mut self, on: u64, request: &directory::Request<'_>) {
+        let header = header(directory::PROTOCOL, request.method());
+        self.answered(|service, answer| service.answer((on, &header), request, answer));
+    }
+
+    fn ask_file(&mut self, on: u64, request: &open_file::Request<'_>) {
+        let header = header(open_file::PROTOCOL, request.method());
+        self.answered(|service, answer| service.answer_file((on, &header), request, answer));
+    }
+
+    fn answered(
+        &mut self,
+        ask: impl FnOnce(
+            &mut Service<'_, &'d mut Memory, Ends>,
+            (&mut [u8], &mut [u64]),
+        ) -> Result<(usize, usize), adkos_wire::Error>,
+    ) {
+        let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; MAX_HANDLES]);
+        let answer = ask(&mut self.service(), (&mut bytes, &mut handles));
+        assert!(answer.is_ok(), "{answer:?}");
+        let told = Header::decode(&bytes).map(|(header, _)| header.kind);
+        assert_eq!(told, Ok(Kind::Response), "{bytes:?}");
+    }
+
+    fn service(&mut self) -> Service<'_, &'d mut Memory, Ends> {
+        Service {
+            files: &mut self.files,
+            channels: &mut self.channels,
+            pairs: &mut self.ends,
+            now: 0,
+        }
     }
 }
 
-fn path(at: &str) -> Text<'_, { file::MAX_PATH }> {
-    Text(at)
+const fn header(protocol: u32, method: u32) -> Header {
+    Header {
+        kind: Kind::Request,
+        protocol,
+        method,
+        transaction: 1,
+    }
 }
 
+const SHELL: u64 = 1;
 const VOLUME_BLOCKS: u64 = 1024;
 /// Rounds until the memory held is at its most: `files` keeps what the log of
 /// the volume has until it is full, and then starts again.
@@ -103,36 +175,51 @@ const WARM_UP: usize = 100;
 /// Rounds counted after those, through all of the volume.
 const ROUNDS: usize = 400;
 
-/// One round of what a program with a lent file and the shell ask: the
-/// file is set, read, mapped and appended to, and a directory made and
-/// removed.
-fn round(ask: &mut impl FnMut(file::Request<'_>) -> String) {
+/// One round of what the shell and a program with a lent file ask: a file is
+/// made, written, read, read into lent memory, replaced by one made aside and
+/// closed, and a directory made, listed and removed.
+fn round(served: &mut Served<'_>) {
     let text = [b'h'; 700];
-    let at = path("/lifecycle.txt");
-    let requests = [
-        file::Request::Set(
-            file::SetRequest::default()
-                .with_path(at)
-                .with_data(Bytes(&text)),
-        ),
-        file::Request::Get(file::GetRequest::default().with_path(at)),
-        file::Request::Map(
-            file::MapRequest::default()
-                .with_path(at)
-                .with_into(Handle::new(1)),
-        ),
-        file::Request::Write(
-            file::WriteRequest::default()
-                .with_path(at)
-                .with_offset(700)
-                .with_data(Bytes(b"!")),
-        ),
-        file::Request::NewDirectory(file::NewDirectoryRequest::default().with_path(path("/dir"))),
-        file::Request::Remove(file::RemoveRequest::default().with_path(path("/dir"))),
-    ];
-    for request in requests {
-        let reply = ask(request);
-        assert!(!reply.starts_with("Failed"), "{reply}");
+    let open = directory::OpenRequest::default()
+        .with_path(Text("lifecycle.txt"))
+        .with_how(directory::How::MAKE.union(directory::How::EMPTY))
+        .with_rights(directory::Rights::READ.union(directory::Rights::WRITE));
+    served.ask(SHELL, &directory::Request::Open(open));
+    let file = served.ends.made;
+    let write = open_file::WriteRequest::default().with_data(Bytes(&text));
+    let lend = open_file::LendMemoryRequest::default().with_memory(Handle::new(1));
+    let read = open_file::ReadRequest::default().with_most(700);
+    let into = open_file::ReadIntoRequest::default().with_most(700);
+    for request in [
+        open_file::Request::Write(write),
+        open_file::Request::Read(read),
+        open_file::Request::LendMemory(lend),
+        open_file::Request::ReadInto(into),
+        open_file::Request::Aside(open_file::AsideRequest::default()),
+    ] {
+        served.ask_file(file, &request);
+    }
+    let aside = served.ends.made;
+    let place = open_file::PlaceRequest::default();
+    for request in [
+        open_file::Request::Write(write),
+        open_file::Request::Place(place),
+    ] {
+        served.ask_file(aside, &request);
+    }
+    for channel in [file, aside] {
+        served.service().close(channel);
+    }
+    let path = Text("dir");
+    let remove = directory::RemoveRequest::default()
+        .with_path(path)
+        .with_kind(directory::Kind::Directory);
+    for request in [
+        directory::Request::Make(directory::MakeRequest::default().with_path(path)),
+        directory::Request::List(directory::ListRequest::default()),
+        directory::Request::Remove(remove),
+    ] {
+        served.ask(SHELL, &request);
     }
 }
 
@@ -143,29 +230,24 @@ fn files_answer_the_same_requests_forever_in_the_memory_of_the_first() {
     for number in 0..VOLUME_BLOCKS {
         disk.blocks.insert(number, Box::new([0; BLOCK]));
     }
-    let Ok(mut files) = new_files(&mut disk) else {
+    let Ok(files) = new_files(&mut disk) else {
         panic!("a volume is made in memory");
     };
-    let mut lent = Window([0; 64]);
-    let (mut data, mut listed) = ([0; file::MAX_DATA], Vec::new());
-    let mut ask = |request: file::Request<'_>| {
-        let reply = answer(
-            &mut files,
-            &mut lent,
-            false,
-            &request,
-            &mut data,
-            &mut listed,
-        );
-        format!("{reply:?}")
+    let mut served = Served {
+        files,
+        channels: Channels::of_volume(SHELL, 2),
+        ends: Ends {
+            made: 100,
+            lent: [0; 1024],
+        },
     };
     let mut most = 0;
     for _ in 0..WARM_UP {
-        round(&mut ask);
+        round(&mut served);
         most = most.max(held());
     }
     for counted in 1..=ROUNDS {
-        round(&mut ask);
+        round(&mut served);
         let now = held();
         assert!(
             now <= most,

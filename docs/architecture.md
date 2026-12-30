@@ -73,10 +73,11 @@ Pieces that make this safe and fast:
   generation wakes with an error, and its channels, queues, timelines and
   device memory are revoked, those lent to others too; only a lease on the
   device lasts. A client then opens them again. Resetting one context leaves
-  the others, and the device's own generation, as they were. Still open, and
-  to be settled before `compute` and the display class are frozen: a program
-  that touches a mapping after it was revoked ends today, and one reset of a
-  GPU must not end every program that draws.
+  the others, and the device's own generation, as they were. Still to be
+  built, before `compute`, `audio_stream` and the display class are frozen: a
+  program that touches a mapping after it was revoked ends today, and one reset
+  of a GPU must not end every program that draws, so `compute_context` promises
+  that the mapping stays and reads as zeros or what its owner wrote.
 
 What still cannot be survived: a bug in the kernel itself, which is why it stays
 small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
@@ -195,12 +196,13 @@ on the one below:
    each driver's manifest (roadmap item 15).
 4. **Device classes**: versioned protocols, defined in the IDL (roadmap item 6),
    that state what a kind of device can do, independent of who made it:
-   - `BlockDevice`: read, write, flush, discard, queue depth.
+   - `BlockDevice`: read, write, flush, discard, zeroes, several queues and copies.
    - `NetworkDevice`: send and receive queues, offloads, link state.
    - `WirelessDevice`: scan, join, keys, country and power, and 802.11 frames.
    - `Display`: modes, planes, atomic commit and timelines; acceleration through `ComputeDevice`.
    - `InputDevice`: keys, pointers, touch, as normalized events.
    - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
+   - `VideoDevice`: pictures coded into video and back, with the stream read by the client where the device allows it.
    - `ComputeDevice`: buffers, address spaces, command queues and timelines for GPUs and accelerators.
 
 The base serves `Device` (`idl/device.adl`) for every device: what it is, which
@@ -212,12 +214,11 @@ To the base alone, a driver also serves the power states of its device
 diagnose the machine its wear (`device_health`). Drivers serve a class protocol. File systems, the network stack, the window
 system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base before any driver
-serves it, so later drivers fit without redesign (roadmap item 6: `block`,
-`input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`
-are defined in `idl/`; `network`, `wireless` and the display class are still
-to come, and `camera`, `video`, `usb_c`, `biometric` and `midi` only have
-their number in `idl/device.adl`). So are the buses that a class driver reaches its device through:
-`usb_device` with its `usb_endpoint`, `i2c`, `spi` and `gpio`.
+serves it, so later drivers fit without redesign (roadmap item 6: they are
+defined in `idl/`, but for `camera`, `biometric`, `midi`, `usb_function` and `bluetooth`, which only have
+their number in `idl/device.adl`). So are the buses that a class driver
+reaches its device through: `usb_device` with its `usb_endpoint`, `i2c`, `spi`
+and `gpio`.
 
 Every driver is a user-space process in safe Rust with its own resource handles
 (its MMIO ranges, interrupts and DMA buffers only), guarded by the IOMMU, so a
@@ -386,9 +387,9 @@ The system discovers what the machine has at boot and adapts to it:
   interrupts steered to the core that owns the queue, so I/O scales without
   shared locks.
 - **Compute class**: GPUs and accelerators (NPUs, DSPs, crypto engines) are
-  exposed through a generic `ComputeDevice` class: memory buffers, command queues,
-  and fences. Programs submit work without knowing the vendor; vendor drivers
-  serve the class.
+  exposed through a generic `ComputeDevice` class: a context for each program, with its memory, its own
+  space of addresses, command queues and timelines. The class carries the
+  commands of each vendor without reading them; vendor drivers serve it.
 
 - **Priorities**: the scheduler runs threads by priority classes (real time,
   interactive, normal, background, idle) with time slices per class, and the

@@ -28,6 +28,8 @@ pub struct Kernel {
     pub secure_boot: Cell<Option<u64>>,
     /// The mode it says the loader named.
     pub named: Cell<Option<Mode>>,
+    /// The milliseconds the clock moves each time it is read.
+    pub pace: Cell<u64>,
     /// The bytes of the staging partition.
     pub staging: RefCell<Vec<u8>>,
     /// The event log the firmware left.
@@ -45,6 +47,7 @@ impl Default for Kernel {
             enforced: Cell::new(Some((3, 5))),
             secure_boot: Cell::new(Some(1)),
             named: Cell::new(Some(Mode::Strict)),
+            pace: Cell::new(0),
             staging: RefCell::new(vec![0; 1 << 20]),
             log: RefCell::new(firmware::log_of(&hash)),
             drawn: Cell::new(0),
@@ -56,7 +59,8 @@ impl Default for Kernel {
 
 impl System for &Kernel {
     fn clock(&self) -> u64 {
-        self.now.get()
+        self.now
+            .replace(self.now.get().saturating_add(self.pace.get()))
     }
 
     fn channel(&self) -> Option<(u64, u64)> {

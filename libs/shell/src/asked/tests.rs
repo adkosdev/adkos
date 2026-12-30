@@ -24,12 +24,13 @@ fn each_line_reaches_its_own_step() {
     reaches("get net dns adkos.dev", |asked| {
         *asked == Asked::Net(net::Ask::Lookup("adkos.dev"))
     });
-    reaches("check sys", |asked| {
-        *asked == Asked::Install(disk::Ask::Check)
+    reaches("check sys", |asked| *asked == Asked::Disk(disk::Ask::Check));
+    reaches("set disk password", |asked| {
+        *asked == Asked::Disk(disk::Ask::Password)
     });
     reaches(
         "install disk sda",
-        |asked| matches!(asked, Asked::Install(disk::Ask::Install(install)) if install.disk == "sda"),
+        |asked| matches!(asked, Asked::Disk(disk::Ask::Install(install)) if install.disk == "sda"),
     );
     for line in ["run hello", "hello"] {
         reaches(
@@ -79,7 +80,7 @@ fn a_line_that_does_not_follow_its_step_is_refused_there() {
     for line in ["run a b", "do nothing", "hello with sys"] {
         refused(line, |why| matches!(why, Refused::Run(_)));
     }
-    refused("install disk", |why| matches!(why, Refused::Install(_)));
+    refused("install disk", |why| matches!(why, Refused::Disk(_)));
     refused("help user ana", |why| matches!(why, Refused::Help(_)));
     refused("get sys", |why| matches!(why, Refused::Records(_)));
     refused("get a b", |why| matches!(why, Refused::File(_)));
@@ -129,4 +130,18 @@ fn a_mistyped_line_on_a_user_is_refused_without_repeating_a_word_of_it() {
         assert!(!refused.to_string().contains("hunter2"), "{line}");
     }
     assert!(matches!(ask("rm usr"), Ok(Asked::File(_))));
+}
+
+#[test]
+fn a_mistyped_line_on_the_disk_never_repeats_its_password() {
+    for line in [
+        "set disk password hunter2",
+        "ste disk password hunter2",
+        "disk password hunter2",
+        "set password disk hunter2",
+        "set disk-password hunter2",
+    ] {
+        let refused = ask(line).unwrap_err();
+        assert!(matches!(refused, Refused::Disk(_)), "{line}: {refused:?}");
+    }
 }

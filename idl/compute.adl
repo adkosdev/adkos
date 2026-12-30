@@ -1,45 +1,66 @@
-/// GPUs and accelerators: memory buffers, command queues and fences.
-/// Programs submit work without knowing the vendor; the commands themselves
-/// are in a buffer the device defines.
+/// A graphics card or another accelerator, which its driver serves to the
+/// graphics service alone. All work goes through `compute_context`, a channel
+/// for each program that uses the device: here they are opened, limited and
+/// counted. A part that the hardware sets aside, such as a virtual function,
+/// is a device of its own, not a context.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// A client does not trust the driver: it checks every answer.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol compute = 17 @since(0) {
     const MAX_NAME = 64;
-    const MAX_QUEUES = 8;
+    const MAX_HEAPS = 8;
+    const MAX_ENGINES = 16;
 
-    enum Engine : u8 { compute = 0, graphics = 1, copy = 2, video = 3 }
-
-    bits Features : u32 {
-        /// Buffers can be shared with the display.
-        display = 0x1,
-        /// Memory is shared with the CPU, without copies.
-        unified = 0x2,
-        /// Fences can be waited on by other devices.
-        shared_fences = 0x4,
+    enum Priority : u8 {
+        /// Only when nothing else wants the engine.
+        idle = 0,
+        normal = 1,
+        high = 2,
+        /// Before everything else, for what misses its time otherwise. Where
+        /// `Engine.stops` is `never`, it still waits for work that began.
+        urgent = 3,
     }
 
-    struct Queue {
-        engine: Engine;
-        count: u8;
+    /// What a context may take. `priority` is as in `compute_context`.
+    struct Limits {
+        /// Bytes from each heap, in the order of `compute_context.describe`.
+        /// A heap left out gives none.
+        heaps: vec<u64, MAX_HEAPS>;
+        /// The highest priority of its queues.
+        priority: Priority;
+        /// The most milliseconds that `queue` may ask for.
+        patience: u32;
     }
 
-    struct Capabilities {
-        name: string<MAX_NAME>;
-        memory: u64;
-        features: Features;
-        queues: vec<Queue, MAX_QUEUES>;
+    enum Failure : u32 {
+        /// A number that names nothing, or more heaps than there are.
+        refused = 1,
+        /// No more contexts fit. A device that cannot keep the memory of two
+        /// apart has only one at a time.
+        busy = 2,
+        /// The device did not do it.
+        failed = 3,
     }
 
-    enum Failure : u32 { no_memory = 1, unsupported = 2, busy = 3, gone = 4 }
-
-    @1 capabilities() -> (capabilities: Capabilities);
-    /// Device memory of `bytes`, as shared memory to map and to pass around.
-    @2 allocate(bytes: u64) -> (buffer: handle<memory>) ! Failure;
-    /// A queue on `engine`, as a channel of its own.
-    @3 open_queue(engine: Engine) -> (queue: handle<channel>) ! Failure;
-    /// Runs the commands in `commands` on queue `queue`; the fence reaches
-    /// `fence` when they finish.
-    @4 submit(queue: u32, commands: handle<memory>, fence: u64) -> () ! Failure;
-    @5 event signaled(queue: u32, fence: u64);
+    /// The name is for a person to read, and nothing is decided by it. The rest
+    /// is how many contexts fit at once and the bytes of each heap.
+    @1 describe() -> (name: string<MAX_NAME>, contexts: u16, heaps: vec<u64, MAX_HEAPS>);
+    /// A new context and its number, which is not used again while this
+    /// channel is open. Closing this channel closes all it opened.
+    @2 open(limits: Limits) -> (number: u32, context: handle<compute_context>) ! Failure;
+    /// Changes the limits. Memory past them stays, but the context gets no
+    /// more. Queues past them fall at once to the new priority and patience.
+    @3 restrict(number: u32, limits: Limits) -> () ! Failure;
+    /// The bytes it has of each heap, and the nanoseconds its work has run on
+    /// each engine, both in the order of `compute_context.describe`. The time
+    /// only grows. Memory allocated counts until nothing has it any more, also
+    /// after `take_back` or `closed`, and memory lent to the context never does.
+    @4 usage(number: u32) -> (heaps: vec<u64, MAX_HEAPS>, engines: vec<u64, MAX_ENGINES>) ! Failure;
+    /// Closes a context at once, whoever has its other end, and forgets its
+    /// number.
+    @5 close(number: u32) -> () ! Failure;
+    /// Whoever had the other end of a context closed it. `usage` still answers
+    /// for it until `close`.
+    @6 event closed(number: u32);
 }

@@ -15,7 +15,7 @@ extern crate alloc;
 
 pub mod app;
 mod arch;
-pub mod file;
+pub mod files;
 pub mod input;
 pub mod lane;
 pub mod protocol;
@@ -747,7 +747,8 @@ impl Drop for Shared {
 impl Shared {
     pub fn create(pages: u64) -> Result<(u64, Self), Error> {
         let handle = checked(call::SHARE, [pages, 0, 0, 0])?;
-        Ok((handle, Self::map(handle)?))
+        let shared = Self::map(handle).inspect_err(|_| release(handle))?;
+        Ok((handle, shared))
     }
 
     /// Maps memory with the rights of `handle`. A write to it ends this

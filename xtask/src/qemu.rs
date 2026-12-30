@@ -38,7 +38,7 @@ pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
 pub const SECOND_ROOT: &str = "pxb-pcie,id=root2,bus=pcie.0,bus_nr=64";
 /// The password that opens the scratch disk's encrypted volume, and that
 /// the scenarios which set up a disk give its first user.
-pub const DISK_PASSWORD: &str = "hunter42";
+pub const DISK_PASSWORD: &str = "basalt42fennel";
 /// The label `files` derives a volume's seal key under.
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
@@ -220,10 +220,16 @@ pub struct Machine {
     /// Boots OVMF's Secure Boot build, which starts in setup mode with a
     /// new variable store.
     secure_boot: bool,
+    /// The firmware's code, when it is not the build that is installed.
+    firmware: Option<PathBuf>,
+    /// Where swtpm writes every command of a boot.
+    tpm_log: Option<PathBuf>,
     /// A second disk the machine has besides the one it boots.
     other_disk: Option<(PathBuf, Attached)>,
     /// An error the scratch disk returns, as QEMU's `blkdebug` serves it.
     disk_error: Option<DiskError>,
+    /// The UNIX socket of the NBD server that holds the scratch disk.
+    served_disk: Option<PathBuf>,
     /// The I/O port and PC-AT line of the UART the session reads, which the
     /// SPCR table names; with the second UART, the first goes nowhere.
     console: (u16, u8),
@@ -259,8 +265,11 @@ impl Machine {
             installed: false,
             kept: false,
             secure_boot: false,
+            firmware: None,
+            tpm_log: None,
             other_disk: None,
             disk_error: None,
+            served_disk: None,
             console: FIRST_UART,
         }
     }
@@ -422,9 +431,23 @@ impl Machine {
         }
     }
 
+    /// Makes the scratch disk the one served on the UNIX socket `socket`.
+    pub fn served_disk(self, socket: &Path) -> Self {
+        Self {
+            served_disk: Some(socket.to_owned()),
+            ..self
+        }
+    }
+
     /// The scratch disk's `-drive` option: through `blkdebug` when it fails
     /// on purpose, with the rules in a file beside the disk.
     fn scratch_drive_option(&self) -> Result<String> {
+        if let Some(socket) = &self.served_disk {
+            return Ok(format!(
+                "if=none,id=scratch,driver=raw,file.driver=nbd,file.server.type=unix,file.server.path={}",
+                escape(socket)
+            ));
+        }
         let disk = escape(&self.scratch_drive()?);
         let Some(error) = self.disk_error else {
             return Ok(format!("if=none,id=scratch,format=raw,file={disk}"));
@@ -470,6 +493,23 @@ impl Machine {
         }
     }
 
+    /// Boots the firmware whose code is at `code`.
+    pub fn firmware(self, code: PathBuf) -> Self {
+        Self {
+            firmware: Some(code),
+            ..self
+        }
+    }
+
+    /// Has the TPM write every command of the boot to `log`, a new one each
+    /// time.
+    pub fn tpm_log(self, log: PathBuf) -> Self {
+        Self {
+            tpm_log: Some(log),
+            ..self
+        }
+    }
+
     /// A CRB TPM with only the SHA-256 PCR bank, as many PC TPMs have.
     pub fn crb_tpm(self) -> Self {
         Self {
@@ -499,7 +539,12 @@ impl Machine {
 
     pub fn boot(self) -> Result<Session> {
         let tpm = match self.tpm {
-            Some(tpm) => Some(start_tpm(&self.esp, tpm.banks, self.tpm_issuer)?),
+            Some(tpm) => Some(start_tpm(
+                &self.esp,
+                tpm.banks,
+                self.tpm_issuer,
+                self.tpm_log.as_deref(),
+            )?),
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
@@ -656,7 +701,9 @@ impl Machine {
     /// [`Session::echo_port`] and [`Session::stream_port`] ask it which.
     fn command(&self, serial: &str, display: &str) -> Result<Command> {
         let firmware = Firmware::locate()?;
-        let code = if self.secure_boot {
+        let code = if let Some(code) = &self.firmware {
+            code.clone()
+        } else if self.secure_boot {
             firmware
                 .secure_code()
                 .ok_or("OVMF's Secure Boot build not found: set ADKOS_OVMF_SECURE_CODE")?
@@ -752,31 +799,33 @@ impl Machine {
     }
 }
 
-/// An input/output error a disk returns for every read or every write that
-/// touches one sector: once, as a disk that recovers on a retry, or every
+/// An input/output error a disk returns for every read or every write, or only
+/// for those that touch one sector: once, as a disk that recovers on a retry, or every
 /// time, as a bad sector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskError {
     pub write: bool,
-    pub sector: u64,
+    pub sector: Option<u64>,
     pub once: bool,
 }
 
 impl DiskError {
     /// The `blkdebug` rules that make the error.
     fn rules(self) -> String {
+        let sector = self
+            .sector
+            .map_or_else(String::new, |sector| format!("sector = \"{sector}\"\n"));
         format!(
-            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\nsector = \"{}\"\nerrno = \"5\"\nonce = \"{}\"\n",
+            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\n{sector}errno = \"5\"\nonce = \"{}\"\n",
             if self.write { "write" } else { "read" },
-            self.sector,
             if self.once { "on" } else { "off" },
         )
     }
 }
 
 /// Starts swtpm on the TPM state the machine kept, or on a new TPM with
-/// `banks` allocated.
-fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
+/// `banks` allocated. It writes its commands to `log`, if there is one.
+fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>, log: Option<&Path>) -> Result<Child> {
     let state = sibling(esp, "tpm");
     let socket = socket(esp, "tpm.sock")?;
     if !state.exists() {
@@ -795,6 +844,7 @@ fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
         .arg(format!("dir={}", state.display()))
         .arg("--ctrl")
         .arg(format!("type=unixio,path={}", socket.display()))
+        .args(log.map(|log| format!("--log=file={},level=20,truncate", log.display())))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
@@ -952,7 +1002,7 @@ pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
 /// in `sun_path` (108 bytes), which a deep or spaced checkout overruns, so
 /// they live in a private directory under the temporary one, named after
 /// the user that owns `esp`, under a name derived from `esp`.
-fn socket(esp: &Path, suffix: &str) -> Result<PathBuf> {
+pub fn socket(esp: &Path, suffix: &str) -> Result<PathBuf> {
     let owner = fs::metadata(esp)?.uid();
     let directory = env::temp_dir().join(format!("adkos-{owner}"));
     match fs::DirBuilder::new().mode(0o700).create(&directory) {
@@ -1085,6 +1135,11 @@ fn parse_version(text: &str) -> Option<(u32, u32)> {
         .split('.')
         .map(|part| part.parse().ok());
     Some((numbers.next()??, numbers.next()??))
+}
+
+/// Where the installed firmware's code is.
+pub fn firmware_code() -> Result<PathBuf> {
+    Firmware::locate().map(|firmware| firmware.code)
 }
 
 /// Whether OVMF's Secure Boot build is installed.
@@ -1268,6 +1323,27 @@ impl Session {
                     let state = self.state();
                     return Err(self.failure(pattern, &format!("timed out ({state})")));
                 }
+                Err(RecvTimeoutError::Disconnected) => {
+                    let reason = self.exit_reason();
+                    return Err(self.failure(pattern, &reason));
+                }
+            }
+        }
+    }
+
+    /// The next line that holds `pattern`, if it comes within `limit`.
+    pub fn expect_within(&mut self, limit: Duration, pattern: &str) -> Result<Option<String>> {
+        let end = Instant::now() + limit;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    self.transcript.push(line.clone());
+                    if line.contains(pattern) {
+                        return Ok(Some(line));
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
                 Err(RecvTimeoutError::Disconnected) => {
                     let reason = self.exit_reason();
                     return Err(self.failure(pattern, &reason));
@@ -1867,7 +1943,7 @@ fn volume_header(key: &adkos_vault::Key, len: u64) -> Result<Vec<u8>> {
     header.state = State::Ready;
     let password = Password {
         hint: NO_ACCOUNT,
-        policy: 1,
+        policy: 2,
         cost: COST_FLOOR,
     };
     let random = crate::build::random::<SLOT_RANDOM>()?;

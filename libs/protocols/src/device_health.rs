@@ -8,6 +8,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -71,17 +74,6 @@ impl wire::Wire<'_> for Warnings {
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Self(wire::Wire::decode(decoder)?).check(decoder.level())
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Warnings {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self(
-            <u32 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
-                & Self::ALL.0
-                & !Self::later(level).0,
-        )
     }
 }
 
@@ -198,23 +190,6 @@ impl<'a> wire::Wire<'a> for Health<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Health<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            warnings: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            model: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            serial: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            used: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            spare: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            hours: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            power_cuts: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            errors: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            kelvin: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -255,16 +230,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Gone,
-            _ => Self::Failed,
-        }
-    }
-}
-
 ///
 /// Fails with [`Failure`].
 pub const READ: u32 = 1;
@@ -275,13 +240,6 @@ pub const READ: u32 = 1;
 pub struct ReadRequest;
 
 wire::empty!(ReadRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -309,15 +267,6 @@ impl<'a> wire::Wire<'a> for ReadResponse<'a> {
         Ok(Self {
             health: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ReadResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            health: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -350,15 +299,6 @@ impl wire::Wire<'_> for WarnedEvent {
         Ok(Self {
             warnings: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WarnedEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            warnings: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -411,13 +351,6 @@ impl Request {
         match self {
             Self::Read(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 
@@ -490,13 +423,6 @@ impl Event {
         match self {
             Self::Warned(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Warned(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

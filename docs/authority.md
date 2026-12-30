@@ -49,7 +49,8 @@ without a limit, or open an account with its recovery key.
   only catches typing errors, and neither the BIP39 seed derivation nor BIP32,
   which rests on classical elliptic curves, is used.
 - It is typed whole, and only on the trusted path, on the machine itself.
-  Setup asks for three words at random to check that it was written down; no
+  Setup asks for three words at random to check that it was written down, as it
+  asks today for the end of the hexadecimal code; no
   later step accepts part of it, since a few words carry too few bits and
   checking them would mean storing hints.
 - Its 256 bits are the disk's recovery code written as words: the `Recovery`
@@ -170,6 +171,6 @@ through anything the manufacturer kept. An edition is
 | Windows UAC | Confirmation on a secure screen | Consent by habit, prompts apps imitate, and many bypasses: owners confirm with a PIN or fingerprint, only for what matters |
 | ChromeOS | The first user is the owner, who decides who may log in and reads no one's data | Tying the owner to a cloud account |
 | Android and iOS | One owner, security delays for critical changes | Recovery that depends on a company's cloud |
-| Windows Hello, passkeys | A short PIN bound to hardware with an attempt limit | Trusting the TPM's limit alone: the unlock PIN only reopens a session already in memory, and disk slots need eight characters through Argon2id |
+| Windows Hello, passkeys | A short PIN bound to hardware with an attempt limit | Trusting the TPM's limit alone: the unlock PIN only reopens a session already in memory, and disk slots need eight characters, fourteen without a TPM, through Argon2id |
 | Bitcoin, BIP39 | A word list with a checksum, written by hand, working offline | Losing the phrase meaning losing everything, phrases photographed or typed into fake sites |
 | Mirai, the EU Cyber Resilience Act | — | Default passwords: every machine makes its own phrase, secure by default |

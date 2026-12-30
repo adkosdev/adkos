@@ -15,8 +15,21 @@
 extern crate alloc;
 
 pub mod block;
-pub mod file;
+pub mod channels;
+pub mod directory;
+mod names;
+pub mod open_file;
+pub mod sealed;
 pub mod socket;
 
+/// The date of every change: none, until a clock is served.
+pub const NO_DATE: u64 = 0;
+
+#[cfg(test)]
+mod directory_tests;
+#[cfg(test)]
+mod open_file_tests;
+#[cfg(test)]
+mod sealed_tests;
 #[cfg(test)]
 mod tests;

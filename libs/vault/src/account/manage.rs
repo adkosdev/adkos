@@ -16,7 +16,7 @@ use super::{
     Attempt, Failure, NOT_FOUND, OLDER, ROOT, Record, Store, TAMPERED, TPM_CHANGED, WAIT, WRONG,
     bound_to, machine_tag, path, recovery_tie, rewrap,
 };
-use crate::{KEY, Key, RECOVERY, WRAP_RANDOM, recovery_code};
+use crate::{KEY, Key, RECOVERY, WRAP_RANDOM, home, recovery_code};
 
 /// The account is there already.
 pub const EXISTS: Failure = "exists";
@@ -25,10 +25,11 @@ pub const EXISTS: Failure = "exists";
 pub trait Homes: Store {
     /// Makes the directory `path`, which may be there already.
     fn directory(&self, path: &str) -> Result<(), Failure>;
-    /// Removes the file or the empty directory at `path`, which may be gone
-    /// already.
+    /// Removes the file or the empty directory at `path`, with a key or without,
+    /// which may be gone already.
     fn remove(&self, path: &str) -> Result<(), Failure>;
-    /// Removes every file in the directory `path`, which may be gone already.
+    /// Removes every file in the directory with a key at `path`, which may be
+    /// gone already. It takes no key of the account.
     fn empty(&self, path: &str) -> Result<(), Failure>;
 }
 
@@ -148,7 +149,6 @@ impl<S: Homes, R: FnMut(&mut [u8]) -> Result<(), Failure>> Accounts<'_, S, R> {
         }
         self.store.remove(&path(name, Record::Recovery.file()))?;
         self.store.directory(&format!("{ROOT}/{name}"))?;
-        self.store.directory(&path(name, "files"))?;
         self.store
             .write(&path(name, "failures"), &0u32.to_le_bytes())
     }
@@ -219,9 +219,9 @@ impl<S: Homes, R: FnMut(&mut [u8]) -> Result<(), Failure>> Accounts<'_, S, R> {
     /// before its key, so that a removal cut short is asked for again, or
     /// leaves nothing that opens a new account of the same name.
     pub fn remove(&self, name: &str) -> Result<(), Failure> {
-        let files = path(name, "files");
-        self.store.empty(&files)?;
-        self.store.remove(&files)?;
+        let home = path(name, home::DIRECTORY);
+        self.store.empty(&home)?;
+        self.store.remove(&home)?;
         for record in [Record::Recovery, Record::Pending, Record::Key] {
             self.store.remove(&path(name, record.file()))?;
         }

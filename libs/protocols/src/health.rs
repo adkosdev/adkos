@@ -13,6 +13,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -81,18 +84,6 @@ impl wire::Wire<'_> for State {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for State {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Ready,
-            2 => Self::Degraded,
-            3 => Self::Failing,
-            _ => Self::Starting,
-        }
-    }
-}
-
 /// `detail` says why, naming no person and no file. It is the program's
 /// own word: the supervisor writes it to the log of the machine escaped,
 /// under the name of the program and only so often, and sends it nowhere.
@@ -104,13 +95,6 @@ pub const CHECK: u32 = 1;
 pub struct CheckRequest;
 
 wire::empty!(CheckRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for CheckRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`CHECK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -148,16 +132,6 @@ impl<'a> wire::Wire<'a> for CheckResponse<'a> {
             state: wire::Wire::decode(decoder)?,
             detail: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for CheckResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            state: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            detail: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -202,16 +176,6 @@ impl<'a> wire::Wire<'a> for ChangedEvent<'a> {
             state: wire::Wire::decode(decoder)?,
             detail: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ChangedEvent<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            state: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            detail: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -264,13 +228,6 @@ impl Request {
         match self {
             Self::Check(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Check(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 
@@ -343,13 +300,6 @@ impl<'a> Event<'a> {
         match self {
             Self::Changed(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Event<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

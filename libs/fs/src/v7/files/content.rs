@@ -25,7 +25,7 @@ const READ_BLOCKS: usize = 64;
 /// Blocks of a file and the first one of them on the disk, `None` for zeros.
 pub(super) struct ContentRun {
     pub first: Option<u64>,
-    len: u64,
+    pub len: u64,
 }
 
 impl<D: Device> Files<D> {

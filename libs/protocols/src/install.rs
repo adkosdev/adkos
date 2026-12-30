@@ -7,6 +7,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -92,20 +95,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
-            1 => Self::Own,
-            2 => Self::Unconfirmed,
-            3 => Self::Alike,
-            4 => Self::TooSmall,
-            5 => Self::Failed,
-            _ => Self::NotFound,
-        }
-    }
-}
-
 /// How the installed machine guards device memory
 /// ([modes](../docs/installer.md#modes)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -153,17 +142,6 @@ impl wire::Wire<'_> for Mode {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Mode {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::NoIommu,
-            2 => Self::UnprovenTpm,
-            _ => Self::Strict,
-        }
     }
 }
 
@@ -242,19 +220,6 @@ impl<'a> wire::Wire<'a> for Disk<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Disk<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            sectors: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            model: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            serial: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            own: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// A partition `install` writes, `kind` naming it: `esp`, `slot-a`,
 /// `slot-b`, `staging` or `data`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -305,17 +270,6 @@ impl<'a> wire::Wire<'a> for Partition<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Partition<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            first: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            sectors: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Every disk attached, in the order the kernel granted them to
 /// `install`, which numbers each among the disks of its bus.
 pub const DISKS: u32 = 1;
@@ -326,13 +280,6 @@ pub const DISKS: u32 = 1;
 pub struct DisksRequest;
 
 wire::empty!(DisksRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DisksRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`DISKS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -360,15 +307,6 @@ impl<'a> wire::Wire<'a> for DisksResponse<'a> {
         Ok(Self {
             disks: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for DisksResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            disks: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -442,18 +380,6 @@ impl<'a> wire::Wire<'a> for InstallRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for InstallRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            confirmation: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            dry: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            mode: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`INSTALL`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -483,15 +409,6 @@ impl<'a> wire::Wire<'a> for InstallResponse<'a> {
         Ok(Self {
             partitions: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for InstallResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            partitions: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -547,16 +464,6 @@ impl<'a> Request<'a> {
         match self {
             Self::Disks(body) => wire::message(header, body, level, bytes, handles),
             Self::Install(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Install(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Disks(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

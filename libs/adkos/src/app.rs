@@ -6,12 +6,15 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_bytes::le;
+use adkos_protocols::program;
 use adkos_wire::{Bytes, Text, Wire};
 
+use crate::files::File;
+use crate::protocol::{self, patience};
 use crate::{
-    Error, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, duplicate, file as files,
+    Error, MAX_MESSAGE,
     lane::{self, Lane},
-    log, release, rights, socket,
+    log, release, socket,
 };
 
 pub const CONSOLE: u64 = 0;
@@ -49,79 +52,32 @@ impl Drop for Handle {
     }
 }
 
-pub mod file {
-    use super::{Error, MAX_SHARED_PAGES, PARENT, Shared, Vec, duplicate, files, release, rights};
+/// The name under which a program asks for what its line lends after `with`.
+pub const LENT: &str = "adkos.file";
 
-    const PIECE: usize = 2048;
-    const PAGE: u64 = 4096;
+/// The file or the item that the line lends after `with`, to read and write.
+/// It is handed over once, so the program keeps it, and without one this is
+/// [`Error::NotFound`].
+pub fn file() -> Result<File, Error> {
+    lent(LENT).map(File::on)
+}
 
-    fn fault(fault: files::Fault) -> Error {
-        match fault {
-            files::Fault::Channel(error) => error,
-            files::Fault::Failed(files::Failure::Denied) => Error::AccessDenied,
-            files::Fault::Failed(_) | files::Fault::Status(_) => Error::NotFound,
-        }
-    }
-
-    /// The first piece of the lent file, at most [`files::MAX_DATA`] bytes.
-    pub fn read() -> Result<Vec<u8>, Error> {
-        read_at(0)
-    }
-
-    pub fn write(bytes: &[u8]) -> Result<(), Error> {
-        files::set(PARENT, "", bytes).map_err(fault)
-    }
-
-    pub fn read_at(offset: u64) -> Result<Vec<u8>, Error> {
-        let mut bytes = Vec::new();
-        files::get(PARENT, "", offset, &mut bytes).map_err(fault)?;
-        Ok(bytes)
-    }
-
-    /// Writes in pieces at `offset`, which may be at most the file's size; a
-    /// failure leaves the pieces already written.
-    pub fn write_at(offset: u64, bytes: &[u8]) -> Result<(), Error> {
-        for (at, piece) in (offset..).step_by(PIECE).zip(bytes.chunks(PIECE)) {
-            files::write(PARENT, "", at, piece).map_err(fault)?;
-        }
-        Ok(())
-    }
-
-    /// Copies the lent file into shared memory of this program's own and
-    /// returns it with the file's size. Writes to the file after the call do
-    /// not change the copy. A file over one page takes a second try; the
-    /// first try's memory is unmapped and freed. A request that was never
-    /// sent leaves the lent handle with the program, which closes it.
-    pub fn map() -> Result<(Shared, usize), Error> {
-        let mut pages = 1;
-        loop {
-            let (memory, shared) = Shared::create(pages)?;
-            let lent = duplicate(memory, rights::WRITE | rights::TRANSFER);
-            release(memory);
-            let lent = lent?;
-            let size = files::map(PARENT, "", lent).map_err(|failure| {
-                release(lent);
-                fault(failure)
-            })?;
-            let needed = size.div_ceil(PAGE).max(1);
-            if needed <= pages {
-                return Ok((
-                    shared,
-                    usize::try_from(size).map_err(|_| Error::BadAddress)?,
-                ));
-            }
-            if needed > MAX_SHARED_PAGES {
-                return Err(Error::NoMemory);
-            }
-            pages = needed;
-        }
-    }
-
-    /// Asks for a file by its path, which only works when the parent lends one.
-    pub fn read_path(path: &str) -> Result<Vec<u8>, Error> {
-        let mut bytes = Vec::new();
-        files::get(PARENT, path, 0, &mut bytes).map_err(fault)?;
-        Ok(bytes)
+/// The channel of what the parent lent under `name`, which it gives once.
+pub fn lent(name: &str) -> Result<u64, Error> {
+    let ask = program::Request::Lent(program::LentRequest::default().with_name(Text(name)));
+    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+    let given: Result<program::LentResponse, _> = protocol::ask(
+        PARENT,
+        patience::USERS,
+        |call, bytes, handles| ask.encode(call, program::SINCE, bytes, handles),
+        (&mut buffer, &mut slot),
+        program::SINCE,
+        program::Failure::from_value,
+    );
+    match given {
+        Ok(given) => Ok(given.object.raw()),
+        Err(protocol::Fault::Channel(error)) => Err(error),
+        Err(_) => Err(Error::NotFound),
     }
 }
 

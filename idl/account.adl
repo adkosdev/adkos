@@ -14,6 +14,8 @@ protocol account = 8 @since(0) {
     const MAX_CODE = 64;
     /// A disk recovery code or a server's disk secret, as shown.
     const DISK_CODE = 79;
+    /// A group of a disk recovery code.
+    const CODE_GROUP = 9;
     const MAX_ITEM = 256;
 
     /// What the encrypted disk needs before the shell starts.
@@ -26,6 +28,16 @@ protocol account = 8 @since(0) {
         locked = 3,
         /// The disk could not be set up or opened, and stays closed.
         failed = 4,
+        /// `start` opened the disk, but it is out of step with the boot
+        /// counter: an older copy, or one that lost what it wrote. It waits
+        /// for the recovery code to go on with it as it is, in `start`, or
+        /// in `reseal` when that made a server's secret it has yet to answer.
+        out_of_step = 5,
+        /// `start` or `reseal` opened the disk, but it takes no writes, so it
+        /// cannot record the boot counter, or it refused the header with its
+        /// new seal. It waits for the recovery code, as
+        /// one `out_of_step` does, to be read only, its accounts too.
+        only_read = 6,
     }
 
     /// Why a request failed; the shell prints each as a short reason.
@@ -47,7 +59,8 @@ protocol account = 8 @since(0) {
         storage_corrupt = 15,
         no_storage = 16,
         unavailable = 17,
-        /// A disk password needs eight characters with letters and digits.
+        /// A new password needs eight characters, with a digit when it has
+        /// under fourteen, and may not be a common one.
         weak_password = 18,
         /// The TPM no longer releases the disk's secret: only the recovery
         /// code opens it.
@@ -62,6 +75,18 @@ protocol account = 8 @since(0) {
         /// The account waits for its first unlock: the code typed was right,
         /// and `claim` with it and a new password unlocks the account.
         first_unlock = 23,
+        /// The disk is out of step with the boot counter (see `Disk`).
+        out_of_step = 24,
+        /// `confirm` got something else than the end of the recovery code.
+        wrong_code = 25,
+        /// The recovery code opened the disk on this boot, so the TPM keeps the
+        /// secret that the accounts and a new disk password need.
+        opened_by_code = 26,
+        /// The disk can only be read on this boot (see `Disk`).
+        only_read = 27,
+        /// Without a TPM a disk password needs fourteen characters, since a copy
+        /// of the disk is all that a search for it takes.
+        short_without_tpm = 28,
     }
 
     /// Creates an account that waits for its first unlock, with no password
@@ -85,7 +110,9 @@ protocol account = 8 @since(0) {
     @9 erase(item: string<MAX_NAME>) -> () ! Failure;
     /// Like `set`, but readable after the first unlock since boot.
     @10 keep(item: string<MAX_NAME>, text: string<MAX_ITEM>) -> (sealed: u32) ! Failure;
-    /// Sets a new password with the recovery code, and unlocks.
+    /// Sets a new password with the recovery code, and unlocks. An empty `new`
+    /// only unlocks, on a volume that is only read, and is `weak_password` on
+    /// any other, before the code is tried.
     @11 recover(name: string<MAX_NAME>, code: string<MAX_CODE>, new: string<MAX_SECRET>)
         -> (session: handle<account>) ! Failure;
     /// Writes `text` at `offset`, at most the item's size, sealed in its class.
@@ -93,23 +120,27 @@ protocol account = 8 @since(0) {
         -> (sealed: u32) ! Failure;
     /// The state of the encrypted disk.
     @13 disk() -> (state: Disk) ! Failure;
-    /// Sets up a new disk. With a name, a personal machine: `password` opens
-    /// the disk and the first account, created with it and left locked. With an empty name,
-    /// a server: `users` makes the disk secret. Answers the disk's recovery
-    /// code, the server's secret (empty with a name) and the account's
-    /// recovery code (empty without one), each shown once.
+    /// Makes the volume of a new disk. With a name, a personal machine:
+    /// `password` opens the disk and the first account. With an empty name, a
+    /// server: `users` makes the disk secret. Answers the disk's recovery code
+    /// and the server's secret (empty with a name), each shown once. The disk
+    /// is not written until `confirm`, so a power loss before that leaves it
+    /// `new`.
     @14 setup(name: string<MAX_NAME>, password: string<MAX_SECRET>)
-        -> (recovery: string<DISK_CODE>, secret: string<DISK_CODE>, account: string<MAX_CODE>)
+        -> (recovery: string<DISK_CODE>, secret: string<DISK_CODE>)
         ! Failure;
     /// Opens a locked disk with its password, a server's secret or the
-    /// recovery code.
+    /// recovery code. One `out_of_step` or `only_read` takes only the recovery
+    /// code.
     @15 start(secret: string<MAX_SECRET>) -> () ! Failure;
     /// Opens a locked disk that `start` answered `reseal`, after a new
     /// loader, firmware or TPM, or a boot counter the TPM lost, with its
     /// recovery `code`; seals a new machine secret, or the same one when only
     /// the counter was lost, and replaces the disk secret. With a `password`, a
     /// personal machine: it becomes the disk password. With an empty one, a
-    /// server: `users` makes a new disk secret and answers it, shown once.
+    /// server: `users` makes a new disk secret and answers it, shown once. A
+    /// locked disk whose password was forgotten takes it too, on the boot its
+    /// header records.
     @16 reseal(code: string<DISK_CODE>, password: string<MAX_SECRET>)
         -> (secret: string<DISK_CODE>) ! Failure;
     /// The first unlock of an account `create` made: with the `code` it
@@ -124,4 +155,26 @@ protocol account = 8 @since(0) {
     /// unlock.
     @18 renew_recovery(name: string<MAX_NAME>, password: string<MAX_SECRET>)
         -> (recovery: string<MAX_CODE>) ! Failure;
+    /// Sets up the disk with the volume `setup` made, once `end` is the last
+    /// group of the recovery code it answered, which shows that the person has
+    /// it; any other is refused with `wrong_code` and may be typed again.
+    /// Creates the first account, left locked, and answers its recovery code,
+    /// shown once: empty on a server, or when it could not be created.
+    @19 confirm(end: string<CODE_GROUP>) -> (account: string<MAX_CODE>) ! Failure;
+    /// Replaces the password of the open disk with `password`. `proof` is the
+    /// one it has or the disk recovery code. The TPM no longer opens the disk,
+    /// nor an older copy of it, with the one before; if it fails to forget it,
+    /// the console says so and the next boot tries again. No account's password
+    /// changes. After a failure to store it, `unavailable` until the next boot.
+    @20 renew_disk(proof: string<MAX_SECRET>, password: string<MAX_SECRET>) -> () ! Failure;
+    /// Makes a new recovery code for the open disk and answers it. `proof` is
+    /// the disk's password or the code it has, which goes on opening it until
+    /// `confirm_disk_code`. Asked again before that, it makes another.
+    @21 new_disk_code(proof: string<MAX_SECRET>) -> (recovery: string<DISK_CODE>) ! Failure;
+    /// Replaces the recovery code of the open disk with the one
+    /// `new_disk_code` made, once `end` is its last group; any other is refused
+    /// with `wrong_code` and may be typed again. An empty one forgets the new
+    /// code. `proof` is as there. A copy of
+    /// the disk's header from before still opens with the old code.
+    @22 confirm_disk_code(proof: string<MAX_SECRET>, end: string<CODE_GROUP>) -> () ! Failure;
 }

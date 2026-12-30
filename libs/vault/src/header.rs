@@ -137,6 +137,11 @@ impl<'a> Claims<'a> {
     }
 
     #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.0.generation
+    }
+
+    #[must_use]
     pub fn records(&self) -> &'a [Record] {
         &self.0.records
     }
@@ -516,6 +521,16 @@ impl Header {
     pub fn finish(&self, first: &[u8], partition: u64, key: &Key) -> Option<Vec<u8>> {
         let begun = read([&[], first], partition).ok()?;
         begun.prove(key)?.replace(self, key).map(|(_, bytes)| bytes)
+    }
+
+    /// Whether `other` says the same, at any generation.
+    #[must_use]
+    pub fn says_the_same(&self, other: &Self) -> bool {
+        let generation = other.generation;
+        Self {
+            generation,
+            ..self.clone()
+        } == *other
     }
 
     /// The auth value of the machine's Secure Boot key, from the volume `key`.

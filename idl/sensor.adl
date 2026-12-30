@@ -68,7 +68,7 @@ protocol sensor = 16 @since(0) {
     }
 
     struct Sample {
-        /// When it was taken, in nanoseconds of the monotonic clock.
+        /// When it was taken, in nanoseconds of the `boot` clock.
         at: u64;
         /// As many as the quantity has, in its order. One that is not known,
         /// such as the height of a place, is not a number.

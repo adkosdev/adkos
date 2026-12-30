@@ -1,6 +1,11 @@
 use alloc::format;
 
+use adkos_fs::v7::inode::Kind;
+
 use super::*;
+use crate::NONCE;
+use crate::file_key::{FileKey, OWN_KEY, Place};
+use crate::header::Suite;
 
 fn key(byte: u8) -> Key {
     [byte; crate::KEY]
@@ -10,29 +15,33 @@ fn secret(byte: u8) -> Secret<Key> {
     Secret::new(key(byte))
 }
 
-/// [`Keyring::class_key`], with the key shown so tests can compare it.
-fn class_key_of(keys: &Keyring, name: &str, class: u8) -> Result<Key, Failure> {
-    keys.class_key(name, class).map(|key| *key.expose())
-}
+const PLACE: Place = Place {
+    suite: Suite::AesXts,
+    volume: [1; 32],
+    kind: Kind::File,
+    inode: 2,
+    generation: 3,
+};
 
-fn class_key_shown(user: &Key, class: u8) -> Key {
-    *crate::class_key(user, class).expose()
+/// Whether what the ring holds of `name` for `class` is the key of the account
+/// whose key is all `byte`.
+fn holds(keys: &Keyring, name: &str, class: Class, byte: u8) -> Result<bool, Failure> {
+    let account = ClassKey::new(&key(byte), class);
+    let file = FileKey::new(PLACE, Secret::new([4; OWN_KEY]));
+    let record = file.wrapped(&account, &[5; NONCE]);
+    let held = keys.class_key(name, class)?;
+    Ok(FileKey::open(held, PLACE, &record).is_some())
 }
 
 #[test]
 fn an_unlocked_account_answers_both_class_keys() {
     let mut keys = Keyring::default();
     keys.unlock("ana", &secret(1)).unwrap();
-    assert_eq!(keys.key("ana"), Ok(&key(1)));
-    assert_eq!(
-        class_key_of(&keys, "ana", UNLOCKED),
-        Ok(class_key_shown(&key(1), UNLOCKED))
-    );
-    assert_eq!(
-        class_key_of(&keys, "ana", AFTER_FIRST_UNLOCK),
-        Ok(class_key_shown(&key(1), AFTER_FIRST_UNLOCK))
-    );
-    assert_eq!(keys.key("bo"), Err(LOCKED));
+    for class in [Class::Unlocked, Class::AfterFirstUnlock] {
+        assert_eq!(holds(&keys, "ana", class, 1), Ok(true));
+        assert_eq!(holds(&keys, "ana", class, 2), Ok(false));
+        assert_eq!(holds(&keys, "bo", class, 1), Err(LOCKED));
+    }
 }
 
 #[test]
@@ -40,9 +49,8 @@ fn a_locked_account_keeps_only_its_kept_key() {
     let mut keys = Keyring::default();
     keys.unlock("ana", &secret(1)).unwrap();
     keys.lock("ana");
-    assert_eq!(keys.key("ana"), Err(LOCKED));
-    assert_eq!(class_key_of(&keys, "ana", UNLOCKED), Err(LOCKED));
-    assert!(class_key_of(&keys, "ana", AFTER_FIRST_UNLOCK).is_ok());
+    assert_eq!(holds(&keys, "ana", Class::Unlocked, 1), Err(LOCKED));
+    assert_eq!(holds(&keys, "ana", Class::AfterFirstUnlock, 1), Ok(true));
 }
 
 #[test]
@@ -50,15 +58,9 @@ fn a_forgotten_account_keeps_nothing() {
     let mut keys = Keyring::default();
     keys.unlock("ana", &secret(1)).unwrap();
     keys.forget("ana");
-    assert_eq!(keys.key("ana"), Err(LOCKED));
-    assert_eq!(class_key_of(&keys, "ana", AFTER_FIRST_UNLOCK), Err(LOCKED));
-}
-
-#[test]
-fn a_class_byte_that_names_no_class_is_tampering() {
-    let mut keys = Keyring::default();
-    keys.unlock("ana", &secret(1)).unwrap();
-    assert_eq!(class_key_of(&keys, "ana", 2), Err(NO_CLASS));
+    for class in [Class::Unlocked, Class::AfterFirstUnlock] {
+        assert_eq!(holds(&keys, "ana", class, 1), Err(LOCKED));
+    }
 }
 
 #[test]
@@ -66,11 +68,9 @@ fn unlocking_again_replaces_both_keys() {
     let mut keys = Keyring::default();
     keys.unlock("ana", &secret(1)).unwrap();
     keys.unlock("ana", &secret(2)).unwrap();
-    assert_eq!(keys.key("ana"), Ok(&key(2)));
-    assert_eq!(
-        class_key_of(&keys, "ana", AFTER_FIRST_UNLOCK),
-        Ok(class_key_shown(&key(2), AFTER_FIRST_UNLOCK))
-    );
+    for class in [Class::Unlocked, Class::AfterFirstUnlock] {
+        assert_eq!(holds(&keys, "ana", class, 2), Ok(true));
+    }
 }
 
 fn full() -> Keyring {
@@ -86,13 +86,11 @@ fn no_more_than_the_limit_are_unlocked() {
     let mut keys = full();
     assert_eq!(keys.room_for("other"), Err(FULL));
     assert_eq!(keys.unlock("other", &secret(2)), Err(FULL));
-    assert_eq!(keys.key("other"), Err(LOCKED));
-    assert_eq!(
-        class_key_of(&keys, "other", AFTER_FIRST_UNLOCK),
-        Err(LOCKED)
-    );
+    for class in [Class::Unlocked, Class::AfterFirstUnlock] {
+        assert_eq!(holds(&keys, "other", class, 2), Err(LOCKED));
+    }
     keys.unlock("user0", &secret(2)).unwrap();
-    assert_eq!(keys.key("user0"), Ok(&key(2)));
+    assert_eq!(holds(&keys, "user0", Class::Unlocked, 2), Ok(true));
 }
 
 #[test]
