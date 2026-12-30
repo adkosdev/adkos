@@ -5308,7 +5308,7 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     worn.expect(SHELL_READY)?;
     worn.type_serial("get /note\rset /new text=lost\r")?;
     worn.expect(&format!("{SHELL_SAYS}kept"))?;
-    worn.expect("it can only be read")?;
+    worn.expect("the volume takes no changes")?;
     worn.type_serial(&format!("unlock user ana\r{DISK_PASSWORD}\r"))?;
     worn.expect("no account opens on this boot")?;
     drop(worn);
