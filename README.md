@@ -260,7 +260,7 @@ docs/     design and guides
 
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 [the shell](docs/shell.md), [protocols and the wire format](docs/wire.md),
-[updates](docs/updates.md), [the terminal](docs/terminal.md), [windows](docs/surfaces.md), [accessibility](docs/accessibility.md), [starting programs](docs/launch.md), [files](docs/files.md), [the network](docs/network.md), [the time](docs/time.md), [Secure Boot](docs/secure-boot.md), [installer](docs/installer.md), [the final volume](docs/volume.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
+[updates](docs/updates.md), [releases](docs/releases.md), [the terminal](docs/terminal.md), [windows](docs/surfaces.md), [accessibility](docs/accessibility.md), [starting programs](docs/launch.md), [files](docs/files.md), [the network](docs/network.md), [the time](docs/time.md), [Secure Boot](docs/secure-boot.md), [installer](docs/installer.md), [the final volume](docs/volume.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
 [device authority](docs/authority.md), [audited code](docs/dependencies.md),
 [developing for adkos](docs/developers.md) and [names and versions](docs/naming.md).
 
