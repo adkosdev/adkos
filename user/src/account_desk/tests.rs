@@ -817,6 +817,7 @@ fn an_account_cut_short_is_removed_with_the_owners_proof() {
 
 #[test]
 fn a_list_longer_than_an_answer_goes_on_after_the_last_name() {
+    const PAGES: usize = if cfg!(miri) { 3 } else { 10 };
     let system = fake();
     let office = Office::open(&system);
     let homes = |from, to| {
@@ -828,7 +829,7 @@ fn a_list_longer_than_an_answer_goes_on_after_the_last_name() {
     homes(0, MAX_LISTED);
     let (page, more) = listed(&office, "");
     assert_eq!((page.len(), more), (MAX_LISTED, false));
-    homes(MAX_LISTED, 10 * MAX_LISTED);
+    homes(MAX_LISTED, PAGES * MAX_LISTED);
     let (mut after, mut pages, mut seen) = (String::new(), 0, Vec::new());
     loop {
         let (page, more) = listed(&office, &after);
@@ -840,6 +841,6 @@ fn a_list_longer_than_an_answer_goes_on_after_the_last_name() {
             break;
         }
     }
-    assert_eq!((pages, seen.len()), (10, 10 * MAX_LISTED));
+    assert_eq!((pages, seen.len()), (PAGES, PAGES * MAX_LISTED));
     assert!(seen.is_sorted_by(|(one, _), (other, _)| one < other));
 }
