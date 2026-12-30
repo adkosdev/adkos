@@ -72,7 +72,7 @@ fn a_kept_table_lies_outside_the_partitions() {
     let primary = at == 1;
     kani::assume(primary || at == last_block);
     let alternate = if primary { last_block } else { 1 };
-    kani::assume(header.laid_out_at(at) && header.is_copy_at(at, alternate, last_block));
+    kani::assume(header.laid_out_at(at) && header.is_copy_at(at, alternate));
     let usable = header.first_usable..=header.last_usable;
     let blocks = header.entries_len().div_ceil(BLOCK) as u64;
     let outside = |first: u64| first + blocks <= header.first_usable || first > header.last_usable;

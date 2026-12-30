@@ -15,8 +15,10 @@ const FITS: &str = "name=machine tpm=yes iommu=yes remapping=yes\n";
 struct Machine {
     record: Result<&'static str, Error>,
     disks: Vec<Disk<'static>>,
-    /// The fault of a dry install, of the list and of the real install.
+    /// The fault of a dry step, of the list and of the real step.
     faults: [Option<Fault>; 3],
+    /// What each disk holds.
+    held: Contents,
     calls: RefCell<Vec<String>>,
 }
 
@@ -25,6 +27,7 @@ fn machine(disks: &[Disk<'static>]) -> Machine {
         record: Ok(FITS),
         disks: disks.to_vec(),
         faults: [None; 3],
+        held: Contents::Volume,
         calls: RefCell::default(),
     }
 }
@@ -57,6 +60,11 @@ impl Installer for Machine {
                     InstallResponse::default().with_partitions(List::from_slice(&[part]).unwrap());
                 let fault = if install.dry { dry } else { real };
                 (fault, adkos_wire::encode(&planned, SINCE, reply, &mut []))
+            }
+            Request::Erase(erase) => {
+                let answer = EraseResponse::default().with_held(self.held);
+                let fault = if erase.dry { dry } else { real };
+                (fault, adkos_wire::encode(&answer, SINCE, reply, &mut []))
             }
             _ => panic!("no other call is made"),
         };
@@ -257,12 +265,110 @@ fn a_disk_is_not_erased_while_older_keys_could_answer() {
     assert_eq!(machine.calls.borrow().len(), 2);
 }
 
+/// What a person who types `typed` sees after `erase disk nvme0`.
+fn erase(machine: &Machine, dry: bool, typed: &[&str]) -> Person {
+    let mut person = Person::typing(typed);
+    let request = Erase { disk: "nvme0", dry };
+    erase_disk(machine, request, &mut person).unwrap();
+    assert!(person.is_done(), "a line was not asked for");
+    person
+}
+
+fn erase_call(confirmation: &str, dry: bool) -> String {
+    let erase = EraseRequest::default()
+        .with_name(Text("nvme0"))
+        .with_confirmation(Text(confirmation))
+        .with_dry(dry);
+    format!("{:?}", Request::Erase(erase))
+}
+
+#[test]
+fn a_disk_is_erased_only_once_the_person_reads_what_goes_and_types_its_end() {
+    let emptied = format!("nvme0 {EMPTIED}");
+    for (held, says, ends) in [
+        (Contents::Volume, VOLUME, "erased nvme0"),
+        (Contents::None, NO_VOLUME, "erased nvme0"),
+        (Contents::Unlisted, UNLISTED_VOLUME, &emptied),
+    ] {
+        let mut machine = machine(&[disk("nvme0", "A1B2", "Fast")]);
+        machine.held = held;
+        machine.record = Err(Error::NotFound);
+        let person = erase(&machine, false, &["typed"]);
+        assert_eq!(
+            person.seen,
+            format!(
+                "nvme0 {says}\nthis erases nvme0 (5120 bytes); to go on, type the end of its serial number that ls disk shows:\n{ends}\n"
+            )
+        );
+        assert_eq!(
+            *machine.calls.borrow(),
+            [erase_call("", true), listing(), erase_call("typed", false)]
+        );
+        machine.calls.borrow_mut().clear();
+        assert_eq!(erase(&machine, true, &[]).seen, format!("nvme0 {says}\n"));
+        assert_eq!(*machine.calls.borrow(), [erase_call("", true)]);
+    }
+}
+
+#[test]
+fn a_line_too_long_to_name_a_disk_is_not_sent() {
+    let (longest, longer) = ("x".repeat(MODEL), "x".repeat(MODEL + 1));
+    let refused = format!("error: {}\n", install::explain(Failure::Unconfirmed));
+    let machine = machine(&[disk("nvme0", "A1B2", "")]);
+    let erased = erase(&machine, false, &[&longer]);
+    let installed = run(&machine, &wanted(InstallMode::Strict), &[&longer]);
+    for person in [erased, installed] {
+        assert!(person.seen.ends_with(&refused), "{}", person.seen);
+    }
+    assert_eq!(machine.calls.borrow().len(), 4);
+    let erased = erase(&machine, false, &[&longest]);
+    assert!(erased.seen.ends_with("erased nvme0\n"), "{}", erased.seen);
+}
+
+#[test]
+fn an_erase_that_fails_never_says_the_disk_is_erased() {
+    let failed = |failure| Some(Fault::Failed(failure));
+    let refused = |failure| format!("error: {}\n", install::explain(failure));
+    let again =
+        "error: nvme0 did not take it all, so what it held may still open; erase it again\n";
+    let nvme = disk("nvme0", "A1B2", "");
+    for (faults, typed, seen, calls) in [
+        (
+            [failed(Failure::Own), None, None],
+            &[][..],
+            &*refused(Failure::Own),
+            1,
+        ),
+        ([None, failed(Failure::Failed), None], &[], UNLISTED, 2),
+        (
+            [None, None, failed(Failure::Unconfirmed)],
+            &["x"],
+            &*refused(Failure::Unconfirmed),
+            3,
+        ),
+        ([None, None, failed(Failure::Failed)], &["A1B2"], again, 3),
+        (
+            [None, None, Some(Fault::Channel(Error::NoMemory))],
+            &["A1B2"],
+            again,
+            3,
+        ),
+    ] {
+        let mut machine = machine(&[nvme]);
+        machine.faults = faults;
+        let person = erase(&machine, false, typed);
+        assert!(person.seen.trim().ends_with(seen.trim()), "{}", person.seen);
+        assert!(!person.seen.contains("erased nvme0"), "{}", person.seen);
+        assert_eq!(machine.calls.borrow().len(), calls);
+    }
+}
+
 #[test]
 fn a_refusal_says_why() {
     for (fault, seen) in [
         (
             Fault::Status(1),
-            "error: only the install image installs; this one does not\n",
+            "error: only the install image installs on a disk or erases one; this one does not\n",
         ),
         (
             Fault::Channel(Error::NoMemory),

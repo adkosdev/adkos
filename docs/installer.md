@@ -164,7 +164,7 @@ Asked to install on a disk, it:
    IOMMU; otherwise it
    stops and says how to turn them on (the screens come with the rest of
    item 10);
-2. erases the GPT at both ends of the disk, copies its own ESP and the
+2. erases the disk as [below](#erasing-a-disk), copies its own ESP and the
    base slot it booted into slot A, clears the header of slot B and the
    staging area, and writes the data partition's scratch magic, the base
    slots taking 1 GiB or the booted slot's size if larger
@@ -175,6 +175,34 @@ Asked to install on a disk, it:
 3. says the disk is installed; on its first boot `files` formats the data
    partition encrypted and `users` seals it, as a scratch disk is
    formatted today.
+
+### Erasing a disk
+
+`erase disk <name>`, also from the install image, makes what an adkos disk
+held unreadable before it changes hands. It chooses and confirms the disk as
+`install disk` does and refuses the install image's own. It says first
+whether the disk holds an adkos volume, which `--dry` stops after, and then:
+
+1. writes zeros over both copies of the header of every volume on the disk
+   ([the final volume](volume.md#layout)), in each data partition that either
+   copy of its table lists and at the start of the disk, and flushes them. Only the header has the volume's key,
+   wrapped for the disk password with the TPM and for the recovery code, so
+   none of them opens the volume again;
+2. writes an empty GPT, primary and backup, and a protective MBR.
+
+A disk that refuses to clear a header in a partition keeps its table, so
+that asked again `install` finds the same volumes. On a disk with no table,
+or with a copy of it that cannot be read, `install` may not find a volume in a
+partition, and the shell says, before and after, that it may still open; asked
+again, the disk has an empty table and nothing is left to tell. The rest of the disk is not written: a volume is
+encrypted whole, but on a disk with no adkos volume other tools may still read
+what is there, and the shell says so too. When no disk, or more than one, holds the
+install image that booted, none is installed on or erased. A copy of the disk or
+of its header made before still opens, a flash disk may keep one of its own
+for some time, and the TPM keeps the index of the volume erased
+([erasure](debt/erasure.md)).
+
+### The first boot
 
 The first boot asks the same on every machine, laptop, desktop or server:
 the first user's name and password, which also opens the disk, always with
@@ -305,9 +333,9 @@ Each step is a small pull request with its own scenario.
    [TPM hardening](tpm.md#rollback)).
 7. The installer program, in four pull requests: the install image and
    install mode, with an `install` service that lists the disks (done);
-   the `install` protocol and its shell commands (done: `ls disk`, and
+   the `install` protocol and its shell commands (done: `ls disk`,
    `install disk`, which checks the confirmation and with `--dry` shows the
-   partitions); writing the disk (done: the `boots_the_install_image`
+   partitions, and `erase disk`); writing the disk (done: the `boots_the_install_image`
    scenario installs on a second disk in QEMU and boots it to the first
    boot's questions); and the machine checks (done: `check sys`, and
    `install disk` stops the same way). Refusing plain volumes and old seals (old
