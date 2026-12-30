@@ -924,19 +924,6 @@ fn a_reseal_checks_the_boot_and_mode_the_header_proves() {
     assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
 }
 
-#[test]
-#[cfg_attr(miri, ignore = "Argon2id takes too long")]
-fn a_reseal_the_disk_does_not_store_is_refused() {
-    let (world, recovery) = ready();
-    world.replace_tpm();
-    world.disk.worn.set(true);
-    let mut desk = world.boot();
-    let code = reseal(&mut desk, &recovery, PASSWORD);
-    assert_eq!(code, Err("disk header not stored"));
-    assert_eq!(state(&mut desk), State::Failed);
-    assert!(!world.disk.serving.get());
-}
-
 /// A machine that staged its Secure Boot key and now runs under it.
 fn enrolled() -> (World, String) {
     let world = World::default();

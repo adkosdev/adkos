@@ -59,7 +59,8 @@ pub enum Disk {
     /// in `reseal` when that made a server's secret it has yet to answer.
     OutOfStep,
     /// `start` or `reseal` opened the disk, but it takes no writes, so it
-    /// cannot record the boot counter. It waits for the recovery code, as
+    /// cannot record the boot counter, or it refused the header with its
+    /// new seal. It waits for the recovery code, as
     /// one `out_of_step` does, to be read only, its accounts too.
     OnlyRead,
 }

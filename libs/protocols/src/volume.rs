@@ -507,8 +507,9 @@ impl wire::Wire<'_> for ResealResponse {
 }
 
 /// Asks whether the opened volume may be served to be read only, since it
-/// cannot record the boot counter: the disk refuses writes, or a newer
-/// release changed the volume. `users` answers once the person at the shell
+/// cannot record the boot counter, as when the disk refuses writes or a newer
+/// release changed the volume, or the disk refuses the header it is sealed
+/// again with. `users` answers once the person at the shell
 /// typed the disk's recovery code, and then opens accounts to be read. The
 /// counter does not move, and `files` writes nothing more in the volume
 /// until the next boot. With `kept` the disk refused the header it was
