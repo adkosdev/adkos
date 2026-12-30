@@ -58,8 +58,10 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   it did not get a port's line, could not turn the keyboard's interrupt on or
   was restarted, translates PS/2 scancodes (set 1, US layout
   with shift) and sends each key to the shell as `key` events of the
-  `input` protocol (`idl/input.adl`). The arrows, home, end and delete
-  become the VT sequences a serial terminal sends for them, so the shell
+  `input` protocol (`idl/input.adl`). It and `xhci` share one table of what
+  each key sends (`libs/hid`): the keypad always sends its digits, and the
+  key that European keyboards add next to the left shift, `<` and `>`. The
+  arrows, home, end and delete become the VT sequences a serial terminal sends for them, so the shell
   reads the keyboard and the serial port the same way.
 
 - **Text on screen.** After its self-test, which leaves the framebuffer in

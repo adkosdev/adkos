@@ -62,7 +62,8 @@ Part of the [guarantees](../guarantees.md).
   served only with the recovery code, after a warning, and from then on nothing is
   written in it nor is the counter moved: an older copy is still found out, and
   changes that a copy put back would undo are refused. Accounts open
-  only to be read, with their password or their recovery key, and wrong ones make them wait: `user/src/volume_mount/tests.rs::a_disk_that_refuses_writes_is_only_read_once_the_person_agrees`,
+  only to be read, with their password or their recovery key, and wrong ones make them wait:
+  `user/src/volume_mount/tests.rs::a_disk_that_refuses_writes_is_only_read_once_the_person_agrees`,
   `user/src/volume_mount/tests.rs::an_older_copy_is_no_less_out_of_step_on_a_disk_that_refuses_writes`,
   `user/src/volume_desk/tests/only_read.rs::a_volume_that_cannot_record_the_counter_is_only_read_with_the_recovery_code`,
   `user/src/volume_desk/tests/only_read.rs::a_password_replaced_on_a_volume_only_read_no_longer_opens_an_older_header`,
@@ -73,6 +74,13 @@ Part of the [guarantees](../guarantees.md).
   `user/src/volume_desk/tests/only_read.rs::a_disk_that_does_not_store_its_new_seal_is_only_read`,
   `scenario reads_a_disk_that_takes_no_writes_with_a_tpm`,
   `scenario reads_a_disk_that_refuses_its_new_seal_with_a_tpm`.
+- A volume not checked against the boot counter, as without a TPM, that takes no
+  writes is only read too, with no code to type and a word from the shell, and
+  no index of a TPM is then deleted, since its header may be an older one:
+  `user/src/volume_mount/tests.rs::without_a_tpm_a_volume_that_takes_no_writes_is_only_read_unasked`,
+  `user/src/volume_desk/tests/only_read.rs::without_a_tpm_a_volume_that_takes_no_writes_is_only_read_unasked`,
+  `user/src/volume_desk/tests/only_read.rs::an_older_copy_only_read_with_its_code_deletes_no_index`,
+  `scenario reads_a_disk_that_takes_no_writes_without_a_tpm`.
 - With a TPM, a new disk password ends the one before, also on an older copy
   of the disk, and a power loss while it changes leaves one of the two and the
   recovery code (the console says when the TPM fails to forget the old one, and

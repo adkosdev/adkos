@@ -363,7 +363,7 @@ fn a_volume_is_used_with_little_stack() {
 }
 
 #[test]
-fn a_boot_is_recorded_whole_and_only_when_it_changes_something() {
+fn a_boot_is_recorded_whole_and_always_writes() {
     let mut disk = Disk::default();
     let mut files = Files::mount(create(&mut disk, MIN_BLOCKS)).unwrap();
     let recorded = |files: &mut Files<&mut Disk>| {
@@ -377,9 +377,11 @@ fn a_boot_is_recorded_whole_and_only_when_it_changes_something() {
         assert_eq!(recorded(&mut files), boot);
         let before = files.device().operations;
         files.record_boot(boot.0, boot.1).unwrap();
-        assert_eq!(files.device().operations, before);
+        assert!(files.device().operations > before);
+        assert_eq!(recorded(&mut files), boot);
     }
     files.device().left = Some(0);
+    assert_eq!(files.record_boot(8, 6), Err(Error::Device));
     assert_eq!(files.record_boot(9, 7), Err(Error::Device));
     files.device().left = None;
     assert_eq!(recorded(&mut files), (8, 6));
@@ -396,8 +398,10 @@ fn it_says_whether_it_was_written_since_an_epoch_was_recorded() {
         files.is_written(),
         "it cannot tell what came before the mount"
     );
-    files.record_boot(7, 5).unwrap();
-    assert!(!files.is_written());
+    for _ in 0..2 {
+        files.record_boot(7, 5).unwrap();
+        assert!(!files.is_written());
+    }
     files.lookup("/").unwrap();
     assert!(!files.is_written(), "a read changes nothing");
     files.create("/a", Kind::Directory, 0).unwrap();
