@@ -104,6 +104,8 @@ const EMULATE_FLOATING_POINT: u64 = 1 << 2;
 /// CR0.MP, cleared as the manual asks when CR0.EM says there is no FPU.
 const MONITOR_COPROCESSOR: u64 = 1 << 1;
 const CR4_PCE: u64 = 1 << 8;
+/// CPUID leaf 1 EDX: the CPU has CR4.MCE.
+const MACHINE_CHECK: u32 = 1 << 7;
 /// CR4.OSFXSR and CR4.OSXMMEXCPT: SSE instructions run.
 const CR4_SSE: u64 = 0b11 << 9;
 /// CR4.FSGSBASE: programs read and write their FS and GS bases, which the
@@ -117,6 +119,8 @@ const CR4_PKE: u64 = 1 << 22;
 /// Every CR4 bit that would give programs state the kernel neither saves
 /// nor clears between processes.
 const CR4_PER_PROCESS_STATE: u64 = CR4_SSE | CR4_FSGSBASE | CR4_OSXSAVE | CR4_PKE;
+/// CR4.MCE: a machine check raises an exception instead of shutting the CPU down.
+const CR4_MCE: u64 = 1 << 6;
 const CR4_UMIP: u64 = 1 << 11;
 const CR4_SMEP: u64 = 1 << 20;
 const CR4_SMAP: u64 = 1 << 21;
@@ -163,7 +167,12 @@ fn protect() -> bool {
         .filter(|(register, bit, _)| register & bit != 0)
         .fold(0, |flags, (_, _, flag)| flags | flag)
     });
-    let cr4 = (control_register_4() & !(CR4_PCE | CR4_PER_PROCESS_STATE)) | wanted;
+    let machine_check = if __cpuid(1).edx & MACHINE_CHECK == 0 {
+        0
+    } else {
+        CR4_MCE
+    };
+    let cr4 = (control_register_4() & !(CR4_PCE | CR4_PER_PROCESS_STATE)) | wanted | machine_check;
     let cr0 = (control_register_0() & !MONITOR_COPROCESSOR) | EMULATE_FLOATING_POINT;
     // SAFETY: only protections that the CPU reports are enabled, the kernel never touches user pages through user addresses, a clear PCE only makes `rdpmc` fault in user mode, and the kernel is built without x87, MMX or SSE code and never reads its FS or GS base or PKRU, so turning those off only makes them fault in user mode.
     unsafe {

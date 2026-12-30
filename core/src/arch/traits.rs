@@ -10,6 +10,7 @@
 //! Attack: none, declares the traits each architecture implements, with no
 //! logic
 
+use adkos_acpi::ResetRegister;
 use adkos_acpi::spcr::Uart;
 use adkos_kernel::Message;
 use adkos_kernel::process::{GrantedPort, Pci};
@@ -84,6 +85,16 @@ pub trait Cpu {
 
     /// Stops this CPU for good, with its interrupts masked.
     fn halt() -> !;
+
+    /// Interrupts every other CPU that has started, even one that masked its
+    /// interrupts, with the exception whose handler halts it when the
+    /// machine stops.
+    fn stop_others();
+
+    /// Restarts the machine through `register`, the firmware's reset
+    /// register, and without one, or when it does nothing, by a fault that
+    /// the CPU cannot report, on which every machine restarts.
+    fn restart(register: Option<ResetRegister>) -> !;
 }
 
 /// The console the kernel writes its log to from the first lines of boot,
