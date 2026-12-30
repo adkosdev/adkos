@@ -4,4 +4,4 @@ The proof that the TPM made its storage primary (`TPM2_Import`, `TPM2_Load` and 
 
 - Class: Minor
 - Why: A TPM that lacks one of these commands or answers it in another way is refused before anything is sealed (`users unavailable reason=tpm not genuine`), so such a machine cannot be set up; a false primary is never taken because of it
-- Stage: 2 (item 10): the first setup on each reference machine shows it, and the test mode report says whether the TPM lists the three commands, which `TPM2_GetCapability` answers without changing anything
+- Stage: 2 (item 10): the first setup on each reference machine shows it (the Intel one in `unproven-tpm`, as `strict` refuses its TPM before the proof), and test mode has yet to ask whether the TPM lists the three commands, which `TPM2_GetCapability` answers without changing anything
