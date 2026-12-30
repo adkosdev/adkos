@@ -107,8 +107,8 @@ impl Header {
         }
     }
 
-    /// Whether this header, read at `at`, is the copy a disk ending at
-    /// `last_block` keeps there: the primary, before `alternate`, with its
+    /// Whether this header, read at `at`, is the copy kept there by a disk
+    /// whose other copy is at `alternate`: the primary, before it, with its
     /// entries before the usable blocks, or the backup after it with them
     /// after.
     fn is_copy_at(&self, at: u64, alternate: u64) -> bool {
