@@ -56,10 +56,15 @@ sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress` and `driver
 Every boot, not only a self-test, also logs how long it took from the start
 of the loader, by the CPU's counter: `adkos: loader to kernel ms=<n>` when
 the kernel started, then `hardware`, once every CPU runs, and `drivers`,
-once the drivers and services are started, not yet when each is ready. What
-the firmware took before the loader is not in them. The lines are missing
+once the drivers and services are started, not yet when each is ready; in a
+self-test, whose checks come before, `drivers` counts them too, so it is far
+longer than a normal boot. What
+the firmware took before the loader is not in them; in a self-test the
+kernel logs that too, as `adkos: firmware ms=<n>`, from the machine's reset
+to the start of the loader, when the firmware tells it in the ACPI FPDT,
+and `none` when it does not. The `loader to` lines are missing
 with a loader older than the kernel's `BootInfo` version 17, or where the
-counter cannot keep the time.
+counter cannot keep the time, and only the first is there without a timer.
 Early on it logs the memory the firmware handed over (`adkos: memory
 usable=<n> KiB above-4g=<n> KiB reclaimable=<n> KiB regions=<n>`, the part
 at or above 4 GiB counted within the usable memory), and, once it has set
@@ -162,7 +167,8 @@ architectures have the same keys. `[timing]` gives the
 kernel's `clock`, its timer's rate (`timer-hz`), the TSC's rate and who
 gave it (`tsc-hz`, `tsc-source`), the reported and measured rates and how far
 apart they are (`tsc-reported`, `tsc-measured`, `tsc-difference-ppm`, from the
-`adkos: tsc` line), how long after the start of the loader the kernel started,
+`adkos: tsc` line), how long the firmware took (`firmware-ms`, `none` when it
+does not tell), how long after the start of the loader the kernel started,
 every CPU ran and the drivers were started (`loader-to-kernel-ms`,
 `loader-to-hardware-ms`, `loader-to-drivers-ms`), how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
