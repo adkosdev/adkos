@@ -126,8 +126,8 @@ impl<F: Files, S: System> Desk<F, S> {
         }
     }
 
-    /// Only reads the volume from here on: accounts still unlock, to read their
-    /// items, and any other request is refused.
+    /// Only reads the volume from here on: accounts still unlock with their
+    /// password or their recovery key, to read their items, and any other request is refused.
     pub fn only_read(&mut self) {
         self.only_read = Some(Counts::default());
     }
@@ -178,7 +178,12 @@ impl<F: Files, S: System> Desk<F, S> {
         if !valid(name) {
             return Err(records::BAD_NAME);
         }
-        if !matches!(request, Request::Unlock(_)) {
+        let reads = match request {
+            Request::Unlock(_) => true,
+            Request::Recover(recover) => recover.new.0.is_empty(),
+            _ => false,
+        };
+        if !reads {
             self.check_writable()?;
         }
         let owner = |password| Owner {
@@ -230,6 +235,10 @@ impl<F: Files, S: System> Desk<F, S> {
                 self.accounts(random)
                     .renew_recovery(name, machine, key.expose())
                     .map(Answer::Renewed)
+            }
+            Request::Recover(recover) if self.only_read.is_some() => {
+                let key = self.check(owner(recover.code.0), Record::Recovery)?;
+                self.open_session(name, &key).map(Answer::Session)
             }
             Request::Recover(recover) => {
                 check_new(recover.new.0)?;

@@ -444,7 +444,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   `idl/volume.adl`) instead of asking it to move the counter, and the shell says
   what that means and asks for the recovery code, as for `out_of_step`. With it
   the files can be read, every change answers `only_read`, and accounts
-  whose password opens them unlock to read their items: `users` then keeps the counts of wrong passwords in
+  whose password or recovery key opens them unlock to read their items: `users` then keeps the counts of wrong passwords in
   memory, going on from those on the disk.
 - `failed`: the disk could not be set up or opened (a refused volume, a TPM
   error); the shell goes on without it. When `files` refuses a volume that
@@ -562,7 +562,8 @@ derived from the account's name and the record's kind
 under another account, opens nothing; a record of another version or size,
 as a cut write leaves it, answers `tampered` before any password is tried
 and counts no attempt (`adkos_vault::account`).
-`recover` uses the recovery key to set a new password. Every boot scenario without a TPM that mounts the scratch disk types its
+`recover` uses the recovery key to set a new password; on a disk only read it
+only opens the account. Every boot scenario without a TPM that mounts the scratch disk types its
 password and
 expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and

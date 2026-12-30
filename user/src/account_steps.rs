@@ -35,8 +35,8 @@ back as they were. To go on with it, type the disk recovery code";
 /// What the shell asks for when the disk takes no writes, or not its new seal.
 const ONLY_READ: &str = "this disk takes no writes, or refused its new seal: it may be worn out or \
 damaged, or a newer release changed it. What it has can be read, but nothing can be changed until \
-it takes them again. Each user's own can be read too, unless the disk was sealed again. Copy what \
-you need. To read it, type the disk recovery code";
+it takes them again. Each user's own may be read too, with their recovery key if the disk was sealed \
+again. Copy what you need. To read it, type the disk recovery code";
 
 /// What the person types in place of a disk password nobody knows.
 const FORGOT: &str = "forgot";
@@ -183,6 +183,18 @@ impl<U: Users> Unlocked<U> {
             )?,
             Account::Lock => "",
         };
+        if request.action == Account::Recover {
+            let opened = self.recover_to_read(name, old, reply);
+            if !matches!(opened, Err(Fault::Failed(Failure::WeakPassword))) {
+                if console.drop_pending().is_err() {
+                    writeln!(console, "error: the keys typed before could not be dropped")?;
+                }
+                return match opened {
+                    Ok(()) => writeln!(console, "unlocked {name} to read, password unchanged"),
+                    Err(fault) => refused(fault, console),
+                };
+            }
+        }
         let new = match request.action {
             Account::Password | Account::Recover => {
                 let asked = format_args!("new password for {name}:");
@@ -280,6 +292,23 @@ impl<U: Users> Unlocked<U> {
                 writeln!(console, "erased {item}")
             }
         })
+    }
+
+    /// Unlocks `name` with its recovery key `code` alone, which `users` does on
+    /// a disk that is only read: any other needs a new password too, and answers
+    /// so before it tries the key.
+    fn recover_to_read(
+        &mut self,
+        name: &str,
+        code: &str,
+        reply: &mut [u8; MAX_MESSAGE],
+    ) -> Result<(), Fault> {
+        let recover = accounts::RecoverRequest::default().with_name(Text(name));
+        let call = accounts::Request::Recover(recover.with_code(Text(code)));
+        let mut slot = 0;
+        let unlocked: accounts::RecoverResponse = self.users.call(None, &call, reply, &mut slot)?;
+        self.start(name, unlocked.session.raw());
+        Ok(())
     }
 
     /// The first unlock of an account the owner created: `code` is the one-use
