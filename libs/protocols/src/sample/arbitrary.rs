@@ -129,6 +129,11 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for AimRequest<'a> {
             mid: wire::arbitrary::Arbitrary::arbitrary(source, level),
             big: wire::arbitrary::Arbitrary::arbitrary(source, level),
             tiny: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            only: if level >= 3 {
+                wire::arbitrary::Arbitrary::arbitrary(source, level)
+            } else {
+                <bool>::default()
+            },
         }
     }
 }

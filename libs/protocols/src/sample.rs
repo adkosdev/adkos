@@ -210,6 +210,7 @@ pub struct Entry<'a> {
     pub size: u64,
     /// Added at level 2.
     pub weight: f32,
+    /// Refused at level 1, which would take the entry without it.
     pub origin: Option<Point>,
 }
 
@@ -269,6 +270,8 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
         }
         if encoder.level() >= 2 {
             wire::Wire::encode(&self.origin, encoder)?;
+        } else if self.origin != <Option<Point>>::default() {
+            return Err(wire::Error::Level);
         }
         Ok(())
     }
@@ -518,6 +521,7 @@ pub struct AimRequest<'a> {
     pub big: i64,
     #[deprecated(note = "since level 3: kept only for older programs")]
     pub tiny: u16,
+    pub only: bool,
 }
 
 impl<'a> AimRequest<'a> {
@@ -577,6 +581,13 @@ impl<'a> AimRequest<'a> {
         self.tiny = tiny;
         self
     }
+
+    /// Sets `only`.
+    #[must_use]
+    pub const fn with_only(mut self, only: bool) -> Self {
+        self.only = only;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for AimRequest<'a> {
@@ -589,6 +600,11 @@ impl<'a> wire::Wire<'a> for AimRequest<'a> {
         wire::Wire::encode(&self.mid, encoder)?;
         wire::Wire::encode(&self.big, encoder)?;
         wire::Wire::encode(&self.tiny, encoder)?;
+        if encoder.level() >= 3 {
+            wire::Wire::encode(&self.only, encoder)?;
+        } else if self.only != <bool>::default() {
+            return Err(wire::Error::Level);
+        }
         Ok(())
     }
 
@@ -602,6 +618,11 @@ impl<'a> wire::Wire<'a> for AimRequest<'a> {
             mid: wire::Wire::decode(decoder)?,
             big: wire::Wire::decode(decoder)?,
             tiny: wire::Wire::decode(decoder)?,
+            only: if decoder.level() >= 3 {
+                wire::Wire::decode(decoder)?
+            } else {
+                <bool>::default()
+            },
         })
     }
 }
@@ -1087,7 +1108,8 @@ mod tests {
                 .with_small(<i8>::default())
                 .with_mid(<i16>::default())
                 .with_big(<i64>::default())
-                .with_tiny(<u16>::default()),
+                .with_tiny(<u16>::default())
+                .with_only(<bool>::default()),
             AimRequest::default()
         );
         assert_eq!(

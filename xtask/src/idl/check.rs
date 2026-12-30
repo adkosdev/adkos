@@ -566,6 +566,18 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
     }
 }
 
+/// A field newer than its protocol says what an older level does with it, and
+/// no other does.
+fn older(protocol: &Protocol, field: &Field) -> Result<(), Error> {
+    let newer = field.since.is_some_and(|level| level > protocol.since);
+    let problem = match (newer, field.older) {
+        (true, None) => "needs `@restricts` or `@droppable`, as older levels lack it",
+        (false, Some(_)) => "is in every level, so nothing leaves it out",
+        _ => return Ok(()),
+    };
+    Err(Error::at(field.at, format!("{} {problem}", field.name)))
+}
+
 /// Field names, types and levels: a field added later goes after the others.
 fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<(), Error> {
     let mut seen = BTreeSet::new();
@@ -595,6 +607,7 @@ fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<()
                 ),
             ));
         }
+        older(protocol, field)?;
         level = field_level;
     }
     let shape = context.fields(fields);

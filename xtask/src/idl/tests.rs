@@ -71,10 +71,48 @@ fn errors_name_the_line_and_column() {
 }
 
 #[test]
+fn a_newer_field_says_what_older_levels_do_with_it() {
+    let cases = [
+        (
+            "struct S { a: u8 @since(2); }",
+            "a needs `@restricts` or `@droppable`, as older levels lack it",
+        ),
+        (
+            "@1 go(a: u8 @since(1) @restricts);",
+            "a is in every level, so nothing leaves it out",
+        ),
+        (
+            "struct S { a: u8 @droppable; }",
+            "a is in every level, so nothing leaves it out",
+        ),
+        (
+            "struct S { a: u8 @since(2) @restricts @droppable; }",
+            "expected `;`, found `@`",
+        ),
+        (
+            "enum E : u8 { a = 1, b = 2 @since(2) @restricts }",
+            "expected `,` or `}`, found `@`",
+        ),
+    ];
+    for (body, expected) in cases {
+        let got = error(&wrap(body));
+        assert!(got.ends_with(expected), "{body}: {got}");
+    }
+    compile(
+        &wrap("struct S { a: u8 @since(2) @deprecated(3) @restricts; }"),
+        "test",
+        false,
+        KNOWN,
+        0,
+    )
+    .unwrap();
+}
+
+#[test]
 fn the_checker_refuses_what_could_break_the_wire() {
     let cases = [
         (
-            "struct S { a: u8 @since(2); b: u8; }",
+            "struct S { a: u8 @since(2) @droppable; b: u8; }",
             "b must come before the fields added at level 2",
         ),
         (

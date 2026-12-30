@@ -92,6 +92,16 @@ pub enum Type {
     Optional(Box<Type>),
 }
 
+/// What a level older than a field does with one that is not the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Older {
+    /// `@restricts`: the message is refused, as without the field it would
+    /// ask for more.
+    Refuses,
+    /// `@droppable`: the field is left out.
+    LeavesOut,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
     pub docs: Vec<String>,
@@ -99,6 +109,7 @@ pub struct Field {
     pub ty: Type,
     pub since: Option<u64>,
     pub deprecated: Option<Deprecation>,
+    pub older: Option<Older>,
     pub at: Position,
 }
 
@@ -655,12 +666,20 @@ impl Parser {
         self.expect(":")?;
         let ty = self.ty()?;
         let (since, deprecated) = self.levels()?;
+        let older = if self.attribute("restricts") {
+            Some(Older::Refuses)
+        } else if self.attribute("droppable") {
+            Some(Older::LeavesOut)
+        } else {
+            None
+        };
         Ok(Field {
             docs,
             name,
             ty,
             since,
             deprecated,
+            older,
             at,
         })
     }
