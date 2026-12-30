@@ -407,11 +407,9 @@ impl Writer<'_> {
             match self.later(field.since) {
                 Some(level) => {
                     let refused = match field.older {
-                        Some(Older::Refuses) => format!(
-                            " else if self.{} != <{}>::default() {{ return Err(wire::Error::Level); }}",
-                            field.name,
-                            self.ty(&field.ty)
-                        ),
+                        Some(Older::Refuses) => {
+                            format!(" else {{ encoder.leave_out(&self.{})?; }}", field.name)
+                        }
                         _ => String::new(),
                     };
                     let _ = writeln!(

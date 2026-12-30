@@ -102,8 +102,9 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
 - **Layout by level.** Fields are only ever added at the end of a struct or a
   parameter list, with a higher `@since`, and then `@restricts` or
   `@droppable`, which the generator demands. At level L a field from a later
-  level takes its default value when decoding, and that value means what
-  messages meant without the field. When encoding, one that is `@droppable` is
+  level takes its default value when decoding, so that value must mean what
+  messages meant without the field: `false`, or a first enum value that
+  restricts nothing. A handle has no such value, so it is added as optional. When encoding, one that is `@droppable` is
   left out; one that `@restricts`, such as `read_only`, is left out only while
   it has its default, and otherwise the message is refused with `Level`:
   a service that passes a request on at an older level never widens it.

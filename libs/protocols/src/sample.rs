@@ -270,8 +270,8 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
         }
         if encoder.level() >= 2 {
             wire::Wire::encode(&self.origin, encoder)?;
-        } else if self.origin != <Option<Point>>::default() {
-            return Err(wire::Error::Level);
+        } else {
+            encoder.leave_out(&self.origin)?;
         }
         Ok(())
     }
@@ -602,8 +602,8 @@ impl<'a> wire::Wire<'a> for AimRequest<'a> {
         wire::Wire::encode(&self.tiny, encoder)?;
         if encoder.level() >= 3 {
             wire::Wire::encode(&self.only, encoder)?;
-        } else if self.only != <bool>::default() {
-            return Err(wire::Error::Level);
+        } else {
+            encoder.leave_out(&self.only)?;
         }
         Ok(())
     }
