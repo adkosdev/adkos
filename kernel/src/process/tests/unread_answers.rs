@@ -6,15 +6,17 @@ use super::*;
 use adkos_abi::SERVICE_MESSAGES;
 
 const SERVICE: u32 = 9;
+/// The messages it may send; Miri is too slow for all those of a real one.
+const MESSAGES: usize = if cfg!(miri) { 32 } else { SERVICE_MESSAGES };
 /// Each has room for one message whatever the others hold.
-const CHANNELS: usize = SERVICE_MESSAGES / 2;
+const CHANNELS: usize = MESSAGES / 2;
 
 /// A service with its messages and the handles of its end of `count`
 /// channels whose other end `B` holds.
 fn serving(count: usize) -> (System, User, Vec<u64>) {
     let (mut system, user) = connected();
     let quota = Quota {
-        messages: SERVICE_MESSAGES as u64,
+        messages: MESSAGES as u64,
         handles: 1024,
         ..QUOTA
     };
@@ -51,18 +53,19 @@ fn clients_that_read_nothing_leave_a_service_a_message_for_each_channel() {
         .iter()
         .map(|&end| answers(&mut system, &mut user, end))
         .collect();
-    assert_eq!(taken[..CHANNELS / CHANNEL_DEPTH], [CHANNEL_DEPTH; 8]);
+    let (first, _) = taken.split_at(CHANNELS / CHANNEL_DEPTH);
+    assert!(first.iter().all(|&taken| taken == CHANNEL_DEPTH));
     assert!(taken.iter().all(|&taken| taken > 0), "{taken:?}");
 }
 
 #[test]
 fn one_program_with_every_message_unread_ends_in_a_refusal_that_reading_lifts() {
-    let (mut system, mut user, ends) = serving(250);
+    let (mut system, mut user, ends) = serving(MESSAGES - 6);
     for &end in &ends {
         answers(&mut system, &mut user, end);
     }
     let service = &system.processes[SERVICE];
-    assert_eq!((service.messages, service.unread), (0, 256));
+    assert_eq!((service.messages, service.unread), (0, MESSAGES as u64));
     assert!(unread_match(&system));
     let last = *ends.last().unwrap();
     assert_eq!(answers(&mut system, &mut user, last), 0);
