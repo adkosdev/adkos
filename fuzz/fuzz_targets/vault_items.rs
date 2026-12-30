@@ -3,8 +3,8 @@
 //! erasures and changes to the stored files. Nothing may panic, no more
 //! accounts than the limit may hold keys, no write may leave a file behind,
 //! and a read must give exactly the class and text last written to that item,
-//! while its class allows it and only then, and never after the file was
-//! changed on disk.
+//! while its class allows it and only then, and never after a change on disk that
+//! alters what the file decrypts to as the item.
 #![no_main]
 
 use std::collections::BTreeMap;
@@ -22,6 +22,8 @@ use libfuzzer_sys::fuzz_target;
 
 const NAMES: &[&str] = &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"];
 const ITEMS: &[&str] = &["note", "mail"];
+/// The bytes that AES-256-XTS changes together.
+const UNIT: usize = 16;
 
 /// What the service should know: per account, whether it is unlocked, the key
 /// it was last unlocked with and the one its directory was made with, and per
@@ -199,7 +201,9 @@ fuzz_target!(|data: &[u8]| {
 });
 
 /// A read of `at` gives what was last written there, while its class allows
-/// and under the key it was stored with, unless its file was changed.
+/// and under the key it was stored with, unless its file was changed. A change to
+/// a unit that the item fills only in part may garble only what follows it, and
+/// the item then opens as it was: one time in 256 when one byte of it is there.
 fn check(shelf: &Shelf, keys: &Keyring, model: &Model, at: At) {
     let read = home(shelf, keys, at.0).load(at.1);
     let Some(expected) = model.items.get(&at) else {
@@ -207,13 +211,13 @@ fn check(shelf: &Shelf, keys: &Keyring, model: &Model, at: At) {
         return;
     };
     let block = stored(shelf, expected.file);
-    let size = usize::try_from(expected.size).unwrap();
+    let whole = usize::try_from(expected.size).unwrap() / UNIT * UNIT;
     let may = model.may_open(at.0, expected.class) && model.has_directory(at.0);
     match read {
         Ok((class, text)) => {
             assert!(may, "an item opened outside its class or under another key");
             assert!(
-                block[..size] == expected.block[..size],
+                block[..whole] == expected.block[..whole],
                 "a changed item opened"
             );
             assert_eq!((class, text.expose()), (expected.class, &expected.text));
