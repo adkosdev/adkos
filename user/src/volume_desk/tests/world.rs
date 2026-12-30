@@ -356,6 +356,14 @@ impl Files for &Disk {
     fn items(&self) -> &Shelf {
         &self.items
     }
+
+    fn homes(&self) -> Result<Vec<String>, Failure> {
+        assert!(self.serving.get(), "listed before the disk opened");
+        let entries = self.entries.borrow();
+        let keys = entries.keys().filter_map(|path| path.strip_suffix("/key"));
+        let names = keys.filter_map(|path| path.strip_prefix("/users/"));
+        Ok(names.map(String::from).collect())
+    }
 }
 
 impl Client for &Disk {

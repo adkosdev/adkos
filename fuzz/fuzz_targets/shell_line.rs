@@ -1,7 +1,7 @@
 //! Any text as a shell line: parsing never panics, and a line that parses
 //! reads back the same from its canonical form. The unit parsers get the
-//! same text. A line on `proc`, `sys`, `dev` or `disk` asks only for a path
-//! inside its kind's branch, at most one name deep. A line on a file names
+//! same text. A line on `proc`, `sys`, `dev`, `disk` or `user` asks only
+//! for a path inside its kind's branch, at most one name deep. A line on a file names
 //! whole paths from the root, without `.`, `..` or empty parts, from any
 //! current directory, and a pattern acts only on entries of its own
 //! directory, whatever names the files service lists. A line on a user
@@ -9,17 +9,29 @@
 //! that may change the disk its first word and known ones. A line
 //! that writes a file below `~` shows at most its first word and that file,
 //! and one that runs names a plain file. A line that starts a program names
-//! it, and a file it lends, by a whole path.
+//! it, and a file it lends, by a whole path. Every run starts with the lines
+//! that `help` lists, so a new one is checked before it is merged.
 #![no_main]
 
 use adkos_shell::files::{self, MAX_PATH, Place};
 use adkos_shell::{disk, grammar::Line, help, home, net, run, system, units, users};
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| {
-    let Ok(text) = core::str::from_utf8(data) else {
-        return;
-    };
+fuzz_target!(
+    init: {
+        for step in help::steps() {
+            check(&step.form.replace(['[', ']', '<', '>'], ""));
+        }
+    },
+    |data: &[u8]| {
+        if let Ok(text) = core::str::from_utf8(data) {
+            check(text);
+        }
+    }
+);
+
+/// Asserts all that the shell promises of `text` as a line.
+fn check(text: &str) {
     let _ = (units::size(text), units::duration(text), units::date(text));
     if users::is_on_a_user(text) {
         let mut shown = String::new();
@@ -108,7 +120,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(
             matches!(
                 segments.as_slice(),
-                ["proc" | "sys" | "dev" | "disk"] | ["proc" | "sys" | "dev" | "disk", _]
+                ["proc" | "sys" | "dev"] | ["proc" | "sys" | "dev", _] | ["disk" | "user"]
             ),
             "{text:?} asks for {path:?}"
         );
@@ -140,7 +152,7 @@ fuzz_target!(|data: &[u8]| {
         Ok(line),
         "{text:?} was written back as {written:?}"
     );
-});
+}
 
 /// Asserts that `path` is whole: from the root, within the service's limit,
 /// with no `.`, `..` or empty part.

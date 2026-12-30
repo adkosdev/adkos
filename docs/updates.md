@@ -105,11 +105,15 @@ list that already exists.
   file. It refuses a checkout with changes, a Cargo configuration that git
   does not track, and a `rustc` built from another commit than the
   pinned release's. Two checkouts of one commit at different paths
-  build the same bytes. `cargo xtask reproduce`, run every night, builds it
-  here and in a second checkout at another path and fails unless the bytes
-  match; a second machine, with another system image, then builds it again
-  and must get the same bytes. Signing outside CI is not done yet; see the
-  Release builds row of
+  build the same bytes. A profile of a run of the base, kept in `pgo/base.bin`
+  once there is one, is an input like the sources: `rustc` optimises the
+  kernel and the programs of every release build with it, and a release
+  refuses one that git does not track or `rustc` cannot read. `cargo xtask
+  reproduce`, run every night, builds the payload with a toy profile and
+  without, here and in a second checkout at another path, and fails unless the
+  bytes match; a second machine, with another system image, then builds it
+  again and must get the same bytes. Signing outside CI is not done yet; see
+  the Release builds row of
   [Known debt](debt.md#known-debt).)
 - **Transparency log**: every base image and package manifest is published in
   an append-only public log, as Android does for Pixel images. A machine

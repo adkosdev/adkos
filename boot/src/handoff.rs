@@ -394,7 +394,9 @@ fn map_kernel(
 }
 
 impl Handoff {
-    pub fn start(self, firmware: Firmware) -> Status {
+    /// Leaves the firmware and enters the kernel; `started` is the CPU's counter when the
+    /// loader started.
+    pub fn start(self, firmware: Firmware, started: u64) -> Status {
         say!(&firmware, "adkos-boot: starting kernel");
         let Self {
             map,
@@ -461,6 +463,7 @@ impl Handoff {
         info.root_buses = root_buses;
         info.random = random;
         info.devicetree = devicetree;
+        info.loader_started = started;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { arch::enter(address_space.root(), entry, argument) }

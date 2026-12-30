@@ -128,6 +128,9 @@ fn a_mistyped_line_on_a_user_is_refused_without_repeating_a_word_of_it() {
         "set usr ana hunter2",
         "unlock usr ana \"hunter2",
         "new user ana hunter2",
+        "ls user ana hunter2",
+        "ls user a/hunter2",
+        "get user hunter2",
     ] {
         let refused = ask(line).unwrap_err();
         assert!(matches!(refused, Refused::User(_)), "{line}: {refused:?}");
