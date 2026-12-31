@@ -6,9 +6,12 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_report::Spread;
+
+use crate::Platform;
 
 /// How many values of each figure a stage keeps: the first ones after the
 /// last [`LockTimes::take`]; later ones are only counted.
@@ -147,6 +150,15 @@ impl LockCycles {
             shown(self.wake_here),
             shown(self.wake_elsewhere)
         )
+    }
+}
+
+/// Logs the lock cycles of the calls made during `stage`, when the platform
+/// times them.
+pub(crate) fn log(platform: &mut impl Platform, stage: &str) -> fmt::Result {
+    match platform.take_lock_cycles() {
+        Some(cycles) => writeln!(platform, "{}", cycles.line(stage)),
+        None => Ok(()),
     }
 }
 

@@ -10,7 +10,7 @@ use adkos_user::client::Client;
 use adkos_user::lending::Lender;
 use adkos_user::run_steps::{Next, Program};
 use adkos_user::{
-    Child, Ended, Error, FOREVER, MAX_MESSAGE, account, channel, input, net_steps, receive,
+    Child, Ended, Error, FOREVER, MAX_MESSAGE, account, channel, input, keys, net_steps, receive,
     release, send, sleep, wait_any,
 };
 
@@ -24,7 +24,10 @@ impl Program for Started {
     fn next(&self, channels: &[u64]) -> Result<Next, Error> {
         let awaited = Next::awaited(self.0.process, INPUT, channels);
         let ready = wait_any(&awaited, FOREVER)?;
-        Next::of(ready, &awaited, || input::take(INPUT).ok()).ok_or(Error::BadCall)
+        Next::of(ready, &awaited, || {
+            input::take(INPUT).ok().and_then(keys::typed)
+        })
+        .ok_or(Error::BadCall)
     }
 
     fn receive(

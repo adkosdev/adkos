@@ -34,7 +34,8 @@ QEMU without an IOMMU and expects that line and the report saved.
 Each check the boot runs reports one line, `adkos: check <name> ok
 <details>` or `adkos: check <name> failed: <error>`: `page-tables`, `locks`,
 `memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
-`stress`, `stress`, and in a [long test](#a-long-test) `long`.
+`stress`, `stress`, with `selftest` [`wakes`](#how-late-a-program-wakes), and in a
+[long test](#a-long-test) `long`.
 `adkos_user::checks::parse` reads them.
 
 With `selftest`, the kernel keeps a copy of everything written to the
@@ -52,7 +53,8 @@ check of `adkos_user::checks::EXPECTED` that the log lacks, or a log it
 cannot read, counts as a failure. It ends with `selftest time ms=<n>`, the
 milliseconds since the timer started, and `selftest done checks=<n>
 failed=<n>`. Before it, the kernel logs how long each stage after the timer
-sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress` and `drivers`.
+sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress`,
+`wakes` and `drivers`.
 Every boot, not only a self-test, also logs how long it took from the start
 of the loader, by the CPU's counter: `adkos: loader to kernel ms=<n>` when
 the kernel started, then `hardware`, once every CPU runs, and `drivers`,
@@ -171,7 +173,7 @@ apart they are (`tsc-reported`, `tsc-measured`, `tsc-difference-ppm`, from the
 does not tell), how long after the start of the loader the kernel started,
 every CPU ran and the drivers were started (`loader-to-kernel-ms`,
 `loader-to-hardware-ms`, `loader-to-drivers-ms`), how long each stage
-after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
+after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`, `wakes-ms`,
 `drivers-ms`), how many time stamp counter cycles each barrier against
 speculation takes, over 1,000 tries the kernel times at boot in a
 `selftest` boot alone, in the same `min:..,avg:..,p90:..,max:..,near:..,p99:..,slow:..%`
@@ -440,6 +442,25 @@ Before the first report `selftest` also crashes a service ten times: a second
 the channel until the kernel has started the program again and it answers.
 When one answer does not come within 5 seconds, `restart` is `failed:`
 whatever becomes of the driver.
+
+### How late a program wakes
+
+After the `stress` check one program sleeps for 1 to 10 ms, in turn, over and
+over while two other `stress` for each CPU (79 in all at most) make system
+calls in a loop and never give the CPU up, so that every CPU is busy and some program is always
+waiting for one. The one that sleeps starts each sleep as the clock turns to a new
+millisecond, so that its sleeps end at every point between two ticks of the timer,
+takes the CPU's cycle counter before and after, and says how much longer than
+asked it slept: `stress wakes tries=<n> slowest-ns=<n> late-ns=<spread>`, in the
+report `busy-wake-tries`, `busy-wake-slowest-ns`, the slowest of all, and
+`busy-wake-ns`, in the form of `syscall-ns`. It runs for 3 seconds, and for 60 in a
+long test, before its rounds. The check, `adkos: check wakes ok processes=<n> seconds=<n>`,
+fails only when a program does; how late is too late is for whoever reads the
+report. A sleep ends at the timer's tick, every 10 ms, and the program then
+waits for its turn behind the others, so today it is late by one or two ticks
+on average ([debt](../debt/programs-wake-on-the-timers-tick.md)), and the
+`shows_every_check_in_selftest` scenario expects one at least, or the load was
+not there. No disk or network is busy meanwhile.
 
 ### A long test
 

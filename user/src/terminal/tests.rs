@@ -35,8 +35,12 @@ fn take(text: &[u8], onto: &RefCell<String>, fails: &Cell<bool>) -> Result<(), E
 }
 
 impl Device for Desk {
-    fn key(&self) -> Result<u8, Error> {
-        self.keys.borrow_mut().pop_front().ok_or(Error::PeerClosed)
+    fn key(&self) -> Result<Typed, Error> {
+        self.keys
+            .borrow_mut()
+            .pop_front()
+            .map(Typed::Byte)
+            .ok_or(Error::PeerClosed)
     }
 
     fn drop_keys(&self) -> Result<(), Error> {
@@ -192,7 +196,7 @@ struct Busy(VecDeque<u8>);
 impl Running for Busy {
     fn next(&mut self) -> Result<Next, Error> {
         let key = self.0.pop_front();
-        Ok(key.map_or(Next::End, |key| Next::Key(Some(key))))
+        Ok(key.map_or(Next::End, |key| Next::Key(Some(Typed::Byte(key)))))
     }
 
     fn serve(&mut self, _: u64, _: &mut [u8; MAX_MESSAGE]) {
