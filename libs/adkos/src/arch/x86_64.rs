@@ -37,7 +37,7 @@ pub(crate) fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u6
 
 /// Raises `kind` on purpose, which kills this process.
 pub fn fault(kind: Fault) {
-    // SAFETY: each case faults in user mode on purpose: a read of the kernel half, the privileged `cli` with the alignment and direction flags set, which the kernel must not take over, `rdpmc` while CR4.PCE is clear (as the kernel keeps it), a write to this process's own read-only code, or an SSE or x87 instruction while the kernel keeps them off, which faults before it changes any register. The kernel kills this process instead of running it.
+    // SAFETY: each case faults in user mode on purpose: a read of the kernel half, the privileged `cli` with the alignment and direction flags set, which the kernel must not take over, `rdpmc` while CR4.PCE is clear (as the kernel keeps it), a write to this process's own read-only code, or an SSE or x87 instruction while the kernel keeps them off, which faults before it changes any register. `Segments` loads the data selector that `ss` holds where 64-bit code ignores it or nothing uses it, and faults only if it finds a selector there. The kernel kills this process instead of running it.
     unsafe {
         match kind {
             Fault::ReadKernel => asm!(
@@ -64,6 +64,26 @@ pub fn fault(kind: Fault) {
             }
             Fault::Vector => asm!("xorps xmm0, xmm0", options(nomem, nostack)),
             Fault::FloatingPoint => asm!("fninit", options(nomem, nostack)),
+            Fault::Segments => asm!(
+                "mov {found:e}, ds",
+                "mov {other:e}, es",
+                "or {found:e}, {other:e}",
+                "mov {other:e}, fs",
+                "or {found:e}, {other:e}",
+                "mov {other:e}, gs",
+                "or {found:e}, {other:e}",
+                "jz 2f",
+                "ud2",
+                "2:",
+                "mov {other:e}, ss",
+                "mov ds, {other:x}",
+                "mov es, {other:x}",
+                "mov fs, {other:x}",
+                "mov gs, {other:x}",
+                found = out(reg) _,
+                other = out(reg) _,
+                options(nomem, nostack),
+            ),
         }
     }
 }

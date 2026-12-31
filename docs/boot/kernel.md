@@ -253,6 +253,11 @@ kernel stack of the next thread on every switch.
   that uses it is killed (`invalid-opcode` or `device-not-available`) instead
   of reading what another process left, as it could on the boot CPU, where
   the firmware had left SSE on. A boot scenario shows the x87 and SSE faults.
+- **Segment registers.** Programs may load `ds`, `es`, `fs` and `gs`, and no
+  entry or exit of the kernel saves them, so the kernel clears them whenever
+  it loads a process's address space: a program reads nothing there that
+  another left, nor what it left itself once its CPU ran something else. A
+  boot scenario runs two programs in a row that load them all.
 - **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user

@@ -2484,7 +2484,7 @@ fn presses_the_keys_of_every_keyboard(session: &mut Session) -> Result {
 }
 
 fn runs_programs(session: &mut Session) -> Result {
-    session.type_serial("run hello\rrun fault 1\rrun fault 7\rrun fault 8\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
+    session.type_serial("run hello\rrun fault 1\rrun fault 7\rrun fault 8\rrun fault 11\rrun fault 11\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
     for line in [
         "process 9 says > run hello",
         "process 100 says hello from user mode",
@@ -2495,6 +2495,10 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says killed invalid-opcode",
         "process 9 says > run fault 8",
         "process 9 says killed device-not-available",
+        "process 9 says > run fault 11",
+        "process 9 says exited code=11",
+        "process 9 says > run fault 11",
+        "process 9 says exited code=11",
         "process 9 says > run net",
         "process 9 says error: no command or program has that name",
         "process 9 says > run fault x",

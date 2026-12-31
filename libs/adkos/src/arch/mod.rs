@@ -31,6 +31,9 @@ pub enum Fault {
     Vector,
     /// Uses the CPU's floating-point unit, kept off for the same reason.
     FloatingPoint,
+    /// Loads every segment register, which the kernel clears between
+    /// processes; faults only if one still holds what another process loaded.
+    Segments,
 }
 
 /// No cycle counter is read on this architecture yet, so test mode leaves
