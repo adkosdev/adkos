@@ -40,6 +40,8 @@ mod jump_tables;
 mod kani;
 mod limit_mutants;
 mod limits;
+#[cfg(test)]
+mod listed;
 mod markers;
 mod miri;
 mod mutant_exclusions;
@@ -69,6 +71,8 @@ mod tracked;
 mod unsafe_api;
 mod unsafe_ledger;
 mod unsafe_ratchet;
+#[cfg(test)]
+mod waits;
 #[cfg(test)]
 mod workflows;
 
