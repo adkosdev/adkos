@@ -76,6 +76,7 @@ fn the_file_is_what_the_document_says() {
 
 #[test]
 fn an_administrators_key_has_one_suite_and_one_length() {
+    assert_eq!(RECIPIENT, 1218);
     let mut key = vec![0; RECIPIENT];
     assert_eq!(recipient(&key), None);
     key[0] = 1;
@@ -87,4 +88,9 @@ fn an_administrators_key_has_one_suite_and_one_length() {
     assert_eq!(recipient(&[&key[..], &[0]].concat()), None);
     key[1] = 1;
     assert_eq!(recipient(&key), None);
+}
+
+#[test]
+fn the_secrets_are_never_printed() {
+    assert_eq!(std::format!("{:?}", shared(7, 8)), "Shared { .. }");
 }
