@@ -182,14 +182,13 @@ impl System for Kernel {
     }
 }
 
-/// The dates by the time service on `channel`, asked once: it tells the same
-/// until the machine is off.
+/// The dates by the time service on `channel`.
 fn dates(channel: u64) -> Option<Dates> {
     let reading = time::read(channel).ok();
     if reading.is_none() {
         log(
             CONSOLE,
-            b"files was not told the time, so nothing gets a date",
+            b"files was not told the time, so no date is right until it is",
         );
     }
     reading.map(Dates)
@@ -204,9 +203,10 @@ fn main(argument: u64) -> u64 {
     let token = argument >> 8;
     let users = FIRST_DISK.saturating_add(disks);
     let staging_channel = users.saturating_add(1);
-    let kernel = Kernel(dates(staging_channel.saturating_add(1)));
+    let time = staging_channel.saturating_add(1);
+    let kernel = Kernel(dates(time));
     match mount_first(disks, token, (users, staging_channel), &kernel) {
-        Ok(Some((files, staging))) => serve(files, [SHELL, users], staging, kernel),
+        Ok(Some((files, staging))) => serve(files, [SHELL, users], staging, (time, kernel)),
         Ok(None) => {
             if write(CONSOLE, b"files found no file system").is_err() {
                 return 1;
@@ -368,21 +368,37 @@ impl Beside for StagingClient {
     }
 }
 
+/// The time service on `channel` tells that the time changed: dates go by the new
+/// one, or by the old if it does not answer. False once the channel failed.
+fn hears_the_time(channel: u64, kernel: &mut Kernel) -> bool {
+    let told = protocol::receive_message(channel, &mut [0; MAX_MESSAGE])
+        .map(|(_, _, moved)| moved.into_iter().for_each(release));
+    if told == Err(adkos_user::Error::PeerClosed) {
+        return false;
+    }
+    if let Some(dates) = dates(channel) {
+        *kernel = Kernel(Some(dates));
+    }
+    true
+}
+
 /// Serves directories and files to the shell and `users` on `clients`, until
 /// either closes its channel, and to whoever got a channel from them, the sealed
 /// protocol to `users`, and to it too the block protocol on the staging
-/// partition while that channel lasts. A message that cannot be read, or an
+/// partition while that channel lasts. `time` tells when
+/// the time changes, which is heard before all others. A message that cannot be read, or an
 /// answer its client has no room for, is dropped.
 fn serve(
     mut files: Volume<Disk>,
     clients: [u64; 2],
     mut staging: Option<StagingClient>,
-    kernel: Kernel,
+    (time, mut kernel): (u64, Kernel),
 ) -> u64 {
     let mut request = [0; MAX_MESSAGE];
     let mut keyed = protocol::Session::default();
     let mut lent = LentFiles::new(clients[0], clients[1]);
     let mut last = 0;
+    let mut time = Some(time);
     loop {
         let until = if lent.tell() {
             FOREVER
@@ -393,11 +409,19 @@ fn serve(
         let known = known.chain(staging.as_ref().map(|staging| staging.channel));
         let mut channels: Vec<_> = known.chain(lent.others()).collect();
         channels.sort_unstable_by_key(|channel| (*channel <= last, *channel));
+        channels.splice(..0, time);
         let client = match wait_any(&channels, until).map(|ready| channels.get(ready)) {
             Ok(Some(client)) => *client,
             Err(adkos_user::Error::TimedOut) => continue,
             _ => return 0,
         };
+        if time == Some(client) {
+            if !hears_the_time(client, &mut kernel) {
+                release(client);
+                time = None;
+            }
+            continue;
+        }
         last = client;
         let now = kernel.date();
         if let Some(served) = &mut staging

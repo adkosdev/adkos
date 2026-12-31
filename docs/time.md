@@ -60,6 +60,7 @@ Until programs are served these they may still change. They lack:
   their step, and how a wait names its clock.
 - What to do about `boot` being the same number for all programs: two that may not
   talk to each other can find out that they run on the same machine.
+- How the owner vouches for the time that they set, and how it outlives the machine
+  being off.
 - Whom the time service asks for the time beyond the machine. It asks nobody that
   the owner did not allow.
-- How the owner sets the time.

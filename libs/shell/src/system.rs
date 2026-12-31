@@ -22,11 +22,13 @@ use crate::{Error, MAX_RECORDS};
 /// [`DISKS`] or [`USERS`].
 const BRANCHES: &[(Kind, &str)] = &[
     (Kind::Proc, "/proc"),
-    (Kind::Sys, "/sys"),
+    (Kind::Sys, SYS),
     (Kind::Dev, "/dev"),
     (Kind::Disk, DISKS),
     (Kind::User, USERS),
 ];
+
+const SYS: &str = "/sys";
 
 /// The branch of the disks, which the kernel does not hold.
 const DISKS: &str = "/disk";
@@ -241,6 +243,12 @@ impl<'a> Query<'a> {
     #[must_use]
     pub fn on_users(&self) -> bool {
         self.branch == USERS
+    }
+
+    /// Whether the records may tell the time of day, which the kernel does not.
+    #[must_use]
+    pub fn on_sys(&self) -> bool {
+        self.branch == SYS
     }
 
     /// The path the kernel's namespace answers: `/proc` or `/sys/mem`.

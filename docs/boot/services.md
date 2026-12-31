@@ -107,19 +107,25 @@ date of the firmware clock when the loader ran, as the kernel gives it in its
 argument, for the moment the clock of the kernel began. Nobody vouches for that
 date, so it comes without `within`. Without a clock, or with one that tells a date
 before 2026, as one that lost its battery does, or past 2554, the date is
-2026-01-01. It has no
-time zones yet, never tells `changed`, and starts only in a normal boot.
+2026-01-01. It has no time zones yet, and starts only in a normal boot.
 
-`files` asks it once, before it mounts the volume, and dates each change by the
-clock of the kernel since. If it gets no answer within 10 seconds it says so and
-goes on: what changes then has no date ([Known debt](../debt/time-of-day.md)).
+`set sys time now=2026-12-31T14:30` at the shell sets it, in UTC and not before
+2026, and `get sys time now` shows it: the service serves `set` of
+[`clock`](../../idl/clock.adl) to the shell alone. Nobody vouches for that time
+either, as the shell asks for no password, and it is not written to the firmware
+clock, so it lasts until the machine stops. Before the shell hears that it is set,
+`files` was told `changed`.
+
+`files` asks it before it mounts the volume, and again when it is told `changed`,
+and dates each change by the clock of the kernel since. If it gets no answer
+within 10 seconds it says so and goes on: what changes then has no date, or one by
+the time it was told before ([Known debt](../debt/time-of-day.md)).
 
 Every program that the shell runs may ask for the time (`time` of
-[`program`](../../idl/program.adl)). The shell asks the time service and answers the
-program itself, on a channel that serves only the time: a new one takes the place
-of the one before. Outside a normal boot there is none. If
-the service does not answer, the shell gives up after 10 seconds, in which it does
-not hear Ctrl+C.
+[`program`](../../idl/program.adl)). The shell asks the time service and answers
+the program itself, on a channel that serves only the time: a new one takes the
+place of the one before. Outside a normal boot there is none. If the service does
+not answer, the shell gives up after 10 seconds, in which it does not hear Ctrl+C.
 
 ## Network
 

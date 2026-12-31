@@ -3,12 +3,36 @@
 //!
 //! Attack: `fuzz serve_time`
 
+use adkos_protocols::clock::{self, SetRequest, SetResponse};
 use adkos_protocols::time::{Failure, NowRequest, NowResponse, Reading, Request, SINCE};
 
 use crate::protocol::{self, Fault, patience};
-use crate::{Error, MAX_MESSAGE, clock};
+use crate::{Error, MAX_MESSAGE};
 
 const PER_MILLISECOND: u64 = 1_000_000;
+
+/// Why the time was not set.
+pub type NotSet = Fault<clock::Failure>;
+
+/// Sets the time that `channel` tells, which speaks `clock`, to so many
+/// nanoseconds since 1970-01-01 in UTC.
+pub fn set(channel: u64, nanoseconds: u64) -> Result<(), NotSet> {
+    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+    let request = SetRequest::default()
+        .with_nanoseconds(nanoseconds)
+        .with_at(crate::clock().saturating_mul(PER_MILLISECOND));
+    let answer: Result<SetResponse, _> = protocol::ask(
+        channel,
+        patience::TIME,
+        |call, bytes, handles| {
+            clock::Request::Set(request).encode(call, clock::SINCE, bytes, handles)
+        },
+        (&mut buffer, &mut slot),
+        clock::SINCE,
+        clock::Failure::from_value,
+    );
+    answer.map(|_| ())
+}
 
 /// The best reading that `channel`, which speaks `time`, has now.
 pub fn read(channel: u64) -> Result<Reading, Error> {
@@ -38,7 +62,7 @@ pub struct Dates(pub Reading);
 impl Dates {
     #[must_use]
     pub fn now(self) -> u64 {
-        self.at(clock())
+        self.at(crate::clock())
     }
 
     /// The date when the clock of the kernel is at `clock` milliseconds, as
