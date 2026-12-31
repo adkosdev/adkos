@@ -14,9 +14,9 @@ use alloc::vec::Vec;
 use adkos_user::run_steps::Programs;
 use adkos_user::shell_loop::{self, Machine};
 use adkos_user::terminal::{Device, Terminal};
-use adkos_user::time::{self, Dates, NotSet};
+use adkos_user::time::{self, Dates};
 use adkos_user::{
-    Child, Error, MAX_MESSAGE, Options, duplicate, files, input, keys, load, query, release,
+    Child, Error, MAX_MESSAGE, Options, clock, duplicate, files, input, keys, load, query, release,
     rights, screen, spawn, wait, write,
 };
 
@@ -117,8 +117,8 @@ impl Machine for Granted {
         time::read(TIME).ok().map(|reading| Dates(reading).now())
     }
 
-    fn set_time(&self, nanoseconds: u64) -> Result<(), NotSet> {
-        time::set(TIME, nanoseconds)
+    fn clock(&self) -> u64 {
+        clock().saturating_mul(1_000_000)
     }
 
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error> {

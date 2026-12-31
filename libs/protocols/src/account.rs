@@ -1586,6 +1586,70 @@ impl<'a> wire::Wire<'a> for ListResponse<'a> {
     }
 }
 
+/// Has the time service tell from now on that it was `nanoseconds` since
+/// 1970-01-01 in UTC when the `boot` clock was at `at`, until the machine
+/// stops. `proof` is the disk password or the disk recovery code: only the
+/// machine's owner sets the time.
+///
+/// Fails with [`Failure`].
+pub const SET_TIME: u32 = 24;
+
+/// The request of [`SET_TIME`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct SetTimeRequest<'a> {
+    pub proof: wire::Text<'a, MAX_SECRET>,
+    pub nanoseconds: u64,
+    pub at: u64,
+}
+
+impl<'a> SetTimeRequest<'a> {
+    /// Sets `proof`.
+    #[must_use]
+    pub const fn with_proof(mut self, proof: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.proof = proof;
+        self
+    }
+
+    /// Sets `nanoseconds`.
+    #[must_use]
+    pub const fn with_nanoseconds(mut self, nanoseconds: u64) -> Self {
+        self.nanoseconds = nanoseconds;
+        self
+    }
+
+    /// Sets `at`.
+    #[must_use]
+    pub const fn with_at(mut self, at: u64) -> Self {
+        self.at = at;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for SetTimeRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.proof, encoder)?;
+        wire::Wire::encode(&self.nanoseconds, encoder)?;
+        wire::Wire::encode(&self.at, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            proof: wire::Wire::decode(decoder)?,
+            nanoseconds: wire::Wire::decode(decoder)?,
+            at: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`SET_TIME`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct SetTimeResponse;
+
+wire::empty!(SetTimeResponse);
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1611,6 +1675,7 @@ pub enum Request<'a> {
     NewDiskCode(NewDiskCodeRequest<'a>),
     ConfirmDiskCode(ConfirmDiskCodeRequest<'a>),
     List(ListRequest<'a>),
+    SetTime(SetTimeRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -1639,6 +1704,7 @@ impl<'a> Request<'a> {
             Self::NewDiskCode(_) => NEW_DISK_CODE,
             Self::ConfirmDiskCode(_) => CONFIRM_DISK_CODE,
             Self::List(_) => LIST,
+            Self::SetTime(_) => SET_TIME,
         }
     }
 
@@ -1674,6 +1740,7 @@ impl<'a> Request<'a> {
             NEW_DISK_CODE => wire::decode(body, handles, level).map(Self::NewDiskCode),
             CONFIRM_DISK_CODE => wire::decode(body, handles, level).map(Self::ConfirmDiskCode),
             LIST => wire::decode(body, handles, level).map(Self::List),
+            SET_TIME => wire::decode(body, handles, level).map(Self::SetTime),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1714,6 +1781,7 @@ impl<'a> Request<'a> {
             Self::NewDiskCode(body) => wire::message(header, body, level, bytes, handles),
             Self::ConfirmDiskCode(body) => wire::message(header, body, level, bytes, handles),
             Self::List(body) => wire::message(header, body, level, bytes, handles),
+            Self::SetTime(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1795,6 +1863,9 @@ pub fn reply_again(
         LIST => {
             wire::arbitrary::reply_again::<ListResponse>(header, body, handles, level, bytes, sent)
         }
+        SET_TIME => wire::arbitrary::reply_again::<SetTimeResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -1860,6 +1931,7 @@ mod tests {
             round_trip!(Failure::OpenedByCode, level);
             round_trip!(Failure::OnlyRead, level);
             round_trip!(Failure::ShortWithoutTpm, level);
+            round_trip!(Failure::BadTime, level);
         }
     }
 
@@ -1908,6 +1980,8 @@ mod tests {
             round_trip!(ConfirmDiskCodeResponse, level);
             round_trip!(ListRequest::default(), level);
             round_trip!(ListResponse::default(), level);
+            round_trip!(SetTimeRequest::default(), level);
+            round_trip!(SetTimeResponse, level);
         }
     }
 
@@ -1954,6 +2028,7 @@ mod tests {
             Request::NewDiskCode(NewDiskCodeRequest::default()),
             Request::ConfirmDiskCode(ConfirmDiskCodeRequest::default()),
             Request::List(ListRequest::default()),
+            Request::SetTime(SetTimeRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -2195,6 +2270,13 @@ mod tests {
                 .with_more(<bool>::default()),
             ListResponse::default()
         );
+        assert_eq!(
+            SetTimeRequest::default()
+                .with_proof(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_nanoseconds(<u64>::default())
+                .with_at(<u64>::default()),
+            SetTimeRequest::default()
+        );
     }
 }
 
@@ -2284,5 +2366,11 @@ mod proofs {
     #[kani::unwind(34)]
     fn confirm_disk_code_response() {
         wire::decodes_back!(ConfirmDiskCodeResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn set_time_response() {
+        wire::decodes_back!(SetTimeResponse, 32);
     }
 }

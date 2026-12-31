@@ -110,6 +110,8 @@ protocol account = 8 @since(0) {
         /// Without a TPM a disk password needs fourteen characters, since a copy
         /// of the disk is all that a search for it takes.
         short_without_tpm = 28,
+        /// `set_time` got a date before 2026.
+        bad_time = 29,
     }
 
     /// Creates an account that waits for its first unlock, with no password
@@ -216,4 +218,9 @@ protocol account = 8 @since(0) {
     /// follow. It takes no proof: whoever is at the shell of an open disk learns
     /// the names and states of the accounts, and nothing else.
     @23 list(after: string<MAX_NAME> @name) -> (accounts: vec<Account, MAX_LISTED>, more: bool) ! Failure;
+    /// Has the time service tell from now on that it was `nanoseconds` since
+    /// 1970-01-01 in UTC when the `boot` clock was at `at`, until the machine
+    /// stops. `proof` is the disk password or the disk recovery code: only the
+    /// machine's owner sets the time.
+    @24 set_time(proof: string<MAX_SECRET> @text, nanoseconds: u64, at: u64) -> () ! Failure;
 }

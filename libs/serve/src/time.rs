@@ -98,7 +98,7 @@ pub fn answer(
 /// The levels of `time` that the service speaks.
 pub const LEVELS: wire::control::Speaks<'static> = time::speaks::<{ time::SINCE }>();
 
-/// The levels of `clock` that the service speaks to the shell.
+/// The levels of `clock` that the service speaks to `users`.
 const CLOCK_LEVELS: wire::control::Speaks<'static> = clock::speaks::<{ clock::SINCE }>();
 
 /// One that asks for the time, on its channel.
@@ -175,15 +175,13 @@ pub struct Service {
 }
 
 impl Service {
-    /// Tells `reading` on the channels to the `shell`, which sets the time for the
-    /// owner of the machine, and to `files`, which may not.
+    /// Tells `reading` on the channels to `users`, which sets the time for the
+    /// owner of the machine, and to the `others`, which may not.
     #[must_use]
-    pub fn new(reading: Reading, shell: u64, files: u64) -> Self {
-        let clients = [Client::new(shell, true), Client::new(files, false)];
-        Self {
-            reading,
-            clients: clients.into(),
-        }
+    pub fn new(reading: Reading, users: u64, others: [u64; 2]) -> Self {
+        let mut clients = Vec::from(others.map(|channel| Client::new(channel, false)));
+        clients.push(Client::new(users, true));
+        Self { reading, clients }
     }
 
     /// The channels of the clients that are left.

@@ -825,6 +825,36 @@ fn the_disk_password_is_changed_with_the_old_one_or_the_code() {
 }
 
 #[test]
+fn the_time_is_set_with_the_disk_password_or_the_code() {
+    let asked = "to set the time, the disk password or the disk recovery code:\n";
+    let done = answer(accounts::SetTimeResponse::default());
+    let told =
+        "it was 1970-01-01T00:01 in UTC when you typed it; the machine forgets it when it stops\n";
+    for (given, seen) in [
+        (done, told),
+        (failed(Failure::WrongPassword), "error: wrong password\n"),
+        (
+            failed(Failure::BadTime),
+            "error: the time cannot be before 2026\n",
+        ),
+    ] {
+        let users = scripted([given]);
+        let mut person = Person::typing(&["old"]);
+        let time = (60_000_000_000, 7);
+        Unlocked::new(&users).set_time(time, &mut person).unwrap();
+        assert_eq!(person.seen, format!("{asked}{seen}"));
+        assert_eq!(person.shown, [false]);
+        let set = accounts::Request::SetTime(
+            accounts::SetTimeRequest::default()
+                .with_proof(Text("old"))
+                .with_nanoseconds(60_000_000_000)
+                .with_at(7),
+        );
+        assert_eq!(*users.calls.borrow(), [(None, format!("{set:?}"))]);
+    }
+}
+
+#[test]
 fn a_new_disk_code_is_shown_until_its_end_is_typed_back() {
     const ASKED: &str = "to change the disk recovery code, the disk password or the code it has:\n";
     const SHOWN: &str = "new disk recovery code: 1111-2222\nwrite it down: it replaces the old one once you type its last nine characters; an empty line keeps the old one\n";

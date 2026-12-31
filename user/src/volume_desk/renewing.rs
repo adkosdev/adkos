@@ -33,7 +33,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         self.desk.check_writable()?;
         let machine = self.machine()?;
         check_password(password, self.tpm.is_some())?;
-        let (header, key) = self.prove_open(proof)?;
+        let (header, key) = self.prove_change(proof)?;
         let changed = self.with_password(&header, key.expose(), machine, password)?;
         self.store_changed(&header, &changed, key.expose())?;
         self.remove_old_revocation();
@@ -46,7 +46,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// until [`Self::confirm_disk_code`].
     pub(super) fn new_disk_code(&mut self, proof: &str) -> Result<Answer, Failure> {
         self.desk.check_writable()?;
-        self.prove_open(proof)?;
+        self.prove_change(proof)?;
         let code = self.random_secret::<CODE>()?;
         let code = shown(code_text(code.expose()).expose())?;
         self.new_code = Some(Secret::new(code.expose().clone()));
@@ -66,7 +66,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             return Err(WRONG_CODE);
         }
         let code = parse_code(code.as_bytes()).ok_or("bad request")?;
-        let (header, key) = self.prove_open(proof)?;
+        let (header, key) = self.prove_change(proof)?;
         let mut changed = header.clone();
         changed.remove_recovery_slots();
         self.add_recovery(&mut changed, key.expose(), code.expose())?;
@@ -76,16 +76,21 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         Ok(Answer::Done)
     }
 
-    /// The header of the open disk, which may be changed, and its volume key,
-    /// once `proof` is its password or its recovery code. On a boot that has no
-    /// machine secret, as one the recovery code opened, only the code is.
-    fn prove_open(&mut self, proof: &str) -> Result<(Header, Secret<Key>), Failure> {
-        let Disk::Open(header) = &self.disk else {
-            return Err(NO_STORAGE);
-        };
+    /// What [`Self::prove_open`] answers, unless the header may not be changed.
+    fn prove_change(&mut self, proof: &str) -> Result<(Header, Secret<Key>), Failure> {
         if self.header_in_doubt {
             return Err(IN_DOUBT);
         }
+        self.prove_open(proof)
+    }
+
+    /// The header of the open disk and its volume key, once `proof` is its
+    /// password or its recovery code. On a boot that has no machine secret, as
+    /// one the recovery code opened, only the code is.
+    pub(super) fn prove_open(&mut self, proof: &str) -> Result<(Header, Secret<Key>), Failure> {
+        let Disk::Open(header) = &self.disk else {
+            return Err(NO_STORAGE);
+        };
         let header = header.clone();
         let key = match self.machine() {
             Err(_) if parse_code(proof.as_bytes()).is_some() => {
