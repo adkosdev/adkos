@@ -1,10 +1,12 @@
 //! The device phrase: 256 random bits as 24 words that a person writes down
 //! (`docs/authority.md`, The phrase), and the key of the machine that they give.
 //!
-//! `phrase_words.txt` is the English list of BIP39, as `bip39` 2.2.0 carries it (CC0-1.0).
-//! Only the list is of BIP39: the
+//! `phrase_words.txt` is the English list of BIP39 (MIT, `LICENSES/MIT-bip39.txt`). Only the list is of BIP39: the
 //! checksum is another, so a phrase of adkos and one of a wallet are not taken for
 //! each other but by a chance of one in 256, and no key is made as BIP39 makes them.
+//!
+//! What it works with stays on the stack below its caller, who calls it inside
+//! [`adkos_crypto::then_wiped`].
 //!
 //! Attack: `fuzz device_phrase`
 
@@ -71,26 +73,26 @@ pub fn write(phrase: &[u8; PHRASE]) -> Secret<String> {
 }
 
 /// The phrase that `text` says. Each word may be in capitals or cut to its first four
-/// letters or more.
+/// letters or more, and between words there may be numbers and signs, as in a list.
 ///
 /// # Errors
 ///
 /// [`Misread`] tells the person where to look, and nothing of the phrase to anybody who
 /// does not know what was typed.
 pub fn read(text: &str) -> Result<Secret<[u8; PHRASE]>, Misread> {
-    let count = text.split_whitespace().count();
+    let count = pieces(text).count();
     if count != WORDS {
         return Err(Misread::Words(count));
     }
     let mut numbers = Secret::new([0_u16; WORDS]);
-    for ((place, typed), number) in (1..).zip(text.split_whitespace()).zip(numbers.expose_mut()) {
+    for ((place, typed), number) in (1..).zip(pieces(text)).zip(numbers.expose_mut()) {
         *number = find(typed).ok_or(Misread::Unknown(place))?;
     }
     let mut said = Secret::<[u8; SAID]>::unfilled();
     let groups = said.expose_mut().as_chunks_mut::<GROUP>().0;
     for (group, words) in groups.iter_mut().zip(numbers.expose().as_chunks::<8>().0) {
         let bits = words.iter().fold(0_u128, |bits, &word| {
-            bits.wrapping_shl(11) ^ u128::from(word)
+            bits.wrapping_shl(11).wrapping_add(u128::from(word))
         });
         let bits = Secret::new(bits.to_be_bytes());
         for (to, from) in group.iter_mut().rev().zip(bits.expose().iter().rev()) {
@@ -123,6 +125,15 @@ pub fn device_seed(phrase: &[u8; PHRASE], volume: &[u8; 32]) -> Secret<[u8; DEVI
     seed
 }
 
+/// What was typed for each word. A letter of another alphabet stays in its word, which
+/// then is not in the list.
+fn pieces(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|sign: char| {
+        sign.is_whitespace() || (sign.is_ascii() && !sign.is_ascii_alphabetic())
+    })
+    .filter(|piece| !piece.is_empty())
+}
+
 /// The byte that catches a mistake in the words.
 fn check(phrase: &[u8; PHRASE]) -> u8 {
     let [first, ..] = sha384(phrase);
@@ -130,13 +141,12 @@ fn check(phrase: &[u8; PHRASE]) -> u8 {
 }
 
 fn wide(group: &[u8; GROUP]) -> u128 {
-    group
-        .iter()
-        .fold(0, |bits, &byte| bits.wrapping_shl(8) ^ u128::from(byte))
+    group.iter().fold(0, |bits, &byte| {
+        bits.wrapping_shl(8).wrapping_add(u128::from(byte))
+    })
 }
 
-/// The word of that number. It reads the whole list, so how long it takes does not
-/// tell which.
+/// The word of that number. It reads the whole list, wherever the word is.
 fn word(number: u128) -> &'static str {
     (0..).zip(LIST.lines()).fold(
         "",
@@ -146,7 +156,8 @@ fn word(number: u128) -> &'static str {
     )
 }
 
-/// The number of the word that `typed` is, read as [`word`] does.
+/// The number of the word that `typed` is. It reads the whole list, wherever the word
+/// is, though not every letter of each.
 fn find(typed: &str) -> Option<u16> {
     (0..).zip(LIST.lines()).fold(
         None,

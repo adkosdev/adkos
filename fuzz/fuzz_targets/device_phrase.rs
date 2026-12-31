@@ -29,12 +29,15 @@ fn typed(text: &str) {
     match read(text) {
         Ok(phrase) => {
             let words = write(phrase.expose());
-            for (word, typed) in words.expose().split(' ').zip(text.split_whitespace()) {
+            let pieces = text.split(|sign: char| !sign.is_ascii_alphabetic());
+            let typed = pieces.filter(|piece| !piece.is_empty());
+            let words = words.expose().split(' ');
+            for (word, typed) in words.zip(typed) {
                 assert!(word.starts_with(&typed.to_ascii_lowercase()));
             }
         }
         Err(Misread::Words(count)) => assert_ne!(count, WORDS),
         Err(Misread::Unknown(place)) => assert!((1..=WORDS).contains(&place)),
-        Err(Misread::Mistaken) => assert_eq!(text.split_whitespace().count(), WORDS),
+        Err(Misread::Mistaken) => assert!(text.len() >= WORDS * 3),
     }
 }

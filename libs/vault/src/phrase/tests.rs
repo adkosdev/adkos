@@ -30,7 +30,10 @@ fn the_list_is_the_english_one_of_bip39() {
 
 /// The first 16 bytes of a digest, as one number.
 fn start(digest: &[u8]) -> u128 {
-    u128::from_be_bytes(*digest.first_chunk().unwrap())
+    digest
+        .iter()
+        .take(16)
+        .fold(0, |number, &byte| (number << 8) | u128::from(byte))
 }
 
 /// Made apart from this code, with the `hashlib` and `hmac` of Python.
@@ -84,11 +87,19 @@ fn a_person_may_type_it_in_other_ways() {
         .split(' ')
         .map(|word| word.get(..ENOUGH).unwrap_or(word))
         .collect();
+    let numbered: Vec<_> = (1..)
+        .zip(words.split(' '))
+        .map(|(at, word)| std::format!("{at}.{word}"))
+        .collect();
     for text in [
         words.to_uppercase(),
         words.replace(' ', "\r\n\t "),
         std::format!("  {words} "),
         short.join(" "),
+        words.replace(' ', ", ") + ".",
+        words.replace(' ', "-"),
+        words.replace(' ', "\u{a0}"),
+        numbered.join(" "),
     ] {
         assert!(read(&text).is_ok_and(|read| *read.expose() == phrase));
     }
@@ -104,7 +115,7 @@ fn a_mistake_says_where_it_is() {
         misread(&"a ".repeat(1_000_000)),
         Some(Misread::Words(1_000_000))
     );
-    for wrong in ["aba", "abandoned", "abandox", "ábandon", "abandon1", "act1"] {
+    for wrong in ["aba", "abandoned", "abandox", "ábandon", "abandonment"] {
         let text = words.replacen("abandon", wrong, 1);
         assert_eq!(misread(&text), Some(Misread::Unknown(1)), "{wrong}");
     }
@@ -113,6 +124,27 @@ fn a_mistake_says_where_it_is() {
     assert_eq!(misread(&text), Some(Misread::Unknown(24)));
     let other = words.replacen("abandon", "ability", 1);
     assert_eq!(misread(&other), Some(Misread::Mistaken));
+}
+
+/// The last word says the last 3 bits of the phrase and the 8 of the checksum.
+#[test]
+fn only_one_checksum_is_right() {
+    let phrase = core::array::from_fn(|at| u8::try_from(at).unwrap());
+    let words = write(&phrase).expose().clone();
+    let (first, last) = words.rsplit_once(' ').unwrap();
+    let number = list().iter().position(|word| *word == last).unwrap();
+    let same_bits = list().chunks(256).nth(number / 256).unwrap().to_vec();
+    let read: Vec<_> = same_bits
+        .into_iter()
+        .filter(|word| match read(&[first, " ", word].concat()) {
+            Ok(_) => true,
+            Err(misread) => {
+                assert_eq!(misread, Misread::Mistaken);
+                false
+            }
+        })
+        .collect();
+    assert_eq!(read, [last]);
 }
 
 #[test]

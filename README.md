@@ -284,5 +284,6 @@ under the SIL Open Font License 1.1
 compiled into the images keep their own licences: Apache-2.0 for `libcrux`,
 BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and `subtle`, and ISC for
 `rustls-webpki` and `untrusted`, in [LICENSES](LICENSES). So do the Unicode
-tables of `unicode-normalization`, under Unicode-3.0, and the list of common
-passwords in `libs/vault`, from `zxcvbn` under MIT.
+tables of `unicode-normalization`, under Unicode-3.0, and two lists in
+`libs/vault`: the common passwords, from `zxcvbn` under MIT, and the words of the
+device phrase, from BIP39 under MIT.
