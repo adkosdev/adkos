@@ -5,10 +5,12 @@
 #![forbid(unsafe_code)]
 
 mod keys;
+mod layout;
 pub mod xhci;
 
 use adkos_bytes::{Fields, be, le};
 pub use keys::{Held, Press, Scancodes, Typed, pressed};
+pub use layout::{Layout, MOST_WRITTEN, Writer};
 
 pub const REPORT: usize = 8;
 const INTERFACE: u8 = 4;

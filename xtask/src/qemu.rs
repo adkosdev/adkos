@@ -1523,6 +1523,8 @@ impl Session {
         Ok(())
     }
 
+    /// Presses the keys that print `text` on a US keyboard, or on a Spanish one
+    /// for the signs that only it has.
     pub fn press_keys(&self, text: &str) -> Result {
         let mut monitor = UnixStream::connect(&self.monitor)?;
         monitor.set_read_timeout(Some(Duration::from_secs(1)))?;
@@ -1539,9 +1541,12 @@ impl Session {
                 '+' => "kp_add",
                 '<' => "less",
                 '\x03' => "ctrl-c",
+                'ñ' => "semicolon",
+                '´' => "apostrophe",
+                '@' => "alt_r-2",
                 key => &key.to_string(),
             };
-            if name.starts_with("shift-") {
+            if name.starts_with("shift-") || name.starts_with("alt_r-") {
                 writeln!(monitor, "sendkey {name} {SHIFT_HOLD_MS}")?;
                 thread::sleep(Duration::from_millis(SHIFT_HOLD_MS * 4));
             } else {

@@ -3,14 +3,14 @@
 //! What the keys of a keyboard send: a USB one tells of them by HID usage,
 //! and a PS/2 one by scancodes that [`usage_of`] turns into usages.
 
-use super::REPORT;
+use super::{Layout, REPORT};
 
 const SHIFTS: u8 = 0x22;
 const CONTROLS: u8 = 0x11;
 const RIGHT_ALT: u8 = 0x40;
 const C: u8 = 0x06;
 /// What Ctrl+C sends, as a serial terminal sends it.
-const STOP: &[u8] = b"\x03";
+pub(crate) const STOP: &[u8] = b"\x03";
 
 /// The keys that send text, in the US layout: the usage of the first of a
 /// row, and what each sends without and with shift. The keypad always sends
@@ -131,13 +131,23 @@ pub struct Press {
 }
 
 impl Press {
-    /// What it sends, nothing if it is not a key that does. With Ctrl held,
-    /// only C sends something, 3.
+    /// What it sends, nothing if it is not a key that does. A sign that
+    /// `layout` has with the right alt goes first, since some keyboards send
+    /// that key as Ctrl with it; with Ctrl held, only C sends something else,
+    /// 3.
     #[must_use]
-    pub fn sent(self) -> &'static [u8] {
+    pub fn sent(self, layout: Layout) -> &'static [u8] {
         let Self { usage, held } = self;
+        let signs = value(layout.signs(), usage);
+        let [plain, shift, right_alt] = signs.unwrap_or_default().map(str::as_bytes);
+        if held.right_alt && !right_alt.is_empty() {
+            return right_alt;
+        }
         if held.control {
             return if usage == C { STOP } else { &[] };
+        }
+        if signs.is_some() {
+            return if held.shift { shift } else { plain };
         }
         ROWS.iter()
             .find_map(|&(first, plain, shift)| {
@@ -208,10 +218,11 @@ fn value<T: Copy>(table: &[(u8, T)], code: u8) -> Option<T> {
         .map(|entry| entry.1)
 }
 
-/// Whether the key of `usage` sends something with nothing held.
+/// Whether the key of `usage` sends something with nothing held, which is the
+/// same in every layout.
 fn writes(usage: u8) -> bool {
     let held = Held::default();
-    !Press { usage, held }.sent().is_empty()
+    !Press { usage, held }.sent(Layout::default()).is_empty()
 }
 
 /// Passes to `press` the keys that are down in `report` and not in `previous`,
@@ -233,6 +244,14 @@ pub fn pressed(previous: &[u8; REPORT], report: &[u8; REPORT], mut press: impl F
 mod tests {
     use super::*;
 
+    /// A driver tells only of the keys that write in the US layout.
+    #[test]
+    fn a_layout_adds_no_key() {
+        for layout in Layout::ALL {
+            assert!(layout.signs().iter().all(|&(usage, _)| writes(usage)));
+        }
+    }
+
     /// A keyboard says anything: each key sends one short sequence
     /// at most, and every scancode is a key or nothing.
     #[test]
@@ -241,7 +260,7 @@ mod tests {
             for usage in 0..=u8::MAX {
                 let report = [modifiers, 0, usage, 0, 0, 0, 0, 0];
                 pressed(&[0; 8], &report, |press| {
-                    assert!(press.sent().len() <= 4, "{usage:#x}");
+                    assert!(press.sent(Layout::default()).len() <= 4, "{usage:#x}");
                 });
             }
         }

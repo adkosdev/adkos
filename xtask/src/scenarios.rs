@@ -2485,6 +2485,12 @@ fn presses_the_keys_of_every_keyboard(session: &mut Session) -> Result {
     session.expect("process 9 says > get *+<")?;
     session.press_keys("rm lost\tname\n")?;
     session.expect("process 9 says error: nothing was done: the line has")?;
+    session.press_keys("set dev input layout=es\n")?;
+    session.expect("process 9 says the keyboard layout is es")?;
+    session.press_keys("get ñ´e@\n")?;
+    session.expect("process 9 says > get \\u{f1}\\u{e9}@")?;
+    session.type_serial("set dev input layout=us\r")?;
+    session.expect("process 9 says the keyboard layout is us")?;
     Ok(())
 }
 

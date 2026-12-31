@@ -7,6 +7,7 @@ use core::fmt::{self, Write};
 
 use adkos_console::{Editor, MAX_LINE, Missed};
 use adkos_crypto::Secret;
+use adkos_hid::Layout;
 use adkos_shell::steps;
 use zeroize::Zeroize;
 
@@ -53,6 +54,11 @@ impl<D: Device> Terminal<D> {
             line: Printed::default(),
             screen: true,
         }
+    }
+
+    /// Reads the keys as a keyboard with `layout` prints them from now on.
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.typing.expose_mut().set_layout(layout);
     }
 
     /// Shows that a line can be typed, and says whether the screen still

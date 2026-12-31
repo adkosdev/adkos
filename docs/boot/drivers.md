@@ -61,7 +61,10 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   `press` event of the `input` protocol (`idl/input.adl`), and of each byte of
   the serial port as a `key` event. `xhci` tells of its keys the same way, and
   only the shell knows what a key writes, from one table for both
-  (`libs/hid`, US layout): the keypad always sends its digits, and the
+  (`libs/hid`), in the US layout or, after `set dev input layout=es`, in the
+  Spanish one, where the right alt gives a third sign and an accent waits
+  for its letter; the shell starts in the US layout, also to ask for the
+  password of the disk. The keypad always sends its digits, and the
   key that European keyboards add next to the left shift, `<` and `>`. The
   arrows, home, end and delete become the VT sequences a serial terminal
   sends for them, so a line reads the keyboard and the serial port the same
@@ -126,8 +129,6 @@ PCI devices without MSI-X but with plain MSI (AHCI on q35) get one vector
 programmed into the capability, with INTx turned off. `ahci` enables the
 port's completion and task-file-error interrupts and sleeps on its handle
 between checks.
-
-Not done yet: there is one keyboard layout.
 
 ## PCI bridges
 

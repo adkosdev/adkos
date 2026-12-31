@@ -145,13 +145,13 @@ fn reports_only_newly_pressed_keys() {
     let mut keys: Vec<u8> = Vec::new();
     let previous = [0, 0, 0x0b, 0, 0, 0, 0, 0];
     pressed(&previous, &[0x02, 0, 0x0b, 0x0c, 1, 0, 0, 0], |press| {
-        keys.extend(press.sent());
+        keys.extend(press.sent(Layout::default()));
     });
     assert_eq!(keys, b"I");
     for no_shift in [0, 0x40] {
         keys.clear();
         pressed(&[0; 8], &[no_shift, 0, 0x0c, 0, 0, 0, 0, 0], |press| {
-            keys.extend(press.sent());
+            keys.extend(press.sent(Layout::default()));
         });
         assert_eq!(keys, b"i");
     }
@@ -162,9 +162,13 @@ fn with_either_ctrl_held_only_c_sends_a_byte() {
     for control in [0x01, 0x10] {
         let mut keys: Vec<u8> = Vec::new();
         let report = [control, 0, 0x04, 0x06, 0x28, 0x52, 0, 0];
-        pressed(&[0; 8], &report, |press| keys.extend(press.sent()));
+        pressed(&[0; 8], &report, |press| {
+            keys.extend(press.sent(Layout::default()));
+        });
         assert_eq!(keys, b"\x03");
-        pressed(&report, &report, |press| keys.extend(press.sent()));
+        pressed(&report, &report, |press| {
+            keys.extend(press.sent(Layout::default()));
+        });
         assert_eq!(keys, b"\x03");
     }
 }
@@ -173,7 +177,7 @@ fn with_either_ctrl_held_only_c_sends_a_byte() {
 fn editing_keys_send_vt_sequences() {
     let mut keys: Vec<u8> = Vec::new();
     pressed(&[0; 8], &[0, 0, 0x52, 0x50, 0x4c, 0x68, 0, 0], |press| {
-        keys.extend(press.sent());
+        keys.extend(press.sent(Layout::default()));
     });
     assert_eq!(keys, b"\x1b[A\x1b[D\x1b[3~");
 }
@@ -338,7 +342,7 @@ fn sent(usage: u8, shift: bool, control: bool) -> &'static [u8] {
         control,
         right_alt: false,
     };
-    Press { usage, held }.sent()
+    Press { usage, held }.sent(Layout::default())
 }
 
 /// The right alt is told of, for a layout with a third sign on its keys, and
