@@ -789,6 +789,13 @@ impl<L: Locks> System<L> {
         ]
     }
 
+    /// A new channel to process `id`, which gets one end; answers the other.
+    pub fn channel_to(&mut self, id: u32) -> Object {
+        let [served, client] = self.channel();
+        self.grant(id, served, Rights::READ.with(Rights::WRITE));
+        client
+    }
+
     pub fn remove(&mut self, id: u32) {
         self.stop_waiting(id);
         if let Some(process) = self.processes.remove(id) {

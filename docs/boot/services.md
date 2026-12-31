@@ -110,11 +110,16 @@ before 2026, as one that lost its battery does, or past 2554, the date is
 2026-01-01. It has no time zones yet, and starts only in a normal boot.
 
 `set sys time now=2026-12-31T14:30` at the shell sets it, in UTC and not before
-2026, and `get sys time now` shows it: the service serves `set` of
-[`clock`](../../idl/clock.adl) to the shell alone. Nobody vouches for that time
-either, as the shell asks for no password, and it is not written to the firmware
-clock, so it lasts until the machine stops. Before the shell hears that it is set,
-`files` was told `changed`.
+2026, and `get sys time now` shows it. The shell asks for the disk password or the
+disk recovery code and sends it to `users` (`set_time` of
+[`account`](../../idl/account.adl)), which proves the owner with it, slowing down
+wrong ones as at the disk prompt: so the time is set only once the disk is open, and
+on a boot that the recovery code opened, or that got no secret of the machine, only
+with the code. The service serves `set` of
+[`clock`](../../idl/clock.adl) to `users` alone, so neither the shell nor a program
+sets the time without that proof. It is not written to the firmware clock, so it
+lasts until the machine stops, and it still comes without `within`. Before the
+shell hears that it is set, `files` was told `changed`.
 
 `files` asks it before it mounts the volume, and again when it is told `changed`,
 and dates each change by the clock of the kernel since. If it gets no answer

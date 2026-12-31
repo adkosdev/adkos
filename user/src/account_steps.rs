@@ -15,7 +15,7 @@ use adkos_shell::danger::{Care, Level};
 use adkos_shell::home::{self, Action};
 use adkos_shell::run::Grant;
 use adkos_shell::steps::{Asks, allowed};
-use adkos_shell::{Account, MAX_RECORDS, Request};
+use adkos_shell::{Account, MAX_RECORDS, Request, units};
 use adkos_wire::{Text, Wire};
 use zeroize::Zeroize;
 
@@ -634,6 +634,40 @@ impl<U: Users> Unlocked<U> {
             ),
             Err(fault) => not_changed(fault, console),
         }
+    }
+
+    /// Has it be `nanoseconds` since 1970 when the clock of the kernel was `at` its
+    /// own, for the owner of the machine, whom the disk's password or its recovery
+    /// code proves.
+    pub fn set_time(
+        &self,
+        (nanoseconds, at): (u64, u64),
+        console: &mut impl Console,
+    ) -> fmt::Result {
+        let mut proof = Secret::unfilled();
+        let proof = ask_secret(
+            console,
+            format_args!("to set the time, the disk password or the disk recovery code:"),
+            &mut proof,
+        )?;
+        let request = accounts::Request::SetTime(
+            accounts::SetTimeRequest::default()
+                .with_proof(Text(proof))
+                .with_nanoseconds(nanoseconds)
+                .with_at(at),
+        );
+        let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+        let set = self
+            .users
+            .call::<accounts::SetTimeResponse>(None, &request, &mut reply, &mut slot);
+        if let Err(fault) = set {
+            return refused(fault, console);
+        }
+        let now = units::dated(nanoseconds).unwrap_or_default();
+        writeln!(
+            console,
+            "it was {now} in UTC when you typed it; the machine forgets it when it stops"
+        )
     }
 
     /// Replaces the recovery code of the open disk with a new one, which is

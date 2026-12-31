@@ -53,6 +53,7 @@ fn a_clock_that_was_reset_or_is_missing_tells_the_earliest_date() {
 
 const SHELL: u64 = 3;
 const FILES: u64 = 4;
+const USERS: u64 = 5;
 
 /// A service at the earliest date, and what it sent, with the channel of each.
 struct Asked {
@@ -63,7 +64,7 @@ struct Asked {
 impl Asked {
     fn new() -> Self {
         Self {
-            service: Service::new(kept(None), SHELL, FILES),
+            service: Service::new(kept(None), USERS, [SHELL, FILES]),
             sent: Vec::new(),
         }
     }
@@ -125,45 +126,47 @@ impl Asked {
 }
 
 #[test]
-fn the_shell_sets_the_time_but_not_before_the_earliest() {
+fn users_sets_the_time_but_not_before_the_earliest() {
     let mut asked = Asked::new();
     let refused = Err(clock::Failure::Refused.value());
-    assert_eq!(asked.set(SHELL, EARLIEST - 1, &[]), refused);
-    let broken = asked.set(SHELL, EARLIEST + 1, &[1]);
+    assert_eq!(asked.set(USERS, EARLIEST - 1, &[]), refused);
+    let broken = asked.set(USERS, EARLIEST + 1, &[1]);
     assert_eq!(broken, Err(status::BAD_MESSAGE));
     assert_eq!(asked.now(FILES), kept(None));
-    assert_eq!(asked.set(SHELL, EARLIEST, &[]), Ok(()));
+    assert_eq!(asked.set(USERS, EARLIEST, &[]), Ok(()));
     let expected = Reading::default().with_nanoseconds(EARLIEST).with_at(3);
     assert_eq!(asked.now(FILES), expected);
     let read = clock::Request::Read(ReadRequest::default());
-    let told: ReadResponse = asked.clock(SHELL, read, &[]).unwrap();
+    let told: ReadResponse = asked.clock(USERS, read, &[]).unwrap();
     assert_eq!((told.reading.nanoseconds, told.reading.at), (EARLIEST, 3));
 }
 
 #[test]
-fn only_the_shell_sets_the_time() {
+fn only_users_sets_the_time() {
     let mut asked = Asked::new();
-    assert!(asked.set(FILES, EARLIEST + 1, &[]).is_err());
-    asked.service.close(SHELL);
-    assert_eq!(asked.service.channels(), [FILES]);
-    asked.send(SHELL, &[]);
+    for other in [SHELL, FILES] {
+        assert!(asked.set(other, EARLIEST + 1, &[]).is_err());
+    }
+    asked.service.close(USERS);
+    assert_eq!(asked.service.channels(), [SHELL, FILES]);
+    asked.send(USERS, &[]);
     assert_eq!(asked.now(FILES), kept(None));
 }
 
 #[test]
 fn who_knows_the_time_hears_once_that_it_changed_before_it_is_set() {
     let mut asked = Asked::new();
-    asked.set(SHELL, EARLIEST + 1, &[]).unwrap();
+    asked.set(USERS, EARLIEST + 1, &[]).unwrap();
     assert_eq!(asked.told(), []);
     asked.now(FILES);
-    asked.set(SHELL, EARLIEST + 1, &[]).unwrap();
+    asked.set(USERS, EARLIEST + 1, &[]).unwrap();
     assert_eq!(asked.told(), []);
-    asked.set(SHELL, EARLIEST + 2, &[]).unwrap();
-    asked.set(SHELL, EARLIEST + 3, &[]).unwrap();
+    asked.set(USERS, EARLIEST + 2, &[]).unwrap();
+    asked.set(USERS, EARLIEST + 3, &[]).unwrap();
     assert_eq!(asked.told(), [FILES]);
     asked.now(SHELL);
     asked.now(FILES);
-    asked.set(SHELL, EARLIEST + 4, &[]).unwrap();
+    asked.set(USERS, EARLIEST + 4, &[]).unwrap();
     assert_eq!(asked.told(), [SHELL, FILES]);
 }
 
@@ -173,24 +176,24 @@ fn what_is_no_request_gets_no_answer() {
     let set = SetRequest::default().with_nanoseconds(EARLIEST + 1);
     let mut bytes = [0; MAX_MESSAGE];
     let set = clock::Request::Set(set).encode(0, clock::SINCE, &mut bytes, &mut []);
-    asked.send(SHELL, &bytes[..set.unwrap().0]);
+    asked.send(USERS, &bytes[..set.unwrap().0]);
     let event = Event::Changed(ChangedEvent::default());
     let event = event.encode(time::SINCE, &mut bytes, &mut []);
-    asked.send(SHELL, &bytes[..event.unwrap().0]);
-    asked.send(SHELL, &[1]);
+    asked.send(USERS, &bytes[..event.unwrap().0]);
+    asked.send(USERS, &[1]);
     assert!(asked.sent.is_empty());
     assert_eq!(asked.now(FILES), kept(None));
 }
 
 #[test]
-fn the_shell_cannot_adjust_the_clock_and_learns_so() {
+fn users_cannot_adjust_the_clock_and_learns_so() {
     let mut asked = Asked::new();
     let adjust = clock::Request::Adjust(AdjustRequest::default().with_rate(1));
     let unsupported = Err(clock::Failure::Unsupported.value());
-    let adjusted = asked.clock::<SetResponse>(SHELL, adjust, &[]);
+    let adjusted = asked.clock::<SetResponse>(USERS, adjust, &[]);
     assert_eq!(adjusted.map(|_| ()), unsupported);
     let abilities = clock::Request::Abilities(clock::AbilitiesRequest::default());
-    let told: clock::AbilitiesResponse = asked.clock(SHELL, abilities, &[]).unwrap();
+    let told: clock::AbilitiesResponse = asked.clock(USERS, abilities, &[]).unwrap();
     let told = told.abilities;
     assert!(told.settable && !told.wakes && !told.turns_on);
     assert_eq!((told.adjusts, told.scale), (0, clock::Scale::Utc));
