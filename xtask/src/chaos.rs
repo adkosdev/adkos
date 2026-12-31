@@ -53,7 +53,9 @@
 //!
 //! A seed whose boot once failed is kept as a file of its own in
 //! `xtask/chaos-seeds/`, named `<seed>.txt`, whose first line is the machine
-//! the seed drew, or a plainer one that fails alike, and whose rest says what it found. `--kept` boots the
+//! the seed drew, or a plainer one that fails alike, and whose rest says what it found.
+//! A kind of machine none of whose seeds failed has one kept too, so that a change that
+//! breaks its checks fails before it merges; a host test fails for a kind with none. `--kept` boots the
 //! machine each kept file names, which stays the same when later changes
 //! make the seed draw another; a host test fails if a file names a machine
 //! `--kept` cannot read. A run of the kept seeds ends with
@@ -76,7 +78,8 @@ use crate::scenarios;
 use crate::setup_cuts::{self, Stage};
 
 const DEFAULT_BOOTS: u64 = 8;
-/// Where the seeds whose boots once failed are kept, one file each.
+/// Where the seeds whose boots once failed, and one of each kind, are kept,
+/// one file each.
 const KEPT_SEEDS: &str = "xtask/chaos-seeds";
 
 /// How the CPUs of a machine are laid out.
@@ -762,6 +765,8 @@ fn keep_failure(target: &Path, seed: u64, failure: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::mem::{Discriminant, discriminant};
+
     use super::*;
 
     #[test]
@@ -853,6 +858,46 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// `draw` without what only says when or where, so that two draws of a
+    /// kind are equal: the kind of its interruption, the stage of sealing the
+    /// disk that a cut comes in, and which accesses a disk fails and whether
+    /// each time.
+    type Kind = (
+        Option<Discriminant<Interruption>>,
+        Option<Stage>,
+        Option<(bool, bool)>,
+    );
+
+    fn kind(draw: &Draw) -> Kind {
+        let interruption = draw.interruption.as_ref().map(discriminant);
+        match draw.interruption {
+            Some(Interruption::SealCut(stage, _)) => (interruption, Some(stage), None),
+            Some(Interruption::DiskError(write, once, _)) => {
+                (interruption, None, Some((write, once)))
+            }
+            _ => (interruption, None, None),
+        }
+    }
+
+    #[test]
+    fn every_kind_a_seed_draws_has_a_kept_machine() {
+        let kept = kept_seeds(&build::workspace().join(KEPT_SEEDS)).unwrap();
+        for seed in 0..1000 {
+            let draw = Draw::from_seed(seed);
+            assert!(
+                kept.iter().any(|(_, machine)| kind(machine) == kind(&draw)),
+                "no file in {KEPT_SEEDS} has the kind of `{draw}`, so `--kept` boots none: \
+                 keep it as {seed}.txt"
+            );
+            assert!(
+                kept.iter()
+                    .any(|(_, machine)| machine.topology == draw.topology)
+                    && kept.iter().any(|(_, machine)| machine.cpu == draw.cpu),
+                "no file in {KEPT_SEEDS} has the CPUs of `{draw}`: keep it as {seed}.txt"
+            );
+        }
     }
 
     #[test]

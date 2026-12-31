@@ -186,7 +186,8 @@ A boot of `chaos` that fails keeps what it printed in
 `target/chaos/failed-seed-<seed>.txt`. The files stay until they are removed,
 so a loop of runs keeps every failure it met. A seed that found a failure is
 kept as `xtask/chaos-seeds/<seed>.txt`, whose first line is the machine it
-drew or a plainer one that fails alike; `cargo xtask chaos --kept --release`
+drew or a plainer one that fails alike. Each kind of machine has at least one
+there, failed or not; `cargo xtask chaos --kept --release`
 boots each of those machines again, even once later changes make the seed draw
 another, and so do `ci-full`, also under KASAN, and the nightly.
 `cargo xtask chaos --seed <n> --shrink` looks for a plainer machine that fails
