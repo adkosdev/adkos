@@ -960,6 +960,40 @@ fn a_channel_end_is_never_copied_whatever_its_rights() {
 }
 
 #[test]
+fn a_right_to_debug_a_process_is_neither_asked_for_nor_passed_on() {
+    let (mut system, mut user, launcher) = launcher();
+    let pair = call(&mut system, &mut user, A, call::CHANNEL, [0; 4]);
+    let (near, far) = (pair & 0xffff_ffff, pair >> 32);
+    let denied = Error::AccessDenied.code();
+    for number in [call::DUPLICATE, call::NARROW] {
+        let asked = [far, rights::DEBUG, FOREVER, 0];
+        assert_eq!(call(&mut system, &mut user, A, number, asked), denied);
+    }
+
+    let everything = Rights::ALL.with(Rights::DEBUG);
+    let debugs = system
+        .grant(A, Object::Process { id: 1 }, everything)
+        .unwrap();
+    let copied = [debugs, rights::DEBUG, FOREVER, 0];
+    assert_eq!(
+        call(&mut system, &mut user, A, call::DUPLICATE, copied),
+        denied
+    );
+    let sent = [near, 0x2000, 4, debugs];
+    assert_eq!(call(&mut system, &mut user, A, call::SEND, sent), denied);
+    let options = Launch {
+        handles: (0x2800, 1),
+        ..Launch::default()
+    };
+    user.memory.insert(0x2400, options.encode().to_vec());
+    store(&mut user, 0x2800, &[debugs]);
+    let spawn = [launcher, 0x2000, 5, 0x2400];
+    assert_eq!(call(&mut system, &mut user, A, call::SPAWN, spawn), denied);
+    let narrow = [debugs, rights::DEBUG, FOREVER, 0];
+    assert_eq!(call(&mut system, &mut user, A, call::NARROW, narrow), 0);
+}
+
+#[test]
 fn any_handle_narrows_without_a_right_and_kernel_objects_bring_no_protocol_rights() {
     let (mut system, mut user) = system();
     let own = [NO_HANDLE, 0, 0, 0];

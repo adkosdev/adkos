@@ -19,15 +19,28 @@ fn contains_is_the_subset_relation() {
 #[kani::proof]
 #[kani::unwind(3)]
 fn check_grants_only_held_rights() {
-    let rights = Rights(kani::any());
+    let given = Rights(kani::any());
+    let rights = given.held();
     let mut table = Table::new(1);
-    assert_eq!(table.insert((Object::Console, rights, FOREVER)), Some(0));
+    assert_eq!(table.insert((Object::Console, given, FOREVER)), Some(0));
     let (handle, needed): (u64, Rights) = (kani::any(), Rights(kani::any()));
     match table.check(handle, needed) {
         Ok((_, granted)) => assert!(handle == 0 && granted == rights && rights.contains(needed)),
         Err(Error::AccessDenied) => assert!(handle == 0 && !rights.contains(needed)),
         Err(error) => assert!(handle != 0 && error == Error::BadHandle),
     }
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn a_handle_that_debugs_is_never_copied_or_moved() {
+    let given = Rights(kani::any()).with(Rights::DEBUG);
+    let mut table = Table::new(2);
+    assert_eq!(table.insert((Object::Console, given, FOREVER)), Some(0));
+    let moved = table.check(0, Rights::TRANSFER);
+    assert_eq!(moved.map(|_| ()), Err(Error::AccessDenied));
+    let copy = table.duplicate(0, Rights(kani::any()), kani::any());
+    assert_eq!(copy, Err(Error::AccessDenied));
 }
 
 fn small_table(held: Rights) -> (Table<u8>, [u8; 2]) {

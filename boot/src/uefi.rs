@@ -1045,7 +1045,7 @@ impl Firmware {
         self.configuration_table(&[SMBIOS_3_TABLE, SMBIOS_TABLE])
     }
 
-    /// The firmware clock, or [`Clock::UNKNOWN`] when it cannot be read.
+    /// The firmware clock, in UTC if it says its zone, or [`Clock::UNKNOWN`] when it cannot be read.
     pub fn clock(&self) -> Clock {
         let Some(runtime) = self.runtime() else {
             return Clock::UNKNOWN;
@@ -1065,6 +1065,7 @@ impl Firmware {
             second: time.second,
         }
         .checked()
+        .in_utc(time.zone)
     }
 
     pub fn allocate_pages(&self, pages: usize) -> Result<&'static mut [u8], Status> {
