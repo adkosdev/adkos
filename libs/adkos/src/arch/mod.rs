@@ -13,7 +13,8 @@ pub use x86_64::{NAME, cycles, fault};
 #[cfg(target_arch = "x86_64")]
 pub(crate) use x86_64::{enter, hand_to_device, take_from_device};
 
-/// A fault a test program raises on purpose, to show the kernel kills it.
+/// A fault a test program raises on purpose, to show the kernel kills it, or
+/// with [`Fault::Segments`] only if the kernel left something to find.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Fault {
