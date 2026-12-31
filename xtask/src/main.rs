@@ -37,6 +37,7 @@ mod handwritten;
 mod hidden_chars;
 mod idl;
 mod included_code;
+mod interrupts;
 mod jump_tables;
 mod kani;
 mod limit_mutants;
