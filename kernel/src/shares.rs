@@ -12,7 +12,7 @@ use adkos_bootinfo::PAGE_SIZE;
 
 use crate::lock::Locks;
 use crate::process;
-use crate::{FILES, FreeFrames, Platform, SELFTEST, SERVICE, SHELL, USERS, UserCheckError};
+use crate::{FILES, FreeFrames, Platform, SELFTEST, SERVICE, SHELL, TIME, USERS, UserCheckError};
 
 /// The process of the user-mode check that launches a copy of itself.
 pub(crate) const HELLO: u32 = 1;
@@ -31,6 +31,14 @@ const PAGES_PER_TABLE: u64 = 512;
 /// Pages the service that stretches a disk password gets before the rest are
 /// split by weight: what that takes at the least cost a volume may have, 64 MiB.
 const PASSWORD_PAGES: u64 = (64 << 20) / PAGE_SIZE;
+
+/// What a service holds at once that has one client and lends nothing: a
+/// machine with little memory needs the rest to open its disk.
+const FEW: process::Quota = process::Quota {
+    handles: 16,
+    messages: adkos_abi::CHANNEL_DEPTH as u64,
+    ..SERVICE
+};
 
 /// Whether service `id` stretches a disk password: `users` to open the disk,
 /// and in test mode, which starts no `users`, `selftest` to time it.
@@ -68,7 +76,7 @@ pub(crate) fn service(free: FreeFrames, ids: &[u32], id: u32) -> (process::Quota
             HELLO => 1,
             _ => 0,
         },
-        ..SERVICE
+        ..if id == TIME { FEW } else { SERVICE }
     };
     let weights =
         NonZeroU64::new(ids.iter().map(|&id| weight(id)).sum()).unwrap_or(NonZeroU64::MIN);

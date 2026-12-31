@@ -8,7 +8,6 @@ use alloc::collections::BTreeMap;
 use adkos_fs::v7::files::Files;
 use adkos_fs::v7::volume::Device;
 use adkos_protocols::{directory, open_file};
-use adkos_serve::NO_DATE;
 use adkos_serve::channels::Channels;
 use adkos_serve::directory::{Pairs, Service};
 use adkos_serve::open_file::Memories;
@@ -69,7 +68,8 @@ impl LentFiles {
         self.channels.ids().filter(|id| !self.first.contains(id))
     }
 
-    /// Answers a message from `channel`, whose handle is closed or kept here.
+    /// Answers a message that came from `channel` at the date `now`, whose handle
+    /// is closed or kept here.
     ///
     /// # Errors
     ///
@@ -77,7 +77,7 @@ impl LentFiles {
     pub fn answer<D: Device>(
         &mut self,
         files: &mut Files<D>,
-        channel: u64,
+        (channel, now): (u64, u64),
         (header, body, moved): Message<'_>,
     ) -> Result<(), Error> {
         let is_file = self.channels.file(channel).is_some();
@@ -96,7 +96,7 @@ impl LentFiles {
             moved.into_iter().for_each(release);
             return accepted.map(drop);
         };
-        let mut service = self.service(files);
+        let mut service = self.service(files, now);
         let mut bytes = [0; MAX_MESSAGE];
         let mut handles = [0; 1];
         let answer = (level, &mut bytes[..], &mut handles[..]);
@@ -116,18 +116,22 @@ impl LentFiles {
             .inspect_err(|_| given.into_iter().for_each(release))
     }
 
-    /// Forgets a channel whose client closed it.
-    pub fn close<D: Device>(&mut self, files: &mut Files<D>, channel: u64) {
+    /// Forgets a channel whose client closed it at the date `now`.
+    pub fn close<D: Device>(&mut self, files: &mut Files<D>, (channel, now): (u64, u64)) {
         self.sessions.remove(&channel);
-        self.service(files).close(channel);
+        self.service(files, now).close(channel);
     }
 
-    fn service<'s, D: Device>(&'s mut self, files: &'s mut Files<D>) -> Service<'s, D, Kernel> {
+    fn service<'s, D: Device>(
+        &'s mut self,
+        files: &'s mut Files<D>,
+        now: u64,
+    ) -> Service<'s, D, Kernel> {
         Service {
             files,
             channels: &mut self.channels,
             pairs: &mut self.kernel,
-            now: NO_DATE,
+            now,
         }
     }
 

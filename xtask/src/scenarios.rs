@@ -2231,7 +2231,7 @@ fn boots_from(
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: check threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=21 hello=")?;
+    session.expect("adkos: initrd files=22 hello=")?;
     user_processes_ended_right(&mut session)?;
     session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
     session.sees("adkos: process 1 large-pages=2")?;
@@ -2405,6 +2405,7 @@ fn starts_drivers(
 }
 
 fn uses_the_console(session: &mut Session) -> Result {
+    session.reject("nothing gets a date")?;
     let shown = session.sees("adkos: process 7 says display ok ")?;
     let field = |name: &str| {
         shown
@@ -2436,6 +2437,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "shell ready, type help",
         &format!("> {typed}"),
         "id",
+        "20",
         "18",
         "14",
         "10",
@@ -2475,7 +2477,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     ];
     session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
     session.press_keys(&format!("{typed}\n"))?;
-    for line in &lines[1..8] {
+    for line in &lines[1..9] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     session.type_serial("help dev\rget dev display width\rls net\rrm /\r")?;
@@ -2485,7 +2487,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     session.type_serial(
         "ls\rcd ..\rrm notes --force\rrm notes/a.txt --force\rnew more kind=dir\rrm more --force\rls | pick name\r",
     )?;
-    for line in &lines[8..] {
+    for line in &lines[9..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, &display, &lines)?;
