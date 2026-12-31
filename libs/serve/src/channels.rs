@@ -8,7 +8,7 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use adkos_abi::{CHANNEL_DEPTH, SERVICE_MESSAGES};
+use adkos_abi::{SERVICE_HANDLES, SERVICE_MESSAGES};
 use adkos_fs::v7::extents::Owner;
 use adkos_fs::v7::files::ROOT;
 use adkos_protocols::directory::{MAX_ENTRIES, Rights};
@@ -18,10 +18,13 @@ use adkos_protocols::open_file;
 /// partition and the disk.
 const FIXED: usize = 4;
 
-/// How many channels `files` lends at once, to every client. If none of them
-/// reads an answer, it still has messages left for the disk and the rest.
-pub const MAX_CHANNELS: usize = SERVICE_MESSAGES / CHANNEL_DEPTH - FIXED;
-const _: () = assert!((MAX_CHANNELS + FIXED) * CHANNEL_DEPTH == SERVICE_MESSAGES);
+/// How many channels `files` lends at once, to every client. It always has a
+/// message for each, for the disk and for the rest, whatever its clients leave
+/// unread, because all of them are at most half as many as its messages
+/// ([`SERVICE_MESSAGES`]); and it can hold all the memory that they may lend.
+pub const MAX_CHANNELS: usize = SERVICE_MESSAGES / 4 - FIXED;
+const _: () = assert!((MAX_CHANNELS + FIXED) * 2 <= SERVICE_MESSAGES);
+const _: () = assert!((MAX_CHANNELS + FIXED) * (1 + MAX_REGIONS) <= SERVICE_HANDLES);
 
 /// How many of them may come from one to a file, or to a directory that was
 /// entered without saying how many, so that no program that got one takes them
