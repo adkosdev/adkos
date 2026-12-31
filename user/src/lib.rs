@@ -21,6 +21,7 @@ pub mod checks;
 pub mod chip;
 pub mod client;
 pub mod disk_parts;
+pub mod dma_memory;
 pub mod driver;
 pub mod handles;
 pub mod headers;

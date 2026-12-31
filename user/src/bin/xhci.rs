@@ -29,6 +29,7 @@ use adkos_hid::{
 };
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition, flush_name};
+use adkos_user::dma_memory::{bus_address, put, put_word, taken, taken_word};
 use adkos_user::{
     Dma, Error, FOREVER, MAX_MESSAGE, Patience, Registers, Text, blocked_dma, clock,
     driver::{self, Failure, Step},
@@ -274,45 +275,6 @@ impl<T> At<T> for Result<T, Error> {
     fn at(self, stage: &'static str) -> Result<T, (&'static str, Error)> {
         self.map_err(|error| (stage, error))
     }
-}
-
-/// Writes `bytes` at `at` in `memory` and hands them over, so the controller
-/// sees them before anything written later: only what tells it to look, a
-/// cycle bit or a doorbell, has to come after.
-fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
-    if memory.write(at, bytes) {
-        memory.hand_over(at..at.saturating_add(bytes.len()))
-    } else {
-        Err(Error::BadAddress)
-    }
-}
-
-/// The same for a word, in one write that the controller cannot see half of.
-fn put_word(memory: &mut Dma, at: usize, word: u32) -> Result<(), Error> {
-    if memory.store_u32(at, word) {
-        memory.hand_over(at..at.saturating_add(4))
-    } else {
-        Err(Error::BadAddress)
-    }
-}
-
-/// The `N` bytes at `at` in `memory`, as the controller left them once it
-/// said, in an event or its cycle bit, that they are there.
-fn taken<const N: usize>(memory: &mut Dma, at: usize) -> Result<[u8; N], Error> {
-    memory.take_back(at..at.saturating_add(N))?;
-    memory.read(at).ok_or(Error::BadAddress)
-}
-
-/// The same for the word at `at`, in one read that the controller cannot
-/// tear.
-fn taken_word(memory: &mut Dma, at: usize) -> Result<u32, Error> {
-    memory.take_back(at..at.saturating_add(4))?;
-    memory.word(at).ok_or(Error::BadAddress)
-}
-
-/// The bus address of offset `at` in `memory`.
-const fn bus_address(memory: &Dma, at: usize) -> u64 {
-    memory.address().saturating_add(at as u64)
 }
 
 /// The `pages` scratchpad pages the controller asks for, in allocations of
