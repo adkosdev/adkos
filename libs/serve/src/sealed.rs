@@ -41,7 +41,7 @@ pub fn answer<D: Device>(
     files: &mut Files<D>,
     lent: &mut impl SealedMemory,
     (header, request): (&Header, &Request<'_>),
-    bytes: &mut [u8],
+    answer: (u32, &mut [u8]),
 ) -> Result<usize, wire::Error> {
     let mut listed = vec![];
     match request {
@@ -52,16 +52,20 @@ pub fn answer<D: Device>(
                     .with_directory(shown(*file))
                     .with_key(Bytes(&inode.key))
             });
-            reply(header, response.as_ref().map_err(|failure| *failure), bytes)
+            reply(
+                header,
+                response.as_ref().map_err(|failure| *failure),
+                answer,
+            )
         }
         Request::Make(make) => {
             let done = made(files, make).map(|()| MakeResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
         Request::Next(_) => {
             let next = files.next_owner().map_err(failure);
             let response = next.map(|file| NextResponse::default().with_file(shown(file)));
-            reply(header, response.as_ref(), bytes)
+            reply(header, response.as_ref(), answer)
         }
         Request::Find(find) => {
             let found = found(files, find);
@@ -72,37 +76,42 @@ pub fn answer<D: Device>(
                     .with_size(inode.size)
                     .with_key(Bytes(&inode.key))
             });
-            reply(header, response.as_ref().map_err(|failure| *failure), bytes)
+            reply(
+                header,
+                response.as_ref().map_err(|failure| *failure),
+                answer,
+            )
         }
-        Request::List(list) => reply(header, entries(files, list, &mut listed).as_ref(), bytes),
+        Request::List(list) => reply(header, entries(files, list, &mut listed).as_ref(), answer),
         Request::Create(create) => {
             let done = created(files, create).map(|()| CreateResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
-        Request::Read(read) => reply(header, copied(files, lent, read).as_ref(), bytes),
+        Request::Read(read) => reply(header, copied(files, lent, read).as_ref(), answer),
         Request::Write(write) => {
             let done = written(files, lent, write).map(|()| WriteResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
         Request::Remove(remove) => {
             let done = removed(files, remove).map(|()| RemoveResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
         Request::Rename(rename) => {
             let done = renamed(files, rename).map(|()| RenameResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
         Request::Written(_) => {
             let response = WrittenResponse::default().with_written(files.is_written());
-            reply(header, Ok(&response), bytes)
+            reply(header, Ok(&response), answer)
         }
         Request::Anchor(anchor) => {
             let done = anchored(files, anchor.epoch).map(|()| AnchorResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
         _ => {
             let unknown = Err::<&u32, _>(status::UNKNOWN_METHOD);
-            wire::answer(header, unknown, sealed::SINCE, bytes, &mut []).map(|(len, _)| len)
+            let (level, bytes) = answer;
+            wire::answer(header, unknown, level, bytes, &mut []).map(|(len, _)| len)
         }
     }
 }
@@ -110,10 +119,10 @@ pub fn answer<D: Device>(
 fn reply<'v, T: Wire<'v>>(
     request: &Header,
     result: Result<&T, &Failure>,
-    bytes: &mut [u8],
+    (level, bytes): (u32, &mut [u8]),
 ) -> Result<usize, wire::Error> {
     let result = result.map_err(|failure| failure.value());
-    wire::answer(request, result, sealed::SINCE, bytes, &mut []).map(|(len, _)| len)
+    wire::answer(request, result, level, bytes, &mut []).map(|(len, _)| len)
 }
 
 pub(crate) const fn failure(error: Error) -> Failure {

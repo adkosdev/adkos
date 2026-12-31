@@ -413,7 +413,7 @@ fn reply_sealed(
     if header.kind != wire::Kind::Request {
         return Ok(());
     }
-    let levels = protocol::Speaks::levels(sealed::SINCE, sealed::SINCE);
+    let levels = sealed::speaks::<{ sealed::SINCE }>();
     let Some(level) = protocol::accept(client, session, header, body, levels)? else {
         return Ok(());
     };
@@ -422,7 +422,7 @@ fn reply_sealed(
         return Ok(());
     }
     let sent = match request {
-        Ok(sealed::Request::Headers(_)) => send_headers(files, client, header),
+        Ok(sealed::Request::Headers(_)) => send_headers(files, client, (header, level)),
         Ok(sealed::Request::ReplaceHeader(request)) => {
             let stored = replace_header(files, &request);
             let result = stored.as_ref().map_err(|failure| failure.value());
@@ -430,7 +430,7 @@ fn reply_sealed(
         }
         Ok(request) => protocol::send_with(client, |bytes, _| {
             let asked = (header, &request);
-            adkos_serve::sealed::answer(files, &mut Lent, asked, bytes).map(|len| (len, 0))
+            adkos_serve::sealed::answer(files, &mut Lent, asked, (level, bytes)).map(|len| (len, 0))
         }),
         Err(error) => refuse(client, header, error, level),
     };
@@ -441,7 +441,7 @@ fn reply_sealed(
 fn send_headers(
     files: &mut Volume<Disk>,
     client: u64,
-    header: &wire::Header,
+    (header, level): (&wire::Header, u32),
 ) -> Result<u64, adkos_user::Error> {
     let len = |copy: &Vec<u8>| u32::try_from(copy.len()).ok();
     let partition = files.device().part().bytes();
@@ -456,7 +456,7 @@ fn send_headers(
         Ok(lent) => lent,
         Err(failure) => {
             let failure = Err(failure.value());
-            return protocol::answer::<u32>(client, header, failure, sealed::SINCE);
+            return protocol::answer::<u32>(client, header, failure, level);
         }
     };
     let response = sealed::HeadersResponse::default()
@@ -464,7 +464,7 @@ fn send_headers(
         .with_first(first)
         .with_second(second)
         .with_partition(partition);
-    protocol::answer(client, header, Ok(&response), sealed::SINCE).inspect_err(|_| release(copies))
+    protocol::answer(client, header, Ok(&response), level).inspect_err(|_| release(copies))
 }
 
 /// Stores the header that `request` carries, whose memory the caller closes.

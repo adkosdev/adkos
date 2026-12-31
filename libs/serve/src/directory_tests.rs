@@ -195,7 +195,7 @@ impl<'d> Served<'d> {
             pairs: &mut self.ends,
             now: NOW,
         };
-        let answer = (&mut self.bytes[..], &mut self.handles[..]);
+        let answer = (directory::SINCE, &mut self.bytes[..], &mut self.handles[..]);
         let (len, count) = service.answer((on, &header), request, answer).unwrap();
         let (head, body) = Header::decode(&self.bytes[..len]).unwrap();
         assert_eq!((head.method, head.transaction), (request.method(), 9));
@@ -677,7 +677,7 @@ fn removed_while(at: u32, is_damage: bool) -> (bool, bool) {
         now: NOW,
     };
     let mut bytes = [0; MAX_MESSAGE];
-    let answer = (&mut bytes[..], &mut [0; MAX_HANDLES][..]);
+    let answer = (directory::SINCE, &mut bytes[..], &mut [0; MAX_HANDLES][..]);
     service.answer((HOME, &header), &request, answer).unwrap();
     let is_reached = left.replace(None).is_none();
     (is_reached, files.lookup("/d").is_err())
