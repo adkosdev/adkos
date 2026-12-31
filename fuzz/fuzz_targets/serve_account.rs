@@ -56,7 +56,7 @@ impl Store for Shelf {
     fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
         let (parent, _) = path.rsplit_once('/').expect("a path has a parent");
         let mut entries = self.entries.borrow_mut();
-        assert_eq!(entries.get(parent), Some(&None), "{parent}");
+        assert!(matches!(entries.get(parent), Some(None)), "no directory");
         entries.insert(path.into(), Some(data.into()));
         Ok(())
     }
@@ -64,7 +64,7 @@ impl Store for Shelf {
 
 impl Homes for Shelf {
     fn directory(&self, path: &str) -> Result<(), Failure> {
-        assert!(!path.contains(".."), "{path} leaves the accounts");
+        assert!(!path.contains(".."), "a path leaves the accounts");
         self.entries.borrow_mut().insert(path.into(), None);
         Ok(())
     }
