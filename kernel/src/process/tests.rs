@@ -398,6 +398,49 @@ fn every_call_refuses_a_nonzero_argument_it_does_not_read() {
 }
 
 #[test]
+fn map_and_read_refuse_a_nonzero_argument_the_object_does_not_use() {
+    use adkos_abi::map;
+    let (mut system, mut user) = system();
+    let display = Object::Display(Display {
+        base: 0x8000_0000,
+        size: 0x30_0000,
+        width: 1024,
+        height: 768,
+        stride: 1024,
+        format: 2,
+    });
+    let display = system.grant(A, display, Rights::MAP).unwrap();
+    let registers = Object::Registers {
+        base: 0xfebf_0000,
+        size: 0x4000,
+    };
+    let registers = system.grant(A, registers, Rights::MAP).unwrap();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
+    let dma = system.grant(A, Object::Dma, Rights::READ).unwrap();
+    for (number, arguments) in [
+        (call::MAP, [display, 1, 0, map::DISPLAY]),
+        (call::MAP, [display, 0, 0x6000, map::DISPLAY]),
+        (call::MAP, [display, 0, 0x6000, map::ANY]),
+        (call::MAP, [display, 0x6000, 0x6000, map::ANY]),
+        (call::MAP, [display, 1 << 63, 0, map::ANY]),
+        (call::MAP, [registers, 1, 0x6000, map::REGISTERS]),
+        (call::MAP, [registers, 1 << 63, 0x6000, map::ANY]),
+        (call::MAP, [memory, 1, 0x6000, map::MEMORY]),
+        (call::MAP, [memory, 1 << 63, 0x6000, map::ANY]),
+        (call::MAP, [memory, u64::MAX, 0x6000, map::LENT]),
+        (call::READ, [dma, 1, 0x6000, 8]),
+        (call::READ, [dma, 1 << 63, 0x6000, 8]),
+    ] {
+        assert_eq!(
+            call(&mut system, &mut user, A, number, arguments),
+            Error::BadCall.code(),
+            "call {number}, {arguments:x?}"
+        );
+        assert!(user.shared.is_empty() && !user.memory.contains_key(&0x6000));
+    }
+}
+
+#[test]
 fn reads_the_boot_log_only_through_a_log_handle_with_the_read_right() {
     let (mut system, mut user) = system();
     let log = system
@@ -5063,13 +5106,12 @@ fn a_map_that_names_a_kind_refuses_every_other_kind() {
                 "handle of kind {own} mapped as {kind}"
             );
         }
-        let mapped = call(
-            &mut system,
-            &mut user,
-            A,
-            call::MAP,
-            [handle, 0x5000, 0x3000, own],
-        );
+        let arguments = match own {
+            map::DISPLAY => [handle, 0, 0, own],
+            map::DMA_WITHIN => [handle, 0x5000, 0x3000, own],
+            _ => [handle, 0, 0x3000, own],
+        };
+        let mapped = call(&mut system, &mut user, A, call::MAP, arguments);
         assert!(Error::decode(mapped).is_ok(), "handle of kind {own}");
     }
 }
