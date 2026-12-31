@@ -53,7 +53,7 @@ Pieces that make this safe and fast:
   profile may narrow. A component that keeps failing is disabled and reported
   instead of looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
   service is killed, it turns off its device's bus mastering, drops its DMA
-  mappings and restarts it up to three times with the same handles, with no
+  mappings and restarts it up to three times (thirteen for what test mode crashes) with the same handles, with no
   timeout, heartbeat or backoff ([boot](boot/drivers.md#pci-and-disks)); `users` is
   never restarted, since a restart would forget the wrong attempts it counts.
 - **State recovery** (planned: roadmap item 15): on restart the supervisor resets the device (PCIe function

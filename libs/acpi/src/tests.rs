@@ -1,5 +1,7 @@
 extern crate std;
 
+mod fpdt;
+
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
