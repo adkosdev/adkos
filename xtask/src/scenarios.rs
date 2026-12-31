@@ -7011,6 +7011,8 @@ mod tests {
         let after_reset = modes_with("0000ffff 00008200 DPL=0 LDT");
         assert!(mode_not_set(&(set.clone() + &after_reset), 2).is_some());
         assert!(mode_not_set(&set, 2).is_some());
+        let in_use = set.replace("LDT=0000", "LDT=0028");
+        assert!(mode_not_set(&in_use, 1).is_some());
         for (kept, left) in [
             ("EFER=0000000000000d00", "EFER=0000000000000d01"),
             ("CR0=80010035", "CR0=80050035"),
