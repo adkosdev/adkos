@@ -454,7 +454,7 @@ fn each_session_keeps_the_level_agreed_on_it() {
     office.with("ana", PASSWORD);
     office.with("bob", PASSWORD);
     let mut agreed = Session::default();
-    agreed.speak(crate::protocol::Speaks::levels(0, 0));
+    agreed.speak(account::speaks::<0>()).unwrap();
     office.desk.agree(12, agreed);
     let levels: Vec<_> = office.desk.sessions().iter().map(|s| s.wire).collect();
     assert_eq!(levels, [Session::default(), agreed]);

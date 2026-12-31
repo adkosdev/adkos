@@ -138,11 +138,11 @@ impl<'d> Served<'d> {
         &mut self,
         ask: impl FnOnce(
             &mut Service<'_, &'d mut Memory, Ends>,
-            (&mut [u8], &mut [u64]),
+            (u32, &mut [u8], &mut [u64]),
         ) -> Result<(usize, usize), adkos_wire::Error>,
     ) {
         let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; MAX_HANDLES]);
-        let answer = ask(&mut self.service(), (&mut bytes, &mut handles));
+        let answer = ask(&mut self.service(), (0, &mut bytes, &mut handles));
         assert!(answer.is_ok(), "{answer:?}");
         let told = Header::decode(&bytes).map(|(header, _)| header.kind);
         assert_eq!(told, Ok(Kind::Response), "{bytes:?}");

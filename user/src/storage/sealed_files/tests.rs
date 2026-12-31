@@ -137,7 +137,7 @@ impl Service for Served<'_> {
         }
         let files = &mut *self.files.borrow_mut();
         let lent = &mut *self.lent.borrow_mut();
-        let len = answer(files, lent, (&header, &asked), buffer).unwrap();
+        let len = answer(files, lent, (&header, &asked), (0, buffer)).unwrap();
         decoded(&buffer[..len])
     }
 
