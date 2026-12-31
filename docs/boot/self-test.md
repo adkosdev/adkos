@@ -231,8 +231,9 @@ is read (`none` when that memory is not there; the kernel keeps it for
 `selftest` as it does for `users` in a normal boot),
 and what the TPM takes, each timed 10 times: to answer the shortest question
 the report asks it (`tpm-answer-ns`) and to read the boot counter that an
-installed adkos keeps in it (`tpm-counter-ns`, `none` on a machine without
-one, since test mode makes none). A boot reads that counter through a session
+installed adkos keeps in it (`tpm-counter-ns`; test mode makes none, so on a
+machine without one it is `none`, as either is when the TPM does not answer;
+an answer after more than 50 ms is seen only at the timer's next tick). A boot reads that counter through a session
 that proves the value, which takes longer than the read timed here.
 `dma-map-cycles` is what the first disk driver, in the order the kernel started
 them, whose stray DMA the IOMMU blocked measured before it ended, in cycles:
@@ -283,8 +284,9 @@ loader's memory, which are not usable memory, nor the drivers and services
 lines alone, except those program lines), then how the firmware says, in the
 SMBIOS tables, that the memory corrects errors (`ecc`: `none`, `parity`,
 `single-bit`, `multi-bit`, `crc`, `unknown` or `untold`) and how many of its
-modules have bits beside the data to do it with (`ecc-modules=<n>/<modules>`):
-it corrects them only when all have. `[devices]` gives each PCI function the
+modules say they have bits beside the data to do it with
+(`ecc-modules=<n>/<modules>`). Firmware may claim a correction its modules
+have no bits for, so the two are given apart. `[devices]` gives each PCI function the
 kernel lists, keyed by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's

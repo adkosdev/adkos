@@ -97,7 +97,7 @@ impl Spread {
     /// second that [`MOST_SHOWN`] nanoseconds are.
     #[must_use]
     pub fn microseconds(self, cycles_per_us: u64) -> Self {
-        self.each(|cycles| cycles / cycles_per_us.max(1))
+        self.each(|cycles| cycles.checked_div(cycles_per_us.max(1)).unwrap_or(u64::MAX))
     }
 
     /// Every time in it through `convert`.

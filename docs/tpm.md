@@ -384,9 +384,10 @@ this machine's previous report on that stick, `changed`, or `first`,
 compared by keyed tags the record's header keeps and never by their
 values (`adkos_user::report::Marks`, below). In test mode the kernel
 hands the TPM and the event log to `selftest` instead of `users`, and
-`selftest` sends it only `GetCapability`, `PCR_Read` and `NV_ReadPublic`
-of those three indices, without sessions, the commands that change
-nothing in it: any other command is refused before it reaches the TPM
+`selftest` sends it only `GetCapability`, `PCR_Read`, `NV_ReadPublic`
+of those three indices and of the boot counter, and `NV_Read` of the ECC
+P-256 certificate and of that counter with their empty passwords, the
+commands that change nothing in it: any other command is refused before it reaches the TPM
 (`adkos_user::tpm::ReadOnly`), so a test boot never seals, unseals,
 extends nor clears anything, and the report never carries a PCR value or
 a key.

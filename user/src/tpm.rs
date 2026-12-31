@@ -13,10 +13,14 @@ use adkos_gpt::installed::Mode;
 use adkos_tpm::genuine::{self, Cas, Checks, Proof, Refusal};
 use adkos_tpm::{Hash, certificate, manufacturers};
 
-use crate::{MAX_MESSAGE, Patience, Registers, sleep};
+use crate::{MAX_MESSAGE, Patience, Registers, sleep, yield_now};
 
 /// Milliseconds a TPM may take to answer an ordinary command.
 pub const PATIENCE: u64 = 10_000;
+/// Milliseconds a wait for the TPM looks again as soon as the CPU is free, as
+/// most commands end within them, before it sleeps between looks: a sleep ends
+/// only at the timer's tick, long after a quick answer.
+const KEEN: u64 = 50;
 /// How many times a command the TPM asks to retry is sent, [`RETRY_PAUSE`]
 /// milliseconds apart: a second in all, while it records a failure.
 const RETRIES: usize = 100;
@@ -136,6 +140,7 @@ impl Tpm {
 
     fn within(&self, limit: u64, ready: impl Fn(&Self) -> bool) -> Option<()> {
         let mut patience = Patience::new(limit);
+        let mut keen = Patience::new(KEEN);
         loop {
             if ready(self) {
                 return Some(());
@@ -143,7 +148,11 @@ impl Tpm {
             if patience.ran_out() {
                 return None;
             }
-            sleep(1);
+            if keen.ran_out() {
+                sleep(1);
+            } else {
+                yield_now();
+            }
         }
     }
 

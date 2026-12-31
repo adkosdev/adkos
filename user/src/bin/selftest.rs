@@ -710,9 +710,10 @@ fn disk_password() -> Option<measure::Spread> {
 /// one it does not answer, as the counter on a machine without adkos.
 fn tpm_cost(tpm: &mut tpm::ReadOnly) -> [Option<measure::Spread>; 2] {
     let [shortest, ..] = probe::questions();
-    let has_counter = tpm
-        .read(&adkos_tpm::read_counter_public())
-        .is_ok_and(|public| adkos_tpm::counter_is_genuine(&public) == Ok(true));
+    let Ok(public) = tpm.read(&adkos_tpm::read_counter_public()) else {
+        return [None, None];
+    };
+    let has_counter = adkos_tpm::counter_is_genuine(&public) == Ok(true);
     let mut times = |command: &[u8]| {
         let mut answered = true;
         let spread = measure::cycles_of(SLOW_TRIES, || {

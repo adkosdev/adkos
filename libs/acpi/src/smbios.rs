@@ -27,12 +27,15 @@ const ARRAY_CORRECTION: usize = 6;
 /// wide with those that correct errors, those it is wide without them, and
 /// its size, 0 when the slot is empty.
 const MEMORY_DEVICE: u8 = 17;
+const DEVICE_ARRAY: usize = 4;
 const TOTAL_WIDTH: usize = 8;
 const DATA_WIDTH: usize = 10;
 const MODULE_SIZE: usize = 12;
 const UNKNOWN_WIDTH: u16 = 0xffff;
 const END_OF_TABLE: u8 = 127;
 const HEADER: usize = 4;
+/// Where a structure's header gives its handle, by which others name it.
+const HANDLE: usize = 2;
 /// Manufacturer, product name and version: the string numbers at these
 /// offsets of both structures.
 const NAME_FIELDS: [usize; 3] = [4, 5, 6];
@@ -119,36 +122,35 @@ pub struct ErrorCorrection {
     /// `single-bit`, `multi-bit`, `crc`, or `unknown`, also for a value the
     /// standard leaves open.
     pub array: &'static str,
-    /// The memory modules in their slots.
+    /// The memory modules in the slots of that array.
     pub modules: u16,
-    /// Those of [`Self::modules`] with bits beside the data that can correct
-    /// errors: without them in every module, the array corrects none.
+    /// Those of [`Self::modules`] that say they have bits beside the data,
+    /// which can correct errors.
     pub wider: u16,
 }
 
 /// How the memory corrects errors, from the SMBIOS entry point at `entry`,
-/// or `None` when the tables are missing, malformed or list no system memory.
+/// or `None` when the tables are missing or list no system memory. A table
+/// that is cut or malformed counts up to there.
 #[must_use]
 pub fn error_correction(memory: &impl PhysicalMemory, entry: u64) -> Option<ErrorCorrection> {
-    let mut array = None;
+    let of_kind = |kind| {
+        let found = structures(memory, entry)?.map(|(formatted, _)| formatted);
+        Some(found.filter(move |formatted| formatted.first() == Some(&kind)))
+    };
+    let array =
+        of_kind(MEMORY_ARRAY)?.find(|array| array.get(ARRAY_USE) == Some(&SYSTEM_MEMORY))?;
+    let word = |formatted, at| Fields::new(formatted).u16_le(at);
     let (mut modules, mut wider) = (0_u16, 0_u16);
-    for (formatted, _) in structures(memory, entry)? {
-        match formatted.first() {
-            Some(&MEMORY_ARRAY) if formatted.get(ARRAY_USE) == Some(&SYSTEM_MEMORY) => {
-                array = array.or(formatted.get(ARRAY_CORRECTION));
-            }
-            Some(&MEMORY_DEVICE) => {
-                let word = |at| Fields::new(formatted).u16_le(at);
-                if word(MODULE_SIZE).is_some_and(|size| size != 0) {
-                    modules = modules.saturating_add(1);
-                    wider = wider
-                        .saturating_add(u16::from(is_wider(word(TOTAL_WIDTH), word(DATA_WIDTH))));
-                }
-            }
-            _ => {}
+    for device in of_kind(MEMORY_DEVICE)? {
+        let in_array = word(device, DEVICE_ARRAY) == word(array, HANDLE);
+        if in_array && word(device, MODULE_SIZE).is_some_and(|size| size != 0) {
+            modules = modules.saturating_add(1);
+            let more = is_wider(word(device, TOTAL_WIDTH), word(device, DATA_WIDTH));
+            wider = wider.saturating_add(u16::from(more));
         }
     }
-    let array = match array? {
+    let array = match *array.get(ARRAY_CORRECTION)? {
         3 => "none",
         4 => "parity",
         5 => "single-bit",
@@ -194,10 +196,10 @@ fn table(memory: &impl PhysicalMemory, entry: u64) -> Option<(u64, usize)> {
 
 /// The formatted area and the string set of each structure of the table the
 /// entry point at `entry` names, up to its end or the first malformed one.
-fn structures<'a>(
-    memory: &'a impl PhysicalMemory,
+fn structures(
+    memory: &impl PhysicalMemory,
     entry: u64,
-) -> Option<impl Iterator<Item = (&'a [u8], &'a [u8])>> {
+) -> Option<impl Iterator<Item = (&[u8], &[u8])>> {
     let (address, len) = table(memory, entry)?;
     let mut table = memory.read(address, len.min(MAX_TABLE))?;
     Some(core::iter::from_fn(move || {
@@ -369,8 +371,13 @@ mod tests {
     }
 
     /// The structure of a module of `size` MiB, `total` bits wide, `data` of them data.
+    /// It is in the array of handle 0, which every structure here has.
     fn module(total: u16, data: u16, size: u16) -> Vec<u8> {
-        let words = [0, 0, total, data, size].map(u16::to_le_bytes);
+        module_of(0, total, data, size)
+    }
+
+    fn module_of(array: u16, total: u16, data: u16, size: u16) -> Vec<u8> {
+        let words = [array, 0, total, data, size].map(u16::to_le_bytes);
         structure(MEMORY_DEVICE, &words.concat(), &[])
     }
 
@@ -390,6 +397,7 @@ mod tests {
             module(72, 64, 0),
             module(0xffff, 64, 8192),
             module(72, 0xffff, 8192),
+            module_of(1, 72, 64, 8192),
         ]);
         let expected = ErrorCorrection {
             array: "multi-bit",

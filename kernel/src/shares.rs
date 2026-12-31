@@ -51,7 +51,7 @@ fn for_passwords(spare: u64, ids: &[u32]) -> u64 {
 
 /// Splits the pages free at boot, less the kernel's reserve and the kernel
 /// heap their quotas and records can take, between the services in `ids`:
-/// first what `users` needs for itself, then the rest by weight, so their
+/// first what stretching a disk password takes, then the rest by weight, so their
 /// budgets never add up to more than was free.
 ///
 /// The second answer is its share of the table zone, less the kernel's own
