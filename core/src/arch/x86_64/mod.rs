@@ -105,8 +105,8 @@ const CPU_INDEX: u32 = 0xc000_0102;
 /// CR0.EM: x87, MMX and SSE instructions fault, since no register state
 /// of them is saved or cleared between processes.
 const EMULATE_FLOATING_POINT: u64 = 1 << 2;
-/// All of CR0: paging, its write protection and protected mode, CR0.NE and
-/// CR0.ET, which current CPUs keep set, and no FPU.
+/// All of CR0: paging, its write protection and protected mode, CR0.NE (x87
+/// errors as exceptions), CR0.ET, which is always set, and no FPU.
 const CR0_KERNEL: u64 = 1 << 31 | WRITE_PROTECT | 1 << 5 | 1 << 4 | EMULATE_FLOATING_POINT | 1;
 /// DR7 with every breakpoint off.
 const NO_BREAKPOINTS: u64 = 1 << 10;
@@ -157,7 +157,7 @@ fn close_fast_entries() {
 }
 
 /// Turns on, in the images of the boot scenarios, a bit of each register that
-/// [`protect`] then sets, so that they show it does.
+/// [`protect`] then clears, so that they show it does.
 fn leave_modes_on() {
     const SYSCALL_ENABLE: u64 = 1;
     const ALIGNMENT_MASK: u64 = 1 << 18;
