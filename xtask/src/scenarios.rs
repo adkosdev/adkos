@@ -1449,7 +1449,9 @@ fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
 
 /// Every CPU has the modes that the kernel sets, no local descriptor table
 /// and no breakpoint, though the image left others on first, and a program
-/// that uses `syscall` or `sysenter` is killed.
+/// that uses `syscall` or `sysenter` is killed. For `sysenter` AMD raises an
+/// invalid opcode where Intel raises a general protection fault, and under KVM
+/// the host decides.
 fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .cpus(2)
@@ -1474,7 +1476,7 @@ fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     session.expect("process 9 says > run fault 12")?;
     session.expect("process 9 says killed invalid-opcode")?;
     session.expect("process 9 says > run fault 13")?;
-    session.expect("process 9 says killed general-protection")?;
+    session.expect("process 9 says killed ")?;
     session.reject("adkos: exception")
 }
 
