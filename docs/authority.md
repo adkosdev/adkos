@@ -19,9 +19,10 @@ Authority over a machine is not an account. It has three parts:
   (built, see [shell](shell/status.md#status)).
 - **Users**: each logs in with a name and a strong password, which is their
   master key and keeps their own recovery key, apart from the phrase. Day to
-  day they unlock with a short unlock PIN, a pattern or a fingerprint,
-  rate-limited by the TPM; it only reopens a session whose key `users` still
-  holds in memory, and never opens a disk slot or an account key.
+  day they unlock with a short unlock PIN or a pattern, rate-limited by the
+  TPM; it only reopens a session whose key `users` still holds in memory, and
+  never opens a disk slot or an account key. With a reader, a
+  [fingerprint](#a-fingerprint) does part of what the PIN does.
 
 Losing the phrase costs no data: users keep their accounts and files, and an
 active owner can make a new phrase.
@@ -93,8 +94,8 @@ without a limit, or open an account with its recovery key.
   list before the profile is applied and measured. The device key stands above
   them all.
 - Authority is a handle, not an identity. An owner confirms on the trusted
-  path with their PIN or fingerprint, and their session gets from `users` a
-  handle narrowed to the action (accounts, profile or reset), which expires
+  path with their PIN, and their session gets from `users` a handle narrowed to
+  the action (accounts, profile or reset), which expires
   within minutes and is written to the audit log. No app ever gets one.
 - An owner may add another owner but not remove one, nor remove an owner's
   account, so one owner cannot take the machine from another; both need the
@@ -111,6 +112,27 @@ without a limit, or open an account with its recovery key.
 - Removing an account that holds data waits seven days by default, a period
   the profile may change: the account stays locked and its user cancels by
   logging in.
+
+## A fingerprint
+
+A finger, or a face, is easier to use than a PIN and weaker: it cannot be
+changed, it can be copied, and somebody can press the finger of a person who
+sleeps. The sensor only says yes, and no key can be made from a yes. So, none of
+it built yet:
+
+- It is off until the user turns it on with their password.
+- The sensor compares inside and tells only the result, over a channel on which
+  it proves which sensor it is. What it knows of a finger never leaves it. A
+  sensor that cannot do so is not used.
+- It only reopens a session that its user opened since the machine started, as
+  the PIN does. It never opens a disk slot or an account key.
+- It does not bring back the "only while unlocked" keys, which locking wipes:
+  their files stay closed until the PIN or the password is typed.
+- The PIN is asked for again after five fingers that do not match, 72 hours after
+  it was last typed, and when the user locks the machine by saying that only the
+  PIN opens it.
+- It never confirms what an owner does, nor anything that cannot be undone, such
+  as erasing or changing a password.
 
 ## Each user's files
 
@@ -168,9 +190,10 @@ through anything the manufacturer kept. An edition is
 | Source | Kept | Avoided |
 |---|---|---|
 | Unix root, sudo, setuid | Separating everyday use from administration | One account that can do everything, including reading every user's data; sudo flaws that grant root to anyone (CVE-2021-3156) |
-| Windows UAC | Confirmation on a secure screen | Consent by habit, prompts apps imitate, and many bypasses: owners confirm with a PIN or fingerprint, only for what matters |
+| Windows UAC | Confirmation on a secure screen | Consent by habit, prompts apps imitate, and many bypasses: owners confirm with a PIN, only for what matters |
 | ChromeOS | The first user is the owner, who decides who may log in and reads no one's data | Tying the owner to a cloud account |
 | Android and iOS | One owner, security delays for critical changes | Recovery that depends on a company's cloud |
 | Windows Hello, passkeys | A short PIN bound to hardware with an attempt limit | Trusting the TPM's limit alone: the unlock PIN only reopens a session already in memory, and disk slots need eight characters, fourteen without a TPM, through Argon2id |
+| Face ID, Touch ID, Android's fingerprint | Comparing inside the sensor, and the PIN again after a few failures or some days | A finger that is enough to change who may enter or to erase |
 | Bitcoin, BIP39 | A word list with a checksum, written by hand, working offline | Losing the phrase meaning losing everything, phrases photographed or typed into fake sites |
 | Mirai, the EU Cyber Resilience Act | — | Default passwords: every machine makes its own phrase, secure by default |
