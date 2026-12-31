@@ -172,7 +172,7 @@ impl<T: Copy> Table<T> {
     }
 
     /// Puts `entry` back under `handle`, if its slot is empty.
-    pub fn place(&mut self, handle: u64, entry: Entry<T>) -> bool {
+    pub fn place(&mut self, handle: u64, (object, rights, until): Entry<T>) -> bool {
         let (index, generation) = split(handle);
         let index = index_within(index, self.slots.len());
         let slot = index.and_then(|index| self.slots.get_mut(index));
@@ -183,7 +183,7 @@ impl<T: Copy> Table<T> {
             return false;
         }
         *slot = Slot {
-            entry: Some(entry),
+            entry: Some((object, rights.held(), until)),
             generation,
         };
         self.held = self.held.saturating_add(1);
