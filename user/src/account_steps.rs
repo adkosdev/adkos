@@ -10,6 +10,7 @@ use core::fmt;
 
 use adkos_console::MAX_LINE;
 use adkos_crypto::Secret;
+use adkos_hid::Layout;
 use adkos_shell::danger::{Care, Level};
 use adkos_shell::home::{self, Action};
 use adkos_shell::run::Grant;
@@ -439,15 +440,23 @@ impl<U: Users> Unlocked<U> {
     }
 
     /// Asks `users` what the encrypted disk needs, and has the person set it up
-    /// or open it, until it is open or cannot be.
+    /// or open it, until it is open or cannot be. The keys are read first in
+    /// the layout the disk records, and then as the person changes it.
     pub fn open_disk(&self, console: &mut impl Console) -> fmt::Result {
         let mut reply = [0; MAX_MESSAGE];
+        let mut is_first = true;
         let closed = loop {
             let mut slot = 0;
             let request = accounts::Request::Disk(accounts::DiskRequest::default());
             let state = self
                 .users
                 .call::<accounts::DiskResponse>(None, &request, &mut reply, &mut slot);
+            if let Ok(answer) = &state
+                && core::mem::take(&mut is_first)
+                && let Some(layout) = Layout::numbered(answer.keyboard)
+            {
+                console.set_layout(layout);
+            }
             match state.map(|answer| answer.state) {
                 Ok(accounts::Disk::New) => self.set_up_disk(console)?,
                 Ok(accounts::Disk::Locked) => self.start_disk(LOCKED, true, console)?,
@@ -477,7 +486,8 @@ impl<U: Users> Unlocked<U> {
         let request = accounts::Request::Setup(
             accounts::SetupRequest::default()
                 .with_name(Text(name))
-                .with_password(Text(password)),
+                .with_password(Text(password))
+                .with_keyboard(console.layout().number()),
         );
         let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
         let (reply, mut slot) = (buffer.expose_mut(), 0);
@@ -532,8 +542,11 @@ impl<U: Users> Unlocked<U> {
                 Ok(())
             };
         }
-        let request =
-            accounts::Request::Start(accounts::StartRequest::default().with_secret(Text(secret)));
+        let request = accounts::Request::Start(
+            accounts::StartRequest::default()
+                .with_secret(Text(secret))
+                .with_keyboard(console.layout().number()),
+        );
         let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
         let (reply, mut slot) = (buffer.expose_mut(), 0);
         match self
@@ -564,7 +577,8 @@ impl<U: Users> Unlocked<U> {
         let request = accounts::Request::Reseal(
             accounts::ResealRequest::default()
                 .with_code(Text(code))
-                .with_password(Text(password)),
+                .with_password(Text(password))
+                .with_keyboard(console.layout().number()),
         );
         let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
         let (reply, mut slot) = (buffer.expose_mut(), 0);
@@ -605,7 +619,8 @@ impl<U: Users> Unlocked<U> {
         let request = accounts::Request::RenewDisk(
             accounts::RenewDiskRequest::default()
                 .with_proof(Text(proof))
-                .with_password(Text(password)),
+                .with_password(Text(password))
+                .with_keyboard(console.layout().number()),
         );
         let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
         let (reply, mut slot) = (buffer.expose_mut(), 0);

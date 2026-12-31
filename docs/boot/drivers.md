@@ -63,7 +63,9 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   only the shell knows what a key writes, from one table for both
   (`libs/hid`), in the US layout or, after `set dev input layout=es`, in the
   Spanish one, where the right alt gives a third sign and an accent waits
-  for its letter; the shell starts in the US layout, and wherever it asks
+  for its letter; the shell starts in the layout that last typed the disk's
+  secret, which [the header of the disk](../volume.md#slots-and-records)
+  keeps, or in the US one, and wherever it asks
   for a secret the screen shows the layout, which Tab changes. The keypad
   always sends its digits, and the key that European keyboards add next to the left shift, `<` and `>`. The
   arrows, home, end and delete become the VT sequences a serial terminal

@@ -57,15 +57,10 @@ impl<D: Device> Terminal<D> {
         }
     }
 
-    /// Reads the keys as a keyboard with `layout` prints them from now on.
-    pub fn set_layout(&mut self, layout: Layout) {
-        self.typing.expose_mut().set_layout(layout);
-    }
-
     /// Shows on the screen alone, before a secret, which layout the keys are
     /// read in: a serial line sends its bytes, which have none.
     fn show_layout(&mut self) {
-        let name = self.typing.expose().layout().name();
+        let name = self.layout().name();
         self.echo(format!("keyboard {name}, Tab changes it: ").as_bytes());
     }
 
@@ -161,7 +156,7 @@ impl<D: Device> Keys for Terminal<D> {
     }
 
     fn change_layout(&mut self) {
-        self.set_layout(self.typing.expose().layout().next());
+        self.set_layout(self.layout().next());
         self.echo(b"\n");
         self.show_layout();
     }
@@ -197,6 +192,14 @@ impl<D: Device> Console for Terminal<D> {
         let copied = line.get_mut(..typed.len()).ok_or(fmt::Error)?;
         copied.copy_from_slice(typed);
         Ok(core::str::from_utf8(copied).unwrap_or_default().trim())
+    }
+
+    fn layout(&self) -> Layout {
+        self.typing.expose().layout()
+    }
+
+    fn set_layout(&mut self, layout: Layout) {
+        self.typing.expose_mut().set_layout(layout);
     }
 }
 

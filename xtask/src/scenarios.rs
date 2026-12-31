@@ -5562,7 +5562,8 @@ pub fn opens_the_scratch_disk(session: &mut Session) -> Result {
 }
 
 /// The disk opens again with its password and the same TPM, after a wrong
-/// password is refused, and dan's account is made; another loader or boot
+/// password is refused, and dan's account is made; a tab before the password
+/// makes the keyboard Spanish, which the next boot starts with; another loader or boot
 /// options on the same machine cannot release the machine secret; a copy of
 /// the disk from
 /// before that boot then opens only with the recovery code, and a disk
@@ -5576,7 +5577,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     let mut again = first.boot()?;
     opens_the_disk(&mut again, "hunter43")?;
     again.expect("adkos: process 9 says error: wrong password")?;
-    opens_the_disk(&mut again, DISK_PASSWORD)?;
+    opens_the_disk(&mut again, &format!("\t{DISK_PASSWORD}"))?;
     again.expect("adkos: process 9 says disk open")?;
     again.sees("adkos: process 14 says files ok disk=0 lost=0 blocks=1024 formatted=no")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
@@ -5614,6 +5615,9 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     put_back.type_serial(&format!("{code}\r"))?;
     put_back.expect("adkos: process 9 says disk open")?;
     put_back.sees("adkos: process 18 says users ok tpm=yes")?;
+    put_back.sees(SHELL_READY)?;
+    put_back.press_keys("get ñ\n")?;
+    put_back.expect("adkos: process 9 says > get \\u{f1}")?;
     drop(put_back);
     keeps_the_seal_from_another_loader_and_options(esp)?;
     refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;

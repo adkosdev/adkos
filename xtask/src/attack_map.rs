@@ -221,7 +221,6 @@ const STARTING_PENDING: &[&str] = &[
     "libs/iommu/src/entry.rs",
     "libs/iommu/src/faults.rs",
     "libs/iommu/src/lib.rs",
-    "libs/protocols/src/account.rs",
     "libs/protocols/src/block.rs",
     "libs/protocols/src/device.rs",
     "libs/protocols/src/input.rs",

@@ -38,7 +38,11 @@ pub enum Answer {
     Session(u64),
     Data(Secret<Vec<u8>>),
     Sealed(u64),
-    Disk(account::Disk),
+    /// The state of the disk, and the keyboard layout it records.
+    Disk {
+        state: account::Disk,
+        keyboard: u16,
+    },
     /// The name and the state of each account, and whether more follow.
     Accounts(Vec<(String, account::State)>, bool),
     Setup {
@@ -132,10 +136,12 @@ fn reply(
                 Ok(&SetResponse::default().with_sealed(sealed)),
             )
         }
-        Answer::Disk(state) => send(
+        Answer::Disk { state, keyboard } => send(
             client,
             request,
-            Ok(&DiskResponse::default().with_state(*state)),
+            Ok(&DiskResponse::default()
+                .with_state(*state)
+                .with_keyboard(*keyboard)),
         ),
         Answer::Accounts(accounts, more) => {
             let mut listed = List::default();

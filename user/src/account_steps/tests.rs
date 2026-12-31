@@ -537,9 +537,58 @@ fn a_disk_asks_until_it_is_open() {
         format!("{asked}error: wrong password\n{asked}disk open\n")
     );
     assert_eq!(person.shown, [false, false]);
-    let start =
-        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text("right")));
+    let start = accounts::Request::Start(
+        accounts::StartRequest::default()
+            .with_secret(Text("right"))
+            .with_keyboard(1),
+    );
     assert_eq!(users.calls.borrow()[3], (None, format!("{start:?}")));
+}
+
+#[test]
+fn a_disk_is_opened_with_the_keyboard_it_records() {
+    for (recorded, layout) in [
+        (2, Layout::Spanish),
+        (1, Layout::UnitedStates),
+        (0, Layout::UnitedStates),
+        (900, Layout::UnitedStates),
+    ] {
+        let says = |state| {
+            let disk = accounts::DiskResponse::default().with_state(state);
+            answer(disk.with_keyboard(recorded))
+        };
+        let users = scripted([
+            says(accounts::Disk::Locked),
+            answer(accounts::StartResponse::default()),
+            says(accounts::Disk::Open),
+        ]);
+        let person = open(&users, &["right"]);
+        assert_eq!(person.layout, layout, "{recorded}");
+        let start = accounts::StartRequest::default()
+            .with_secret(Text("right"))
+            .with_keyboard(layout.number());
+        let start = accounts::Request::Start(start);
+        assert_eq!(users.calls.borrow()[1], (None, format!("{start:?}")));
+    }
+}
+
+#[test]
+fn a_keyboard_changed_at_the_prompt_stays_changed() {
+    let spanish = |state| {
+        let disk = accounts::DiskResponse::default().with_state(state);
+        answer(disk.with_keyboard(2))
+    };
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::WrongPassword),
+        spanish(accounts::Disk::Locked),
+        answer(accounts::StartResponse::default()),
+        spanish(accounts::Disk::Open),
+    ]);
+    assert_eq!(
+        open(&users, &["guess", "right"]).layout,
+        Layout::UnitedStates
+    );
 }
 
 #[test]
@@ -569,8 +618,11 @@ fn a_disk_that_takes_no_writes_says_so_before_it_asks_for_the_code() {
         person.seen,
         format!("{LOCKED}\nerror: {reason}\n{ONLY_READ}\ndisk open\n")
     );
-    let start =
-        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text("forgot")));
+    let start = accounts::Request::Start(
+        accounts::StartRequest::default()
+            .with_secret(Text("forgot"))
+            .with_keyboard(1),
+    );
     assert_eq!(users.calls.borrow()[3], (None, format!("{start:?}")));
 }
 
@@ -610,8 +662,11 @@ fn a_disk_out_of_step_says_what_going_on_with_it_means() {
         )
     );
     assert_eq!(person.shown, [false; 3]);
-    let start =
-        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text("code")));
+    let start = accounts::Request::Start(
+        accounts::StartRequest::default()
+            .with_secret(Text("code"))
+            .with_keyboard(1),
+    );
     assert_eq!(users.calls.borrow()[5], (None, format!("{start:?}")));
 }
 
@@ -671,7 +726,8 @@ fn a_new_disk_is_set_up_with_its_first_user() {
         let setup = accounts::Request::Setup(
             accounts::SetupRequest::default()
                 .with_name(Text("ana"))
-                .with_password(Text("pass")),
+                .with_password(Text("pass"))
+                .with_keyboard(1),
         );
         assert_eq!(users.calls.borrow()[3], (None, format!("{setup:?}")));
         let confirm =
@@ -710,7 +766,8 @@ fn a_changed_tpm_takes_the_recovery_code_and_a_new_password() {
     let seals = accounts::Request::Reseal(
         accounts::ResealRequest::default()
             .with_code(Text("code"))
-            .with_password(Text("new")),
+            .with_password(Text("new"))
+            .with_keyboard(1),
     );
     assert_eq!(users.calls.borrow()[6], (None, format!("{seals:?}")));
 }
@@ -750,7 +807,8 @@ fn the_disk_password_is_changed_with_the_old_one_or_the_code() {
         let change = accounts::Request::RenewDisk(
             accounts::RenewDiskRequest::default()
                 .with_proof(Text("old"))
-                .with_password(Text("fresh")),
+                .with_password(Text("fresh"))
+                .with_keyboard(1),
         );
         assert_eq!(*users.calls.borrow(), [(None, format!("{change:?}"))]);
     }
@@ -844,7 +902,8 @@ fn a_forgotten_disk_password_is_replaced_with_the_recovery_code() {
     let seals = accounts::Request::Reseal(
         accounts::ResealRequest::default()
             .with_code(Text("code"))
-            .with_password(Text("new")),
+            .with_password(Text("new"))
+            .with_keyboard(1),
     );
     assert_eq!(users.calls.borrow()[2], (None, format!("{seals:?}")));
     let users = scripted([
