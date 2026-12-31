@@ -14,14 +14,14 @@ use adkos_serve::directory::{Pairs, Service};
 use adkos_serve::open_file::Memories;
 use adkos_wire::{self as wire, Header, status};
 
-use crate::protocol::{self, Session, Speaks};
+use crate::protocol::{self, Session};
 use crate::{Error, MAX_MESSAGE, Shared, release, send};
 
 /// A message from a client: its header, its body and its handle.
 type Message<'m> = (&'m Header, &'m [u8], Option<u64>);
 
 /// Where an answer and its handles go.
-type Answer<'a> = (&'a mut [u8], &'a mut [u64]);
+type Answer<'a> = (u32, &'a mut [u8], &'a mut [u64]);
 
 /// Every channel that comes from the two that `files` starts with, which are
 /// for the whole volume: that of the shell and that of `users`.
@@ -81,13 +81,12 @@ impl LentFiles {
         (header, body, moved): Message<'_>,
     ) -> Result<(), Error> {
         let is_file = self.channels.file(channel).is_some();
-        let since = if is_file {
-            open_file::SINCE
+        let speaks = if is_file {
+            open_file::speaks::<{ open_file::SINCE }>()
         } else {
-            directory::SINCE
+            directory::speaks::<{ directory::SINCE }>()
         };
         let session = self.sessions.entry(channel).or_default();
-        let speaks = Speaks::levels(since, since);
         let accepted = if header.kind == wire::Kind::Request {
             protocol::accept(channel, session, header, body, speaks)
         } else {
@@ -100,11 +99,11 @@ impl LentFiles {
         let mut service = self.service(files);
         let mut bytes = [0; MAX_MESSAGE];
         let mut handles = [0; 1];
-        let answer = (&mut bytes[..], &mut handles[..]);
+        let answer = (level, &mut bytes[..], &mut handles[..]);
         let (len, count) = if is_file {
-            answer_file(&mut service, channel, (header, body, moved), level, answer)
+            answer_file(&mut service, channel, (header, body, moved), answer)
         } else {
-            answer_directory(&mut service, channel, (header, body, moved), level, answer)
+            answer_directory(&mut service, channel, (header, body, moved), answer)
         }
         .map_err(|_| Error::BadCall)?;
         let given = (count == 1).then_some(handles[0]);
@@ -135,10 +134,12 @@ impl LentFiles {
     /// Tells the clients that watch what changed, and whether all could be told:
     /// one that does not take its messages is told later.
     pub fn tell(&mut self) -> bool {
+        let sessions = &self.sessions;
         self.channels.tell(|channel| {
+            let level = sessions.get(&channel).and_then(Session::level);
             let event = directory::Event::Changed(directory::ChangedEvent::default());
             let sent = protocol::send_with(channel, |bytes, handles| {
-                event.encode(directory::SINCE, bytes, handles)
+                event.encode(level.unwrap_or(directory::SINCE), bytes, handles)
             });
             sent != Err(Error::WouldBlock)
         })
@@ -149,14 +150,13 @@ fn answer_directory<D: Device>(
     service: &mut Service<'_, D, Kernel>,
     channel: u64,
     (header, body, moved): Message<'_>,
-    level: u32,
     answer: Answer<'_>,
 ) -> Result<(usize, usize), wire::Error> {
-    let request = directory::Request::decode(header, body, moved.as_slice(), level);
+    let request = directory::Request::decode(header, body, moved.as_slice(), answer.0);
     moved.into_iter().for_each(release);
     match request {
         Ok(request) => service.answer((channel, header), &request, answer),
-        Err(error) => refuse(header, error, level, answer),
+        Err(error) => refuse(header, error, answer),
     }
 }
 
@@ -165,14 +165,13 @@ fn answer_file<D: Device>(
     service: &mut Service<'_, D, Kernel>,
     channel: u64,
     (header, body, moved): Message<'_>,
-    level: u32,
     answer: Answer<'_>,
 ) -> Result<(usize, usize), wire::Error> {
-    match open_file::Request::decode(header, body, moved.as_slice(), level) {
+    match open_file::Request::decode(header, body, moved.as_slice(), answer.0) {
         Ok(request) => service.answer_file((channel, header), &request, answer),
         Err(error) => {
             moved.into_iter().for_each(release);
-            refuse(header, error, level, answer)
+            refuse(header, error, answer)
         }
     }
 }
@@ -181,8 +180,7 @@ fn answer_file<D: Device>(
 fn refuse(
     header: &Header,
     error: wire::Error,
-    level: u32,
-    (bytes, handles): Answer<'_>,
+    (level, bytes, handles): Answer<'_>,
 ) -> Result<(usize, usize), wire::Error> {
     let status = match error {
         wire::Error::Method => status::UNKNOWN_METHOD,

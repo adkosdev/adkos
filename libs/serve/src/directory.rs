@@ -10,7 +10,7 @@ use adkos_fs::v7::files::{Files, Listed, ROOT};
 use adkos_fs::v7::inode::{self, Inode};
 use adkos_fs::v7::volume::{Device, Error};
 use adkos_protocols::directory::{
-    self, About, AboutRequest, AboutResponse, ChangesResponse, EnterRequest, EnterResponse, Entry,
+    About, AboutRequest, AboutResponse, ChangesResponse, EnterRequest, EnterResponse, Entry,
     Failure, How, Kind, ListRequest, ListResponse, MAX_ENTRIES, MakeRequest, MakeResponse,
     MoveToRequest, MoveToResponse, Name, OpenRequest, OpenResponse, RemoveRequest, RemoveResponse,
     Request, Rights, SyncResponse, WatchRequest, WatchResponse,
@@ -43,8 +43,8 @@ pub struct Service<'s, D: Device, P> {
 type Found = (Owner, Inode);
 
 impl<D: Device, P: Pairs> Service<'_, D, P> {
-    /// Answers `request`, which came with `header` on `channel`, into `bytes`
-    /// and `handles`, and returns how many of each it used.
+    /// Answers `request`, which came with `header` on `channel`, at the level
+    /// and into the bytes and handles of `answer`, and returns how many of each it used.
     ///
     /// # Errors
     ///
@@ -53,7 +53,7 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
         &mut self,
         (channel, header): (u64, &Header),
         request: &Request<'_>,
-        answer: (&mut [u8], &mut [u64]),
+        answer: (u32, &mut [u8], &mut [u64]),
     ) -> Result<(usize, usize), wire::Error> {
         let here = match self.here(channel) {
             Ok(here) => here,
@@ -80,7 +80,7 @@ impl<D: Device, P: Pairs> Service<'_, D, P> {
             Request::Sync(_) => reply(header, &Ok(SyncResponse::default()), answer),
             _ => {
                 let unknown = Err::<&u32, _>(status::UNKNOWN_METHOD);
-                wire::answer(header, unknown, directory::SINCE, answer.0, answer.1)
+                wire::answer(header, unknown, answer.0, answer.1, answer.2)
             }
         }
     }
@@ -440,10 +440,10 @@ fn shown((names, more, lost): &Changes) -> ChangesResponse<'_> {
 fn reply<'v, T: Wire<'v>>(
     header: &Header,
     result: &Result<T, Failure>,
-    (bytes, handles): (&mut [u8], &mut [u64]),
+    (level, bytes, handles): (u32, &mut [u8], &mut [u64]),
 ) -> Result<(usize, usize), wire::Error> {
     let result = result.as_ref().map_err(|failure| failure.value());
-    wire::answer(header, result, directory::SINCE, bytes, handles)
+    wire::answer(header, result, level, bytes, handles)
 }
 
 pub(crate) const fn failure(error: Error) -> Failure {

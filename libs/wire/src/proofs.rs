@@ -61,12 +61,21 @@ fn hostile_lists_never_break_the_decoder() {
     hostile!(List<Option<u8>, 2>);
 }
 
+/// Any levels of a protocol of the registry.
+fn any_speaks() -> super::control::Speaks<'static> {
+    super::control::Speaks {
+        first: kani::any(),
+        floor: kani::any(),
+        max: kani::any(),
+        name: None,
+    }
+}
+
 #[kani::proof]
 #[kani::unwind(10)]
 fn a_channel_level_never_changes_once_fixed() {
     let mut session = super::control::Session::default();
-    let (min, max): (u32, u32) = (kani::any(), kani::any());
-    let speaks = super::control::Speaks::levels(min, max);
+    let speaks = any_speaks();
     let body: [u8; 9] = kani::any();
     let first = session.accept(kani::any(), &body, speaks);
     let fixed = match first {
@@ -74,7 +83,7 @@ fn a_channel_level_never_changes_once_fixed() {
         super::control::Accepted::Hello(Ok(welcome)) => welcome.level,
         super::control::Accepted::Hello(Err(_)) => return,
     };
-    assert!(fixed >= min && (fixed <= max || fixed == min));
+    assert!(fixed >= speaks.floor && (fixed <= speaks.max || fixed == speaks.first));
     let again: [u8; 9] = kani::any();
     match session.accept(kani::any(), &again, speaks) {
         super::control::Accepted::Serve(level) => assert_eq!(level, fixed),
@@ -82,8 +91,5 @@ fn a_channel_level_never_changes_once_fixed() {
             assert_eq!(answer, Err(super::status::LATE_HELLO));
         }
     }
-    assert_eq!(
-        session.speak(super::control::Speaks::levels(kani::any(), kani::any())),
-        Some(fixed)
-    );
+    assert_eq!(session.speak(any_speaks()), Ok(fixed));
 }
