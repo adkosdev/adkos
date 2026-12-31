@@ -37,6 +37,7 @@ pub(crate) fn response(code: u32, body: &[u8]) -> Vec<u8> {
 fn commands_match_the_specification_encoding() {
     assert_eq!(random(32), hex("80010000000c0000017b0020"));
     assert_eq!(startup(), hex("80010000000c000001440000"));
+    assert_eq!(shutdown(), hex("80010000000c000001450000"));
     assert_eq!(flush(0x8000_0001), hex("80010000000e0000016580000001"));
     assert_eq!(
         policy_pcr(0x0300_0000, Hash::Sha256),

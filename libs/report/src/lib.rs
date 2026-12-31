@@ -23,6 +23,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+mod boots;
 mod cpu;
 mod crash;
 mod devices;
@@ -37,6 +38,7 @@ mod tpm;
 mod usb;
 mod verdict;
 
+pub use boots::{BOOTS_KEYS, MOST_BOOTS, RESTART, Run, boots, boots_in_log, shell_ready};
 pub use cpu::{CPU_KEYS, cpu};
 pub use crash::{
     CRASH_FOLLOWS, LOG_FULL, NOT_CRASHED, NOT_SAVED, SERVICE_LOST, came_back, crash, crashable,
@@ -46,7 +48,7 @@ pub use display::{DISPLAY_KEYS, display};
 pub use evidence::{NOT_FORGED, PROOF_KEYS, interrupts, proofs, remaps_interrupts};
 pub use spread::{MOST_SHOWN, NEAR_PERCENT, REPETITIONS, SLOW_TIMES, Spread};
 pub use timing::{MEMORY_KEYS, TIMING_KEYS, dma_map, memory, round_trips, timing, wakes};
-pub use tpm::{TPM_KEYS, tpm_interface};
+pub use tpm::{TPM_KEYS, lists_no_tpm, tpm_interface};
 pub use usb::usb;
 pub use verdict::{VERDICT_KEYS, verdict};
 
@@ -99,6 +101,9 @@ pub enum Section {
     /// The keys of `TOTALS_KEYS`: how many checks ran, how many failed and
     /// the milliseconds since the timer started.
     Totals,
+    /// The keys of `BOOTS_KEYS`: how the boots of a run went so far, with the
+    /// `loop=` option.
+    Boots,
     /// The keys of `VERDICT_KEYS`: whether the machine meets the minimums
     /// of the `strict`, `no-iommu` and `unproven-tpm` install modes, and how
     /// to fix each one it misses.
@@ -141,6 +146,7 @@ impl Section {
             Self::Header => "header",
             Self::Checks => "checks",
             Self::Totals => "totals",
+            Self::Boots => "boots",
             Self::Verdict => "verdict",
             Self::Proofs => "proofs",
             Self::Cpu => "cpu",
@@ -162,6 +168,7 @@ impl Section {
         match self {
             Self::Header => HEADER_KEYS.contains(&key),
             Self::Totals => TOTALS_KEYS.contains(&key),
+            Self::Boots => BOOTS_KEYS.contains(&key),
             Self::Verdict => VERDICT_KEYS.contains(&key),
             Self::Proofs => PROOF_KEYS.contains(&key),
             Self::Cpu => CPU_KEYS.contains(&key),
@@ -383,7 +390,7 @@ impl Change<'_> {
     /// Whether the change is a regression: a check that was `ok` and no
     /// longer is, an install mode the verdict no longer allows, a guarantee
     /// a boot proved that a later one left untested, one that newly failed, more failed
-    /// checks, or a time in milliseconds (a key
+    /// checks, more boots of a run that failed or were never ready, or a time in milliseconds (a key
     /// ending in `-ms`) or the memory the base uses (`base-used-kib`) more
     /// than `SLOWER_PERCENT` larger. How a time spread is only shown.
     #[must_use]
@@ -395,6 +402,9 @@ impl Change<'_> {
             ("verdict", _, _) => self.before == Some("yes") && self.after == Some("no"),
             ("proofs", _, _) => self.after.is_some() && shown(self.after) < shown(self.before),
             ("totals", Some(before), Some(after)) if self.key == "failed" => after > before,
+            ("boots", Some(before), Some(after)) if ["failed", "not-ready"].contains(&self.key) => {
+                after > before
+            }
             (_, Some(before), Some(after))
                 if self.key.ends_with("-ms") || self.key == "base-used-kib" =>
             {

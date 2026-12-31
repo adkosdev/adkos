@@ -113,6 +113,22 @@ fn refuses_a_report_that_does_not_fit() {
 }
 
 #[test]
+fn finds_the_start_of_the_newest_report() {
+    let mut disk = Memory(vec![0; 32 * SECTOR]);
+    assert_eq!(newest(&mut disk), Ok(None));
+    append(&mut disk, b"first").unwrap();
+    append(&mut disk, b"second").unwrap();
+    assert_eq!(newest(&mut disk), Ok(Some(b"second".to_vec())));
+    let long: Vec<u8> = (0..=NEWEST).map(|at| at.to_le_bytes()[0]).collect();
+    append(&mut disk, &long).unwrap();
+    assert_eq!(newest(&mut disk), Ok(Some(long[..NEWEST].to_vec())));
+    append(&mut disk, b"").unwrap();
+    assert_eq!(newest(&mut disk), Ok(Some(Vec::new())));
+    let mut none = Memory(Vec::new());
+    assert_eq!(newest(&mut none), Ok(None));
+}
+
+#[test]
 fn a_header_that_claims_past_the_zone_ends_the_records() {
     let mut disk = Memory(vec![0; 8 * SECTOR]);
     append(&mut disk, b"kept").unwrap();
