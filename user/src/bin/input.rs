@@ -5,9 +5,11 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_hid::{sent, usage_of};
+use adkos_hid::{Press, Scancodes, Typed};
 use adkos_user::keyboard_controller::{self, Controller, READY};
-use adkos_user::{Error, FOREVER, deadline, input, port_in, port_out, release, sleep, wait_any};
+use adkos_user::{
+    Error, FOREVER, deadline, input, keys, port_in, port_out, release, sleep, wait_any,
+};
 
 adkos_user::entry!(main);
 
@@ -21,10 +23,6 @@ const OUTPUT: u64 = 5;
 const DATA: u64 = 0;
 const LINE_STATUS: u64 = 5;
 const AUXILIARY: u8 = 1 << 5;
-const RELEASED: u8 = 1 << 7;
-const SHIFTS: [u8; 2] = [0x2a, 0x36];
-const CONTROL: u8 = 0x1d;
-const EXTENDED: u8 = 0xe0;
 const PAUSE: u64 = 10;
 const LINES: [u64; 2] = [6, 7];
 
@@ -62,16 +60,7 @@ fn waiting() -> bool {
     !ready(KEYBOARD_STATUS, 0) && !ready(SERIAL, LINE_STATUS)
 }
 
-/// The keyboard's state between scancodes: shift, left or right Ctrl held,
-/// and an extended prefix waiting for its code.
-#[derive(Default)]
-struct Keyboard {
-    shifted: bool,
-    controls: [bool; 2],
-    extended: bool,
-}
-
-fn keyboard(state: &mut Keyboard) -> Option<&'static [u8]> {
+fn keyboard(state: &mut Scancodes) -> Option<Press> {
     let status = port_in(KEYBOARD_STATUS, 0).ok()?;
     if status & READY == 0 {
         return None;
@@ -80,26 +69,7 @@ fn keyboard(state: &mut Keyboard) -> Option<&'static [u8]> {
     if status & AUXILIARY != 0 {
         return None;
     }
-    if scancode == EXTENDED {
-        state.extended = true;
-        return None;
-    }
-    let extended = core::mem::take(&mut state.extended);
-    let released = scancode & RELEASED != 0;
-    if !extended && SHIFTS.contains(&(scancode & !RELEASED)) {
-        state.shifted = !released;
-        return None;
-    }
-    if scancode & !RELEASED == CONTROL {
-        let [left, right] = &mut state.controls;
-        *(if extended { right } else { left }) = !released;
-        return None;
-    }
-    if released {
-        return None;
-    }
-    let usage = usage_of(scancode, extended)?;
-    Some(sent(usage, state.shifted, state.controls != [false; 2]))
+    state.press(scancode)
 }
 
 fn serial() -> Option<u8> {
@@ -126,15 +96,15 @@ fn main(argument: u64) -> u64 {
                 .into_iter()
                 .filter(|&has| has)
                 .count();
-    let mut state = Keyboard::default();
+    let mut state = Scancodes::default();
     loop {
-        let typed = keyboard(&mut state).unwrap_or_default();
-        let received = serial();
-        let keys = typed.iter().copied().chain(received);
+        let typed = keyboard(&mut state).map(Typed::Press);
+        let received = serial().map(Typed::Byte);
+        let keys = typed.into_iter().chain(received);
         let mut idle = true;
         for key in keys {
             idle = false;
-            if input::send(OUTPUT, key).is_err() {
+            if input::send(OUTPUT, keys::event(key)).is_err() {
                 return 1;
             }
         }
