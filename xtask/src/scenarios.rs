@@ -14,6 +14,7 @@ use adkos_bytes::{Fields, le};
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::ek::Issuer;
+use crate::faults::{self, Fault};
 use crate::firmware_keys;
 use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
@@ -1458,9 +1459,7 @@ fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
 
 /// Every CPU has the modes that the kernel sets, no local descriptor table
 /// and no breakpoint, though the image left others on first, and a program
-/// that uses `syscall` or `sysenter` is killed. For `sysenter` AMD raises an
-/// invalid opcode where Intel raises a general protection fault, and under KVM
-/// the host decides.
+/// that uses `syscall` or `sysenter` is killed.
 fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .cpus(2)
@@ -1477,11 +1476,24 @@ fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
         return Err(format!("{wrong}:\n{registers}").into());
     }
     session.type_serial("run fault 12\rrun fault 13\r")?;
-    session.expect("process 9 says > run fault 12")?;
-    session.expect("process 9 says killed invalid-opcode")?;
-    session.expect("process 9 says > run fault 13")?;
-    session.expect("process 9 says killed ")?;
+    kills_the_fault(&mut session, 12)?;
+    kills_the_fault(&mut session, 13)?;
     session.reject("adkos: exception")
+}
+
+/// The shell runs `fault number` and says that it was killed as it must.
+fn kills_the_fault(session: &mut Session, number: u64) -> Result {
+    session.expect(&format!("process 9 says > run fault {number}"))?;
+    let line = session.expect("process 9 says killed ")?;
+    ended_by(faults::run(number)?, &line)
+}
+
+fn ended_by(fault: &Fault, line: &str) -> Result {
+    if fault.killed(line) {
+        Ok(())
+    } else {
+        Err(format!("{}, not so: {line}", fault.ending()).into())
+    }
 }
 
 /// An NMI that arrives while a program runs, on the fault stack and with the
@@ -1614,16 +1626,19 @@ fn isolation_holds(session: &Session, root_port: bool) -> Result {
 /// Checks that each process of the kernel's `user-mode` check ended as it
 /// must: `hello`, `ping` and `pong` exit, and each `fault` run is killed.
 fn user_processes_ended_right(session: &mut Session) -> Result {
-    for (id, outcome) in [
-        (1, "exited code=0"),
-        (2, "killed page-fault code=0x5 address=0xffff800000000000"),
-        (3, "killed general-protection code=0x0"),
-        (4, "killed page-fault code=0x7 address="),
-        (5, "exited code=0"),
-        (6, "exited code=0"),
-        (7, "killed general-protection code=0x0"),
+    for (id, fault, outcome) in [
+        (1, None, "exited code=0"),
+        (2, Some(1), " code=0x5 address=0xffff800000000000"),
+        (3, Some(2), " code=0x0"),
+        (4, Some(3), " code=0x7 address="),
+        (5, None, "exited code=0"),
+        (6, None, "exited code=0"),
+        (7, Some(4), " code=0x0"),
     ] {
         let line = session.expect(&format!("adkos: process {id} code="))?;
+        if let Some(number) = fault {
+            ended_by(faults::run(number)?, &line)?;
+        }
         if !line.contains(outcome) {
             return Err(format!("process {id} did not end with {outcome:?}: {line}").into());
         }
@@ -2534,12 +2549,13 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says > run hello",
         "process 100 says hello from user mode",
         "process 9 says exited code=0",
-        "process 9 says > run fault 1",
-        "process 9 says killed page-fault",
-        "process 9 says > run fault 7",
-        "process 9 says killed invalid-opcode",
-        "process 9 says > run fault 8",
-        "process 9 says killed device-not-available",
+    ] {
+        session.expect(line)?;
+    }
+    for number in [1, 7, 8] {
+        kills_the_fault(session, number)?;
+    }
+    for line in [
         "process 9 says > run fault 11",
         "process 9 says exited code=11",
         "process 9 says > run fault 11",

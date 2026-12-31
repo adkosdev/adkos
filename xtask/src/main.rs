@@ -26,6 +26,7 @@ mod doc_lines;
 mod ek;
 mod fail_open;
 mod fat;
+mod faults;
 mod firmware_keys;
 mod firmware_update;
 mod flush_cuts;
