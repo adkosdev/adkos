@@ -8,6 +8,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -18,6 +21,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 3;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_TEXT: usize = 1024;
 
@@ -52,15 +64,6 @@ impl<'a> wire::Wire<'a> for TextRequest<'a> {
         Ok(Self {
             data: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for TextRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -113,13 +116,6 @@ impl<'a> Request<'a> {
         match self {
             Self::Text(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self::Text(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

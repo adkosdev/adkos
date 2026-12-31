@@ -1,0 +1,80 @@
+/// The pointer over a window, as the program that draws the window has it look,
+/// hold still or take the window along. `window_input` gives it.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol pointer = 59 @since(0) {
+    enum Shape : u8 {
+        arrow = 0,
+        hand = 1,
+        text = 2,
+        vertical_text = 3,
+        wait = 4,
+        busy = 5,
+        help = 6,
+        cross = 7,
+        cell = 8,
+        all_ways = 9,
+        grab = 10,
+        grabbing = 11,
+        no = 12,
+        copy = 13,
+        link = 14,
+        menu = 15,
+        zoom_in = 16,
+        zoom_out = 17,
+        across = 18,
+        down = 19,
+        /// From the top left to the bottom right, and the other way.
+        falling = 20,
+        rising = 21,
+        column = 22,
+        row = 23,
+    }
+
+    struct Image {
+        /// A picture of the surface that this is of, at most 128 units on a side.
+        /// It is copied before the answer.
+        picture: u32;
+        /// The pixel that points, in the picture.
+        x: u16;
+        y: u16;
+    }
+
+    union Look {
+        @1 shape: Shape;
+        @2 image: Image;
+        @3 none: bool;
+    }
+
+    enum Drag : u8 {
+        place = 0,
+        left = 1,
+        right = 2,
+        top = 3,
+        bottom = 4,
+        top_left = 5,
+        top_right = 6,
+        bottom_left = 7,
+        bottom_right = 8,
+    }
+
+    enum Failure : u32 {
+        /// A value out of range, or the person is not doing what it needs.
+        refused = 1,
+        /// The base or the profile does not allow it.
+        unsupported = 2,
+    }
+
+    /// How it looks on this window. An image larger than the usual ones that
+    /// would go past the edge of the window is shown as `arrow` there.
+    @1 look(look: Look) -> () ! Failure;
+    /// Holds it where it is, for a game or a view that turns, and `window_input`
+    /// tells `pushed` in place of `moved`; or lets it go. Refused without the
+    /// focus, or if the person did not just press a key or a button on the
+    /// window. The base says how to end it, and the person always can.
+    @2 hold(hold: bool) -> () ! Failure;
+    /// The person moves or sizes the window with the button or finger that is
+    /// down on it, which is told as up or undone. Refused if none is, and for a
+    /// menu.
+    @3 drag(drag: Drag) -> () ! Failure;
+}

@@ -57,6 +57,7 @@ const EXTRA_PERMISSIONS: &[(&str, &str, &str)] = &[
 /// fault there says nothing about the code, so each goes through
 /// `retry.sh`; what they fetch is checked by checksum or signature.
 const DOWNLOADS: &[&str] = &[
+    ".github/scripts/apt.sh",
     "apt-get install",
     "apt-get update",
     "cargo fetch",
@@ -294,10 +295,12 @@ fn downloads_without_retry_are_found() {
   base=$(git fetch origin main)
   env A=1 rustup target add x
   echo \"$(dirname \"$0\")/retry.sh\" cargo fetch
+  .github/scripts/apt.sh 120 update
+  .github/scripts/retry.sh .github/scripts/apt.sh 120 update
 ";
     assert_eq!(
         downloads_without_retry(text),
-        [1, 2, 4, 6, 8, 10, 12, 13, 14, 15]
+        [1, 2, 4, 6, 8, 10, 12, 13, 14, 15, 17]
     );
 }
 

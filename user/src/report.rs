@@ -33,6 +33,10 @@ pub const MAGIC: [u8; 16] = *b"adkos-report-1\0\0";
 /// The longest text one record holds.
 pub const MAX_TEXT: usize = 1 << 20;
 
+/// How much of the newest record's text [`newest`] reads: what one transfer
+/// holds, more than a summary's sections up to that of the run of boots take.
+pub const NEWEST: usize = MAX_SECTORS * SECTOR;
+
 /// The bytes of a salt and of each tag.
 pub const MARK: usize = 32;
 /// Where a header keeps the salt, after the magic and the length, then the
@@ -287,6 +291,30 @@ pub fn end(disk: &mut impl Disk) -> Result<u64, Fault> {
         at = at.saturating_add(1).saturating_add(sectors_for(length));
     }
     Ok(at)
+}
+
+/// The first [`NEWEST`] bytes at most of the text of the newest record, `None`
+/// in a zone without any.
+pub fn newest(disk: &mut impl Disk) -> Result<Option<Vec<u8>>, Fault> {
+    let mut found = None;
+    let mut at = 0;
+    while let Some(length) = record(disk, at)? {
+        let text = at.saturating_add(1);
+        found = Some((text, length));
+        at = text.saturating_add(sectors_for(length));
+    }
+    let Some((sector, length)) = found else {
+        return Ok(None);
+    };
+    let length = length.min(NEWEST);
+    let mut text = [0; NEWEST].to_vec();
+    text.truncate(length.next_multiple_of(SECTOR));
+    if !text.is_empty() {
+        disk.transfer(false, sector, &mut text)
+            .map_err(|_| Fault::Disk)?;
+    }
+    text.truncate(length);
+    Ok(Some(text))
 }
 
 /// The text length of the record that starts at `sector`, if one does and

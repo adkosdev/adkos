@@ -122,22 +122,30 @@ Part of the [guarantees](../guarantees.md).
   encodes back to the same bytes and handles:
   `fuzz protocol_bytes`,
   `xtask/src/main.rs::hostile_bytes_reach_every_request_event_and_reply_of_every_protocol`.
-  For every message without text or lists of more than 4 items, Kani
-  proves the same for any body of up to 32 bytes with up to two handles,
-  at any level; the others are left to the fuzzer, as UTF-8 validation and
-  long lists are too large for CBMC:
+  For every message without text, lists of more than 4 items or of items
+  past 8 bytes, or a list beside an optional value, Kani proves the same for any body of up to 32
+  bytes with up to two handles, at any level; the others are left to the
+  fuzzer, as UTF-8 validation, large lists and lists beside optional values
+  are too large for CBMC:
   `libs/protocols/src/block.rs::read_request`,
   `libs/protocols/src/socket.rs::listen_response`,
-  `xtask/src/idl/tests.rs::every_message_without_text_or_long_lists_gets_a_kani_proof`.
+  `xtask/src/idl/tests.rs::every_message_that_cbmc_can_take_gets_a_kani_proof`.
 - Whatever a hostile disk's partition table claims, a table copy the reader
   keeps has both copies of its entries and both headers outside the usable
   blocks, so writing a partition never overwrites a table and repairing a
   table never overwrites a partition:
   `libs/gpt/src/proofs.rs::a_kept_table_lies_outside_the_partitions`.
 - Parsers, rings and services are fuzzed:
-  `fuzz ring_ops`, `fuzz wire_echo`, `fuzz wire_hello`, `fuzz protocols`, `fuzz serve_block`,
-  `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_v7_structures`,
-  `fuzz fs_v7_files`, `fuzz fs_v7_volume`, `fuzz net_frames`, `fuzz dns_answer`.
+  `fuzz ring_ops`, `fuzz wire_echo`, `fuzz wire_hello`, `fuzz protocols`, `fuzz serve_account`,
+  `fuzz serve_block`, `fuzz serve_directory`, `fuzz serve_program`, `fuzz serve_sealed`,
+  `fuzz serve_socket`, `fuzz serve_time`,
+  `fuzz fs_v7_structures`, `fuzz fs_v7_files`, `fuzz fs_v7_volume`, `fuzz net_frames`, `fuzz dns_answer`.
+- A request whose bell does not ring is taken back from its ring, so the
+  driver never does it later with the data of another, and a lane whose
+  answer did not come takes no more calls:
+  `libs/adkos/src/lane/tests.rs::a_bell_that_fails_never_lets_a_call_do_the_work_of_another`,
+  `libs/adkos/src/lane/tests.rs::a_lane_whose_answer_never_came_takes_no_more_calls`,
+  `loom/src/tests.rs::a_message_taken_back_never_comes_out`.
 - Any text typed as a shell line never panics the parser of the
   [shell's grammar](../shell/grammar.md#grammar), and a line that parses reads back the
   same from the canonical form the parser writes:

@@ -12,7 +12,7 @@ use adkos_bootinfo::PAGE_SIZE;
 
 use crate::lock::Locks;
 use crate::process;
-use crate::{FILES, FreeFrames, Platform, SERVICE, SHELL, USERS, UserCheckError};
+use crate::{FILES, FreeFrames, Platform, SELFTEST, SERVICE, SHELL, TIME, USERS, UserCheckError};
 
 /// The process of the user-mode check that launches a copy of itself.
 pub(crate) const HELLO: u32 = 1;
@@ -28,15 +28,29 @@ const SERVICE_TABLES: u64 = 64;
 /// Pages one page table maps.
 const PAGES_PER_TABLE: u64 = 512;
 
-/// Pages `users` gets before the rest are split by weight: what stretching a
-/// disk password takes at the least cost a volume may have, 64 MiB.
+/// Pages the service that stretches a disk password gets before the rest are
+/// split by weight: what that takes at the least cost a volume may have, 64 MiB.
 const PASSWORD_PAGES: u64 = (64 << 20) / PAGE_SIZE;
 
-/// The part of the `spare` pages kept for `users` alone: [`PASSWORD_PAGES`],
+/// What a service holds at once that has three clients and lends nothing: a
+/// machine with little memory needs the rest to open its disk.
+const FEW: process::Quota = process::Quota {
+    handles: 16,
+    messages: 3 * adkos_abi::CHANNEL_DEPTH as u64,
+    ..SERVICE
+};
+
+/// Whether service `id` stretches a disk password: `users` to open the disk,
+/// and in test mode, which starts no `users`, `selftest` to time it.
+const fn stretches(id: u32) -> bool {
+    matches!(id, USERS | SELFTEST)
+}
+
+/// The part of the `spare` pages kept for the service that [`stretches`]: [`PASSWORD_PAGES`],
 /// but never over three quarters, so a machine too small to open its disk
 /// still starts the services that say so.
 fn for_passwords(spare: u64, ids: &[u32]) -> u64 {
-    if ids.contains(&USERS) {
+    if ids.iter().any(|&id| stretches(id)) {
         PASSWORD_PAGES.min(spare.saturating_sub(spare / 4))
     } else {
         0
@@ -45,7 +59,7 @@ fn for_passwords(spare: u64, ids: &[u32]) -> u64 {
 
 /// Splits the pages free at boot, less the kernel's reserve and the kernel
 /// heap their quotas and records can take, between the services in `ids`:
-/// first what `users` needs for itself, then the rest by weight, so their
+/// first what stretching a disk password takes, then the rest by weight, so their
 /// budgets never add up to more than was free.
 ///
 /// The second answer is its share of the table zone, less the kernel's own
@@ -62,7 +76,7 @@ pub(crate) fn service(free: FreeFrames, ids: &[u32], id: u32) -> (process::Quota
             HELLO => 1,
             _ => 0,
         },
-        ..SERVICE
+        ..if id == TIME { FEW } else { SERVICE }
     };
     let weights =
         NonZeroU64::new(ids.iter().map(|&id| weight(id)).sum()).unwrap_or(NonZeroU64::MIN);
@@ -75,7 +89,7 @@ pub(crate) fn service(free: FreeFrames, ids: &[u32], id: u32) -> (process::Quota
     let records = spare.div_ceil(RECORD_PAGE_SHARE);
     let spare = spare.saturating_sub(records);
     let passwords = for_passwords(spare, ids);
-    let own = if id == USERS { passwords } else { 0 };
+    let own = if stretches(id) { passwords } else { 0 };
     let heap = kernel.saturating_add(records) / PAGES_PER_TABLE;
     let tables = free
         .tables
@@ -229,7 +243,15 @@ mod tests {
     }
 
     #[test]
-    fn users_can_stretch_a_password_before_the_rest_is_split() {
+    fn the_time_service_holds_few_handles_and_messages() {
+        let (quota, _) = service(frames(1 << 20), &[SHELL, FILES, TIME], TIME);
+        assert_eq!((quota.handles, quota.messages), (16, 48));
+        assert!(quota.handles < SERVICE.handles && quota.messages < SERVICE.messages);
+        assert!(quota.pages > 0);
+    }
+
+    #[test]
+    fn a_password_can_be_stretched_before_the_rest_is_split() {
         let ids = [SHELL, FILES, USERS, INPUT];
         let pages = |free: u64| ids.map(|id| service(frames(free), &ids, id).0.pages);
         let plenty = pages(1 << 20);
@@ -241,6 +263,9 @@ mod tests {
             assert!(now.iter().zip(last).all(|(now, last)| *now >= last));
             last = now;
         }
+        let ids = [SHELL, INPUT, SELFTEST];
+        let quota = |id| service(frames(1 << 16), &ids, id).0.pages;
+        assert_eq!(quota(SELFTEST), quota(INPUT) + PASSWORD_PAGES);
     }
 
     #[test]

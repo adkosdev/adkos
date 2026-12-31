@@ -6,8 +6,12 @@ xtask = "run --quiet --package xtask --"
 # kernel nor user programs save vector state, the kernel refuses to build
 # without the first, and sha2 does not build without the second. xtask
 # passes the same cfgs where it sets RUSTFLAGS itself.
+#
+# The loader reads the whole kernel file into memory, and nothing in the
+# machine reads the debug information, over 25 MB of a debug build.
 [target.x86_64-unknown-none]
 rustflags = [
+    "-C", "strip=debuginfo",
     "-C", "relocation-model=pie",
     "-C", "code-model=kernel",
     "-C", "jump-tables=no",
@@ -29,7 +33,7 @@ rustflags = ["--cfg", 'sha2_backend="soft"', "--cfg", "aes_force_soft"]
 # kernel logic and the libraries for these targets, so code that only x86_64
 # can build stays in its own layer.
 [target.aarch64-unknown-none]
-rustflags = ["-C", "relocation-model=pie", "-C", "jump-tables=no", "--cfg", 'chacha20_backend="soft"', "--cfg", 'sha2_backend="soft"', "--cfg", "aes_force_soft"]
+rustflags = ["-C", "strip=debuginfo", "-C", "relocation-model=pie", "-C", "jump-tables=no", "--cfg", 'chacha20_backend="soft"', "--cfg", 'sha2_backend="soft"', "--cfg", "aes_force_soft"]
 
 [target.riscv64gc-unknown-none-elf]
 rustflags = ["--cfg", 'chacha20_backend="soft"', "--cfg", 'sha2_backend="soft"', "--cfg", "aes_force_soft"]

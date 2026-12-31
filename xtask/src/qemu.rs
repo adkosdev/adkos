@@ -20,6 +20,7 @@ use adkos_fs::v7::memory::Memory;
 use adkos_fs::v7::volume::{New, Volume};
 
 use crate::ek::Issuer;
+use crate::registers::{self, Registers};
 use crate::{Result, run};
 
 const SHIFT_HOLD_MS: u64 = 20;
@@ -38,7 +39,7 @@ pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
 pub const SECOND_ROOT: &str = "pxb-pcie,id=root2,bus=pcie.0,bus_nr=64";
 /// The password that opens the scratch disk's encrypted volume, and that
 /// the scenarios which set up a disk give its first user.
-pub const DISK_PASSWORD: &str = "hunter42";
+pub const DISK_PASSWORD: &str = "basalt42fennel";
 /// The label `files` derives a volume's seal key under.
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
@@ -220,10 +221,16 @@ pub struct Machine {
     /// Boots OVMF's Secure Boot build, which starts in setup mode with a
     /// new variable store.
     secure_boot: bool,
+    /// The firmware's code, when it is not the build that is installed.
+    firmware: Option<PathBuf>,
+    /// Where swtpm writes every command of a boot.
+    tpm_log: Option<PathBuf>,
     /// A second disk the machine has besides the one it boots.
     other_disk: Option<(PathBuf, Attached)>,
     /// An error the scratch disk returns, as QEMU's `blkdebug` serves it.
     disk_error: Option<DiskError>,
+    /// The UNIX socket of the NBD server that holds the scratch disk.
+    served_disk: Option<PathBuf>,
     /// The I/O port and PC-AT line of the UART the session reads, which the
     /// SPCR table names; with the second UART, the first goes nowhere.
     console: (u16, u8),
@@ -259,8 +266,11 @@ impl Machine {
             installed: false,
             kept: false,
             secure_boot: false,
+            firmware: None,
+            tpm_log: None,
             other_disk: None,
             disk_error: None,
+            served_disk: None,
             console: FIRST_UART,
         }
     }
@@ -422,9 +432,23 @@ impl Machine {
         }
     }
 
+    /// Makes the scratch disk the one served on the UNIX socket `socket`.
+    pub fn served_disk(self, socket: &Path) -> Self {
+        Self {
+            served_disk: Some(socket.to_owned()),
+            ..self
+        }
+    }
+
     /// The scratch disk's `-drive` option: through `blkdebug` when it fails
     /// on purpose, with the rules in a file beside the disk.
     fn scratch_drive_option(&self) -> Result<String> {
+        if let Some(socket) = &self.served_disk {
+            return Ok(format!(
+                "if=none,id=scratch,driver=raw,file.driver=nbd,file.server.type=unix,file.server.path={}",
+                escape(socket)
+            ));
+        }
         let disk = escape(&self.scratch_drive()?);
         let Some(error) = self.disk_error else {
             return Ok(format!("if=none,id=scratch,format=raw,file={disk}"));
@@ -470,6 +494,23 @@ impl Machine {
         }
     }
 
+    /// Boots the firmware whose code is at `code`.
+    pub fn firmware(self, code: PathBuf) -> Self {
+        Self {
+            firmware: Some(code),
+            ..self
+        }
+    }
+
+    /// Has the TPM write every command of the boot to `log`, a new one each
+    /// time.
+    pub fn tpm_log(self, log: PathBuf) -> Self {
+        Self {
+            tpm_log: Some(log),
+            ..self
+        }
+    }
+
     /// A CRB TPM with only the SHA-256 PCR bank, as many PC TPMs have.
     pub fn crb_tpm(self) -> Self {
         Self {
@@ -499,7 +540,12 @@ impl Machine {
 
     pub fn boot(self) -> Result<Session> {
         let tpm = match self.tpm {
-            Some(tpm) => Some(start_tpm(&self.esp, tpm.banks, self.tpm_issuer)?),
+            Some(tpm) => Some(start_tpm(
+                &self.esp,
+                tpm.banks,
+                self.tpm_issuer,
+                self.tpm_log.as_deref(),
+            )?),
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
@@ -656,7 +702,9 @@ impl Machine {
     /// [`Session::echo_port`] and [`Session::stream_port`] ask it which.
     fn command(&self, serial: &str, display: &str) -> Result<Command> {
         let firmware = Firmware::locate()?;
-        let code = if self.secure_boot {
+        let code = if let Some(code) = &self.firmware {
+            code.clone()
+        } else if self.secure_boot {
             firmware
                 .secure_code()
                 .ok_or("OVMF's Secure Boot build not found: set ADKOS_OVMF_SECURE_CODE")?
@@ -752,31 +800,33 @@ impl Machine {
     }
 }
 
-/// An input/output error a disk returns for every read or every write that
-/// touches one sector: once, as a disk that recovers on a retry, or every
+/// An input/output error a disk returns for every read or every write, or only
+/// for those that touch one sector: once, as a disk that recovers on a retry, or every
 /// time, as a bad sector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskError {
     pub write: bool,
-    pub sector: u64,
+    pub sector: Option<u64>,
     pub once: bool,
 }
 
 impl DiskError {
     /// The `blkdebug` rules that make the error.
     fn rules(self) -> String {
+        let sector = self
+            .sector
+            .map_or_else(String::new, |sector| format!("sector = \"{sector}\"\n"));
         format!(
-            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\nsector = \"{}\"\nerrno = \"5\"\nonce = \"{}\"\n",
+            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\n{sector}errno = \"5\"\nonce = \"{}\"\n",
             if self.write { "write" } else { "read" },
-            self.sector,
             if self.once { "on" } else { "off" },
         )
     }
 }
 
 /// Starts swtpm on the TPM state the machine kept, or on a new TPM with
-/// `banks` allocated.
-fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
+/// `banks` allocated. It writes its commands to `log`, if there is one.
+fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>, log: Option<&Path>) -> Result<Child> {
     let state = sibling(esp, "tpm");
     let socket = socket(esp, "tpm.sock")?;
     if !state.exists() {
@@ -795,6 +845,7 @@ fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
         .arg(format!("dir={}", state.display()))
         .arg("--ctrl")
         .arg(format!("type=unixio,path={}", socket.display()))
+        .args(log.map(|log| format!("--log=file={},level=20,truncate", log.display())))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
@@ -952,7 +1003,7 @@ pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
 /// in `sun_path` (108 bytes), which a deep or spaced checkout overruns, so
 /// they live in a private directory under the temporary one, named after
 /// the user that owns `esp`, under a name derived from `esp`.
-fn socket(esp: &Path, suffix: &str) -> Result<PathBuf> {
+pub fn socket(esp: &Path, suffix: &str) -> Result<PathBuf> {
     let owner = fs::metadata(esp)?.uid();
     let directory = env::temp_dir().join(format!("adkos-{owner}"));
     match fs::DirBuilder::new().mode(0o700).create(&directory) {
@@ -1085,6 +1136,11 @@ fn parse_version(text: &str) -> Option<(u32, u32)> {
         .split('.')
         .map(|part| part.parse().ok());
     Some((numbers.next()??, numbers.next()??))
+}
+
+/// Where the installed firmware's code is.
+pub fn firmware_code() -> Result<PathBuf> {
+    Firmware::locate().map(|firmware| firmware.code)
 }
 
 /// Whether OVMF's Secure Boot build is installed.
@@ -1276,6 +1332,27 @@ impl Session {
         }
     }
 
+    /// The next line that holds `pattern`, if it comes within `limit`.
+    pub fn expect_within(&mut self, limit: Duration, pattern: &str) -> Result<Option<String>> {
+        let end = Instant::now() + limit;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    self.transcript.push(line.clone());
+                    if line.contains(pattern) {
+                        return Ok(Some(line));
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Err(RecvTimeoutError::Disconnected) => {
+                    let reason = self.exit_reason();
+                    return Err(self.failure(pattern, &reason));
+                }
+            }
+        }
+    }
+
     /// Resets the machine as its reset button does and forgets what it wrote
     /// until then, so that every later check reads the new boot only. Fails if
     /// the boot it interrupts had already gone wrong. The machine must be one
@@ -1447,6 +1524,8 @@ impl Session {
         Ok(())
     }
 
+    /// Presses the keys that print `text` on a US keyboard, or on a Spanish one
+    /// for the signs that only it has.
     pub fn press_keys(&self, text: &str) -> Result {
         let mut monitor = UnixStream::connect(&self.monitor)?;
         monitor.set_read_timeout(Some(Duration::from_secs(1)))?;
@@ -1458,10 +1537,17 @@ impl Session {
                 '|' => "shift-backslash",
                 '>' => "shift-dot",
                 '=' => "equal",
+                '\t' => "tab",
+                '*' => "kp_multiply",
+                '+' => "kp_add",
+                '<' => "less",
                 '\x03' => "ctrl-c",
+                'ñ' => "semicolon",
+                '´' => "apostrophe",
+                '@' => "alt_r-2",
                 key => &key.to_string(),
             };
-            if name.starts_with("shift-") {
+            if name.starts_with("shift-") || name.starts_with("alt_r-") {
                 writeln!(monitor, "sendkey {name} {SHIFT_HOLD_MS}")?;
                 thread::sleep(Duration::from_millis(SHIFT_HOLD_MS * 4));
             } else {
@@ -1475,9 +1561,24 @@ impl Session {
     }
 
     /// The reply of the QEMU monitor to `command`, which never reaches the
-    /// guest's console.
+    /// guest's console. The registers are read only through
+    /// [`Self::registers`], since what it prints of them depends on the host.
     pub fn monitor(&self, command: &str) -> Result<String> {
+        if registers::asks(command) {
+            return Err("read the registers through `registers`".into());
+        }
         self.monitor_within(command, MONITOR_TIMEOUT)
+    }
+
+    /// The registers of every CPU.
+    pub fn registers(&self) -> Result<Registers> {
+        self.monitor_within(registers::ASK_EVERY_CPU, MONITOR_TIMEOUT)
+            .map(Registers::new)
+    }
+
+    pub fn registers_of_first_cpu(&self) -> Result<Registers> {
+        self.monitor_within(registers::ASK_FIRST_CPU, MONITOR_TIMEOUT)
+            .map(Registers::new)
     }
 
     /// As [`Self::monitor`], waiting at most `patience` for each read.
@@ -1664,11 +1765,19 @@ impl Session {
     }
 
     fn instruction_pointer(&self) -> Result<String> {
-        let registers = self.monitor_within("info registers", STATE_PATIENCE)?;
-        instruction_pointer(&registers).ok_or_else(|| "no instruction pointer".into())
+        Registers::new(self.monitor_within(registers::ASK_FIRST_CPU, STATE_PATIENCE)?)
+            .instruction_pointer()
+            .ok_or_else(|| "no instruction pointer".into())
     }
 
-    fn first_cpu_resets(&self) -> usize {
+    /// Whether QEMU's log says the guest triple faulted, which it does only
+    /// under TCG.
+    pub fn triple_faulted(&self) -> bool {
+        fs::read_to_string(reset_log(&self.monitor))
+            .is_ok_and(|resets| resets.contains("Triple fault"))
+    }
+
+    pub fn first_cpu_resets(&self) -> usize {
         first_cpu_resets(&fs::read_to_string(reset_log(&self.monitor)).unwrap_or_default())
     }
 
@@ -1702,19 +1811,6 @@ impl Session {
 /// firmware's.
 fn starts_adkos(line: &str) -> bool {
     line.contains("BdsDxe: starting") || line.contains("adkos-boot:")
-}
-
-/// The `RIP=` (or, outside long mode, `EIP=`) value of the monitor's
-/// `info registers`.
-fn instruction_pointer(registers: &str) -> Option<String> {
-    registers
-        .split_whitespace()
-        .find_map(|field| {
-            field
-                .strip_prefix("RIP=")
-                .or_else(|| field.strip_prefix("EIP="))
-        })
-        .map(|value| format!("0x{value}"))
 }
 
 /// The state the monitor's `info status` names, such as `running`.
@@ -1867,7 +1963,7 @@ fn volume_header(key: &adkos_vault::Key, len: u64) -> Result<Vec<u8>> {
     header.state = State::Ready;
     let password = Password {
         hint: NO_ACCOUNT,
-        policy: 1,
+        policy: 2,
         cost: COST_FLOOR,
     };
     let random = crate::build::random::<SLOT_RANDOM>()?;
@@ -2191,18 +2287,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_where_a_silent_machine_is() {
-        let registers = "info registers\r\nCPU#0\r\nRAX=0000000000000001 RBX=0\r\n\
-            RIP=000000007fe9a3c1 RFL=00000246 [---Z-P-] CPL=0\r\n(qemu) ";
-        assert_eq!(
-            instruction_pointer(registers).as_deref(),
-            Some("0x000000007fe9a3c1")
-        );
-        assert_eq!(
-            instruction_pointer("EIP=0000fff0 EFL=00000002").as_deref(),
-            Some("0x0000fff0")
-        );
-        assert_eq!(instruction_pointer("(qemu) "), None);
+    fn reads_the_state_of_a_silent_machine() {
         let status = "info status\r\nVM status: paused (internal-error)\r\n(qemu) ";
         assert_eq!(
             vm_status(status).as_deref(),

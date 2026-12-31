@@ -17,8 +17,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos::{
-    CHANNEL_DEPTH, Error, NO_HANDLE, Shared, channel, close, deadline, duplicate, duplicate_until,
-    fill, narrow, receive, receive_with_rights, release, rights, send, share, sleep,
+    CHANNEL_DEPTH, Error, NO_HANDLE, PAGE, Shared, channel, close, deadline, duplicate,
+    duplicate_until, fill, narrow, receive, receive_with_rights, release, rights, send, share,
+    sleep,
 };
 
 /// More handles than any program may hold.
@@ -42,7 +43,7 @@ type Refused = fn(&Own) -> bool;
 /// first abuse it did not refuse as it should.
 #[must_use]
 pub fn proof() -> String {
-    let Ok(memory) = share(1) else {
+    let Ok(memory) = share(PAGE) else {
         return String::from("untested: no memory to try them on");
     };
     let Ok((left, right)) = channel() else {

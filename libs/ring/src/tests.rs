@@ -4,7 +4,7 @@ use std::vec::Vec;
 
 use adkos_bytes::le;
 
-use super::ring::{DATA, HEAD, LOCK};
+use super::ring::{DATA, HEAD, LOCK, TAIL};
 use super::*;
 
 fn words(count: usize) -> Vec<AtomicU32> {
@@ -128,4 +128,49 @@ fn a_producer_stalled_mid_message_hides_nothing_already_published() {
     assert!(ring.push(b"next"));
     assert_eq!(ring.pop(&mut out), Some(4));
     assert_eq!(&out[..4], b"next");
+}
+
+#[test]
+fn a_message_its_consumer_is_not_told_of_is_taken_back() {
+    let memory = words(DATA + 8);
+    memory[HEAD].store(u32::MAX, Ordering::Relaxed);
+    memory[TAIL].store(u32::MAX, Ordering::Relaxed);
+    let ring = Ring::new(&memory).unwrap();
+    let mut out = [0; 8];
+    for told_before in [false, true] {
+        if told_before {
+            assert!(ring.push(b"first"));
+        }
+        assert_eq!(ring.push_and_tell(b"stale", || Err("full")), Err("full"));
+        assert_eq!(ring.push_and_tell(b"next", || Ok::<_, &str>(())), Ok(true));
+        if told_before {
+            assert_eq!(ring.pop(&mut out), Some(5));
+            assert_eq!(&out[..5], b"first");
+        }
+        assert_eq!(ring.pop(&mut out), Some(4));
+        assert_eq!(&out[..4], b"next");
+        assert_eq!(ring.pop(&mut out), None);
+    }
+}
+
+#[test]
+fn a_message_taken_before_its_consumer_was_told_counts_as_told() {
+    let memory = words(DATA + 8);
+    let ring = Ring::new(&memory).unwrap();
+    let mut out = [0; 8];
+    let sent = ring.push_and_tell(b"taken", || {
+        assert_eq!(ring.pop(&mut out), Some(5));
+        Err(())
+    });
+    assert_eq!(sent, Ok(true));
+    assert!(ring.push(b"next"));
+    assert_eq!(ring.pop(&mut out), Some(4));
+}
+
+#[test]
+fn a_message_that_does_not_fit_is_told_to_nobody() {
+    let memory = words(DATA + 8);
+    let ring = Ring::new(&memory).unwrap();
+    let sent = ring.push_and_tell(&[0; 32], || -> Result<(), ()> { panic!("told") });
+    assert_eq!(sent, Ok(false));
 }

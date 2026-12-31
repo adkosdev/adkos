@@ -1,0 +1,141 @@
+/// A device that codes pictures into video or back, which its driver serves to
+/// the media service alone. `open` gives a channel for one video: a
+/// `video_session`, where the client reads the stream and keeps the pictures
+/// that others are made from, or a `video_stream`, where the device does both.
+/// A device that can do either offers `video_session`, so that a stream from
+/// outside is read by the program that got it and not by the driver.
+///
+/// A client does not trust the driver: it checks every answer.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol video = 38 @since(0) {
+    const MAX_ABILITIES = 64;
+    const MAX_FORMATS = 128;
+
+    enum Way : u8 {
+        /// Through `video_session`.
+        decode = 0,
+        encode = 1,
+        /// Through `video_stream`.
+        decode_stream = 2,
+        encode_stream = 3,
+    }
+
+    /// One thing the device does.
+    struct Ability {
+        /// Four letters of the registration authority of MP4 (`av01`, `vp09`,
+        /// `avc1`, `hvc1`), the first in the lowest byte.
+        codec: u32;
+        /// As the codec numbers them; `level` is the highest. The driver tells
+        /// a profile only if it does all of it at this depth and `chroma`. What
+        /// it does of a larger one is told as the smaller one it amounts to:
+        /// `constrained` for the constrained baseline of H.264, for example.
+        profile: u32;
+        level: u32;
+        constrained: bool;
+        /// Whether it does the high tier of H.265 or AV1.
+        high: bool;
+        /// Bits of each color, and how much of the colors there is, as
+        /// `chroma_format_idc` of ITU-T H.265.
+        depth: u8;
+        chroma: u8;
+        way: Way;
+        /// For `video_session`, the version of the layout of `parameters` of
+        /// this codec that the driver reads, and 0 for `video_stream`.
+        layout: u16;
+        least_width: u32;
+        least_height: u32;
+        most_width: u32;
+        most_height: u32;
+        /// The most pixels each second, of all that is open together, or 0 if
+        /// the driver does not know.
+        speed: u64;
+    }
+
+    bits Uses : u8 {
+        /// Others can be made from a picture like this.
+        reference = 0x1,
+        /// It can be the input of an encoder, or what a decoder gives to show.
+        shown = 0x2,
+    }
+
+    /// How a picture is laid out, as in `display_frames`.
+    struct Format {
+        fourcc: u32;
+        modifier: u64;
+        uses: Uses;
+    }
+
+    /// What the memory for a video must be like.
+    struct Needs {
+        /// `Layer.stride` and `Layer.offset` are multiples of these, both
+        /// powers of two, for a picture in rows.
+        stride: u32;
+        offset: u32;
+        /// How many rows and pixels in each a picture has room for: at least its
+        /// size, as many codecs work in blocks.
+        width: u32;
+        height: u32;
+        /// The offset of coded data is a multiple of the first, a power of two.
+        /// After its end come at least as many bytes as the second, in the same
+        /// region, which the device may read and which mean nothing.
+        data: u32;
+        past: u32;
+        /// The most bytes that one coded picture takes.
+        room: u64;
+        /// What the driver takes for the video, to give in `Setup.memory`.
+        memory: u64;
+        /// The most of each that the client can have at once. `in_flight`
+        /// counts what is asked, fed or offered and not over.
+        regions: u16;
+        pictures: u16;
+        timelines: u16;
+        in_flight: u16;
+    }
+
+    struct Setup {
+        /// Its place in `list`.
+        ability: u16;
+        /// The largest picture there will be.
+        width: u32;
+        height: u32;
+        /// The most bytes the driver may take for it besides what the client
+        /// lends.
+        memory: u64;
+    }
+
+    enum Failure : u32 {
+        /// A number that names nothing, or a size that the ability does not
+        /// have.
+        refused = 1,
+        /// The device has no more room or time for another.
+        busy = 2,
+        /// It needs more than `Setup.memory`.
+        no_memory = 3,
+        /// The device did not do it.
+        failed = 4,
+    }
+
+    /// From the `from`th on, and how many there are. It does not change while
+    /// the channel is open.
+    @1 list(from: u16) -> (abilities: vec<Ability, MAX_ABILITIES>, total: u16);
+    /// The layouts of pictures for an ability, best first.
+    @2 formats(ability: u16, from: u16) -> (formats: vec<Format, MAX_FORMATS>, total: u16) ! Failure;
+    /// Opens a channel for one video, and tells its number, which is not used
+    /// again while this channel is open. Refused if the way of the ability is
+    /// for `open_stream`. Closing this channel closes all it opened.
+    @3 open(setup: Setup) -> (number: u32, session: handle<video_session>) ! Failure;
+    /// Refused if the way of the ability is for `open`.
+    @4 open_stream(setup: Setup) -> (number: u32, stream: handle<video_stream>) ! Failure;
+    /// Nanoseconds the device has worked for it, or 0 if it cannot tell, and
+    /// the bytes the driver took for it.
+    @5 usage(number: u32) -> (time: u64, memory: u64) ! Failure;
+    /// Closes one at once, whoever has its other end, and forgets its number.
+    @6 close(number: u32) -> () ! Failure;
+    /// Whoever had the other end closed it. `usage` still answers for it until
+    /// `close`.
+    @7 event closed(number: u32);
+    /// What a video with pictures of up to this size needs, if they are laid
+    /// out as `format`.
+    @8 measure(ability: u16, width: u32, height: u32, format: Format) -> (needs: Needs) ! Failure;
+}

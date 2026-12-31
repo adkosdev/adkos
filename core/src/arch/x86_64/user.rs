@@ -12,9 +12,8 @@ use super::isolation;
 use super::layout::USER_END;
 use super::trampoline::set_entry_roots;
 use super::{
-    ADDRESS, EFER, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT,
-    UNCACHED, USER, WRITABLE, WRITE_COMBINING, entry as table_entry, leaf, read_msr, root_table,
-    table, write_msr,
+    ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT, UNCACHED,
+    USER, WRITABLE, WRITE_COMBINING, entry as table_entry, leaf, root_table, table, write_msr,
 };
 use crate::arch::Caching;
 
@@ -161,8 +160,6 @@ const STAR: u32 = 0xc000_0081;
 const LSTAR: u32 = 0xc000_0082;
 const CSTAR: u32 = 0xc000_0083;
 const FMASK: u32 = 0xc000_0084;
-const SYSENTER_CS: u32 = 0x174;
-const EFER_SYSCALL: u64 = 1;
 /// Every flag a program may set, and the interrupt flag.
 const CLEARED_FLAGS: u64 = 0x0025_7fd5;
 /// `sysretq` takes the stack segment 8 above this selector and the code
@@ -171,20 +168,19 @@ const RETURN_SEGMENTS: u64 = USER_DATA - 8;
 const _: () = assert!(USER_CODE == RETURN_SEGMENTS + 16);
 const STUB_SIZE: u64 = 32;
 
-/// Opens `syscall`, the only way a program calls the kernel but in a
-/// `selftest` boot (`open_interrupt_calls`), on this CPU,
-/// `cpu`, whose stub finds the CPU's entry stack from its own address, so no
-/// `swapgs` is needed. No program can run 32-bit code, as no segment holds
-/// any, but its `syscall` would come to the same stub, and `sysenter` faults.
-pub(super) fn open_syscalls(cpu: usize) {
+/// Sets where `syscall` enters the kernel on this CPU, `cpu`; EFER opens it
+/// ([`super::state`]). It is the only way a program calls the kernel but in a
+/// `selftest` boot (`open_interrupt_calls`). The stub of a CPU finds the CPU's
+/// entry stack from its own address, so no `swapgs` is needed. No program can
+/// run 32-bit code, as no segment holds any, but its `syscall` would come to
+/// the same stub.
+pub(super) fn set_syscall_entry(cpu: usize) {
     let stubs = (&raw const adkos_syscall_stubs).addr() as u64;
     let stub = stubs.saturating_add((cpu as u64).saturating_mul(STUB_SIZE));
     write_msr(STAR, RETURN_SEGMENTS << 48 | u64::from(KERNEL_CODE) << 32);
     write_msr(LSTAR, stub);
     write_msr(CSTAR, stub);
     write_msr(FMASK, CLEARED_FLAGS);
-    write_msr(SYSENTER_CS, 0);
-    write_msr(EFER, read_msr(EFER) | EFER_SYSCALL);
 }
 
 /// The page tables of a process: `full` maps the whole kernel half too and
@@ -197,7 +193,9 @@ pub struct Roots {
     user: u64,
 }
 
-/// Loads the roots of a process, or the kernel root for `None`.
+/// Loads the roots of a process, or the kernel root for `None`, and clears the
+/// segment registers with them: programs may load those, and no entry or exit
+/// of the kernel saves them, so the next program would read what this one left.
 pub(super) fn set_root(roots: Option<Roots>) {
     let roots = roots.unwrap_or(Roots {
         full: KERNEL_ROOT.load(Ordering::Relaxed),
@@ -207,8 +205,19 @@ pub(super) fn set_root(roots: Option<Roots>) {
     let entry_root = if roots.user == 0 { 0 } else { root };
     set_entry_roots(entry_root, roots.user);
     if root_table() != root {
-        // SAFETY: every root shares the kernel half, so the running code stays mapped.
-        unsafe { core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
+        // SAFETY: every root shares the kernel half, so the running code stays mapped; 64-bit code ignores `ds` and `es`, and the kernel uses neither `fs` nor `gs`.
+        unsafe {
+            core::arch::asm!(
+                "mov cr3, {root}",
+                "mov ds, {null:x}",
+                "mov es, {null:x}",
+                "mov fs, {null:x}",
+                "mov gs, {null:x}",
+                root = in(reg) root,
+                null = in(reg) 0_u64,
+                options(nostack, preserves_flags),
+            );
+        }
         if root != KERNEL_ROOT.load(Ordering::Relaxed) {
             let cleared = super::speculation::barrier();
             super::speculation::note_switch(cleared);

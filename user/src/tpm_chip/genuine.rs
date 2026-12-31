@@ -3,18 +3,18 @@
 //!
 //! Attack: `fuzz tpm_responses`, `mutants user/src/tpm_chip/genuine.rs`
 
-use alloc::vec::Vec;
-
+use adkos_crypto::Secret;
 use adkos_gpt::installed::Mode;
-use adkos_tpm::{Hash, endorsement, genuine, manufacturers};
+use adkos_tpm::endorsement::{self, Certifier, Creation};
+use adkos_tpm::{Hash, genuine, manufacturers};
 
 use super::{Failure, TpmChip};
 use crate::chip::Pinned;
 use crate::tpm::{self, Device};
 use crate::volume_desk::Machine;
 
-/// The TPM did not give back a credential made for its endorsement key and
-/// the storage primary, so the primary is not the one in that TPM.
+/// The TPM did not certify, with a key sent to its endorsement key alone, that
+/// it created the storage primary, so the primary may not be in that TPM.
 const NOT_GENUINE: Failure = "tpm not genuine";
 /// The TPM refused to create its endorsement key, or answered another one.
 const NO_ENDORSEMENT_KEY: Failure = "no endorsement key";
@@ -28,8 +28,8 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
     /// [`Self::prove_with_endorsement`]), in the boot's `mode`.
     pub(super) fn proved_primary(&mut self, hash: Hash, mode: Mode) -> Result<Pinned, Failure> {
         let profile = self.profile(hash)?;
-        let primary = self.primary(profile)?;
-        let proved = self.prove_with_endorsement(&primary, mode);
+        let (primary, answer) = self.created_primary(profile)?;
+        let proved = self.prove_with_endorsement(&primary, &answer, mode);
         self.device.flush(primary.handle);
         proved.map(|()| Pinned {
             profile,
@@ -37,7 +37,7 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         })
     }
 
-    /// Proves that `primary` lives in the TPM that holds the endorsement
+    /// Proves that `primary`, which `created` answered, lives in the TPM that holds the endorsement
     /// key, and, for a TPM that may be a chip of its own, that the key is a
     /// manufacturer's, as [`tpm::verdict`] requires in `mode`. A firmware
     /// TPM, which has no bus to answer for it on, is not asked for the key's
@@ -46,6 +46,7 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
     fn prove_with_endorsement(
         &mut self,
         primary: &adkos_tpm::Primary,
+        created: &[u8],
         mode: Mode,
     ) -> Result<(), Failure> {
         let answer = self.call(&endorsement::endorsement_key())?;
@@ -55,7 +56,7 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         let proved = match endorsement::endorsement_primary(&answer) {
             Ok(key) => self
                 .check_endorsement(&key, mode)
-                .and_then(|()| self.activate(primary, &key)),
+                .and_then(|()| self.certify(primary, created, &key)),
             Err(_) => self.judge(mode, Err(NO_ENDORSEMENT_KEY)),
         };
         self.device.flush(handle);
@@ -98,60 +99,80 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         }
     }
 
-    /// Makes a random credential for the endorsement key `key`, bound to
-    /// `primary`'s name, and checks that the TPM gives it back.
-    fn activate(
+    /// Has the TPM certify, with a random key wrapped to the endorsement key
+    /// `key`, that it created `primary`, which `created` answered.
+    fn certify(
         &mut self,
         primary: &adkos_tpm::Primary,
+        created: &[u8],
         key: &adkos_tpm::Primary,
     ) -> Result<(), Failure> {
-        let credential = self.fresh_secret::<32>()?;
-        let (id_object, secret) = self.make_credential(key, &primary.name, credential.expose())?;
-        let nonce = self.nonce(Hash::Sha256)?;
+        let creation = Creation::read(created).map_err(|_| NOT_GENUINE)?;
+        let hmac_key = self.fresh_secret::<32>()?;
+        let certifier = self.certifier(key, &hmac_key)?;
         let session = self.endorsement_session()?;
-        let command = endorsement::activate_credential(
-            primary.handle,
-            (key.handle, session),
-            &nonce,
-            (&id_object, &secret),
-        );
-        let answer = self.call(&command);
+        let loaded = self.load_certifier(&certifier, key.handle, session);
         self.device.flush(session);
-        match endorsement::activated(&answer?, credential.expose()) {
+        let loaded = loaded?;
+        let answer = self.call(&creation.certify(loaded, primary.handle));
+        self.device.flush(loaded);
+        match endorsement::certified(&answer?, hmac_key.expose(), &primary.name) {
             Ok(true) => Ok(()),
             Ok(false) | Err(_) => Err(NOT_GENUINE),
         }
     }
 
-    /// A credential for the endorsement key `key`, drawing the ephemeral
+    /// `hmac_key` wrapped to the endorsement key `key`, drawing the ephemeral
     /// secret again in the rare case that it is not below the group order.
-    fn make_credential(
+    fn certifier(
         &self,
         key: &adkos_tpm::Primary,
-        name: &[u8],
-        credential: &[u8],
-    ) -> Result<(Vec<u8>, Vec<u8>), Failure> {
+        hmac_key: &Secret<[u8; 32]>,
+    ) -> Result<Certifier, Failure> {
+        let blind = self.fresh_secret::<32>()?;
         for _ in 0..4 {
             let ephemeral = self.fresh_secret::<32>()?;
-            if let Some(made) =
-                endorsement::make_credential(&key.point, ephemeral.expose(), name, credential)
-            {
-                return Ok(made);
+            let certifier = Certifier::new(
+                &key.point,
+                ephemeral.expose(),
+                hmac_key.expose(),
+                blind.expose(),
+            );
+            if let Some(certifier) = certifier {
+                return Ok(certifier);
             }
         }
         Err(NOT_GENUINE)
     }
 
-    /// A policy session that has run `PolicySecret` with the endorsement
-    /// hierarchy's empty auth value, as the endorsement key's policy needs.
+    /// Imports `certifier` under the endorsement key at `key` and loads it,
+    /// both through `session`, whose policy each of them uses up.
+    fn load_certifier(
+        &mut self,
+        certifier: &Certifier,
+        key: u32,
+        session: u32,
+    ) -> Result<u32, Failure> {
+        let nonce = self.nonce(Hash::Sha256)?;
+        self.allow_endorsement(session)?;
+        let imported = self.call(&certifier.import(key, session, &nonce))?;
+        let load = certifier
+            .load(&imported, key, session, &nonce)
+            .map_err(|_| NOT_GENUINE)?;
+        self.allow_endorsement(session)?;
+        adkos_tpm::handle(&self.call(&load)?).map_err(|_| NOT_GENUINE)
+    }
+
+    /// A policy session for the endorsement key.
     fn endorsement_session(&mut self) -> Result<u32, Failure> {
         let nonce = self.nonce(Hash::Sha256)?;
-        let session = self.handle(&endorsement::endorsement_session(&nonce))?;
-        let policy = self.call(&endorsement::policy_endorsement(session));
-        let policy = policy.and_then(|answer| adkos_tpm::done(&answer).map_err(|_| NOT_GENUINE));
-        if policy.is_err() {
-            self.device.flush(session);
-        }
-        policy.map(|()| session)
+        self.handle(&endorsement::endorsement_session(&nonce))
+    }
+
+    /// Runs `PolicySecret` with the endorsement hierarchy's empty auth value
+    /// in `session`, which the endorsement key's policy needs for each use.
+    fn allow_endorsement(&mut self, session: u32) -> Result<(), Failure> {
+        let answer = self.call(&endorsement::policy_endorsement(session))?;
+        adkos_tpm::done(&answer).map_err(|_| NOT_GENUINE)
     }
 }

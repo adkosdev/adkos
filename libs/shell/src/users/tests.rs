@@ -42,6 +42,8 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
         "ls proc",
         "get ~/notes",
         "new users",
+        "ls user",
+        "ls user | where state = locked",
         "help user",
         "help user ana",
     ] {
@@ -67,7 +69,7 @@ fn a_line_it_cannot_take_says_what_to_type() {
         ("lock user ana | count", Refused::NotHere("|")),
         ("rm user ana > a.txt", Refused::NotHere("> file")),
         ("stop user ana", Refused::NotBuilt),
-        ("ls user", Refused::NotBuilt),
+        ("get user ana", Refused::NotBuilt),
         ("lock user ana --dry", Refused::NotHere("--dry or --force")),
         (
             "unlock user ana --force",
@@ -114,6 +116,7 @@ fn only_the_verb_the_name_and_a_known_word_are_shown() {
         ("new user ana recovery", "new user ana recovery"),
         ("unlock user ana hunter2", "unlock user ana"),
         ("unlock user password=hunter2", "unlock user"),
+        ("ls user | where name = hunter2", "ls user"),
         ("rm user", "rm user"),
         ("rm user a\u{1b}b", "rm user"),
         ("unlock usr ana hunter2", "unlock usr ana"),
@@ -167,7 +170,7 @@ fn a_refusal_says_what_to_type() {
         (Refused::NotHere("|"), "| does not go with a user"),
         (
             Refused::NotBuilt,
-            "only new, unlock, lock, set and rm on a user are built",
+            "only ls, new, unlock, lock, set and rm on a user are built",
         ),
         (
             Refused::Name,
@@ -179,6 +182,6 @@ fn a_refusal_says_what_to_type() {
     assert!(
         Refused::Unknown
             .to_string()
-            .starts_with("a user takes new, unlock")
+            .contains("a user takes new, unlock")
     );
 }

@@ -6,6 +6,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -16,6 +19,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 15;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -63,18 +75,6 @@ impl wire::Wire<'_> for Kind {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Kind {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Battery,
-            2 => Self::Ups,
-            3 => Self::Usb,
-            _ => Self::Mains,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Charge {
@@ -116,17 +116,6 @@ impl wire::Wire<'_> for Charge {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Charge {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Charging,
-            2 => Self::Discharging,
-            _ => Self::Idle,
-        }
     }
 }
 
@@ -174,17 +163,6 @@ impl wire::Wire<'_> for Level {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Level {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Low,
-            2 => Self::Critical,
-            _ => Self::Fine,
-        }
     }
 }
 
@@ -334,26 +312,6 @@ impl wire::Wire<'_> for Status {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Status {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            online: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            charge: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            level: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            percent: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            minutes: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            milliwatts: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            milliwatts_most: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            full: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            full_when_new: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            cycles: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            charges_to: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -398,17 +356,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Unsupported,
-            2 => Self::Failed,
-            _ => Self::Refused,
-        }
-    }
-}
-
 ///
 /// Fails with [`Failure`].
 pub const STATUS: u32 = 3;
@@ -419,13 +366,6 @@ pub const STATUS: u32 = 3;
 pub struct StatusRequest;
 
 wire::empty!(StatusRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StatusRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`STATUS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -453,15 +393,6 @@ impl wire::Wire<'_> for StatusResponse {
         Ok(Self {
             status: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StatusResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            status: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -496,15 +427,6 @@ impl wire::Wire<'_> for ChangedEvent {
         Ok(Self {
             status: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            status: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -544,15 +466,6 @@ impl wire::Wire<'_> for ChargeToRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ChargeToRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            percent: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`CHARGE_TO`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -579,15 +492,6 @@ impl wire::Wire<'_> for ChargeToResponse {
         Ok(Self {
             percent: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ChargeToResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            percent: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -627,28 +531,12 @@ impl wire::Wire<'_> for CutRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for CutRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            after: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`CUT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct CutResponse;
 
 wire::empty!(CutResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for CutResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -706,17 +594,6 @@ impl Request {
             Self::Status(body) => wire::message(header, body, level, bytes, handles),
             Self::ChargeTo(body) => wire::message(header, body, level, bytes, handles),
             Self::Cut(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::ChargeTo(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Cut(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Status(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -796,13 +673,6 @@ impl Event {
         match self {
             Self::Changed(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

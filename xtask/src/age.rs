@@ -254,7 +254,7 @@ fn published((name, version): &Crate) -> Result<u64> {
 
 /// The seconds since 1970 of an RFC 3339 UTC time such as
 /// `2026-11-30T12:34:56.789Z`.
-fn seconds(time: &str) -> Option<u64> {
+pub(crate) fn seconds(time: &str) -> Option<u64> {
     let clock = time.get(11..19)?;
     let mut parts = clock.split(':').map(|part| part.parse::<u64>().ok());
     let (hours, minutes, seconds) = (parts.next()??, parts.next()??, parts.next()??);

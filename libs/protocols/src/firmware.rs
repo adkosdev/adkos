@@ -14,6 +14,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -24,6 +27,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 28;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_NAME: usize = 64;
 
@@ -74,17 +86,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Missing,
-            2 => Self::Busy,
-            _ => Self::Refused,
-        }
-    }
-}
-
 /// Lends an image, `length` bytes from the start of `image`, by its name
 /// in the manifest, which is not a path. A driver asks again after each
 /// reset. The copy lent once is kept until the package changes or the
@@ -99,6 +100,8 @@ pub const LOAD: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct LoadRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
 }
 
@@ -121,15 +124,6 @@ impl<'a> wire::Wire<'a> for LoadRequest<'a> {
         Ok(Self {
             name: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for LoadRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -169,16 +163,6 @@ impl wire::Wire<'_> for LoadResponse {
             image: wire::Wire::decode(decoder)?,
             length: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LoadResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            image: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            length: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -231,13 +215,6 @@ impl<'a> Request<'a> {
         match self {
             Self::Load(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self::Load(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

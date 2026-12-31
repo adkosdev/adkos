@@ -16,6 +16,10 @@ impl Timer for Arch {
         clock::milliseconds()
     }
 
+    fn milliseconds_between(start: u64, end: u64) -> Option<u64> {
+        clock::milliseconds_between(start, end)
+    }
+
     fn ticks() -> u64 {
         apic::ticks()
     }

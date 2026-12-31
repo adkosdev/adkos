@@ -24,6 +24,7 @@ mod processor;
 mod serial;
 mod smp;
 mod speculation;
+mod state;
 mod steal;
 mod timer;
 mod trampoline;
@@ -33,10 +34,11 @@ mod user;
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count};
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use adkos_kernel::cores::MAX_CPUS;
-use adkos_kernel::process::GrantedPort;
+use adkos_kernel::process::{GrantedPort, call};
 use adkos_kernel::{Fault, Use};
 pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, message_address, start_timer,
@@ -51,9 +53,13 @@ pub use smp::start_processors;
 pub use speculation::{
     barrier_costs, left_open as speculation_left_open, report_line as speculation, switches,
 };
+pub use state::state_left;
 pub use steal::start as start_stolen_time;
 pub use tsc::rate as counter_rate;
 pub use user::{LARGE, PAGE};
+
+/// The system calls only `x86_64` has: port I/O.
+pub const OWN_CALLS: Range<u64> = call::PORT_IN..call::PORT_OUT + 1;
 
 /// `x86_64`, the architecture the kernel is built for: the type that
 /// implements the traits of [`crate::arch`] it has so far.
@@ -98,25 +104,10 @@ const ALIGNMENT_FLAG: u64 = 1 << 18;
 
 const CPU_INDEX: u32 = 0xc000_0102;
 
-/// CR0.EM: x87, MMX and SSE instructions fault, since no register state
-/// of them is saved or cleared between processes.
-const EMULATE_FLOATING_POINT: u64 = 1 << 2;
-/// CR0.MP, cleared as the manual asks when CR0.EM says there is no FPU.
-const MONITOR_COPROCESSOR: u64 = 1 << 1;
-const CR4_PCE: u64 = 1 << 8;
-/// CR4.OSFXSR and CR4.OSXMMEXCPT: SSE instructions run.
-const CR4_SSE: u64 = 0b11 << 9;
-/// CR4.FSGSBASE: programs read and write their FS and GS bases, which the
-/// kernel does not keep per process.
-const CR4_FSGSBASE: u64 = 1 << 16;
-/// CR4.OSXSAVE: `XGETBV` and the AVX instructions run.
-const CR4_OSXSAVE: u64 = 1 << 18;
-/// CR4.PKE: programs read and write the PKRU register, which the kernel
-/// does not keep per process.
-const CR4_PKE: u64 = 1 << 22;
-/// Every CR4 bit that would give programs state the kernel neither saves
-/// nor clears between processes.
-const CR4_PER_PROCESS_STATE: u64 = CR4_SSE | CR4_FSGSBASE | CR4_OSXSAVE | CR4_PKE;
+/// CR4.PAE, which 64-bit code needs.
+const CR4_PAE: u64 = 1 << 5;
+/// CR4.MCE: a machine check raises an exception instead of shutting the CPU down.
+const CR4_MCE: u64 = 1 << 6;
 const CR4_UMIP: u64 = 1 << 11;
 const CR4_SMEP: u64 = 1 << 20;
 const CR4_SMAP: u64 = 1 << 21;
@@ -132,9 +123,8 @@ fn init(physical_offset: u64) {
     PHYSICAL_OFFSET.store(physical_offset, Ordering::Relaxed);
     gdt::load(0);
     write_msr(CPU_INDEX, 0);
-    set_page_attributes();
     interrupts::load();
-    user::open_syscalls(0);
+    user::set_syscall_entry(0);
     unmap_lower_half(physical_offset);
     KERNEL_ROOT.store(root_table(), Ordering::Relaxed);
     HAS_RDRAND.store(__cpuid(1).ecx & RDRAND != 0, Ordering::Relaxed);
@@ -150,45 +140,16 @@ fn init(physical_offset: u64) {
     let _ = protect();
 }
 
+/// Sets this CPU's state to what the kernel needs, whatever the firmware left.
 /// False if this CPU cannot apply the boot processor's mitigations.
 #[must_use]
 fn protect() -> bool {
-    let features = (__cpuid(0).eax >= 7).then(|| __cpuid_count(7, 0));
-    let wanted = features.map_or(0, |leaf| {
-        [
-            (leaf.ebx, 1 << 7, CR4_SMEP),
-            (leaf.ebx, 1 << 20, CR4_SMAP),
-            (leaf.ecx, 1 << 2, CR4_UMIP),
-        ]
-        .iter()
-        .filter(|(register, bit, _)| register & bit != 0)
-        .fold(0, |flags, (_, _, flag)| flags | flag)
-    });
-    let cr4 = (control_register_4() & !(CR4_PCE | CR4_PER_PROCESS_STATE)) | wanted;
-    let cr0 = (control_register_0() & !MONITOR_COPROCESSOR) | EMULATE_FLOATING_POINT;
-    // SAFETY: only protections that the CPU reports are enabled, the kernel never touches user pages through user addresses, a clear PCE only makes `rdpmc` fault in user mode, and the kernel is built without x87, MMX or SSE code and never reads its FS or GS base or PKRU, so turning those off only makes them fault in user mode.
-    unsafe {
-        asm!("mov cr4, {}", "mov cr0, {}", in(reg) cr4, in(reg) cr0, options(nomem, nostack, preserves_flags));
-    }
+    state::set();
     speculation::apply()
 }
 
-fn control_register_0() -> u64 {
-    let cr0: u64;
-    // SAFETY: reading CR0 has no side effects.
-    unsafe { asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags)) };
-    cr0
-}
-
-fn control_register_4() -> u64 {
-    let cr4: u64;
-    // SAFETY: reading CR4 has no side effects.
-    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
-    cr4
-}
-
 pub fn protections() -> [(&'static str, bool); 4] {
-    let cr4 = control_register_4();
+    let cr4 = state::Register::Cr4.read();
     [
         ("nx", read_msr(EFER) & NO_EXECUTE_ENABLE != 0),
         ("smep", cr4 & CR4_SMEP != 0),
@@ -202,7 +163,7 @@ pub fn protections() -> [(&'static str, bool); 4] {
 /// physical window. It only reads the tables.
 fn read_only(start: u64, end: u64) -> bool {
     let first = start & !(PAGE - 1);
-    control_register_0() & WRITE_PROTECT != 0
+    state::Register::Cr0.read() & WRITE_PROTECT != 0
         && start < end
         && (first..end).step_by(PAGE as usize).all(|page| {
             read_only_frame(page)
@@ -499,12 +460,6 @@ fn map_registers(
     allocate: impl FnMut() -> Option<u64>,
 ) -> bool {
     map_device_page(virtual_address, physical, UNCACHED, allocate)
-}
-
-/// Loads [`PAGE_ATTRIBUTES`]; every CPU must, before it touches a
-/// write-combining page, so that they agree.
-pub(super) fn set_page_attributes() {
-    write_msr(PAGE_ATTRIBUTE_TABLE, PAGE_ATTRIBUTES);
 }
 
 /// Maps a page of the firmware's framebuffer write-combining, as `display`

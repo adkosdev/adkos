@@ -3,6 +3,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -13,6 +16,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 0xf000_0000;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 1;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 2;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_NAME: usize = 8;
 
@@ -70,17 +82,6 @@ impl wire::Wire<'_> for Kind {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Kind {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, level >= 2]) {
-            1 => Self::Directory,
-            2 => Self::Link,
-            _ => Self::File,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Flags(pub u16);
 
@@ -130,17 +131,6 @@ impl wire::Wire<'_> for Flags {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Flags {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self(
-            <u16 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
-                & Self::ALL.0
-                & !Self::later(level).0,
-        )
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -181,16 +171,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Denied,
-            _ => Self::Missing,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Point {
@@ -226,16 +206,6 @@ impl wire::Wire<'_> for Point {
             x: wire::Wire::decode(decoder)?,
             y: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Point {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            x: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            y: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -332,32 +302,12 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Entry<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            flags: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            weight: if level >= 2 {
-                wire::arbitrary::Arbitrary::arbitrary(source, level)
-            } else {
-                <f32>::default()
-            },
-            origin: if level >= 2 {
-                wire::arbitrary::Arbitrary::arbitrary(source, level)
-            } else {
-                <Option<Point>>::default()
-            },
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Target<'a> {
     Point(Point),
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     #[deprecated(note = "since level 2: use `Raw` instead")]
     Name(wire::Text<'a, MAX_NAME>),
     Raw(wire::Bytes<'a, 4>),
@@ -398,17 +348,6 @@ impl<'a> wire::Wire<'a> for Target<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Target<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, level >= 2]) {
-            1 => Self::Name(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Raw(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Point(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Shape {
@@ -439,13 +378,6 @@ impl wire::Wire<'_> for Shape {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Shape {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Dot(wire::arbitrary::Arbitrary::arbitrary(source, level))
-    }
-}
-
 ///
 /// Fails with [`Failure`].
 pub const LIST: u32 = 1;
@@ -454,6 +386,8 @@ pub const LIST: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ListRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_NAME>,
     pub limit: u8,
 }
@@ -489,16 +423,6 @@ impl<'a> wire::Wire<'a> for ListRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ListRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            limit: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -528,15 +452,6 @@ impl<'a> wire::Wire<'a> for ListResponse<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ListResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            entries: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 pub const LEND: u32 = 2;
 
 /// The request of [`LEND`].
@@ -545,7 +460,7 @@ pub const LEND: u32 = 2;
 pub struct LendRequest {
     pub memory: wire::Handle<wire::kind::Memory>,
     pub spare: Option<wire::Handle<Endpoint>>,
-    pub other: wire::Handle<crate::file::Endpoint>,
+    pub other: wire::Handle<crate::echo::Endpoint>,
 }
 
 impl LendRequest {
@@ -565,7 +480,7 @@ impl LendRequest {
 
     /// Sets `other`.
     #[must_use]
-    pub const fn with_other(mut self, other: wire::Handle<crate::file::Endpoint>) -> Self {
+    pub const fn with_other(mut self, other: wire::Handle<crate::echo::Endpoint>) -> Self {
         self.other = other;
         self
     }
@@ -588,17 +503,6 @@ impl wire::Wire<'_> for LendRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LendRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            spare: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            other: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[deprecated(note = "since level 3: kept only for older programs")]
 pub const CLOSE: u32 = 3;
 
@@ -609,13 +513,6 @@ pub const CLOSE: u32 = 3;
 pub struct CloseRequest;
 
 wire::empty!(CloseRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for CloseRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 #[deprecated(note = "since level 3: use `LIST` instead")]
 pub const AIM: u32 = 4;
@@ -634,6 +531,7 @@ pub struct AimRequest<'a> {
     pub big: i64,
     #[deprecated(note = "since level 3: kept only for older programs")]
     pub tiny: u16,
+    pub only: Option<bool>,
 }
 
 impl<'a> AimRequest<'a> {
@@ -693,6 +591,13 @@ impl<'a> AimRequest<'a> {
         self.tiny = tiny;
         self
     }
+
+    /// Sets `only`.
+    #[must_use]
+    pub const fn with_only(mut self, only: Option<bool>) -> Self {
+        self.only = only;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for AimRequest<'a> {
@@ -705,6 +610,11 @@ impl<'a> wire::Wire<'a> for AimRequest<'a> {
         wire::Wire::encode(&self.mid, encoder)?;
         wire::Wire::encode(&self.big, encoder)?;
         wire::Wire::encode(&self.tiny, encoder)?;
+        if encoder.level() >= 3 {
+            wire::Wire::encode(&self.only, encoder)?;
+        } else {
+            encoder.leave_out(&self.only)?;
+        }
         Ok(())
     }
 
@@ -718,23 +628,12 @@ impl<'a> wire::Wire<'a> for AimRequest<'a> {
             mid: wire::Wire::decode(decoder)?,
             big: wire::Wire::decode(decoder)?,
             tiny: wire::Wire::decode(decoder)?,
+            only: if decoder.level() >= 3 {
+                wire::Wire::decode(decoder)?
+            } else {
+                <Option<bool>>::default()
+            },
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for AimRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            target: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            shape: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            scale: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            ok: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            small: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            mid: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            big: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            tiny: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -745,13 +644,6 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for AimRequest<'a> {
 pub struct AimResponse;
 
 wire::empty!(AimResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for AimResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 pub const MOVED: u32 = 5;
 
@@ -781,15 +673,6 @@ impl wire::Wire<'_> for MovedEvent {
         Ok(Self {
             to: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for MovedEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            to: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -823,15 +706,6 @@ impl<'a> wire::Wire<'a> for RenamedEvent<'a> {
         Ok(Self {
             name: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for RenamedEvent<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -869,6 +743,9 @@ impl<'a> Request<'a> {
         if header.protocol != PROTOCOL || header.kind != wire::Kind::Request {
             return Err(wire::Error::Header);
         }
+        if level < FLOOR {
+            return Err(wire::Error::Level);
+        }
         match header.method {
             LIST => wire::decode(body, handles, level).map(Self::List),
             LEND => wire::decode(body, handles, level).map(Self::Lend),
@@ -902,18 +779,6 @@ impl<'a> Request<'a> {
                 }
                 wire::message(header, body, level, bytes, handles)
             }
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, level >= 2]) {
-            1 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Close(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Aim(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -999,16 +864,6 @@ impl<'a> Event<'a> {
                 }
                 wire::message(header, body, level, bytes, handles)
             }
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Event<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, level >= 3]) {
-            1 => Self::Renamed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Moved(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -1170,7 +1025,7 @@ mod tests {
             let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
             assert_eq!(
                 Request::decode(&header, body, &handles[..count], SINCE),
-                Err(wire::Error::Method)
+                Err(wire::Error::Level)
             );
         }
     }
@@ -1254,7 +1109,7 @@ mod tests {
             LendRequest::default()
                 .with_memory(<wire::Handle<wire::kind::Memory>>::default())
                 .with_spare(<Option<wire::Handle<Endpoint>>>::default())
-                .with_other(<wire::Handle<crate::file::Endpoint>>::default()),
+                .with_other(<wire::Handle<crate::echo::Endpoint>>::default()),
             LendRequest::default()
         );
         assert_eq!(
@@ -1266,7 +1121,8 @@ mod tests {
                 .with_small(<i8>::default())
                 .with_mid(<i16>::default())
                 .with_big(<i64>::default())
-                .with_tiny(<u16>::default()),
+                .with_tiny(<u16>::default())
+                .with_only(<Option<bool>>::default()),
             AimRequest::default()
         );
         assert_eq!(

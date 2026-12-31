@@ -147,6 +147,10 @@ fn a_time_within_the_margin_or_a_fixed_check_is_not_worse() {
     assert!(!change("totals", "time-ms", "1000", "1250").is_worse());
     assert!(!change("checks", "heap", "failed", "ok").is_worse());
     assert!(!change("totals", "failed", "2", "1").is_worse());
+    assert!(change("boots", "failed", "0", "1").is_worse());
+    assert!(change("boots", "not-ready", "1", "2").is_worse());
+    assert!(!change("boots", "not-ready", "2", "2").is_worse());
+    assert!(!change("boots", "total-ready", "1", "9").is_worse());
     assert!(!change("header", "commit", "1", "999").is_worse());
 }
 
@@ -642,6 +646,8 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
         adkos: process 4 says adkos: lock cycles user-mode calls=1 wait=1 hold=1\n\
         adkos: lock cycles user-mode calls=900 wait=min:30,avg:40,p90:90,max:900,near:1/10,p99:90,slow:2.0% hold=min:500,avg:700,p90:2000,max:9000,near:1/10,p99:2000,slow:1.5% allocations=min:2,avg:2,p90:2,max:3,near:10/10,p99:4,slow:0.0%\n\
         adkos: lock cycles stress calls=5000 wait=min:30,avg:300,p90:4000,max:20000,near:1/10,p99:4000,slow:12.0% hold=min:400,avg:650,p90:1800,max:7000,near:1/10,p99:1800,slow:0.9% allocations=none wake-here=none wake-elsewhere=min:9,avg:9,p90:9,max:9,near:1/1,p99:9,slow:0.0%\n\
+        adkos: process 4 says adkos: loader to kernel ms=1\n\
+        adkos: firmware ms=8200\nadkos: loader to kernel ms=300\nadkos: loader to hardware ms=700\nadkos: loader to drivers ms=2900\n\
         adkos: time threads ms=40\nadkos: time user-mode ms=120\nadkos: time drivers ms=900\n\
         adkos: process 4 says adkos: time stress ms=1\n\
         adkos: process 4 says adkos: memory free=1 KiB\n\
@@ -656,6 +662,10 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
             ("tsc-reported", String::from("cpuid-15:2002000000")),
             ("tsc-measured", String::from("loader:2000000000")),
             ("tsc-difference-ppm", String::from("1000")),
+            ("firmware-ms", String::from("8200")),
+            ("loader-to-kernel-ms", String::from("300")),
+            ("loader-to-hardware-ms", String::from("700")),
+            ("loader-to-drivers-ms", String::from("2900")),
             ("threads-ms", String::from("40")),
             ("user-mode-ms", String::from("120")),
             ("drivers-ms", String::from("900")),
@@ -763,6 +773,20 @@ fn reads_round_trip_times_only_from_pings_and_pongs_processes() {
 }
 
 #[test]
+fn only_the_wake_checks_sleeper_says_how_late_it_woke() {
+    let said = "stress wakes tries=298 slowest-ns=41000000 late-ns=min:1,avg:2\n";
+    assert_eq!(
+        wakes(&format!("adkos: process 20 says {said}")),
+        [
+            ("busy-wake-ns", String::from("min:1,avg:2")),
+            ("busy-wake-slowest-ns", String::from("41000000")),
+            ("busy-wake-tries", String::from("298")),
+        ]
+    );
+    assert!(wakes(&format!("adkos: process 21 says {said}")).is_empty());
+}
+
+#[test]
 fn leaves_out_what_the_kernel_did_not_log() {
     assert!(timing("").is_empty());
     let log = "adkos: memory usable=8000 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n";
@@ -788,6 +812,31 @@ fn more_memory_used_by_the_base_is_worse() {
         .map(|change| change.key)
         .collect();
     assert_eq!(worse, ["base-used-kib"]);
+}
+
+#[test]
+fn tells_where_the_tpm_is_as_far_as_it_can() {
+    let intel = Some("INTC");
+    for vendor in [None, Some("IFX"), intel] {
+        assert_eq!(tpm_place("fifo", vendor), Some("chip"));
+        assert_eq!(tpm_place("crb-acpi", vendor), Some("processor"));
+        assert_eq!(tpm_place("none", vendor), None);
+    }
+    assert_eq!(tpm_place("crb", intel), Some("processor, by its vendor"));
+    assert_eq!(tpm_place("crb", Some("IFX")), Some("chip or processor"));
+    assert_eq!(tpm_place("crb", None), Some("chip or processor"));
+}
+
+#[test]
+fn tells_how_the_memory_corrects_errors() {
+    let log = "adkos: process 4 says adkos: ecc array=none modules=9 wider=9\n\
+        adkos: ecc array=multi-bit modules=2 wider=1\n";
+    let expected = [("ecc", "multi-bit"), ("ecc-modules", "1/2")];
+    let expected = expected.map(|(key, value)| (key, String::from(value)));
+    assert_eq!(memory(log), expected);
+    let untold = [("ecc", String::from("untold"))];
+    assert_eq!(memory("adkos: ecc array=untold\n"), untold);
+    assert_eq!(memory("adkos: idle\n"), []);
 }
 
 #[test]
@@ -1283,44 +1332,71 @@ const CRASH_LOG: &str = "adkos: process 26 killed page-fault address=0x0 stack=0
 
 #[test]
 fn a_crashed_driver_counts_only_once_it_is_back_with_its_stick_and_alone() {
-    let proven = crash(CRASH_LOG, "26", true);
+    let proven = crash(CRASH_LOG, "26", 1, true);
     assert!(proven.starts_with("attack: "));
-    assert!(crash("", "26", true).starts_with("untested: "));
-    assert!(crash(CRASH_LOG, "17", true).starts_with("untested: "));
-    assert!(crash(CRASH_LOG, "2", true).starts_with("untested: "));
-    assert!(crash(CRASH_LOG, "26", false).starts_with("failed: "));
+    assert!(crash("", "26", 1, true).starts_with("untested: "));
+    assert!(crash(CRASH_LOG, "17", 1, true).starts_with("untested: "));
+    assert!(crash(CRASH_LOG, "2", 1, true).starts_with("untested: "));
+    assert!(crash(CRASH_LOG, "26", 1, false).starts_with("failed: "));
     let gone = CRASH_LOG.replace("restarted 1 of 3", "says restarted 1 of 3");
-    assert!(crash(&gone, "26", true).starts_with("failed: "));
+    assert!(crash(&gone, "26", 1, true).starts_with("failed: "));
     let other = format!("{CRASH_LOG}adkos: process 8 killed page-fault address=0x0 stack=0x70\n");
-    assert!(crash(&other, "26", true).starts_with("failed: another"));
+    assert!(crash(&other, "26", 1, true).starts_with("failed: another"));
     let twice = format!("{CRASH_LOG}{CRASH_LOG}");
-    assert!(crash(&twice, "26", true).starts_with("failed: xhci crashed again"));
+    assert!(crash(&twice, "26", 1, true).starts_with("failed: xhci crashed again"));
     for harmless in [
         "adkos: process 11 exited code=0",
         "adkos: process 8 says adkos: process 9 killed page-fault",
     ] {
         let log = format!("{CRASH_LOG}{harmless}\n");
-        assert_eq!(crash(&log, "26", true), proven);
+        assert_eq!(crash(&log, "26", 1, true), proven);
     }
-    for value in [&proven[..], CRASH_FOLLOWS, NOT_CRASHED, NOT_SAVED, LOG_FULL] {
+    for value in [
+        &proven[..],
+        CRASH_FOLLOWS,
+        NOT_CRASHED,
+        NOT_SAVED,
+        LOG_FULL,
+        SERVICE_LOST,
+    ] {
         assert!(value.len() <= MAX_VALUE, "{value}");
     }
 }
 
 #[test]
 fn a_driver_is_back_only_when_it_tells_of_its_zone_after_the_restart() {
-    assert!(came_back(CRASH_LOG, "26"));
-    assert!(!came_back(CRASH_LOG, "6"));
+    assert!(came_back(CRASH_LOG, "26", 1));
+    assert!(!came_back(CRASH_LOG, "6", 1));
     let no_stick = CRASH_LOG.replace("reports zone sectors=32768", "found no reports zone");
-    assert!(came_back(&no_stick, "26"));
-    let outcome = crash(&no_stick, "26", false);
+    assert!(came_back(&no_stick, "26", 1));
+    let outcome = crash(&no_stick, "26", 1, false);
     assert_eq!(
         outcome,
         "failed: xhci came back from a crash without its stick"
     );
     let served_before = "adkos: process 26 says xhci reports zone sectors=32768\n\
         adkos: process 26 restarted 1 of 3\n";
-    assert!(!came_back(served_before, "26"));
+    assert!(!came_back(served_before, "26", 1));
+}
+
+#[test]
+fn a_driver_crashed_over_and_over_must_come_back_from_every_crash() {
+    let ten = CRASH_LOG.repeat(10);
+    let proven = crash(&ten, "26", 10, true);
+    assert!(proven.starts_with("attack: xhci crashed and came back 10 times"));
+    assert!(proven.len() <= MAX_VALUE, "{proven}");
+    assert!(came_back(&ten, "26", 10) && !came_back(&ten, "26", 11));
+    let last_gone = format!(
+        "{}{}",
+        CRASH_LOG.repeat(9),
+        CRASH_LOG.lines().next().unwrap()
+    );
+    assert!(!came_back(&last_gone, "26", 10));
+    assert_eq!(
+        crash(&last_gone, "26", 10, false),
+        "failed: xhci did not come back from a crash"
+    );
+    assert!(crash(&ten, "26", 9, true).starts_with("failed: xhci crashed again"));
 }
 
 #[test]
@@ -1361,4 +1437,18 @@ fn only_an_install_mode_that_was_allowed_can_be_lost() {
     assert!(!worse("strict=no", "strict=yes"));
     assert!(!worse("no-iommu=no", "strict=no"));
     assert!(!worse("strict=yes", "no-iommu=yes"));
+}
+
+#[test]
+fn only_the_kernels_last_tpm_line_says_that_the_firmware_lists_none() {
+    let none = "adkos: tpm interface=none table=no";
+    assert!(lists_no_tpm(&format!("adkos: idle\n{none}\nadkos: idle\n")));
+    assert!(!lists_no_tpm(&format!(
+        "{none}\nadkos: tpm interface=fifo control=0x1\n"
+    )));
+    assert!(!lists_no_tpm(
+        "adkos: tpm interface=none table=unreadable\n"
+    ));
+    assert!(!lists_no_tpm(&format!("adkos: process 9 says {none}\n")));
+    assert!(!lists_no_tpm(""));
 }

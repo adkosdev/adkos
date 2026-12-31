@@ -12,6 +12,7 @@ adkos-fs.workspace = true
 adkos-net.workspace = true
 adkos-protocols.workspace = true
 adkos-wire.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 adkos-crypto.workspace = true

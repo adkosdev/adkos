@@ -30,7 +30,7 @@ capsule manifest:
   [performance path](architecture.md#performance-path) exposes them through;
   until it exists no program reads them.
 - **Offers**: the protocols it serves.
-- **Resources**: pages, handles, messages and programs (the `Quota` that already
+- **Resources**: memory, handles, messages and programs (the `Quota` that already
   exists), a scheduling class (real time, interactive, normal, background or
   idle) and its own storage.
 - **Lifecycle**: on demand (started at the first connection to what it offers
@@ -162,7 +162,7 @@ record that the base never requires.
   (a kiosk has a device session without login). It holds the session's handles,
   applies the profile and starts capsules.
 - A **launcher** is an ordinary capsule with no privilege. It asks the session
-  to start a capsule through a `launch` protocol and never receives that
+  to start a capsule through the [`launch`](launch.md) protocol and never receives that
   capsule's handles. It places the windows of what it started, but cannot read
   their contents or their input; it sees a title and an icon. It may propose
   an object for the capsule it starts, but the session grants it only after the
@@ -176,15 +176,15 @@ record that the base never requires.
   isolation and the trusted path are security rather than a desktop; the
   desktop itself stays a capsule. The display driver is separate and serves
   the `Display` class.
-- Each capsule receives a surface handle. Buffers are lent shared memory, so a
-  frame is never copied; when the peer is not local the protocol falls back to
-  copying in pieces of at most 4080 bytes, as every bulk protocol does.
+- Each capsule opens its windows through [`surfaces`](surfaces.md). Buffers are lent
+  shared memory, so a frame is never copied.
 - Only damaged rectangles are composed, at the display's refresh. A hidden
   surface is sent no frame requests, so it does no work. A single full-screen
   surface is scanned out directly, without composition.
 - No global screen or input: input goes only to the focused surface; no
-  capsule draws over another except its parent in the view tree, so there are
-  no overlays; screen capture and accessibility are separate capabilities that
+  capsule draws over another except its parent in the view tree and the
+  [menus](surfaces.md#what-the-base-keeps-to-itself) that the person just opened,
+  so there are no overlays; screen capture and accessibility are separate capabilities that
   the profile or the user grants, with an indicator that stays visible.
 - **Trusted path**: a reserved key combination never reaches a capsule and opens
   the system screen (administration, powerbox, new permissions), which no

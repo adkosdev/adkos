@@ -1,10 +1,19 @@
 //! The CPU of [`Cpu`]: the boot CPU's set-up, its number, its interrupt
-//! flag and `HLT`.
+//! flag, `HLT` and the machine's restart.
+//!
+//! Ports (1): the machine's reset register, at the port the FADT gives.
 //!
 //! Attack: none, starts and stops the CPU and masks its interrupts
 
-use super::{Arch, apic, context};
+use adkos_acpi::ResetRegister;
+
+use super::port::Port;
+use super::{Arch, apic, context, interrupts, timestamp};
 use crate::arch::Cpu;
+
+/// How long the reset register may take to restart the machine, in counts of
+/// the CPU's counter: at least 20 ms at 5 GHz.
+const RESET_TAKES: u64 = 100_000_000;
 
 impl Cpu for Arch {
     fn start_boot_cpu(physical_offset: u64) {
@@ -34,5 +43,20 @@ impl Cpu for Arch {
 
     fn halt() -> ! {
         super::halt()
+    }
+
+    fn stop_others() {
+        apic::interrupt_others();
+    }
+
+    fn restart(register: Option<ResetRegister>) -> ! {
+        if let Some(ResetRegister { port, value }) = register {
+            Port::of_firmware(port).write(value);
+            let start = timestamp();
+            while timestamp().saturating_sub(start) < RESET_TAKES {
+                core::hint::spin_loop();
+            }
+        }
+        interrupts::triple_fault()
     }
 }

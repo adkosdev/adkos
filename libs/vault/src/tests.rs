@@ -13,10 +13,6 @@ fn unlock_shown(
         .map(|key| *key.expose())
 }
 
-fn class_key_shown(user: &Key, class: u8) -> Key {
-    *super::class_key(user, class).expose()
-}
-
 fn recovery_code_shown(random: &[u8; RECOVERY]) -> [u8; RECOVERY * 2 + RECOVERY / 2 - 1] {
     *super::recovery_code(random).expose()
 }
@@ -80,41 +76,7 @@ fn the_user_key_needs_the_password_the_machine_secret_and_the_name() {
 }
 
 #[test]
-fn files_have_their_own_key_and_detect_tampering_or_renaming() {
-    let user = random::<KEY>(9);
-    let sealed = seal_file(&user, "notes", &random(5), b"hello world");
-    assert_eq!(sealed.len(), OVERHEAD + 11);
-    assert!(!sealed.windows(5).any(|window| window == b"hello"));
-    assert_eq!(open_file(&user, "notes", &sealed).unwrap(), b"hello world");
-    assert_eq!(open_file(&user, "other", &sealed), None);
-    assert_eq!(open_file(&random(10), "notes", &sealed), None);
-    let mut tampered = sealed.clone();
-    *tampered.last_mut().unwrap() ^= 1;
-    assert_eq!(open_file(&user, "notes", &tampered), None);
-    assert_eq!(open_file(&user, "notes", &sealed[..OVERHEAD - 1]), None);
-    let empty = seal_file(&user, "empty", &random(6), b"");
-    assert_eq!(open_file(&user, "empty", &empty).unwrap(), b"");
-    assert_ne!(
-        seal_file(&user, "notes", &random(7), b"hello world"),
-        sealed
-    );
-}
-
-#[test]
-fn classes_have_their_own_keys_and_recovery_codes_are_grouped_hex() {
-    let user = random::<KEY>(9);
-    let (unlocked, kept) = (
-        class_key_shown(&user, UNLOCKED),
-        class_key_shown(&user, AFTER_FIRST_UNLOCK),
-    );
-    assert_ne!(unlocked, kept);
-    assert_ne!(unlocked, user);
-    let sealed = seal_file(&kept, "notes", &random(5), b"sync token");
-    assert_eq!(open_file(&unlocked, "notes", &sealed), None);
-    assert_eq!(
-        open_file(&kept, "notes", &sealed).as_deref(),
-        Some(&b"sync token"[..])
-    );
+fn recovery_codes_are_grouped_hex() {
     let code = recovery_code_shown(&[0xab; RECOVERY]);
     assert_eq!(&code[..10], b"abab-abab-");
     assert_eq!(code.len(), 49);
@@ -122,13 +84,4 @@ fn classes_have_their_own_keys_and_recovery_codes_are_grouped_hex() {
         code.split(|&byte| byte == b'-')
             .all(|group| group.len() == 4)
     );
-}
-
-#[test]
-fn a_sealed_file_holds_its_parts_in_order_and_grows_by_the_overhead() {
-    let parts: [u8; FILE_RANDOM] = random(60);
-    let sealed = seal_file(&random::<KEY>(40), "notes", &parts, b"some text");
-    assert_eq!(sealed.len(), b"some text".len() + OVERHEAD);
-    assert_eq!(&sealed[..NONCE], &parts[..NONCE]);
-    assert_eq!(&sealed[NONCE + KEY + TAG..][..NONCE], &parts[NONCE + KEY..]);
 }

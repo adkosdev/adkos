@@ -42,6 +42,19 @@ fn install_disk_takes_a_name_a_mode_and_dry() {
 }
 
 #[test]
+fn erase_disk_takes_a_name_and_dry() {
+    for (line, dry) in [
+        ("erase disk usb1", false),
+        ("erase disk usb1 --force", false),
+        ("erase disk usb1 --dry", true),
+        ("erase disk usb1 --dry --force", true),
+    ] {
+        let erase = Erase { disk: "usb1", dry };
+        assert_eq!(asked(line), Some(Ok(Ask::Erase(erase))), "{line}");
+    }
+}
+
+#[test]
 fn a_line_it_cannot_take_says_what_to_type() {
     for (line, refused) in [
         ("install disk", Refused::Install),
@@ -52,6 +65,12 @@ fn a_line_it_cannot_take_says_what_to_type() {
         ("install disk a mode=strict", Refused::Mode),
         ("install disk a mode=no-iommu mode=no-iommu", Refused::Mode),
         ("install disk a size=1", Refused::Mode),
+        ("erase disk", Refused::Erase),
+        ("erase disk a b", Refused::Erase),
+        ("erase disk a --json", Refused::Erase),
+        ("erase disk a mode=no-iommu", Refused::Erase),
+        ("erase disk a | count", Refused::Erase),
+        ("erase disk a > b", Refused::Erase),
         ("check sys now", Refused::Check),
         ("check sys --dry", Refused::Check),
         ("check sys a=b", Refused::Check),
@@ -60,8 +79,42 @@ fn a_line_it_cannot_take_says_what_to_type() {
         assert_eq!(asked(line), Some(Err(refused)), "{line}");
     }
     assert!(Refused::Install.to_string().contains("ls disk shows"));
+    assert!(Refused::Erase.to_string().starts_with("erase disk takes"));
     assert!(Refused::Mode.to_string().contains("mode=no-iommu"));
     assert!(Refused::Check.to_string().starts_with("check sys"));
+}
+
+#[test]
+fn a_line_that_changes_the_disk_never_repeats_a_secret() {
+    assert_eq!(change(" set  disk password "), Some(Ok(Ask::Password)));
+    assert_eq!(change("new disk recovery"), Some(Ok(Ask::Recovery)));
+    for line in [
+        "set disk",
+        "set disk recovery",
+        "new disk recovery hunter2",
+        "set disk hunter2",
+        "set disk password hunter2",
+        "set disk password --hunter2",
+        "set disk password \"hunter2",
+        "set disk hunter2=password",
+        "new disk password",
+    ] {
+        let refused = change(line).unwrap().unwrap_err();
+        assert_eq!(refused, Refused::Password, "{line}");
+        assert!(!refused.to_string().contains("hunter2"));
+        let mut shown = String::new();
+        write_shown(line, &mut shown).unwrap();
+        assert!(!shown.contains("hunter2"), "{line}");
+    }
+    for line in [
+        "",
+        "set",
+        "ls disk",
+        "set disks password",
+        "set ./disk text=a",
+    ] {
+        assert_eq!(change(line), None, "{line}");
+    }
 }
 
 #[test]
@@ -71,7 +124,7 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
         "ls disk",
         "check disk nvme0",
         "install pkg nginx",
-        "erase disk usb1",
+        "erase sys",
         "help disk",
         "hello",
     ] {

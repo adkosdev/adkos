@@ -4,7 +4,20 @@ use std::string::ToString;
 use std::vec;
 use std::vec::Vec;
 
-use super::{DmaOptions, Error, LARGE_DMA, MAX_DMA, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE, rights};
+use super::{
+    DmaOptions, Error, LARGE_DMA, MAX_DMA, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE, PAGE, rights,
+};
+
+#[test]
+fn the_largest_sizes_are_what_the_abi_says() {
+    use super::{LARGE_DMA, MAX_ALLOCATION, MAX_DMA, MAX_SHARED, PAGE};
+    assert_eq!(MAX_DMA, 0x1_0000);
+    assert_eq!([MAX_SHARED, LARGE_DMA], [0x20_0000; 2]);
+    assert_eq!(MAX_ALLOCATION, 0x40_0000);
+    for size in [MAX_DMA, MAX_SHARED, LARGE_DMA, MAX_ALLOCATION] {
+        assert!(size.is_multiple_of(PAGE));
+    }
+}
 
 #[test]
 fn errors_are_small_negative_codes_that_decode_back() {
@@ -64,7 +77,7 @@ fn launch_options_and_start_words_round_trip() {
         arguments: (0x1000, 3),
         handles: (0x2000, 2),
         quota: Quota {
-            pages: 4,
+            memory: 4 * PAGE,
             handles: 5,
             messages: 6,
             programs: 7,
@@ -245,15 +258,26 @@ fn dma_options_name_no_subdomain_yet_and_zero_anything_newer() {
 }
 
 #[test]
+fn the_calls_of_one_architecture_have_the_numbers_of_its_range() {
+    use super::{architecture, call};
+    assert_eq!(call::own(architecture::X86_64), 0x8001_0000);
+    assert_eq!(call::own(architecture::AARCH64), 0x8002_0000);
+    assert_eq!(call::own(architecture::RISCV64), 0x8003_0000);
+    assert_eq!([call::PORT_IN, call::PORT_OUT], [0x8001_0000, 0x8001_0001]);
+}
+
+#[test]
 fn only_the_arguments_a_call_reads_may_be_nonzero() {
     use super::call;
     let read = [
-        1, 3, 3, 1, 0, 4, 4, 0, 4, 2, 3, 4, 4, 0, 2, 2, 3, 1, 4, 4, 0, 1, 1, 0, 1, 2, 4, 4, 4, 4, 1,
+        1, 3, 3, 1, 0, 4, 4, 0, 4, 2, 4, 4, 4, 0, 2, 2, 3, 1, 4, 4, 0, 1, 1, 0, 1, 2, 4, 4, 4, 4, 1,
     ];
     for (number, read) in (0..).zip(read) {
         assert_eq!(call::arguments(number), read, "call {number}");
     }
     assert_eq!(call::arguments(call::UNMAP), 1);
+    assert_eq!(call::arguments(call::PORT_IN), 3);
+    assert_eq!(call::arguments(call::PORT_OUT), 4);
     assert_eq!(call::arguments(u64::MAX), 4);
     assert!(call::unused_are_zero(call::CLOSE, &[u64::MAX, 0, 0, 0]));
     assert!(!call::unused_are_zero(call::CLOSE, &[0, 0, 0, 1]));
@@ -266,4 +290,5 @@ fn the_protocol_has_the_high_half_of_the_rights_and_the_kernel_the_low_one() {
     assert_eq!(rights::PROTOCOL.trailing_zeros(), 32);
     assert_eq!(rights::PROTOCOL.leading_ones(), 32);
     assert_eq!(rights::PROTOCOL & rights::ALL, 0);
+    assert_eq!(rights::DEBUG & (rights::PROTOCOL | rights::ALL), 0);
 }

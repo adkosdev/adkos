@@ -20,11 +20,9 @@ const FAR_32: u64 = 0x08;
 const FAR_64: u64 = 0x10;
 const TEMPORARY_ROOT: u64 = 0x18;
 const EXTENDED_FEATURES: u64 = 0x20;
-const STACK_TOP: u64 = 0x28;
-const ENTRY: u64 = 0x30;
-const KERNEL_ROOT: u64 = 0x38;
-const CPU: u64 = 0x40;
-const GDT: u64 = 0x48;
+const ENTRY: u64 = 0x28;
+const KERNEL_ROOT: u64 = 0x30;
+const GDT: u64 = 0x38;
 const DESCRIPTORS: [u64; 4] = [
     0,
     0x00cf_9a00_0000_ffff,
@@ -41,8 +39,6 @@ const HUGE: u64 = 1 << 7;
 const STACK_SIZE: usize = 16 * 1024 * crate::STACK_SCALE;
 const INIT_TICKS: u64 = 2;
 const STARTUP_TICKS: u64 = 2;
-const ARRIVAL_TICKS: u64 = 50;
-const READY_TICKS: u64 = 10;
 const ALL_READY_TICKS: u64 = 100;
 
 global_asm!(
@@ -85,9 +81,7 @@ global_asm!(
     ".global adkos_trampoline_long",
     "adkos_trampoline_long:",
     "movl %ebx, %ebx",
-    "movq ({parameters} + {stack_top})(%rbx), %rsp",
     "movq ({parameters} + {kernel_root})(%rbx), %rsi",
-    "movq ({parameters} + {cpu})(%rbx), %rdi",
     "jmpq *({parameters} + {entry})(%rbx)",
     ".global adkos_trampoline_end",
     "adkos_trampoline_end:",
@@ -96,10 +90,8 @@ global_asm!(
     far_64 = const FAR_64,
     temporary_root = const TEMPORARY_ROOT,
     extended_features = const EXTENDED_FEATURES,
-    stack_top = const STACK_TOP,
     entry = const ENTRY,
     kernel_root = const KERNEL_ROOT,
-    cpu = const CPU,
     options(att_syntax),
 );
 
@@ -108,9 +100,17 @@ global_asm!(
     ".global adkos_processor_entry",
     "adkos_processor_entry:",
     "mov cr3, rsi",
+    "mov edi, 1",
+    "lock xadd qword ptr [rip + {next}], rdi",
+    "imul rax, rdi, {size}",
+    "lea rsp, [rip + {stacks}]",
+    "lea rsp, [rsp + rax + {size}]",
     "xor ebp, ebp",
     "call {main}",
     "ud2",
+    next = sym NEXT,
+    size = const size_of::<GuardedStack>(),
+    stacks = sym STACKS,
     main = sym processor_main,
 );
 
@@ -134,18 +134,32 @@ static mut STACKS: [GuardedStack; MAX_CPUS] = [const {
         stack: [0; STACK_SIZE],
     }
 }; MAX_CPUS];
-static ARRIVED: AtomicUsize = AtomicUsize::new(0);
+/// The number the next processor to arrive takes, and with it a stack of its own.
+static NEXT: AtomicUsize = AtomicUsize::new(1);
+/// How many processors the boot processor started are ready, until it stops waiting: then
+/// [`CLOSED`] or more, and one that comes later halts.
 static READY: AtomicUsize = AtomicUsize::new(0);
+const CLOSED: usize = 1 << 32;
 
+/// The processors that run, this one included, and those that were asked to and do not.
+#[derive(Debug, Clone, Copy)]
+pub struct Processors {
+    pub online: usize,
+    pub missing: usize,
+}
+
+/// Starts the other processors, all at once, one thread of each core.
 pub fn start_processors(
     physical_offset: u64,
     memory: &[MemoryRegion],
     processors: &[u32],
-) -> Result<usize, &'static str> {
-    let me = apic::id();
-    let others = to_start(me, processors, apic::smt_bits(), apic::addressable);
+) -> Result<Processors, &'static str> {
+    let others = to_start(apic::id(), processors, apic::smt_bits(), apic::addressable);
     if others.is_empty() {
-        return Ok(1);
+        return Ok(Processors {
+            online: 1,
+            missing: 0,
+        });
     }
     let base = low_pages(memory).ok_or("no free memory below 1 MiB")?;
     let page = |index: u64| {
@@ -155,25 +169,16 @@ pub fn start_processors(
     // SAFETY: the low pages are usable memory below 1 MiB that nothing else owns, mapped through the physical window.
     let code = unsafe { &mut *page(0).cast::<[u8; PAGE as usize]>() };
     prepare(code, base, physical_offset, [page(1), page(2), page(3)])?;
-    let mut arrived = 0_usize;
-    for (cpu, id) in (1..).zip(others) {
-        let slot = super::element(&raw mut STACKS, cpu).addr() as u64;
-        if !unmap_page(slot) {
-            return Err("kernel stacks are not mapped with 4 KiB pages");
-        }
-        put(
-            code,
-            STACK_TOP,
-            slot.saturating_add(size_of::<GuardedStack>() as u64),
-        );
-        put(code, CPU, cpu as u64);
-        if !wake(id, base, cpu) {
-            break;
-        }
-        arrived = arrived.saturating_add(1);
+    let mut guards =
+        (1..=others.len()).map(|cpu| super::element(&raw mut STACKS, cpu).addr() as u64);
+    if !guards.all(unmap_page) {
+        return Err("kernel stacks are not mapped with 4 KiB pages");
     }
-    wait(ALL_READY_TICKS, || READY.load(Ordering::Acquire) == arrived);
-    Ok(READY.load(Ordering::Acquire).saturating_add(1))
+    let ready = wake(&others, base);
+    Ok(Processors {
+        online: ready.saturating_add(1),
+        missing: others.len().saturating_sub(ready),
+    })
 }
 
 fn low_pages(memory: &[MemoryRegion]) -> Option<u64> {
@@ -256,17 +261,23 @@ fn put(code: &mut [u8; PAGE as usize], offset: u64, value: u64) {
     code[offset..offset.saturating_add(8)].copy_from_slice(&value.to_le_bytes());
 }
 
-fn wake(id: u32, base: u64, cpu: usize) -> bool {
-    let arrived = || ARRIVED.load(Ordering::Acquire) == cpu;
+/// Starts the processors `others` at the page `base`, waits until all are ready or the limit
+/// passes, and returns how many are. One that comes later halts.
+fn wake(others: &[u32], base: u64) -> usize {
+    let send = |command| others.iter().for_each(|&id| apic::send(id, command));
     let startup = apic::STARTUP | (base / PAGE) as u32;
-    apic::send(id, apic::INIT);
+    send(apic::INIT);
     wait(INIT_TICKS, || false);
-    apic::send(id, startup);
-    if wait(STARTUP_TICKS, arrived) {
-        return true;
+    send(startup);
+    if !wait(STARTUP_TICKS, || {
+        NEXT.load(Ordering::Acquire) > others.len()
+    }) {
+        send(startup);
     }
-    apic::send(id, startup);
-    wait(ARRIVAL_TICKS, arrived)
+    wait(ALL_READY_TICKS, || {
+        READY.load(Ordering::Acquire) == others.len()
+    });
+    READY.swap(CLOSED, Ordering::AcqRel)
 }
 
 fn wait(ticks: u64, done: impl Fn() -> bool) -> bool {
@@ -283,24 +294,24 @@ fn wait(ticks: u64, done: impl Fn() -> bool) -> bool {
 }
 
 /// Brings up an application processor. One that cannot turn on its
-/// protections halts before it arrives, so the boot processor counts it
-/// offline.
+/// protections halts before it is ready, so the boot processor counts it
+/// missing.
 extern "sysv64" fn processor_main(cpu: usize) -> ! {
     gdt::load(cpu);
     interrupts::install();
-    super::user::open_syscalls(cpu);
+    super::user::set_syscall_entry(cpu);
     write_msr(CPU_INDEX, cpu as u64);
-    super::set_page_attributes();
     if !super::protect() {
         super::halt();
     }
     apic::start_local_timer();
-    ARRIVED.store(cpu, Ordering::Release);
-    let start = apic::cpu_ticks(cpu);
-    while apic::cpu_ticks(cpu).saturating_sub(start) < READY_TICKS {
+    crate::stop::halt_if_another_stops();
+    while apic::cpu_ticks(cpu) < apic::READY_TICKS {
         apic::wait_for_interrupt();
     }
-    READY.fetch_add(1, Ordering::Release);
+    if READY.fetch_add(1, Ordering::AcqRel) >= CLOSED {
+        super::halt();
+    }
     loop {
         crate::scheduler::yield_now();
     }

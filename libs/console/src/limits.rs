@@ -13,7 +13,7 @@ use zeroize::Zeroize;
 
 use super::{
     Ahead, Cell, DEFAULT, Editor, Grid, MAX_AHEAD, MAX_COLUMNS, MAX_LINE, MAX_ROWS, MAX_VALUES,
-    Screen,
+    Missed, Screen,
 };
 
 /// A screen that only checks every draw lands inside the grid it serves.
@@ -121,22 +121,39 @@ fn an_edited_line_stops_at_max_line() {
     for _ in 0..MAX_LINE {
         assert!(!editor.key(b'a', &mut echo));
     }
-    assert_eq!(editor.line().len(), MAX_LINE);
+    assert_eq!((editor.line().len(), editor.missed()), (MAX_LINE, None));
     let mut echoed = 0;
     for count in [1, 10 * MAX_LINE, millions] {
         for _ in 0..count {
             assert!(!editor.key(b'b', &mut |bytes: &[u8]| echoed += bytes.len()));
         }
         assert_eq!(editor.line(), &[b'a'; MAX_LINE][..], "{count}");
+        assert_eq!(editor.missed(), Some(Missed::End));
     }
     assert_eq!(echoed, 0);
     assert!(!editor.key(0x7f, &mut echo));
     assert_eq!(editor.line().len(), MAX_LINE - 1);
+    assert_eq!(editor.missed(), Some(Missed::End));
     assert!(editor.key(b'\n', &mut echo));
     editor.finish(true);
     assert!(editor.line().is_empty());
     assert!(!editor.key(b'c', &mut echo));
-    assert_eq!(editor.line(), b"c");
+    assert_eq!((editor.line(), editor.missed()), (&b"c"[..], None));
+}
+
+/// A letter of several bytes that does not fit whole is not cut.
+#[test]
+fn a_letter_past_max_line_is_left_out_whole() {
+    let mut editor = Editor::new();
+    let mut echo = |_: &[u8]| {};
+    let typed = std::format!("a{}", "ñ".repeat(MAX_LINE / 2));
+    for key in typed.bytes() {
+        assert!(!editor.key(key, &mut echo));
+    }
+    let held = &typed.as_bytes()[..MAX_LINE - 1];
+    assert_eq!((editor.line(), editor.missed()), (held, Some(Missed::End)));
+    assert!(!editor.key(b'b', &mut echo));
+    assert_eq!(editor.line().len(), MAX_LINE);
 }
 
 /// The keys read from `ahead` until `later`, those typed once the program
@@ -146,6 +163,11 @@ fn read(ahead: &mut Ahead, later: &[u8]) -> Vec<u8> {
     core::iter::from_fn(|| ahead.next_key(|| later.next().ok_or(())).ok())
         .take(3 * MAX_AHEAD)
         .collect()
+}
+
+/// Whether a line was lost, when the last one lost ended.
+fn lost(ahead: &mut Ahead) -> bool {
+    ahead.lost(|| Err(()))
 }
 
 fn keep(ahead: &mut Ahead, keys: &[u8]) {
@@ -160,20 +182,39 @@ fn keys_typed_ahead_stop_at_max_ahead() {
     full[MAX_AHEAD - 1] = b'\n';
     keep(&mut ahead, &full);
     assert_eq!(read(&mut ahead, b"ls"), [&full[..], b"ls"].concat());
+    assert!(!lost(&mut ahead));
     for count in [MAX_AHEAD, 10 * MAX_AHEAD, millions] {
         let long = std::vec![b'x'; count];
         keep(&mut ahead, b"one\n");
         keep(&mut ahead, &long);
-        assert_eq!(read(&mut ahead, b"xx\nls\n"), b"one\nls\n", "{count}");
-        keep(&mut ahead, b"one\n");
-        keep(&mut ahead, &long);
         keep(&mut ahead, b"\ntwo\n");
-        assert_eq!(read(&mut ahead, b"ls\n"), b"one\ntwo\nls\n", "{count}");
+        assert!(!lost(&mut ahead), "{count}: a line is still kept");
+        assert_eq!(read(&mut ahead, b""), b"one\n", "{count}");
+        assert!(lost(&mut ahead) && !lost(&mut ahead), "{count}");
+        keep(&mut ahead, b"three\n");
+        assert_eq!(read(&mut ahead, b"ls\n"), b"three\nls\n", "{count}");
+        assert!(!lost(&mut ahead), "{count}");
     }
-    keep(&mut ahead, &[b'x'; MAX_AHEAD]);
-    keep(&mut ahead, b"\nls\n");
-    assert_eq!(read(&mut ahead, b""), b"ls\n");
+    for (dropped, later) in [
+        (&b"r"[..], &b"est of it\nls\n"[..]),
+        (b"rest", b" of it\nls\n"),
+        (b"rest\ntw", b"o\nls\n"),
+    ] {
+        keep(&mut ahead, &full);
+        keep(&mut ahead, dropped);
+        assert_eq!(read(&mut ahead, b""), full);
+        let mut later = later.iter().copied();
+        assert!(ahead.lost(|| later.next().ok_or(())));
+        assert!(later.eq(*b"ls\n"), "the line that comes next is whole");
+        keep(&mut ahead, b"ls\n");
+        assert_eq!(read(&mut ahead, b""), b"ls\n");
+    }
+    keep(&mut ahead, &full);
+    keep(&mut ahead, b"\n");
+    assert_eq!(read(&mut ahead, b""), full);
+    assert!(lost(&mut ahead));
     keep(&mut ahead, &[b'x'; MAX_AHEAD + 1]);
     ahead.zeroize();
+    assert!(!lost(&mut ahead));
     assert_eq!(read(&mut ahead, b"ls"), b"ls");
 }

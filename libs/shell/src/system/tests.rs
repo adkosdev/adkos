@@ -79,7 +79,7 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
         "ls",
         "ls /proc",
         "ls net",
-        "get user ana",
+        "restart user ana",
         "help",
         "help ls",
         "check sys",
@@ -250,7 +250,32 @@ fn the_disks_are_listed_like_any_records() {
     for line in ["ls disk sata0", "get disk", "get disk sata0 serial"] {
         assert_eq!(
             refused(line).to_string(),
-            "get, or a disk's name, does not go with this command yet",
+            "get, or a name, does not go with this command yet",
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn only_the_records_of_sys_may_tell_the_time() {
+    let on_sys = |line| matches!(asked(line), Some(Ok(query)) if query.on_sys());
+    assert!(on_sys("ls sys") && on_sys("get sys time now"));
+    assert!(!on_sys("ls dev") && !on_sys("ls disk"));
+}
+
+#[test]
+fn the_accounts_are_listed_like_any_records() {
+    let users = "name=ana state=locked\nname=eva state=unlocked\n";
+    let on_users = |line| matches!(asked(line), Some(Ok(query)) if query.on_users());
+    assert!(on_users("ls user") && !on_users("ls disk") && !on_users("ls /user"));
+    assert_eq!(
+        run("ls user | where state = locked | pick name", users).unwrap(),
+        "name\nana\n"
+    );
+    for line in ["ls user ana", "get user"] {
+        assert_eq!(
+            refused(line).to_string(),
+            "get, or a name, does not go with this command yet",
             "{line}"
         );
     }

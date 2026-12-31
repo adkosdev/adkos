@@ -15,9 +15,12 @@ to one release, its bundle checked against its SHA-256 before setup unpacks it,
 and its cache is keyed by that release alone, so a new Rust toolchain does not
 send every merge queue run back to the download. A server that answers
 slowly fails nothing, so the fetch of the QEMU packages, the largest from apt,
-is stopped after three minutes a try and resumed by the next one, and
-`apt-get update` after two; a slow
-mirror once took 25 of a job's 30 minutes.
+is stopped after three minutes a try and `apt-get update` after two. Both run
+through `.github/scripts/apt.sh`, which after a failed try moves the mirror it
+asked to the end of the runner's list, so the next try resumes from another one:
+four tries at the same slow mirror once failed a job, and one took 25 of a
+job's 30 minutes. apt checks every mirror's packages against the same signed
+index.
 
 Some runners give their VM no IBRS or IBPB, so a KVM guest there cannot be
 kept from reading its kernel and adkos stops before its first program. On
@@ -39,7 +42,7 @@ to a disk time out.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch, or in the queue against the entry ahead | a few minutes |
-| `ci-full` | every pull request (boot scenarios, short fuzzing, mutants of the changed lines, the two scenarios with little memory under KASAN, and Miri and the big-endian run over the packages its changes reach), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over twelve runners (six on a pull request), each with an equal part of the test time | 5 to 30 min on a pull request, by the packages it reaches; ~25 min in the queue |
+| `ci-full` | every pull request (boot scenarios, the kept chaos seeds, short fuzzing, mutants of the changed lines, the two scenarios with little memory under KASAN, and Miri, the big-endian run and Kani over the packages its changes reach), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over twelve runners (six on a pull request), each with an equal part of the test time | 5 to 30 min on a pull request, by the packages it reaches; ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | the stages of `cargo xtask nightly` over six runners | ~1 h 30 min, set by the longest part |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
@@ -55,22 +58,25 @@ check, already done on the pull request, and `ci-full` runs every job but
 Markdown-only change.
 
 On pull requests, `ci-full` runs only the boot scenarios, two of them again
-under KASAN, the short fuzz and the mutants of the changed lines (see below),
-Miri and the big-endian run, and none of them when the pull request changes only Markdown files (`*.md`); lint and host tests
+under KASAN, the machines of the kept chaos seeds, in release and under KASAN, the short fuzz and the mutants of the changed lines (see below),
+Miri, the big-endian run and Kani over the crates it reaches, and none of them when the pull request changes only Markdown files (`*.md`); lint and host tests
 are `ci-fast`'s. The short fuzz builds every fuzz target, so a change that
 breaks one shows on its pull request; there it starts from an empty corpus.
 Miri runs the packages whose files the pull request changes and every
 package that depends on them (`cargo xtask miri --since`), or all of them
 when it changes a file every build reads, such as `Cargo.lock`. A first job
-lists those packages (`cargo xtask miri-packages`), and the Miri runners
+lists those packages (`cargo xtask miri-packages`) and the crates with
+proofs among them (`cargo xtask verify-crates`), and the Miri runners
 start only when it finds some, as does the big-endian run, which tests the
 format libraries those changes reach under Miri on s390x (`cargo xtask
 big-endian --since`); a shard left with no test still lists the
 tests before it stops. Undefined behaviour or a test too slow for Miri then
 shows on the pull request instead of failing its queue entry and every entry
 behind it. For the same reason a pull request boots the two scenarios with
-little memory under KASAN, where a program that grows stops fitting first. The
-rest of the scenarios under KASAN, coverage, the full Miri, Loom and Kani run
+little memory under KASAN, where a program that grows stops fitting first; outside the queue
+`opens_the_disk_with_the_least_memory` gets 2 MiB less, so the change that
+uses the margin up fails and not the queue. The
+rest of the scenarios under KASAN, coverage, the full Miri, Loom and every proof of Kani run
 once, in the merge queue, on the exact tree that lands on `main`, so a merge
 gets no second run. Every job of a run takes a runner from the account's shared pool,
 which gives 20 at once, and a full `ci-full` has about 27 jobs, so running it on every push of
@@ -134,7 +140,8 @@ more than 30 minutes, so one test that hangs under Miri cannot use up its
 runner's 45-minute job. A new test that needs more than 40 seconds under
 Miri gets its line in `xtask/miri-times.txt` in the same pull request,
 and none may list more than 600 seconds, a third of that cap, or it
-shrinks its cases under `cfg(miri)`. The run also warns, naming the test,
+shrinks its cases under `cfg(miri)`; `cargo xtask miri --added origin/main` times
+only the tests a branch adds. The run also warns, naming the test,
 when a test takes more than twice its listed time (counted as at least 100
 seconds), or more than 100 seconds if the file does not list it, so the
 change that slows a test can record its new time from that run's report.
@@ -154,7 +161,11 @@ runner several times slower than the others, every test runs over these
 limits at once; a test that hangs runs over them alone.
 
 Kani runs on three runners, each proving a few crates one after another;
-the crates are grouped so that each runner takes about the same time. It
+the crates are grouped so that each runner takes about the same time. On a
+pull request one runner proves the crates its changes reach: a few minutes
+for the kernel alone, about twenty for all of them. A proof that
+never ends once held the merge queue for 55 minutes; now it shows on the
+pull request, and in the queue the job is cut at 30. Kani
 checks a crate's harnesses at once, one per core, on a runner with 16 GB, so
 each harness keeps its unwinding bound as low as its loops need: a bound of
 40 on the ring's harnesses once took about 10 GB for one of them and the
