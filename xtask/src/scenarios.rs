@@ -1141,12 +1141,17 @@ fn uses_the_network_in_test_mode(esp: &Path) -> Result {
     session.reject("panic")
 }
 
-/// Boots the system in test mode with its echo on port 7, and returns once
-/// the echo listens.
-pub fn boots_with_echo(esp: &Path) -> Result<Session> {
-    fs::write(esp.join(COMMAND_LINE_PATH), "selftest echo\n")?;
-    let mut session = Machine::new(esp.to_path_buf()).modern_virtio().boot()?;
-    session.expect("says echo listening on tcp and udp port 7")?;
+/// Boots `machine` in test mode with a modern virtio network card and its
+/// echo on port 7, and returns once the echo listens and the self-test, which
+/// measures and kills a service on purpose, ended its report. The network
+/// driver and the echo lived through it.
+pub fn boots_with_echo(machine: Machine) -> Result<Session> {
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest echo\n")?;
+    let mut session = machine.modern_virtio().boot()?;
+    session.expect(adkos_report::END)?;
+    session.sees("says echo listening on tcp and udp port 7")?;
+    session.reject("adkos: process 15 killed")?;
+    session.reject("adkos: process 16 killed")?;
     Ok(session)
 }
 
@@ -2754,9 +2759,7 @@ const SENT_DURING_THE_DROP: &[u8] = b"sent during the drop";
 /// [`LINK_BACK_TIME`], never hangs, and a new connection streams; no
 /// process is killed or restarted from the drop on, and nothing faults.
 pub fn reconnects_after_the_link_drops(machine: Machine, down: Duration) -> Result {
-    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest echo\n")?;
-    let mut session = machine.modern_virtio().boot()?;
-    session.expect("says echo listening on tcp and udp port 7")?;
+    let mut session = boots_with_echo(machine)?;
     echoes_udp(&session)?;
     let mut connection = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
     connection.set_read_timeout(Some(LINK_BACK_TIME))?;
