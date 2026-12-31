@@ -14,6 +14,7 @@ mod internet;
 mod launches;
 mod limits;
 mod logs;
+mod metrics;
 mod networks;
 mod sealed;
 mod surfaces;

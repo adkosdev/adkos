@@ -35,6 +35,8 @@
 47 launch_program
 63 log
 64 log_reader
+65 metrics
+66 metrics_reader
 31 network
 32 network_queue
 62 offer

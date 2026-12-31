@@ -399,6 +399,23 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of the identifier of a publisher in a log | `libs/protocols/src/log_reader.rs::MAX_KEY` | `libs/protocols/src/tests/logs.rs::who_wrote_an_entry_and_when_is_bounded` |
 | Bytes of the name of a program from a file in a log | `libs/protocols/src/log_reader.rs::MAX_LABEL` | `libs/protocols/src/tests/logs.rs::who_wrote_an_entry_and_when_is_bounded` |
 | Bytes that name a start of the machine in a log | `libs/protocols/src/log_reader.rs::MAX_BOOT` | `libs/protocols/src/tests/logs.rs::who_wrote_an_entry_and_when_is_bounded` |
+| Bytes of the name of a number that a program tells | `libs/protocols/src/metrics.rs::MAX_METRIC` | `libs/protocols/src/tests/metrics.rs::what_a_program_declares_is_bounded` |
+| Bytes that say what a number counts | `libs/protocols/src/metrics.rs::MAX_ABOUT` | `libs/protocols/src/tests/metrics.rs::what_a_program_declares_is_bounded` |
+| Labels of a number that a program tells | `libs/protocols/src/metrics.rs::MAX_LABELS` | `libs/protocols/src/tests/metrics.rs::what_a_program_declares_is_bounded` |
+| Bytes of the name of a label | `libs/protocols/src/metrics.rs::MAX_NAME` | `libs/protocols/src/tests/metrics.rs::what_a_program_declares_is_bounded` |
+| Bytes of the value of a label | `libs/protocols/src/metrics.rs::MAX_LABEL` | `libs/protocols/src/tests/metrics.rs::what_a_program_declares_is_bounded` |
+| Numbers that a program tells in one message | `libs/protocols/src/metrics.rs::MAX_READINGS` | `libs/protocols/src/tests/metrics.rs::what_a_program_tells_at_once_is_bounded` |
+| Steps of a spread that a program tells | `libs/protocols/src/metrics.rs::MAX_BUCKETS` | `libs/protocols/src/tests/metrics.rs::what_a_program_tells_at_once_is_bounded` |
+| Bytes of the name of a number that is read | `libs/protocols/src/metrics_reader.rs::MAX_METRIC` | `libs/protocols/src/tests/metrics.rs::what_is_read_of_a_number_is_bounded` |
+| Bytes that say what a number that is read counts | `libs/protocols/src/metrics_reader.rs::MAX_ABOUT` | `libs/protocols/src/tests/metrics.rs::what_is_read_of_a_number_is_bounded` |
+| Labels of a number that is read | `libs/protocols/src/metrics_reader.rs::MAX_LABELS` | `libs/protocols/src/tests/metrics.rs::what_is_read_of_a_number_is_bounded` |
+| Bytes of the name of a label that is read | `libs/protocols/src/metrics_reader.rs::MAX_NAME` | `libs/protocols/src/tests/metrics.rs::what_is_read_of_a_number_is_bounded` |
+| Bytes of the value of a label that is read | `libs/protocols/src/metrics_reader.rs::MAX_LABEL` | `libs/protocols/src/tests/metrics.rs::what_is_read_of_a_number_is_bounded` |
+| Steps of a spread that is read | `libs/protocols/src/metrics_reader.rs::MAX_BUCKETS` | `libs/protocols/src/tests/metrics.rs::what_is_read_of_a_number_is_bounded` |
+| Bytes of the `id` of whom a number is about | `libs/protocols/src/metrics_reader.rs::MAX_ID` | `libs/protocols/src/tests/metrics.rs::what_is_read_of_a_number_is_bounded` |
+| Bytes of the identifier of a publisher beside a number | `libs/protocols/src/metrics_reader.rs::MAX_KEY` | `libs/protocols/src/tests/metrics.rs::what_is_read_of_a_number_is_bounded` |
+| Bytes of the digest of a program from a file beside a number | `libs/protocols/src/metrics_reader.rs::MAX_IMAGE` | `libs/protocols/src/tests/metrics.rs::what_is_read_of_a_number_is_bounded` |
+| Bytes of the name of a program from a file beside a number | `libs/protocols/src/metrics_reader.rs::MAX_FILE_NAME` | `libs/protocols/src/tests/metrics.rs::what_is_read_of_a_number_is_bounded` |
 
 ## Not limits
 
