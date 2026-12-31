@@ -7,7 +7,7 @@ use core::mem::ManuallyDrop;
 use core::sync::atomic::AtomicU32;
 
 use super::{
-    Bell, Bells, HALF, KickRequest, Lane, Line, MESSAGE, OpenRequest, PAGES, Request, SINCE,
+    BYTES, Bell, Bells, HALF, KickRequest, Lane, Line, MESSAGE, OpenRequest, Request, SINCE,
 };
 use crate::{Error, Shared};
 use adkos_wire::{Handle, Header, Kind};
@@ -31,7 +31,7 @@ fn ends(memory: &[AtomicU32]) -> [ManuallyDrop<Lane>; 2] {
 }
 
 fn memory() -> Vec<AtomicU32> {
-    (0..PAGES * 1024).map(|_| AtomicU32::new(0)).collect()
+    (0..BYTES / 4).map(|_| AtomicU32::new(0)).collect()
 }
 
 /// How the calls on a lane go.

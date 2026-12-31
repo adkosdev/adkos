@@ -28,7 +28,7 @@ use core::num::NonZeroU64;
 use adkos_bytes::le;
 use adkos_user::measure::Spread;
 use adkos_user::{
-    MAX_SHARED_PAGES, Text, VERSION, channel, clock, close, cycles, receive, send, share, sleep,
+    MAX_SHARED, PAGE, Text, VERSION, channel, clock, close, cycles, receive, send, share, sleep,
     version, wait_any, write, yield_now,
 };
 
@@ -201,9 +201,9 @@ fn say_wakes(milliseconds: u64) -> bool {
 /// be had again.
 fn takes_memory_again() -> bool {
     let mut taken = Vec::with_capacity(HANDLES);
-    for pages in [MAX_SHARED_PAGES, 1] {
-        while let Ok(handle) = share(pages) {
-            taken.push((handle, pages));
+    for bytes in [MAX_SHARED, PAGE] {
+        while let Ok(handle) = share(bytes) {
+            taken.push((handle, bytes));
         }
     }
     let Some(&(_, largest)) = taken.first() else {

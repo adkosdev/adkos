@@ -11,13 +11,13 @@ use adkos_wire::{HEADER_SIZE, Handle, Header, MAX_MESSAGE};
 
 use super::protocol::{self, Channel, next_within};
 use super::waiting::Line;
-use super::{Error, Ring, Shared, release, send};
+use super::{Error, PAGE, Ring, Shared, release, send};
 use core::cell::Cell;
 
 const RING: usize = 2048;
 const HALF: usize = 32 + RING;
-const PAGES: u64 = 5;
-const _: () = assert!(2 * HALF as u64 * 4 <= PAGES * 4096);
+const BYTES: u64 = 5 * PAGE;
+const _: () = assert!(2 * HALF as u64 * 4 <= BYTES);
 const _: () = assert!(RING.is_power_of_two());
 /// The only level spoken, since a lane has no `hello`.
 const LEVEL: u32 = speaks::<SINCE>().max;
@@ -69,7 +69,7 @@ pub struct Lane {
 
 impl Lane {
     pub fn open(channel: u64) -> Result<Self, Error> {
-        let (memory, shared) = Shared::create(PAGES)?;
+        let (memory, shared) = Shared::create(BYTES)?;
         let lane = Self {
             shared,
             server: false,

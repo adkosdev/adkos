@@ -10,7 +10,7 @@ pub use adkos_protocols::block::*;
 use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, status};
 
 use super::{
-    Error, Shared, Text,
+    Error, PAGE, Shared, Text,
     lane::{Bell, Lane, MESSAGE},
     protocol::{self, patience},
     release, send, wait,
@@ -85,7 +85,7 @@ impl Client {
     /// The buffer the driver took, or `None` when it takes none. A driver that
     /// does not answer may still take it, so that is an error.
     fn lend(channel: u64) -> Result<Option<Shared>, Error> {
-        let Ok((memory, buffer)) = Shared::create(1) else {
+        let Ok((memory, buffer)) = Shared::create(PAGE) else {
             return Ok(None);
         };
         let request = Request::Buffer(BufferRequest::default().with_memory(Handle::new(memory)));
