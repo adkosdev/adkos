@@ -1469,17 +1469,8 @@ fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     opens_the_scratch_disk(&mut session)?;
     session.expect("says shell ready")?;
     let registers = session.monitor("info registers -a")?;
-    for set in [
-        "EFER=0000000000000d00",
-        "CR0=80010035 ",
-        "CR4=00300060",
-        "DR7=0000000000000400",
-        "LDT=0000 0000000000000000 00000000 ",
-    ] {
-        let cpus = registers.matches(set).count();
-        if cpus != 2 {
-            return Err(format!("{cpus} of 2 CPUs have {set}:\n{registers}").into());
-        }
+    if let Some(wrong) = mode_not_set(&registers, 2) {
+        return Err(format!("{wrong}:\n{registers}").into());
     }
     session.type_serial("run fault 12\rrun fault 13\r")?;
     session.expect("process 9 says > run fault 12")?;
@@ -1487,6 +1478,41 @@ fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     session.expect("process 9 says > run fault 13")?;
     session.expect("process 9 says killed ")?;
     session.reject("adkos: exception")
+}
+
+/// The first mode that `registers`, as QEMU's monitor prints them, do not show
+/// on all of `cpus` CPUs as the kernel sets it.
+fn mode_not_set(registers: &str, cpus: usize) -> Option<String> {
+    let modes = [
+        "EFER=0000000000000d00",
+        "CR0=80010035 ",
+        "CR4=00300060",
+        "DR7=0000000000000400",
+    ];
+    let without_table = registers
+        .lines()
+        .filter(|line| has_no_local_table(line))
+        .count();
+    modes
+        .map(|mode| (mode, registers.matches(mode).count()))
+        .into_iter()
+        .chain([("no local descriptor table", without_table)])
+        .find(|(_, found)| *found != cpus)
+        .map(|(mode, found)| format!("{found} of {cpus} CPUs have {mode}"))
+}
+
+/// Whether `line` is that of a local descriptor table that no selector can
+/// reach. What a CPU keeps of one that was cleared depends on its maker, under
+/// KVM the host's: Intel marks it not present, AMD and QEMU empty it.
+fn has_no_local_table(line: &str) -> bool {
+    const PRESENT: u32 = 1 << 15;
+    let fields: Vec<_> = line.split_whitespace().collect();
+    let ["LDT=0000", _, limit, attributes, ..] = fields[..] else {
+        return false;
+    };
+    let not_present =
+        u32::from_str_radix(attributes, 16).is_ok_and(|attributes| attributes & PRESENT == 0);
+    limit == "00000000" || not_present
 }
 
 /// An NMI that arrives while a program runs, on the fault stack and with the
@@ -6958,6 +6984,45 @@ mod tests {
         ] {
             let version = format!("QEMU emulator version {number} (Debian)");
             assert_eq!(repeats_large_amd_pages(&version), repeats, "{number}");
+        }
+    }
+
+    /// The modes of a CPU whose local descriptor table QEMU prints as `table`.
+    fn modes_with(table: &str) -> String {
+        format!(
+            "LDT=0000 0000000000000000 {table}\r\n\
+             CR0=80010035 CR2=0000349c03c8d064 CR3=000000000eb05000 CR4=00300060\r\n\
+             DR6=00000000ffff0ff0 DR7=0000000000000400\r\nEFER=0000000000000d00\r\n"
+        )
+    }
+
+    #[test]
+    fn a_cleared_local_table_counts_on_every_maker_of_cpus() {
+        let on_intel = modes_with("ffffffff 00c00000");
+        let emptied = modes_with("00000000 00008200 DPL=0 LDT");
+        assert_eq!(mode_not_set(&on_intel, 1), None);
+        assert_eq!(mode_not_set(&emptied, 1), None);
+        assert_eq!(mode_not_set(&(on_intel + &emptied), 2), None);
+    }
+
+    #[test]
+    fn a_mode_the_firmware_left_is_found() {
+        let set = modes_with("00000000 00008200 DPL=0 LDT");
+        let after_reset = modes_with("0000ffff 00008200 DPL=0 LDT");
+        assert!(mode_not_set(&(set.clone() + &after_reset), 2).is_some());
+        assert!(mode_not_set(&set, 2).is_some());
+        let in_use = set.replace("LDT=0000", "LDT=0028");
+        assert!(mode_not_set(&in_use, 1).is_some());
+        for (kept, left) in [
+            ("EFER=0000000000000d00", "EFER=0000000000000d01"),
+            ("CR0=80010035", "CR0=80050035"),
+            ("CR4=00300060", "CR4=00300068"),
+            ("DR7=0000000000000400", "DR7=0000000000000700"),
+        ] {
+            assert!(
+                mode_not_set(&set.replace(kept, left), 1).is_some(),
+                "{left}"
+            );
         }
     }
 
