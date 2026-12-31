@@ -185,9 +185,9 @@ in part B is a new format version, never an edit of a frozen one.
 
 **The stable ABI.** The system calls freeze in part A with the IDL, and
 some of today's choices would otherwise be carried forever. Before the
-freeze: calls 10 and 11 (`PORT_IN`, `PORT_OUT`) are retired for good and port
-I/O becomes two `x86_64`-only operations on a ports handle, numbered from
-4096, the range kept for each architecture's own calls; call 4 (`VERSION`) is
+freeze: calls 10 and 11 are retired for good and port I/O is two calls only
+`x86_64` has, on a ports handle, each architecture having a range of numbers
+for its own (done: `call::own`); call 4 (`VERSION`) is
 retired too, instead of changing its meaning, and the ABI level is read
 through the final `hello`; calls 28 and 29 are reserved for the direct
 `call` and `reply_receive` of item 12, which enter the kernel directly, not
@@ -250,7 +250,7 @@ time and the terminal) are designed so that Rust's `std`, `mio` and
   ([files](files.md), [the network](network.md)).
 - Time: a monotonic clock that never goes back, for `Instant`, and the time of
   day of the `time` protocol, which may jump, for `SystemTime`. The protocol is
-  defined and not served yet ([time](time.md)).
+  served to `files` alone so far ([time](time.md)).
 - The terminal: today `screen` and `input` carry the text console one way,
   keys as bytes and output with the VT sequences that `libs/console` lists,
   with no size and no resize. Item 6 gives it a versioned protocol,

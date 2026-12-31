@@ -244,6 +244,7 @@ pub fn entry<'a>(name: &'a str, about: &files::About) -> Entry<'a> {
             Kind::File
         },
         size: about.size,
+        modified: about.modified,
     }
 }
 

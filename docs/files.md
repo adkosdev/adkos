@@ -81,9 +81,8 @@ file nobody else sees asks for one with `aside` and never places it.
 ## Left open
 
 Until they are frozen these protocols may still change. The code that
-answers them does not know `stream` yet. It is not given the time, so that a file
-that is written or placed has the date 0 until `date` sets another, and it lends
-[few channels](limits.md), since the answers that clients do not read count as
+answers them does not know `stream` yet, and lends [so many
+channels](limits.md), since the answers that clients do not read count as
 messages of `files` and not of who leaves them unread ([known
 debt](debt.md#known-debt)). What comes later adds calls: copies that share their blocks, older versions of a
 file, room set apart before it is written, holes, reading past the cache, and

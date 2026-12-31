@@ -269,7 +269,7 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
         }
     }
     let lib = format!(
-        "{MARK} from `idl/`. Do not edit.\n//! The system protocols, generated from their IDL. See `docs/wire.md`.\n//!\n//! Attack: none, declares modules and re-exports, with no logic\n#![no_std]\n#![forbid(unsafe_code)]\n#![allow(clippy::large_enum_variant, reason = \"messages are kept inline, so nothing allocates\")]\n\n{modules}\n{}\n#[cfg(test)]\nmod tests;\n",
+        "{MARK} from `idl/`. Do not edit.\n//! The system protocols, generated from their IDL. See `docs/wire.md`.\n//!\n//! Attack: none, declares modules and re-exports, with no logic\n#![no_std]\n#![forbid(unsafe_code)]\n#![allow(clippy::large_enum_variant, reason = \"messages are kept inline, so nothing allocates\")]\n#![allow(clippy::deprecated_attributes_without_since, reason = \"the note names the protocol level, which is not a version of this crate\")]\n\n{modules}\n{}\n#[cfg(test)]\nmod tests;\n",
         lists.code()
     );
     files.push((out.join("lib.rs"), rustfmt(root, &lib)?));

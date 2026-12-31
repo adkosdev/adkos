@@ -223,6 +223,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "serve_time"
+path = "fuzz_targets/serve_time.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "shell_line"
 path = "fuzz_targets/shell_line.rs"
 test = false

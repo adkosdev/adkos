@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{env, fmt, fs};
 
 use adkos_bytes::{Fields, le};
 
 use crate::Result;
+use crate::age;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::ek::Issuer;
 use crate::faults::{self, Fault};
@@ -2246,7 +2247,7 @@ fn boots_from(
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: check threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=21 hello=")?;
+    session.expect("adkos: initrd files=22 hello=")?;
     user_processes_ended_right(&mut session)?;
     session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
     session.sees("adkos: process 1 large-pages=2")?;
@@ -2420,6 +2421,7 @@ fn starts_drivers(
 }
 
 fn uses_the_console(session: &mut Session) -> Result {
+    session.reject("nothing gets a date")?;
     let shown = session.sees("adkos: process 7 says display ok ")?;
     let field = |name: &str| {
         shown
@@ -2451,6 +2453,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "shell ready, type help",
         &format!("> {typed}"),
         "id",
+        "20",
         "18",
         "14",
         "10",
@@ -2471,7 +2474,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "> cd notes",
         "> get a.txt",
         "hola adkos",
-        "> ls",
+        "> ls | pick name kind size",
         "name   kind  size",
         "a.txt  file  10",
         "> cd ..",
@@ -2490,7 +2493,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     ];
     session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
     session.press_keys(&format!("{typed}\n"))?;
-    for line in &lines[1..8] {
+    for line in &lines[1..9] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     session.type_serial("help dev\rget dev display width\rls net\rrm /\r")?;
@@ -2498,9 +2501,9 @@ fn uses_the_console(session: &mut Session) -> Result {
         "new notes kind=dir\rset notes/a.txt text=\"hola adkos\"\rcd notes\rget a.txt\r",
     )?;
     session.type_serial(
-        "ls\rcd ..\rrm notes --force\rrm notes/a.txt --force\rnew more kind=dir\rrm more --force\rls | pick name\r",
+        "ls | pick name kind size\rcd ..\rrm notes --force\rrm notes/a.txt --force\rnew more kind=dir\rrm more --force\rls | pick name\r",
     )?;
-    for line in &lines[8..] {
+    for line in &lines[9..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, &display, &lines)?;
@@ -2638,9 +2641,31 @@ fn copies_and_saves_files(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
+    dates_a_new_file(session)?;
     asks_before_destroying(session)?;
     acts_on_patterns(session)?;
     keeps_a_web_server(session)
+}
+
+/// The most seconds between the date of a file and the host's clock: the shell
+/// shows whole minutes, and the clock of the machine lags by its start.
+const DATE_LAG: u64 = 180;
+
+/// A file made now has the date of the host, whose clock the machine's is.
+fn dates_a_new_file(session: &mut Session) -> Result {
+    session.type_serial("new dated.txt text=x\rls dated.txt | pick modified\r")?;
+    session.expect("process 9 says ok")?;
+    session.expect("process 9 says modified")?;
+    let line = session.expect("process 9 says 20")?;
+    let shown = line.split_whitespace().last().unwrap_or_default();
+    let dated = age::seconds(&format!("{shown}:00")).ok_or("unreadable date")?;
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)?
+        .as_secs();
+    if now.abs_diff(dated) > DATE_LAG {
+        return Err(format!("a file made at {now} is dated {dated}").into());
+    }
+    Ok(())
 }
 
 /// A destructive step shows what it touches and goes ahead only once the

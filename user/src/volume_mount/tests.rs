@@ -5,6 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use adkos_fs::v7::files::ROOT;
 use adkos_fs::v7::superblock::Superblock;
 use adkos_vault::header::{COPY, Header, State, Suite};
 
@@ -274,6 +275,8 @@ impl Users for Owner {
     }
 }
 
+const DATE: u64 = 1_798_761_600_000_000_000;
+
 #[derive(Default)]
 struct Machine {
     said: RefCell<Vec<Vec<u8>>>,
@@ -290,6 +293,10 @@ impl System for Machine {
             disk.0.borrow_mut().broken = 0..COPY_BLOCKS;
         }
         !self.no_entropy
+    }
+
+    fn date(&self) -> u64 {
+        DATE
     }
 
     fn say(&self, line: &[u8]) {
@@ -638,6 +645,13 @@ fn a_disk_that_does_not_open_says_why() {
     let refused = open(new.clone(), &Held::Scratch, &mut users, &machine).map(|_| ());
     assert_eq!(refused, Err(NOT_FORMATTED));
     assert!(new.starts_with(0, disk::SCRATCH) && new.starts_with(1, &first()));
+}
+
+#[test]
+fn a_new_volume_has_the_date_it_was_made() {
+    let machine = Machine::default();
+    let mut files = open(Ram::new(), &Held::Scratch, &mut owner(4), &machine).unwrap();
+    assert_eq!(files.open(ROOT).unwrap().created, DATE);
 }
 
 #[test]

@@ -19,7 +19,7 @@ pub use traits::{
 pub use x86_64::Arch;
 
 #[cfg(target_arch = "x86_64")]
-pub use x86_64::{layout, switches};
+pub use x86_64::{OWN_CALLS, layout, switches};
 
 /// The page tables of one process, as the architecture keeps them.
 #[cfg(target_arch = "x86_64")]

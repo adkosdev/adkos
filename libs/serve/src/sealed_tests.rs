@@ -8,6 +8,7 @@ extern crate std;
 use std::vec;
 use std::vec::Vec;
 
+use adkos_fs::v7::extents::Owner;
 use adkos_fs::v7::files::Files;
 use adkos_fs::v7::inode::Kind;
 use adkos_fs::v7::memory::Memory;
@@ -44,10 +45,11 @@ impl SealedMemory for Lent {
     }
 }
 
-/// The volume, the memory the users service lends and the last answer.
+/// The volume, the memory the users service lends, the date and the last answer.
 struct Service<'d> {
     files: Files<&'d mut Memory>,
     lent: Lent,
+    now: u64,
     bytes: [u8; MAX_MESSAGE],
 }
 
@@ -61,6 +63,7 @@ impl<'d> Service<'d> {
         Self {
             files,
             lent: Lent(vec![0; MAX_BLOCKS * BLOCK]),
+            now: 0,
             bytes: [0; MAX_MESSAGE],
         }
     }
@@ -72,7 +75,7 @@ impl<'d> Service<'d> {
             method: request.method(),
             transaction: 9,
         };
-        let asked = (&header, request);
+        let asked = (&header, request, self.now);
         let len = answer(
             &mut self.files,
             &mut self.lent,
@@ -214,6 +217,43 @@ fn a_sealed_file_is_made_written_moved_read_and_removed() {
         service.done(&Request::Remove(remove)),
         Err(Failure::NotFound)
     );
+}
+
+#[test]
+fn each_change_leaves_its_date() {
+    let mut disk = Memory::new(1024);
+    let mut service = Service::new(&mut disk);
+    service.now = 1;
+    let home = service.home();
+    let owner = |file: File| Owner {
+        inode: file.inode,
+        generation: file.generation,
+    };
+    let dates = |service: &mut Service<'_>, file| {
+        let inode = service.files.open(owner(file)).unwrap();
+        (inode.created, inode.content_changed)
+    };
+    assert_eq!(dates(&mut service, home), (1, 1));
+    service.now = 2;
+    let file = service.create(home, &name(1)).unwrap();
+    assert_eq!(dates(&mut service, home), (1, 2));
+    service.now = 3;
+    service.write((file, 0), 1, 10).unwrap();
+    assert_eq!(dates(&mut service, file), (2, 3));
+    service.now = 4;
+    let rename = RenameRequest::default()
+        .with_directory(home)
+        .with_name(Bytes(&[1; 64]))
+        .with_to(home)
+        .with_new(Bytes(&[2; 64]));
+    service.done(&Request::Rename(rename)).unwrap();
+    assert_eq!(dates(&mut service, home), (1, 4));
+    service.now = 5;
+    let remove = RemoveRequest::default()
+        .with_directory(home)
+        .with_name(Bytes(&[2; 64]));
+    service.done(&Request::Remove(remove)).unwrap();
+    assert_eq!(dates(&mut service, home), (1, 5));
 }
 
 #[test]

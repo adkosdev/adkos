@@ -6,6 +6,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
@@ -102,6 +103,11 @@ impl Access<'_> {
 
 impl UserAccess for Access<'_> {
     const USER_END: u64 = crate::arch::layout::USER_END;
+
+    fn own_calls(&self) -> Range<u64> {
+        crate::arch::OWN_CALLS
+    }
+
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         self.space.read(address, len)
     }

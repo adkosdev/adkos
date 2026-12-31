@@ -75,7 +75,9 @@ starts at the root with `/` and at the current directory otherwise, `.` and
 `..` are resolved by the shell, and `..` at the root stays there; `cd`
 alone goes to the root, and `cd` to a path that is no directory, or is
 missing, says so. `ls` takes every
-filter. A file's text is shown
+filter, and shows when each file or directory changed last (`modified`), by the
+[clock of the machine](../time.md) and to the minute: two
+changed in the same one sort by name. A file's text is shown
 with its control characters escaped. `cp <from> <to>` copies a file, and
 `mv` and `cp` put it inside `<to>` when that is a directory. `> file` after
 `ls`, `get` or `grep`, on files and on `proc`, `sys` and `dev`, writes what the
@@ -111,7 +113,7 @@ last line says how many. The names of a directory come in the order of their
 bytes; the tree of the users service is not among them. A directory is listed with size 0. `ls --json` writes the entries as JSON,
 as on `proc`. Not built yet: `cp` of a directory,
 `--all`,
-readable sizes and times in the table, `edit`, the levels of other
+readable sizes in the table, the `age` of a file, `edit`, the levels of other
 kinds and the current directory in the
 prompt.
 

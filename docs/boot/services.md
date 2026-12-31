@@ -46,8 +46,8 @@ it was, and `files` serves nothing from it until the person gives the recovery c
 that holds an older format is refused, and has to be set up again.
 
 `files` keeps up to 1 MiB of tree nodes already checked, and every read of
-data goes to the disk and is checked again. Files have no dates while no
-service gives the time, and freed blocks are not discarded on the disk while
+data goes to the disk and is checked again. A file or a directory gets its dates by the
+[time of day](#time-of-day), and freed blocks are not discarded on the disk while
 the `block` protocol cannot ask for it ([Known debt](../debt.md#known-debt)).
 
 The `files` process holds one lane to each block driver and a channel to the
@@ -99,6 +99,20 @@ records. `headers` lends `users` both copies of the volume's header, and
 with, refuses with `bad_header` any but the generation after the disk's and one
 that would go over the newest copy first, and once the volume records the new
 generation takes no older header.
+
+## Time of day
+
+The `time` service answers `now` of the [`time`](../time.md) protocol with the
+date of the firmware clock when the loader ran, as the kernel gives it in its
+argument, for the moment the clock of the kernel began. Nobody vouches for that
+date, so it comes without `within`. Without a clock, or with one that tells a date
+before 2026, as one that lost its battery does, or past 2554, the date is
+2026-01-01. It has no
+time zones yet, never tells `changed`, and starts only in a normal boot.
+
+`files` asks it once, before it mounts the volume, and dates each change by the
+clock of the kernel since. If it gets no answer within 10 seconds it says so and
+goes on: what changes then has no date ([Known debt](../debt/time-of-day.md)).
 
 ## Network
 
