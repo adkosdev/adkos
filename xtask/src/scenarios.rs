@@ -4155,6 +4155,10 @@ fn summarizes_this_boot(report: &str) -> bool {
         .is_sorted_by(|before, after| before.is_some() && before <= after)
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
+        && field("timing", "disk-password-us").is_some_and(ten_repetitions)
+        && field("timing", "tpm-answer-ns") == Some("none")
+        && field("memory", "ecc") == Some("multi-bit")
+        && field("memory", "ecc-modules") == Some("0/1")
         && field("timing", "xts-4k-ns").is_some_and(ten_repetitions)
         && field("proofs", "crypto").is_some_and(|crypto| crypto.starts_with("computed:"))
         && field("proofs", "handles").is_some_and(|handles| handles.starts_with("attack:"))
@@ -4566,6 +4570,7 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 /// banks, says that its EK certificate chains to a CA `users` trusts, and
 /// replays its event log. On a stick, each report says whether the loader
 /// (PCR 4) and the Secure Boot state (PCR 7) are those of the one before.
+/// Reading the boot counter is timed once a normal boot has made it.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -4581,9 +4586,12 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     let mut session = machine().boot()?;
     session.expect("adkos: process 19 says verdict strict=yes no-iommu=no unproven-tpm=yes")?;
     session.expect("adkos: process 19 says report saved")?;
-    session.expect("adkos: process 19 says [tpm]")?;
     for line in [
+        "tpm-answer-ns=min:",
+        "tpm-counter-ns=none",
+        "[tpm]",
         "interface=crb",
+        "place=chip or processor",
         "started=yes",
         "vendor=",
         "lockout=",
@@ -4602,7 +4610,15 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     let loader = esp.join(build::LOADER_PATH);
     fs::write(&loader, with_another_timestamp(&fs::read(&loader)?)?)?;
     build::sign_images_with(esp, &build::signing_seed()?)?;
-    marks_the_report(machine(), "changed")
+    marks_the_report(machine(), "changed")?;
+    fs::write(esp.join(COMMAND_LINE_PATH), "")?;
+    let mut session = machine().boot()?;
+    sets_up_the_disk(&mut session)?;
+    drop(session);
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let mut session = machine().boot()?;
+    session.expect("adkos: process 19 says tpm-counter-ns=min:")?;
+    Ok(())
 }
 
 /// Boots `machine` in test mode with a stick that has a report of it, whose
@@ -4631,6 +4647,7 @@ fn reports_a_silent_tpm_in_test_mode(esp: &Path) -> Result {
         "  tpm: the TPM did not answer",
         "[tpm]",
         "interface=fifo",
+        "place=chip",
         "unreachable=no answer",
         "event-log=yes",
         "replay=unchecked",

@@ -345,7 +345,10 @@ closes in item 11 in two steps:
 ## The TPM in the test report
 
 The `[tpm]` section of the test mode report ([self-test](boot/self-test.md#self-test)) gives the
-`interface` from the kernel's `adkos: tpm interface=` line and, when the
+`interface` from the kernel's `adkos: tpm interface=` line, the TPM's `place`
+that follows from it and from the vendor the TPM names (`chip`, `processor`,
+`processor, by its vendor` for a CRB of Intel's, or `chip or processor`;
+nothing tells whether the bus of a chip is within reach) and, when the
 kernel kept a TPM, `unreachable` with the step at which `selftest` failed
 to open it or to ask its first question, after which it asks nothing
 more (such as `locality`, `buffer`,

@@ -89,6 +89,19 @@ impl Spread {
                 .unwrap_or(u128::MAX);
             u64::try_from(nanoseconds).unwrap_or(u64::MAX)
         };
+        self.each(convert)
+    }
+
+    /// The spread of a measurement in counter cycles, in microseconds at
+    /// `cycles_per_us` cycles a microsecond, for one that can take over the
+    /// second that [`MOST_SHOWN`] nanoseconds are.
+    #[must_use]
+    pub fn microseconds(self, cycles_per_us: u64) -> Self {
+        self.each(|cycles| cycles / cycles_per_us.max(1))
+    }
+
+    /// Every time in it through `convert`.
+    fn each(self, convert: impl Fn(u64) -> u64) -> Self {
         Self {
             min: convert(self.min),
             mean: convert(self.mean),
@@ -245,6 +258,14 @@ mod tests {
                 slow_per_mille: 7,
             }
         );
+    }
+
+    #[test]
+    fn a_long_time_converts_to_microseconds() {
+        let cycles = Spread::of(&mut alloc::vec![6_000_000_000; 10]).unwrap();
+        let microseconds = cycles.microseconds(3000);
+        assert_eq!((microseconds.min, microseconds.near), (2_000_000, 10));
+        assert_eq!(cycles.microseconds(0).max, 6_000_000_000);
     }
 
     #[test]

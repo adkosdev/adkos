@@ -811,6 +811,31 @@ fn more_memory_used_by_the_base_is_worse() {
 }
 
 #[test]
+fn tells_where_the_tpm_is_as_far_as_it_can() {
+    let intel = Some("INTC");
+    for vendor in [None, Some("IFX"), intel] {
+        assert_eq!(tpm_place("fifo", vendor), Some("chip"));
+        assert_eq!(tpm_place("crb-acpi", vendor), Some("processor"));
+        assert_eq!(tpm_place("none", vendor), None);
+    }
+    assert_eq!(tpm_place("crb", intel), Some("processor, by its vendor"));
+    assert_eq!(tpm_place("crb", Some("IFX")), Some("chip or processor"));
+    assert_eq!(tpm_place("crb", None), Some("chip or processor"));
+}
+
+#[test]
+fn tells_how_the_memory_corrects_errors() {
+    let log = "adkos: process 4 says adkos: ecc array=none modules=9 wider=9\n\
+        adkos: ecc array=multi-bit modules=2 wider=1\n";
+    let expected = [("ecc", "multi-bit"), ("ecc-modules", "1/2")];
+    let expected = expected.map(|(key, value)| (key, String::from(value)));
+    assert_eq!(memory(log), expected);
+    let untold = [("ecc", String::from("untold"))];
+    assert_eq!(memory("adkos: ecc array=untold\n"), untold);
+    assert_eq!(memory("adkos: idle\n"), []);
+}
+
+#[test]
 fn names_the_tpm_interface_the_kernel_kept() {
     let log = "adkos: records version=1\n\
         adkos: tpm interface=crb control=0xfed40040\n\

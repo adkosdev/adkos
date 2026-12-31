@@ -351,6 +351,12 @@ fn counter_commands_match_the_specification_encoding() {
         increment_counter(),
         hex(&format!("80020000001f00000134{counter}{counter}{password}"))
     );
+    assert_eq!(
+        read_counter_unproven(),
+        hex(&format!(
+            "8002000000230000014e{counter}{counter}{password}00080000"
+        ))
+    );
     let session = test_session(Hash::Sha256);
     assert_eq!(read_counter(&session, &CALLER_NONCE), hex(READ_COUNTER));
 }
@@ -1614,7 +1620,10 @@ fn a_report_asks_only_questions_that_read() {
     for question in probe::certificate_questions() {
         assert!(probe::reads_only(&question));
     }
-    assert!(!probe::reads_only(&read_counter_public()));
+    assert!(probe::reads_only(&read_counter_public()));
+    assert!(probe::reads_only(&read_counter_unproven()));
+    assert!(!probe::reads_only(&increment_counter()));
+    assert!(!probe::reads_only(&define_counter()));
     assert!(!probe::reads_only(&startup()));
     assert!(!probe::reads_only(&random(8)));
     assert!(!probe::reads_only(&extend(&[Hash::Sha256], b"event")));

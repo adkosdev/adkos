@@ -339,6 +339,9 @@ fn read_all(data: &[u8]) {
     check_config_space(kept);
     let _ = smbios::name(&memory, SMBIOS, smbios::SYSTEM);
     let _ = smbios::name(&memory, SMBIOS, smbios::BOARD);
+    if let Some(found) = smbios::error_correction(&memory, SMBIOS) {
+        assert!(found.wider <= found.modules);
+    }
     let _ = resources::root_bus(|at| data.get(at..)?.first_chunk().copied());
 }
 
