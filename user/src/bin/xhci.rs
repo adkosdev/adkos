@@ -17,7 +17,7 @@ use core::fmt::{self, Write};
 use adkos_bytes::le;
 use adkos_hid::{
     BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
-    capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
+    Typed, capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
     hub_ports, interface_class, pressed, read_command, speed_name, write_command,
     xhci::{
         CYCLE, FULL_SPEED, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted, TRB, TRBS, Trb,
@@ -31,7 +31,7 @@ use adkos_user::block::{Server, find_partition};
 use adkos_user::{
     Dma, Error, FOREVER, MAX_MESSAGE, Patience, Registers, Text, blocked_dma, clock,
     driver::{self, Failure, Step},
-    input, log, receive, release, sleep, wait_any,
+    input, keys, log, receive, release, sleep, wait_any,
 };
 
 adkos_user::entry!(main);
@@ -1439,12 +1439,12 @@ impl Controller {
                 input::send
             };
             let mut failed = false;
-            pressed(&typing.previous, &report, |key| {
+            pressed(&typing.previous, &report, |press| {
                 if !typing.typed {
                     typing.typed = true;
                     say(format_args!("xhci first key slot={}", typing.slot));
                 }
-                failed = failed || send(KEYS, key).is_err();
+                failed = failed || send(KEYS, keys::event(Typed::Press(press))).is_err();
             });
             if failed {
                 return Err(Error::PeerClosed);

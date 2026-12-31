@@ -75,8 +75,8 @@ The CPU runs the routine in real mode, loads a temporary GDT, enters protected
 mode, enables PAE, long mode, no-execute, paging and write protection, clears
 the cache-disable bits that INIT sets, and jumps to the kernel. There it switches to the kernel page tables and its own
 stack, GDT, TSS with a fault stack, and starts its local APIC timer in
-the same mode as the bootstrap CPU. After 10 of its own ticks it reports ready,
-stops its timer and halts. The kernel reports `cpus=` (enabled in the MADT)
+the same mode as the bootstrap CPU. After 2 of its own ticks it reports ready
+and takes threads from the scheduler. The kernel reports `cpus=` (enabled in the MADT)
 and `online=` (CPUs that reported ready). Only the first thread of each core
 is started (the SMT level of CPUID leaf 0xB, or leaf 0x8000001E on AMD CPUs
 without it, says which APIC ID bits number the threads), so two processes never
@@ -491,7 +491,8 @@ message are right, and that a value it carries across the calls (in a register
 or on its stack, as the compiler chooses) still matches a copy it wrote to
 memory. Each must exit with 0 and free its frames, and no channel may be left
 over (`adkos: check stress ok processes=6`). The check is an option because it
-costs half a second of every CPU: the scenarios that boot the whole system set
+costs half a second of every CPU, and a second of sleep before it that shows
+how well the clock keeps the time: the scenarios that boot the whole system set
 it, among them `boots_with_512_mib_and_4_cpus` on four CPUs and the ones on
 other CPU models, and they reject any panic or exception. The window is
 counted by the guest clock, so a slow emulator or KASAN makes fewer rounds,

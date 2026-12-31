@@ -8,7 +8,7 @@ mod keys;
 pub mod xhci;
 
 use adkos_bytes::{Fields, be, le};
-pub use keys::{pressed, sent, usage_of};
+pub use keys::{Held, Press, Scancodes, Typed, pressed};
 
 pub const REPORT: usize = 8;
 const INTERFACE: u8 = 4;

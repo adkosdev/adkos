@@ -179,7 +179,7 @@ fn followed(
     events: Vec<Result<Next, Error>>,
     end: Ended<'static>,
     runs: bool,
-    ahead: &mut Ahead,
+    ahead: &mut Typing,
 ) -> (String, usize, usize) {
     let mut program = Played {
         events: events.into(),
@@ -200,35 +200,35 @@ fn followed(
 fn a_program_is_served_until_it_ends_and_keeps_the_keys_for_the_next_line() {
     let events = vec![
         Ok(Next::Request(CHILD.channel)),
-        Ok(Next::Key(Some(b'l'))),
+        Ok(Next::Key(Some(Typed::Byte(b'l')))),
         Ok(Next::Request(CHILD.channel)),
-        Ok(Next::Key(Some(b's'))),
+        Ok(Next::Key(Some(Typed::Byte(b's')))),
         Ok(Next::End),
     ];
-    let ahead = &mut Ahead::new();
+    let ahead = &mut Typing::default();
     let said = followed(events, Ended::Exited(3), true, ahead);
     assert_eq!(said, (String::from("exited code=3\n"), 0, 2));
-    let mut key = || ahead.next_key(|| Err(())).ok();
+    let mut key = || ahead.next_byte(|| Err(())).ok();
     assert_eq!([key(), key(), key()], [Some(b'l'), Some(b's'), None]);
 }
 
 #[test]
 fn ctrl_c_stops_the_program_and_forgets_the_keys_before_it() {
     let events = vec![
-        Ok(Next::Key(Some(b'l'))),
-        Ok(Next::Key(Some(STOP))),
-        Ok(Next::Key(Some(b's'))),
+        Ok(Next::Key(Some(Typed::Byte(b'l')))),
+        Ok(Next::Key(Some(Typed::Byte(STOP)))),
+        Ok(Next::Key(Some(Typed::Byte(b's')))),
         Ok(Next::End),
     ];
-    let ahead = &mut Ahead::new();
+    let ahead = &mut Typing::default();
     let said = followed(events, killed(Cause::Stopped), true, ahead);
     assert_eq!(said, (String::from("stopped\n"), 1, 0));
-    assert_eq!(ahead.next_key(|| Err(())), Ok(b's'));
+    assert_eq!(ahead.next_byte(|| Err(())), Ok(b's'));
 }
 
 #[test]
 fn only_a_program_ctrl_c_killed_counts_as_stopped() {
-    let stop = || vec![Ok(Next::Key(Some(STOP))), Ok(Next::End)];
+    let stop = || vec![Ok(Next::Key(Some(Typed::Byte(STOP)))), Ok(Next::End)];
     let end = || vec![Ok(Next::End)];
     for (events, end, runs, expected) in [
         (end(), killed(Cause::Stopped), true, "killed by a test\n"),
@@ -236,7 +236,7 @@ fn only_a_program_ctrl_c_killed_counts_as_stopped() {
         (stop(), killed(Cause::Memory), true, "killed by a test\n"),
         (stop(), Ended::Exited(0), true, "exited code=0\n"),
     ] {
-        let (said, ..) = followed(events, end, runs, &mut Ahead::new());
+        let (said, ..) = followed(events, end, runs, &mut Typing::default());
         assert_eq!(said, expected);
     }
 }
@@ -244,7 +244,7 @@ fn only_a_program_ctrl_c_killed_counts_as_stopped() {
 #[test]
 fn a_program_that_cannot_be_followed_says_why() {
     let events = vec![Ok(Next::Request(CHILD.channel)), Err(Error::NoMemory)];
-    let said = followed(events, Ended::Exited(0), true, &mut Ahead::new());
+    let said = followed(events, Ended::Exited(0), true, &mut Typing::default());
     let expected = "error: the program could not be followed: NoMemory\n";
     assert_eq!(said, (String::from(expected), 0, 1));
 }
@@ -252,7 +252,7 @@ fn a_program_that_cannot_be_followed_says_why() {
 #[test]
 fn a_program_is_killed_when_the_keys_are_lost() {
     let events = vec![Ok(Next::Key(None)), Ok(Next::End)];
-    let said = followed(events, killed(Cause::Stopped), true, &mut Ahead::new());
+    let said = followed(events, killed(Cause::Stopped), true, &mut Typing::default());
     assert_eq!(said, (String::from("stopped\n"), 1, 0));
 }
 
@@ -263,11 +263,14 @@ fn a_program_that_never_stops_asking_leaves_its_end_and_the_keys_first() {
     let awaited = Next::awaited(CHILD.process, INPUT, &[CHILD.channel, OTHER]);
     let first = |ready: &[u64]| {
         let at = awaited.iter().position(|handle| ready.contains(handle));
-        Next::of(at.unwrap(), &awaited, || Some(STOP)).unwrap()
+        Next::of(at.unwrap(), &awaited, || Some(Typed::Byte(STOP))).unwrap()
     };
     let (process, channel) = (CHILD.process, CHILD.channel);
     assert_eq!(first(&[OTHER, channel, INPUT, process]), Next::End);
-    assert_eq!(first(&[OTHER, channel, INPUT]), Next::Key(Some(STOP)));
+    assert_eq!(
+        first(&[OTHER, channel, INPUT]),
+        Next::Key(Some(Typed::Byte(STOP)))
+    );
     assert_eq!(first(&[OTHER, channel]), Next::Request(channel));
     assert_eq!(first(&[OTHER]), Next::Request(OTHER));
     assert_eq!(Next::of(awaited.len(), &awaited, || None), None);
