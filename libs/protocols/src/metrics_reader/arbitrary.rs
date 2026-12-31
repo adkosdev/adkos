@@ -131,6 +131,7 @@ impl wire::arbitrary::Arbitrary<'_> for Reading {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             at: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            ended: wire::arbitrary::Arbitrary::arbitrary(source, level),
             value: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }

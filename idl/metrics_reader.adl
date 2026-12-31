@@ -2,7 +2,7 @@
 /// the base takes of each, to read. They are parted as the logs are, of the machine
 /// and of each person, and whoever holds this channel reads one part alone. The log
 /// service of the base serves it, and nothing sends them anywhere. `docs/log.md` tells
-/// who gets which.
+/// who gets which. A reader shows the texts of a program as `log_reader` says.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol metrics_reader = 66 @since(0) {
@@ -10,11 +10,11 @@ protocol metrics_reader = 66 @since(0) {
     const MAX_KEY = 64;
     const MAX_IMAGE = 64;
     const MAX_FILE_NAME = 128;
-    const MAX_METRIC = 64;
-    const MAX_ABOUT = 160;
+    const MAX_METRIC = 128;
+    const MAX_ABOUT = 256;
     const MAX_NAME = 48;
-    const MAX_LABEL = 64;
-    const MAX_LABELS = 4;
+    const MAX_LABEL = 128;
+    const MAX_LABELS = 12;
     const MAX_BUCKETS = 258;
 
     /// As in `log_reader`.
@@ -81,14 +81,15 @@ protocol metrics_reader = 66 @since(0) {
     /// One number of one run of a program. When the program starts again it is another
     /// series, whose totals start from 0.
     struct Series {
-        /// From 1 up, higher for one declared later, and never given twice until the
-        /// machine starts again.
+        /// From 1 up, higher for one declared later, counted apart for the machine and
+        /// for each person, and never given twice until the machine starts again. A run
+        /// that declares the same on another channel has the same one.
         number: u64;
         scope: Scope;
         /// Whom it is about.
         source: Source;
         /// Whether the base took it, as it does the time, the memory and the messages of
-        /// each program. If not, all of the metric and its values are the word of the
+        /// each run. If not, all of the metric and its values are the word of the
         /// program.
         of_base: bool;
         metric: Metric;
@@ -102,8 +103,12 @@ protocol metrics_reader = 66 @since(0) {
     }
 
     struct Reading {
-        /// When the base learned of it, in nanoseconds of the `boot` clock.
+        /// When its program last answered, in nanoseconds of the `boot` clock, also if
+        /// this one had not changed.
         at: u64;
+        /// The program ended or closed its channel, so it does not change any more. A
+        /// level counts no longer then, and a total still does.
+        ended: bool;
         value: Value;
     }
 
@@ -122,12 +127,14 @@ protocol metrics_reader = 66 @since(0) {
     @1 next(number: u64) -> (series: Series?) ! Failure;
     /// Its last reading, or absent if there is none yet.
     @2 read(number: u64) -> (reading: Reading?) ! Failure;
-    /// Has the numbers asked for again every so many nanoseconds, not more often than
-    /// each second, for as long as this channel is open or until it says another. 0 is
-    /// that this reader has no hurry.
+    /// Has the numbers asked for every so many nanoseconds, not more often than each
+    /// second, for as long as this channel is open or until it says another. 0 is that
+    /// this reader has no hurry.
     @3 every(nanoseconds: u64) -> () ! Failure;
-    /// Those that were to come of what `every` asked for are here. It is not sent again
-    /// until this channel reads one.
+    /// The programs were asked, and what they answered is here. The service waits for
+    /// them no more than a short time, always the same: what comes later is of the next
+    /// time. It is not sent again until this channel calls `next` or `read`, whatever
+    /// they answer.
     @4 event fresh();
 
     lane { next, read }

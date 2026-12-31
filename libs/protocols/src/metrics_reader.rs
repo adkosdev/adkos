@@ -3,7 +3,7 @@
 //! the base takes of each, to read. They are parted as the logs are, of the machine
 //! and of each person, and whoever holds this channel reads one part alone. The log
 //! service of the base serves it, and nothing sends them anywhere. `docs/log.md` tells
-//! who gets which.
+//! who gets which. A reader shows the texts of a program as `log_reader` says.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -40,15 +40,15 @@ pub const MAX_IMAGE: usize = 64;
 
 pub const MAX_FILE_NAME: usize = 128;
 
-pub const MAX_METRIC: usize = 64;
+pub const MAX_METRIC: usize = 128;
 
-pub const MAX_ABOUT: usize = 160;
+pub const MAX_ABOUT: usize = 256;
 
 pub const MAX_NAME: usize = 48;
 
-pub const MAX_LABEL: usize = 64;
+pub const MAX_LABEL: usize = 128;
 
-pub const MAX_LABELS: usize = 4;
+pub const MAX_LABELS: usize = 12;
 
 pub const MAX_BUCKETS: usize = 258;
 
@@ -505,14 +505,15 @@ impl<'a> wire::Wire<'a> for Source<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Series<'a> {
-    /// From 1 up, higher for one declared later, and never given twice until the
-    /// machine starts again.
+    /// From 1 up, higher for one declared later, counted apart for the machine and
+    /// for each person, and never given twice until the machine starts again. A run
+    /// that declares the same on another channel has the same one.
     pub number: u64,
     pub scope: Scope,
     /// Whom it is about.
     pub source: Source<'a>,
     /// Whether the base took it, as it does the time, the memory and the messages of
-    /// each program. If not, all of the metric and its values are the word of the
+    /// each run. If not, all of the metric and its values are the word of the
     /// program.
     pub of_base: bool,
     pub metric: Metric<'a>,
@@ -622,8 +623,12 @@ impl wire::Wire<'_> for Value {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Reading {
-    /// When the base learned of it, in nanoseconds of the `boot` clock.
+    /// When its program last answered, in nanoseconds of the `boot` clock, also if
+    /// this one had not changed.
     pub at: u64,
+    /// The program ended or closed its channel, so it does not change any more. A
+    /// level counts no longer then, and a total still does.
+    pub ended: bool,
     pub value: Value,
 }
 
@@ -632,6 +637,13 @@ impl Reading {
     #[must_use]
     pub const fn with_at(mut self, at: u64) -> Self {
         self.at = at;
+        self
+    }
+
+    /// Sets `ended`.
+    #[must_use]
+    pub const fn with_ended(mut self, ended: bool) -> Self {
+        self.ended = ended;
         self
     }
 
@@ -646,6 +658,7 @@ impl Reading {
 impl wire::Wire<'_> for Reading {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.at, encoder)?;
+        wire::Wire::encode(&self.ended, encoder)?;
         wire::Wire::encode(&self.value, encoder)?;
         Ok(())
     }
@@ -653,6 +666,7 @@ impl wire::Wire<'_> for Reading {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
             at: wire::Wire::decode(decoder)?,
+            ended: wire::Wire::decode(decoder)?,
             value: wire::Wire::decode(decoder)?,
         })
     }
@@ -832,9 +846,9 @@ impl wire::Wire<'_> for ReadResponse {
     }
 }
 
-/// Has the numbers asked for again every so many nanoseconds, not more often than
-/// each second, for as long as this channel is open or until it says another. 0 is
-/// that this reader has no hurry.
+/// Has the numbers asked for every so many nanoseconds, not more often than each
+/// second, for as long as this channel is open or until it says another. 0 is that
+/// this reader has no hurry.
 ///
 /// Fails with [`Failure`].
 pub const EVERY: u32 = 3;
@@ -875,8 +889,10 @@ pub struct EveryResponse;
 
 wire::empty!(EveryResponse);
 
-/// Those that were to come of what `every` asked for are here. It is not sent again
-/// until this channel reads one.
+/// The programs were asked, and what they answered is here. The service waits for
+/// them no more than a short time, always the same: what comes later is of the next
+/// time. It is not sent again until this channel calls `next` or `read`, whatever
+/// they answer.
 pub const FRESH: u32 = 4;
 
 /// The event of [`FRESH`].
@@ -1246,6 +1262,7 @@ mod tests {
         assert_eq!(
             Reading::default()
                 .with_at(<u64>::default())
+                .with_ended(<bool>::default())
                 .with_value(<Value>::default()),
             Reading::default()
         );

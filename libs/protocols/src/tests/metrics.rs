@@ -4,10 +4,15 @@ extern crate std;
 
 use std::vec::Vec;
 
-use adkos_wire::{Error, MAX_BODY, Wire};
+use adkos_wire::{Bytes, Error, List, MAX_BODY, Text, Wire, encode};
 
 use super::limits::{Decode, Field, check, decode_as};
 use crate::{metrics, metrics_reader};
+
+const TEXT: &str = match core::str::from_utf8(&[b'a'; 256]) {
+    Ok(text) => text,
+    Err(_) => "",
+};
 
 /// A list or a text between that many bytes of zeros.
 const fn field(before: usize, item: usize, after: usize) -> Field {
@@ -29,11 +34,11 @@ fn what_a_program_declares_is_bounded() {
     let metric: Decode = |body| decode_as::<metrics::Metric<'_>>(body);
     let label: Decode = |body| decode_as::<metrics::Label<'_>>(body);
     for (decode, limit, on_wire, at) in [
-        (metric, metrics::MAX_METRIC, 64, field(0, 1, 10)),
-        (metric, metrics::MAX_ABOUT, 160, field(6, 1, 4)),
-        (metric, metrics::MAX_LABELS, 4, field(10, 8, 0)),
+        (metric, metrics::MAX_METRIC, 128, field(0, 1, 10)),
+        (metric, metrics::MAX_ABOUT, 256, field(6, 1, 4)),
+        (metric, metrics::MAX_LABELS, 12, field(10, 8, 0)),
         (label, metrics::MAX_NAME, 48, field(0, 1, 4)),
-        (label, metrics::MAX_LABEL, 64, field(4, 1, 0)),
+        (label, metrics::MAX_LABEL, 128, field(4, 1, 0)),
     ] {
         check(decode, limit, on_wire, at);
     }
@@ -70,11 +75,11 @@ fn what_is_read_of_a_number_is_bounded() {
     };
     let file: Decode = |body| decode_as::<metrics_reader::FromFile<'_>>(body);
     for (decode, limit, on_wire, at) in [
-        (metric, metrics_reader::MAX_METRIC, 64, field(0, 1, 10)),
-        (metric, metrics_reader::MAX_ABOUT, 160, field(6, 1, 4)),
-        (metric, metrics_reader::MAX_LABELS, 4, field(10, 8, 0)),
+        (metric, metrics_reader::MAX_METRIC, 128, field(0, 1, 10)),
+        (metric, metrics_reader::MAX_ABOUT, 256, field(6, 1, 4)),
+        (metric, metrics_reader::MAX_LABELS, 12, field(10, 8, 0)),
         (label, metrics_reader::MAX_NAME, 48, field(0, 1, 4)),
-        (label, metrics_reader::MAX_LABEL, 64, field(4, 1, 0)),
+        (label, metrics_reader::MAX_LABEL, 128, field(4, 1, 0)),
         (spread, metrics_reader::MAX_BUCKETS, 258, field(16, 10, 0)),
         (source, metrics_reader::MAX_ID, 96, field(0, 1, 18)),
         (publisher, metrics_reader::MAX_KEY, 64, field(0, 1, 17)),
@@ -83,4 +88,29 @@ fn what_is_read_of_a_number_is_bounded() {
     ] {
         check(decode, limit, on_wire, at);
     }
+}
+
+#[test]
+fn the_largest_series_fits_in_a_message() {
+    let label = metrics_reader::Label::default()
+        .with_name(Text(TEXT.split_at(metrics_reader::MAX_NAME).0))
+        .with_value(Text(TEXT.split_at(metrics_reader::MAX_LABEL).0));
+    let labels = [label; metrics_reader::MAX_LABELS];
+    let metric = metrics_reader::Metric::default()
+        .with_name(Text(TEXT.split_at(metrics_reader::MAX_METRIC).0))
+        .with_about(Text(TEXT.split_at(metrics_reader::MAX_ABOUT).0))
+        .with_labels(List::from_slice(&labels).unwrap());
+    let file = metrics_reader::FromFile::default()
+        .with_image(Bytes(&[0; metrics_reader::MAX_IMAGE]))
+        .with_name(Text(TEXT.split_at(metrics_reader::MAX_FILE_NAME).0));
+    let source = metrics_reader::Source::default()
+        .with_id(Text(TEXT.split_at(metrics_reader::MAX_ID).0))
+        .with_publisher(Some(Bytes(&[0; metrics_reader::MAX_KEY])))
+        .with_file(Some(file));
+    let series = metrics_reader::Series::default()
+        .with_source(source)
+        .with_metric(metric);
+    let mut body = [0; MAX_BODY];
+    let (len, _) = encode(&series, 0, &mut body, &mut []).unwrap();
+    assert!(len <= MAX_BODY - 512, "{len} bytes leave no room to grow");
 }

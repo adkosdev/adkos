@@ -34,15 +34,15 @@ pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
     wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
 }
 
-pub const MAX_METRIC: usize = 64;
+pub const MAX_METRIC: usize = 128;
 
-pub const MAX_ABOUT: usize = 160;
+pub const MAX_ABOUT: usize = 256;
 
 pub const MAX_NAME: usize = 48;
 
-pub const MAX_LABEL: usize = 64;
+pub const MAX_LABEL: usize = 128;
 
-pub const MAX_LABELS: usize = 4;
+pub const MAX_LABELS: usize = 12;
 
 pub const MAX_READINGS: usize = 64;
 
@@ -396,7 +396,7 @@ impl wire::Wire<'_> for Bucket {
 pub struct Spread {
     /// All of them added up, or the highest `u64` if it is more.
     pub sum: u64,
-    /// The highest one, or 0 if there is none.
+    /// The highest one, which falls in the last of `buckets`, or 0 if there is none.
     pub highest: u64,
     /// From the lowest step up, each once.
     pub buckets: wire::List<Bucket, MAX_BUCKETS>,
@@ -445,11 +445,14 @@ impl wire::Wire<'_> for Spread {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
-    /// A value out of range, one that is not of its kind, an `id` that is not there,
-    /// or a name and labels that were declared before as something else.
+    /// It breaks what is said here, such as an `id` that is not there, a value that
+    /// is not of its kind, a total or a count of a step lower than before, steps out
+    /// of order, counts that add up to more than a `u64`, a name of the base from
+    /// another, or a name and labels declared before as something else. Nothing of
+    /// that message is kept.
     #[default]
     Refused,
-    /// The share of the program has no room for more.
+    /// The share of the capsule has no room for more.
     Full,
 }
 
@@ -485,8 +488,8 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-/// Says what a number is before it is told, once each time that the program starts.
-/// The same again answers the same `id`.
+/// Says what a number is before it is told, once on each channel. The same again
+/// answers the same `id`.
 ///
 /// Fails with [`Failure`].
 pub const DECLARE: u32 = 1;
@@ -549,8 +552,10 @@ impl wire::Wire<'_> for DeclareResponse {
     }
 }
 
-/// Somebody looks, or it is time to keep them: the program tells all that changed
-/// since it last did, and nothing if none did. It is sent again only after that.
+/// Somebody looks, or it is time to keep them: the program answers with all that
+/// changed since it last told them on this channel, in one or more of `tell` and
+/// `tell_spread`, or in an empty `tell` if none did. It is sent again only after the
+/// last of them, also if that one was refused.
 pub const ASKED: u32 = 2;
 
 /// The event of [`ASKED`].
@@ -560,8 +565,10 @@ pub struct AskedEvent;
 
 wire::empty!(AskedEvent);
 
-/// `more` is that others follow. Those of one answer to `asked` were read by the
-/// program as near together as it can.
+/// `more` is that others follow. The program reads the numbers of one answer as near
+/// together as it can. It may also give one answer that nobody asked for as it ends,
+/// as nobody else has its last numbers. Of any other that was not asked for nothing
+/// is kept, and it is `refused`.
 ///
 /// Fails with [`Failure`].
 pub const TELL: u32 = 3;

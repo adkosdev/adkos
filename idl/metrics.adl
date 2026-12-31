@@ -8,11 +8,11 @@
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol metrics = 65 @since(0) {
-    const MAX_METRIC = 64;
-    const MAX_ABOUT = 160;
+    const MAX_METRIC = 128;
+    const MAX_ABOUT = 256;
     const MAX_NAME = 48;
-    const MAX_LABEL = 64;
-    const MAX_LABELS = 4;
+    const MAX_LABEL = 128;
+    const MAX_LABELS = 12;
     const MAX_READINGS = 64;
     const MAX_BUCKETS = 258;
 
@@ -84,28 +84,35 @@ protocol metrics = 65 @since(0) {
     struct Spread {
         /// All of them added up, or the highest `u64` if it is more.
         sum: u64;
-        /// The highest one, or 0 if there is none.
+        /// The highest one, which falls in the last of `buckets`, or 0 if there is none.
         highest: u64;
         /// From the lowest step up, each once.
         buckets: vec<Bucket, MAX_BUCKETS>;
     }
 
     enum Failure : u32 {
-        /// A value out of range, one that is not of its kind, an `id` that is not there,
-        /// or a name and labels that were declared before as something else.
+        /// It breaks what is said here, such as an `id` that is not there, a value that
+        /// is not of its kind, a total or a count of a step lower than before, steps out
+        /// of order, counts that add up to more than a `u64`, a name of the base from
+        /// another, or a name and labels declared before as something else. Nothing of
+        /// that message is kept.
         refused = 1,
-        /// The share of the program has no room for more.
+        /// The share of the capsule has no room for more.
         full = 2,
     }
 
-    /// Says what a number is before it is told, once each time that the program starts.
-    /// The same again answers the same `id`.
+    /// Says what a number is before it is told, once on each channel. The same again
+    /// answers the same `id`.
     @1 declare(metric: Metric) -> (id: u32) ! Failure;
-    /// Somebody looks, or it is time to keep them: the program tells all that changed
-    /// since it last did, and nothing if none did. It is sent again only after that.
+    /// Somebody looks, or it is time to keep them: the program answers with all that
+    /// changed since it last told them on this channel, in one or more of `tell` and
+    /// `tell_spread`, or in an empty `tell` if none did. It is sent again only after the
+    /// last of them, also if that one was refused.
     @2 event asked();
-    /// `more` is that others follow. Those of one answer to `asked` were read by the
-    /// program as near together as it can.
+    /// `more` is that others follow. The program reads the numbers of one answer as near
+    /// together as it can. It may also give one answer that nobody asked for as it ends,
+    /// as nobody else has its last numbers. Of any other that was not asked for nothing
+    /// is kept, and it is `refused`.
     @3 tell(readings: vec<Reading, MAX_READINGS>, more: bool) -> () ! Failure;
     @4 tell_spread(id: u32, spread: Spread, more: bool) -> () ! Failure;
 

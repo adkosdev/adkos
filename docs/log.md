@@ -100,10 +100,16 @@ Two protocols, defined and not served yet:
 The service asks while somebody looks, no more often than each second, and otherwise now
 and then, when the machine is awake anyway.
 
-- **The base takes numbers of its own** of each capsule: its time on the CPU, memory and
-  messages. Those of what runs for a person go only to that person. The owner reads what
-  all that runs for people takes together, as one number that moves once a minute, as how
-  busy one person's programs are tells what that person does.
+- **The base takes numbers of its own** of each run of a program: its time on the CPU,
+  memory and messages. They have room of their own, as how a program ended does. Those
+  of what runs for a person go only to that person.
+- **How a number moves tells what a person does**, such as how fast they type. So in the
+  log of the machine whatever moves with what people do is read again only once a minute:
+  all the numbers of a program that serves people, also those that the base takes, and
+  what all that runs for people takes together, which is one number. An owner still learns
+  from it how busy the machine is, and so the one person who uses it.
+- **A program that never answers holds nobody up**: the reader sees when each number is
+  from, and which are of a program that ended.
 - **A label never tells one person, file, address or request from another.** Each value
   of a label is one more number to keep, and a capsule has a share of them however many
   programs it starts.
@@ -114,7 +120,7 @@ and then, when the machine is awake anyway.
 | --- | --- | --- |
 | Counter that only goes up | Counter | `total` |
 | UpDownCounter, gauge | Gauge | `level` |
-| Exponential histogram, scale 2: step `n` is its bucket `n - 2` | Native histogram, schema 2: step `n` is its bucket `n - 1` | `spread` |
+| Exponential histogram, scale 2: step 0 is its zero count, and any other step `n` its bucket `n - 2` | Native histogram, schema 2: step 0 is its zero bucket, and any other step `n` its bucket `n - 1` | `spread` |
 
 ## Left open
 
