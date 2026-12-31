@@ -114,6 +114,7 @@ Part of the [guarantees](../guarantees.md).
   which keeps at most its limit of devices, each with registers that do not
   wrap or overlap, refuses a blob past its size or nesting, and reads 2 MiB
   of long property names in one pass:
+  `fuzz device_phrase`,
   `fuzz devicetree_blob`,
   `kernel/tests/devicetree.rs::refuses_a_blob_nested_ten_times_max_nesting_or_a_million_deep`,
   `kernel/tests/devicetree.rs::reads_two_mib_of_long_property_names_in_one_pass`.
