@@ -372,6 +372,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         sends_no_stray_nvme_dma_without_an_iommu_in_test_mode,
     ),
     (
+        "sets_every_mode_of_a_cpu_itself",
+        sets_every_mode_of_a_cpu_itself,
+    ),
+    (
         "shows_every_check_in_selftest",
         shows_every_check_in_selftest,
     ),
@@ -1441,6 +1445,36 @@ fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
     finds_no_registers(&session, false)?;
     session.type_serial("run fault 5\r")?;
     finds_no_registers(&session, true)
+}
+
+/// Every CPU has the modes that the kernel sets, no local descriptor table
+/// and no breakpoint, and a program that uses `syscall` or `sysenter`, which
+/// the image turned on first, is killed.
+fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .cpus(2)
+        .option("-cpu", MELTDOWN_CPU)
+        .boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.expect("says shell ready")?;
+    let registers = session.monitor("info registers -a")?;
+    for set in [
+        "EFER=0000000000000d00",
+        "CR4=00300060",
+        "DR7=0000000000000400",
+        "LDT=0000 0000000000000000 00000000 ",
+    ] {
+        let cpus = registers.matches(set).count();
+        if cpus != 2 {
+            return Err(format!("{cpus} of 2 CPUs have {set}:\n{registers}").into());
+        }
+    }
+    session.type_serial("run fault 12\rrun fault 13\r")?;
+    session.expect("process 9 says > run fault 12")?;
+    session.expect("process 9 says killed invalid-opcode")?;
+    session.expect("process 9 says > run fault 13")?;
+    session.expect("process 9 says killed general-protection")?;
+    session.reject("adkos: exception")
 }
 
 /// An NMI that arrives while a program runs, on the fault stack and with the

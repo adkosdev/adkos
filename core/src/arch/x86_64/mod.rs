@@ -92,6 +92,10 @@ const HYGON_VENDOR: u32 = 0x6f67_7948;
 /// CPUID leaf 1, ECX: set when running under a hypervisor.
 const HYPERVISOR: u32 = 1 << 31;
 const NO_EXECUTE_ENABLE: u64 = 1 << 11;
+/// EFER.LME and EFER.LMA, which 64-bit code needs.
+const LONG_MODE_ACTIVE: u64 = 1 << 8 | 1 << 10;
+/// The code segment `sysenter` loads; 0 makes it fault.
+const SYSENTER_SEGMENT: u32 = 0x174;
 const INTERRUPT_FLAG: u64 = 1 << 9;
 const DIRECTION_FLAG: u64 = 1 << 10;
 const ALIGNMENT_FLAG: u64 = 1 << 18;
@@ -103,22 +107,10 @@ const CPU_INDEX: u32 = 0xc000_0102;
 const EMULATE_FLOATING_POINT: u64 = 1 << 2;
 /// CR0.MP, cleared as the manual asks when CR0.EM says there is no FPU.
 const MONITOR_COPROCESSOR: u64 = 1 << 1;
-const CR4_PCE: u64 = 1 << 8;
 /// CPUID leaf 1 EDX: the CPU has CR4.MCE.
 const MACHINE_CHECK: u32 = 1 << 7;
-/// CR4.OSFXSR and CR4.OSXMMEXCPT: SSE instructions run.
-const CR4_SSE: u64 = 0b11 << 9;
-/// CR4.FSGSBASE: programs read and write their FS and GS bases, which the
-/// kernel does not keep per process.
-const CR4_FSGSBASE: u64 = 1 << 16;
-/// CR4.OSXSAVE: `XGETBV` and the AVX instructions run.
-const CR4_OSXSAVE: u64 = 1 << 18;
-/// CR4.PKE: programs read and write the PKRU register, which the kernel
-/// does not keep per process.
-const CR4_PKE: u64 = 1 << 22;
-/// Every CR4 bit that would give programs state the kernel neither saves
-/// nor clears between processes.
-const CR4_PER_PROCESS_STATE: u64 = CR4_SSE | CR4_FSGSBASE | CR4_OSXSAVE | CR4_PKE;
+/// CR4.PAE, which 64-bit code needs.
+const CR4_PAE: u64 = 1 << 5;
 /// CR4.MCE: a machine check raises an exception instead of shutting the CPU down.
 const CR4_MCE: u64 = 1 << 6;
 const CR4_UMIP: u64 = 1 << 11;
@@ -153,9 +145,29 @@ fn init(physical_offset: u64) {
     let _ = protect();
 }
 
+/// Turns `syscall` and `sysenter` off, as the kernel takes calls only through
+/// the interrupts it installs, and keeps the bits of EFER that it needs. The
+/// images of the boot scenarios turn both on first.
+fn close_fast_entries() {
+    const SYSCALL_ENABLE: u64 = 1;
+    if cfg!(feature = "scenarios") {
+        write_msr(EFER, read_msr(EFER) | SYSCALL_ENABLE);
+        write_msr(SYSENTER_SEGMENT, u64::from(gdt::KERNEL_CODE));
+    }
+    write_msr(
+        EFER,
+        read_msr(EFER) & (LONG_MODE_ACTIVE | NO_EXECUTE_ENABLE),
+    );
+    write_msr(SYSENTER_SEGMENT, 0);
+}
+
+/// Sets this CPU's modes to what the kernel needs, whatever the firmware left.
 /// False if this CPU cannot apply the boot processor's mitigations.
 #[must_use]
 fn protect() -> bool {
+    /// DR7 with every breakpoint off.
+    const NO_BREAKPOINTS: u64 = 1 << 10;
+    close_fast_entries();
     let features = (__cpuid(0).eax >= 7).then(|| __cpuid_count(7, 0));
     let wanted = features.map_or(0, |leaf| {
         [
@@ -172,11 +184,11 @@ fn protect() -> bool {
     } else {
         CR4_MCE
     };
-    let cr4 = (control_register_4() & !(CR4_PCE | CR4_PER_PROCESS_STATE)) | wanted | machine_check;
+    let cr4 = CR4_PAE | wanted | machine_check;
     let cr0 = (control_register_0() & !MONITOR_COPROCESSOR) | EMULATE_FLOATING_POINT;
-    // SAFETY: only protections that the CPU reports are enabled, the kernel never touches user pages through user addresses, a clear PCE only makes `rdpmc` fault in user mode, and the kernel is built without x87, MMX or SSE code and never reads its FS or GS base or PKRU, so turning those off only makes them fault in user mode.
+    // SAFETY: only protections that the CPU reports are enabled, the kernel never touches user pages through user addresses, the loader refuses 5-level paging, which could not be turned off here, and the kernel is built without x87, MMX or SSE code and uses no global page, no PCID and none of the other features of CR4, so turning those off only makes them fault in user mode.
     unsafe {
-        asm!("mov cr4, {}", "mov cr0, {}", in(reg) cr4, in(reg) cr0, options(nomem, nostack, preserves_flags));
+        asm!("mov cr4, {}", "mov cr0, {}", "mov dr7, {}", in(reg) cr4, in(reg) cr0, in(reg) NO_BREAKPOINTS, options(nomem, nostack, preserves_flags));
     }
     speculation::apply()
 }

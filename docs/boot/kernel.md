@@ -253,6 +253,11 @@ kernel stack of the next thread on every switch.
   that uses it is killed (`invalid-opcode` or `device-not-available`) instead
   of reading what another process left, as it could on the boot CPU, where
   the firmware had left SSE on. A boot scenario shows the x87 and SSE faults.
+- **One way in.** A program enters the kernel only through the interrupts the
+  kernel installs. Every CPU turns `syscall` and `sysenter` off (EFER.SCE and
+  `IA32_SYSENTER_CS` clear), sets EFER, CR4 and DR7 whole and has no local
+  descriptor table. A boot scenario shows that a program that uses either
+  instruction is killed, and reads those registers on every CPU.
 - **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user

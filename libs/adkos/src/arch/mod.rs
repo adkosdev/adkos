@@ -31,6 +31,10 @@ pub enum Fault {
     Vector,
     /// Uses the CPU's floating-point unit, kept off for the same reason.
     FloatingPoint,
+    /// Enters the kernel with `syscall`, which it does not open.
+    Syscall,
+    /// Enters the kernel with `sysenter`, which it does not open either.
+    Sysenter,
 }
 
 /// No cycle counter is read on this architecture yet, so test mode leaves
