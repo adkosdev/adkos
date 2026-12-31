@@ -243,7 +243,9 @@ kernel stack of the next thread on every switch.
   moves by a fixed rule is not detected, a row of [Known debt](../debt.md#known-debt). Nothing else is mapped,
   so a stack overflow or a stray pointer faults.
 - **Protections.** SMEP, SMAP and UMIP are turned on when the CPU reports them,
-  and boot prints which ones are active (`adkos: protections ...`). The kernel
+  and boot prints which ones are active (`adkos: protections ...`). Without
+  UMIP a program can learn the kernel's address, a row of
+  [Known debt](../debt.md#known-debt). The kernel
   never reads user memory through user addresses: it checks each page in the
   process tables and copies it through the physical window.
 - **No vector or floating-point state.** Every CPU turns x87, MMX, SSE and AVX
