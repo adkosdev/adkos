@@ -769,6 +769,20 @@ fn reads_round_trip_times_only_from_pings_and_pongs_processes() {
 }
 
 #[test]
+fn only_the_wake_checks_sleeper_says_how_late_it_woke() {
+    let said = "stress wakes tries=298 slowest-ns=41000000 late-ns=min:1,avg:2\n";
+    assert_eq!(
+        wakes(&format!("adkos: process 20 says {said}")),
+        [
+            ("busy-wake-ns", String::from("min:1,avg:2")),
+            ("busy-wake-slowest-ns", String::from("41000000")),
+            ("busy-wake-tries", String::from("298")),
+        ]
+    );
+    assert!(wakes(&format!("adkos: process 21 says {said}")).is_empty());
+}
+
+#[test]
 fn leaves_out_what_the_kernel_did_not_log() {
     assert!(timing("").is_empty());
     let log = "adkos: memory usable=8000 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n";
