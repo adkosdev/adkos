@@ -31,6 +31,7 @@ pub mod keys;
 pub mod lending;
 pub mod lent_files;
 pub mod lent_item;
+pub mod lent_time;
 pub mod measure;
 pub mod net_steps;
 pub mod own_key;

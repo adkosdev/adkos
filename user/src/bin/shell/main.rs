@@ -31,8 +31,9 @@ const LAUNCHER: u64 = 3;
 const FILES: u64 = 4;
 const NET: u64 = 5;
 const USERS: u64 = 6;
-const SELFTEST: u64 = 7;
-const SCREEN: u64 = 8;
+const TIME: u64 = 7;
+const SELFTEST: u64 = 8;
+const SCREEN: u64 = 9;
 
 /// What the kernel granted.
 struct Granted;

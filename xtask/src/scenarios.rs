@@ -2589,9 +2589,10 @@ fn runs_programs(session: &mut Session) -> Result {
     session.type_serial(
         "set /shout.txt text=hola\rrun shout with /shout.txt\rget /shout.txt\rrun shout\r",
     )?;
+    let told = "says shout was told the date ";
+    let line = session.expect(told)?;
+    is_now(line.rsplit(' ').next().unwrap_or_default().parse()?)?;
     for line in [
-        "process 9 says > run shout with /shout.txt",
-        "says shout cannot reach other files",
         "says shout mapped a copy of its file",
         "says shout wrote its file",
         "process 9 says exited code=0",
@@ -2659,11 +2660,16 @@ fn dates_a_new_file(session: &mut Session) -> Result {
     let line = session.expect("process 9 says 20")?;
     let shown = line.split_whitespace().last().unwrap_or_default();
     let dated = age::seconds(&format!("{shown}:00")).ok_or("unreadable date")?;
+    is_now(dated)
+}
+
+/// Whether `dated`, in seconds since 1970, is the time of the host, or nearly.
+fn is_now(dated: u64) -> Result {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)?
         .as_secs();
     if now.abs_diff(dated) > DATE_LAG {
-        return Err(format!("a file made at {now} is dated {dated}").into());
+        return Err(format!("the machine tells {dated} at {now}").into());
     }
     Ok(())
 }

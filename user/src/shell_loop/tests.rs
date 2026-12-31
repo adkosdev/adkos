@@ -7,6 +7,7 @@ use core::cell::{Cell, RefCell};
 use adkos_console::{MAX_LINE, STOP};
 use adkos_hid::{Held, Press};
 use adkos_protocols::directory::Failure;
+use adkos_protocols::time::Reading;
 use adkos_protocols::{account, install, program, socket};
 use adkos_shell::help::Help;
 use adkos_wire::{Handle, Text, Wire};
@@ -290,6 +291,10 @@ impl Lender for Services {
     }
 
     fn network(&self) -> Option<u64> {
+        None
+    }
+
+    fn time(&self) -> Option<Reading> {
         None
     }
 }

@@ -1226,7 +1226,8 @@ fn checks_under_load(mode: Mode, command_line: &str) -> bool {
     mode == Mode::SelfTest || (testing(mode) && has_option(command_line, STRESS_OPTION))
 }
 
-/// Grants `users` its handles and the shell its channel to `users`, and
+/// Grants `users` its handles and the shell its channels to `users` and to the
+/// time service, which does not run outside a normal boot, and
 /// answers the ends of its channels that `files` serves: the file system,
 /// and the staging partition, which only a machine with a TPM uses. Outside
 /// a normal boot it answers none, so `install`, which runs as [`FILES`],
@@ -1240,6 +1241,9 @@ fn users<L: Locks>(
     let both = Rights::READ.with(Rights::WRITE);
     let [accounts, shell_accounts] = system.channel();
     system.grant(SHELL, shell_accounts, both);
+    let [time, shell_time] = system.channel();
+    system.grant(TIME, time, both);
+    system.grant(SHELL, shell_time, both);
     let [vault, storage] = system.channel();
     let [stager, staging] = system.channel();
     system.grant(USERS, Object::Console, Rights::WRITE);
@@ -2671,19 +2675,22 @@ mod tests {
     }
 
     #[test]
-    fn the_time_service_gets_the_clock_and_files_a_channel_to_it_after_the_rest() {
+    fn the_time_service_gets_the_clock_and_the_shell_and_files_a_channel_to_it() {
         let mut platform = FakePlatform::new();
         platform.user_flaw = Some(UserFlaw::Running);
         boot(&mut platform, "").unwrap();
         let time = platform.launched.iter().find(|entry| entry.0 == TIME);
         assert_eq!(time, Some(&(TIME, 20_261_206_090_507)));
         platform.system(&mut |system| {
-            let [process::Object::Channel { id, end: 0 }] = system.held(TIME)[..] else {
-                panic!("one channel");
+            let peer = |object: process::Object| match object {
+                process::Object::Channel { id, end: 0 } => process::Object::Channel { id, end: 1 },
+                other => panic!("{other:?} is no first end"),
             };
+            let clients: Vec<_> = system.held(TIME).into_iter().map(peer).collect();
+            assert_eq!(clients.len(), 2);
+            assert_eq!(system.held(SHELL).get(7), clients.first());
             let held = system.held(FILES);
-            let last = process::Object::Channel { id, end: 1 };
-            assert_eq!((held.len(), held.last()), (5, Some(&last)));
+            assert_eq!((held.len(), held.last()), (5, clients.last()));
         });
     }
 

@@ -94,6 +94,7 @@ examine_globs = [
     "user/src/keys.rs",
     "user/src/lending.rs",
     "user/src/lent_item.rs",
+    "user/src/lent_time.rs",
     "user/src/net_steps.rs",
     "user/src/prompt.rs",
     "user/src/run_steps.rs",

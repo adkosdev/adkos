@@ -3,7 +3,7 @@
 Three clocks, each for one thing. The kernel has one today, `CLOCK`, in
 milliseconds since it started, and no machine sleeps yet, so it is both of the
 first two. The third is a protocol, [`time`](../idl/time.adl), which the time
-service answers to `files` alone so far
+service answers to `files` and, through the shell, to programs
 ([boot](boot/services.md#time-of-day)).
 
 | Clock | While the machine sleeps | For |
