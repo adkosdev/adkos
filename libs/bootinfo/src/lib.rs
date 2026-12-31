@@ -1838,7 +1838,7 @@ mod tests {
     }
 
     fn clock(digits: u64) -> Clock {
-        let field = |unit: u64| u8::try_from(digits / unit % 100).unwrap();
+        let field = |unit: u64| u8::try_from(digits.checked_div(unit).unwrap() % 100).unwrap();
         Clock {
             year: u16::try_from(digits / 10_000_000_000).unwrap(),
             month: field(100_000_000),
