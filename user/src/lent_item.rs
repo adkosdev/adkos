@@ -1,7 +1,7 @@
 //! An item of a person's account that a program was lent, which the shell
 //! serves to it as the `open_file` protocol serves a file.
 //!
-//! Attack: `mutants user/src/lent_item.rs`
+//! Attack: `mutants user/src/lent_item.rs`, `fuzz serve_program`
 
 use alloc::vec::Vec;
 use core::fmt;

@@ -1,7 +1,7 @@
 //! How the `users` service answers a message: the request in it, the wire form
 //! of each answer, and what becomes of an answer that nobody receives.
 //!
-//! Attack: `mutants user/src/account_answers.rs`
+//! Attack: `mutants user/src/account_answers.rs`, `fuzz serve_account`
 
 use alloc::string::String;
 use alloc::vec::Vec;
