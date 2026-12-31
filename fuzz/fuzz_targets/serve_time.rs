@@ -6,7 +6,8 @@
 
 use adkos_bootinfo::Clock;
 use adkos_protocols::time::{self, NowResponse, Reading, SINCE};
-use adkos_serve::time::{Dates, answer, kept};
+use adkos_serve::time::{answer, kept};
+use adkos_user::time::Dates;
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{Header, Kind, MAX_MESSAGE, reply};
 use libfuzzer_sys::fuzz_target;
@@ -26,7 +27,7 @@ fuzz_target!(|data: &[u8]| {
     let clocks = [source.u64(), source.u64()];
     for reading in [told, reading] {
         let [first, last] = [clocks[0].min(clocks[1]), clocks[0].max(clocks[1])];
-        let dates = Dates(Some(reading));
+        let dates = Dates(reading);
         assert!(dates.at(first) <= dates.at(last) || reading.rate < -1_000_000_000);
     }
     let len = source.below(9);

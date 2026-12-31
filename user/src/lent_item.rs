@@ -57,10 +57,10 @@ pub struct LentItem<'g> {
     ends: Vec<End>,
 }
 
-/// Answers on a channel to the item.
-struct Reply<'l, L> {
-    lender: &'l L,
-    channel: u64,
+/// Answers on another channel that the program holds.
+pub(crate) struct Reply<'l, L> {
+    pub lender: &'l L,
+    pub channel: u64,
 }
 
 impl<L: Lender> Client for Reply<'_, L> {

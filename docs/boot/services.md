@@ -114,6 +114,13 @@ time zones yet, never tells `changed`, and starts only in a normal boot.
 clock of the kernel since. If it gets no answer within 10 seconds it says so and
 goes on: what changes then has no date ([Known debt](../debt/time-of-day.md)).
 
+Every program that the shell runs may ask for the time (`time` of
+[`program`](../../idl/program.adl)). The shell asks the time service and answers the
+program itself, on a channel that serves only the time: a new one takes the place
+of the one before. Outside a normal boot there is none. If
+the service does not answer, the shell gives up after 10 seconds, in which it does
+not hear Ctrl+C.
+
 ## Network
 
 For the first virtio network device the kernel starts a `net` process with

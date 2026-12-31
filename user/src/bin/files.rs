@@ -13,12 +13,12 @@ use core::fmt::Write;
 use adkos_crypto::Secret;
 use adkos_fs::v7::Block;
 use adkos_protocols::sealed;
-use adkos_protocols::time::{self, NowResponse};
+use adkos_serve::NO_DATE;
 use adkos_serve::sealed::SealedMemory;
-use adkos_serve::time::Dates;
 use adkos_user::driver::{Failure, Step, report};
 use adkos_user::lent_files::LentFiles;
-use adkos_user::protocol::{self, Beside, Fault, patience};
+use adkos_user::protocol::{self, Beside, patience};
+use adkos_user::time::{self, Dates};
 use adkos_user::volume_mount::{
     self, New, NotReplaced, Opened, Part, Settled, System, Users, Volume, open,
 };
@@ -166,7 +166,7 @@ fn changed(memory: u64, length: u32, place: u8) -> Option<(usize, Vec<u8>)> {
 
 /// The kernel, and the console.
 #[derive(Clone, Copy)]
-struct Kernel(Dates);
+struct Kernel(Option<Dates>);
 
 impl System for Kernel {
     fn random(&self, bytes: &mut [u8]) -> bool {
@@ -174,7 +174,7 @@ impl System for Kernel {
     }
 
     fn date(&self) -> u64 {
-        self.0.at(clock())
+        self.0.map_or(NO_DATE, Dates::now)
     }
 
     fn say(&self, line: &[u8]) {
@@ -184,26 +184,15 @@ impl System for Kernel {
 
 /// The dates by the time service on `channel`, asked once: it tells the same
 /// until the machine is off.
-fn dates(channel: u64) -> Dates {
-    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-    let answer: Result<NowResponse, Fault<time::Failure>> = protocol::ask(
-        channel,
-        patience::TIME,
-        |transaction, bytes, handles| {
-            let now = time::Request::Now(time::NowRequest::default());
-            now.encode(transaction, time::SINCE, bytes, handles)
-        },
-        (&mut buffer, &mut slot),
-        time::SINCE,
-        time::Failure::from_value,
-    );
-    if answer.is_err() {
+fn dates(channel: u64) -> Option<Dates> {
+    let reading = time::read(channel).ok();
+    if reading.is_none() {
         log(
             CONSOLE,
             b"files was not told the time, so nothing gets a date",
         );
     }
-    Dates(answer.ok().map(|now| now.reading))
+    reading.map(Dates)
 }
 
 fn no_failure(_: u32) -> Option<()> {

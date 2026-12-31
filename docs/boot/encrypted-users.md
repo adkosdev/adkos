@@ -626,8 +626,9 @@ user unlocked when the program started (at most 256 bytes in all), and `users`
 opens the sealed file and seals it again: in the same class when a part of it is
 written, and as readable only while the account is unlocked when it is replaced
 or cut. A child given no file, or
-that asks for anything else, is told that there is none. `shout`, a test program
-of the scenarios build, asks for another file and for a directory, then reads its
+that asks for anything else but the [time](services.md#time-of-day), is told that
+there is none. `shout`, a test program
+of the scenarios build, asks for another file and for a directory, then for the date, reads its
 file, puts it back in capitals and appends `!`; the boot scenarios run it on
 `/shout.txt`, and the TPM scenario on an encrypted note.
 

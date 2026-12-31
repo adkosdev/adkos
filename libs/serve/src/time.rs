@@ -1,13 +1,10 @@
 //! The time of day (`docs/time.md`): what the time service answers, from the
-//! firmware clock at the start of the machine, and the dates that a client
-//! reckons from it.
+//! firmware clock at the start of the machine.
 //!
 //! Attack: `fuzz serve_time`
 
 use adkos_protocols::time::{self, Failure, NowResponse, Reading, Request};
 use adkos_wire::{self as wire, Header, status};
-
-use crate::NO_DATE;
 
 const PER_MILLISECOND: u64 = 1_000_000;
 /// 2026-01-01, in nanoseconds since 1970: no release is older, so a clock that
@@ -41,32 +38,6 @@ pub fn answer(
         Err(_) => Err(status::BAD_MESSAGE),
     };
     wire::answer(header, result, level, bytes, &mut []).map(|(len, _)| len)
-}
-
-/// The dates of what a client does, which are [`NO_DATE`] without a reading.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Dates(pub Option<Reading>);
-
-impl Dates {
-    /// The nanoseconds since 1970 when the clock of the kernel is at `clock`
-    /// milliseconds.
-    #[must_use]
-    pub fn at(self, clock: u64) -> u64 {
-        self.0.map_or(NO_DATE, |reading| {
-            time_at(reading, clock.saturating_mul(PER_MILLISECOND))
-        })
-    }
-}
-
-/// The time when the `boot` clock is at `boot`, as [`Reading`] says to reckon
-/// it.
-fn time_at(reading: Reading, boot: u64) -> u64 {
-    let since = i128::from(boot).saturating_sub(reading.at.into());
-    let gained = since.saturating_mul(reading.rate.into()) / 1_000_000_000;
-    let time = i128::from(reading.nanoseconds)
-        .saturating_add(since)
-        .saturating_add(gained);
-    u64::try_from(time.max(0)).unwrap_or(u64::MAX)
 }
 
 /// The levels of `time` that the service speaks.

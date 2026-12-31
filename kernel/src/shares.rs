@@ -32,11 +32,11 @@ const PAGES_PER_TABLE: u64 = 512;
 /// split by weight: what that takes at the least cost a volume may have, 64 MiB.
 const PASSWORD_PAGES: u64 = (64 << 20) / PAGE_SIZE;
 
-/// What a service holds at once that has one client and lends nothing: a
+/// What a service holds at once that has two clients and lends nothing: a
 /// machine with little memory needs the rest to open its disk.
 const FEW: process::Quota = process::Quota {
     handles: 16,
-    messages: adkos_abi::CHANNEL_DEPTH as u64,
+    messages: 2 * adkos_abi::CHANNEL_DEPTH as u64,
     ..SERVICE
 };
 
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn the_time_service_holds_few_handles_and_messages() {
         let (quota, _) = service(frames(1 << 20), &[SHELL, FILES, TIME], TIME);
-        assert_eq!((quota.handles, quota.messages), (16, 16));
+        assert_eq!((quota.handles, quota.messages), (16, 32));
         assert!(quota.handles < SERVICE.handles && quota.messages < SERVICE.messages);
         assert!(quota.pages > 0);
     }
