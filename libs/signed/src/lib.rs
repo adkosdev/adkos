@@ -29,7 +29,7 @@ use adkos_wire::Record;
 pub use key::{KEY_ID, PublicKey, Signers, Suite};
 
 /// The first bytes of every envelope.
-pub const MAGIC: &[u8; 14] = b"adkos-signed-1";
+pub const MAGIC: &[u8; 15] = b"adkos-signed-1\0";
 /// The largest envelope: three times what as many signatures as it carries take
 /// in the largest suite, so that a base that does not know a later and larger
 /// suite still reads the signatures beside it.
@@ -350,7 +350,8 @@ impl<'a, T: Root> Envelope<'a, T> {
         self.signatures.iter().flatten().copied()
     }
 
-    /// The document, once at least `threshold` of `signers` signed it.
+    /// The document, once at least `threshold` of `signers` signed it and its
+    /// root record is one this code reads.
     pub fn signed(
         &self,
         signers: &Signers<'_, '_>,
@@ -359,6 +360,7 @@ impl<'a, T: Root> Envelope<'a, T> {
         if self.signed_by(signers) < threshold.get() {
             return Err(Error::Unsigned);
         }
+        self.document.read()?;
         Ok(self.document)
     }
 

@@ -165,10 +165,10 @@ are little-endian:
 
 | Bytes | Field |
 |---|---|
-| 0..14 | `adkos-signed-1` |
-| 14..16 | kind, `u16`: 1 package, 2 profile, 4 to 7 the index's root, targets, snapshot and timestamp, 8 lineage, 9 advisory, 10 script; 3 was withdrawn and is never given again |
-| 16..20 | level of the document's records, `u32` |
-| 20..24 | length of the root record, `u32`, at most 4080 |
+| 0..15 | `adkos-signed-1` and a 0 |
+| 15..17 | kind, `u16`: 1 package, 2 profile, 4 to 7 the index's root, targets, snapshot and timestamp, 8 lineage, 9 advisory, 10 script; 3 was withdrawn and is never given again |
+| 17..21 | level of the document's records, `u32` |
+| 21..25 | length of the root record, `u32`, at most 4080 |
 | then | the root record |
 | 1 byte | number of signatures, 1 to 16 |
 | per signature | suite `u16`, key identifier (64 bytes), length `u32`, then the signatures of the suite's algorithms in the order Ed25519, ML-DSA-65, SLH-DSA |
@@ -210,7 +210,8 @@ are little-endian:
   publisher); each counts once towards a threshold. A policy whose keys share
   the key of any algorithm is refused, since otherwise one signer would
   count twice, with a root key and a hybrid key made of its hybrid part. The
-  document is handed over only once the policy's threshold is met; one that
+  document is handed over only once the policy's threshold is met and its root
+  record is one the reader knows; one that
   names its own keys, as the index's root, is read apart and by name
   (`unverified`) before that.
 

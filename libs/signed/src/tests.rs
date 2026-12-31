@@ -143,7 +143,11 @@ fn assert_format<T: Root>(number: u8, domain: &[u8]) {
         key_id: &[5; 64],
         bytes: &[9, 10],
     }];
-    let head = [b"adkos-signed-1", &[number, 0, 1, 2, 3, 4, 7, 0, 0, 0][..]].concat();
+    let head = [
+        b"adkos-signed-1\0",
+        &[number, 0, 1, 2, 3, 4, 7, 0, 0, 0][..],
+    ]
+    .concat();
     let tail = [&[7, 8][..], &[5; 64], &[2, 0, 0, 0, 9, 10]].concat();
     let expected = [&head[..], root, &[1], &tail].concat();
     assert_eq!(sealed_with(document, &mut one), expected);
@@ -221,6 +225,24 @@ fn a_threshold_counts_each_key_once_and_only_keys_that_signed() {
     assert_eq!(signed(&keys, 3), Err(Error::Unsigned));
     assert_eq!(signed(&keys[2..], 1), Err(Error::Unsigned));
     assert_eq!(signed(&[], 1), Err(Error::Unsigned));
+}
+
+#[test]
+fn a_signed_document_its_reader_does_not_know_is_not_handed_over() {
+    let record = hybrid_record(1);
+    let signers = [PublicKey::read(&record).unwrap()];
+    let signers = Signers::new(&signers).unwrap();
+    let signed = |level, root| {
+        let envelope = sealed(Document::<Package>::unchecked(level, root), &[1]);
+        let opened = open::<Package>(&envelope).unwrap();
+        assert_eq!(opened.signed_by(&signers), 1);
+        opened.signed(&signers, NonZeroUsize::MIN).err()
+    };
+    assert_eq!(signed(LEVEL, ROOT), None);
+    let unknown = Error::Root(adkos_wire::Error::Level);
+    assert_eq!(signed(u32::MAX, ROOT), Some(unknown));
+    let short = Error::Root(adkos_wire::Error::Short);
+    assert_eq!(signed(LEVEL, &ROOT[..ROOT.len() - 1]), Some(short));
 }
 
 #[test]

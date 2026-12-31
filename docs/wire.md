@@ -99,7 +99,8 @@ after checking its digest: the SHA-512 of
 
 So the digest of a record is never that of another struct, format or level,
 even when the bytes are the same, and the same record has another digest at
-another level. Another hash would be `adkos-record-2`. The digest does not say
+another level. Two digests that differ do not say that the contents do:
+whoever writes a document can write it again at another level. Another hash would be `adkos-record-2`. The digest does not say
 how long the record is, as none is longer than a body.
 
 Records are declared in a `format` instead of a `protocol` (below). No format
