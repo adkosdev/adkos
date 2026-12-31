@@ -16,8 +16,8 @@ yet:
 
 | Log | What goes there | Who reads it | Where it is kept |
 | --- | --- | --- | --- |
-| Of the machine | The base, and the capsules that run for nobody, such as a server | The owner, and a capsule to which the profile gives it | With the machine's own data |
-| Of a person | Every program that runs for that person, with how it ended | That person alone, neither the owner nor an organization | Under that person's key, so it is locked with their files and goes with their account |
+| Of the machine | The programs of the base and the capsules that run for nobody, such as a server | The owner, and a capsule to which the profile gives it | With the machine's own data |
+| Of a person | Every program that runs for that person, their session included, with how it started and ended | That person alone, neither the owner nor an organization | Under that person's key, so it is locked with their files and goes with their account |
 
 - The base decides which one by whom the program runs for. A program does not say
   it, and cannot write to the other.
@@ -31,19 +31,24 @@ yet:
 
 Who wrote an entry, in which start of the machine and when are the word of the base.
 What the entry says is that of the program, and may be false or meant to deceive
-whoever reads it: a reader shows it apart, and without the characters that a
-terminal obeys.
+whoever reads it: a reader shows it apart, with control characters, line separators
+and direction marks escaped.
 
 - **An `id` alone names nobody.** Two publishers may use the same, so a reader shows
   which one it is when both are there. What a capsule started from a file or a
-  script is shown as such, and never as the word of that capsule.
+  script is shown as such, and never as the word of that capsule. The digest of the
+  file is the word of the base, but its name is that of whoever started it.
 - **When a thing was is told twice**: when the base learned of it, by which entries are
   in order, and when the program says that it was.
-- **A capsule cannot push out what others wrote.** Each has a share of the room and
-  of the entries in a second, however many programs it starts, and what it starts from
-  files has one apart from its own. What the base writes of them, such as that they
-  started or failed, counts there too. What is past a share is not kept, and one entry
-  tells how much was `lost`.
+- **A capsule cannot push out what others wrote.** Each has a share of the room,
+  however many programs it starts: once it is full, its own oldest entries go. It has a
+  share of the entries in a second too: what is past it is not kept, and one entry tells
+  how much was `lost`.
+- **What a capsule starts from files has a share apart from its own**, and each file, by
+  its digest, no more than a part of it. Many different files can still use it up.
+- **A program cannot hide how it ended.** What the base writes of a capsule, such as
+  that it started or failed, has a room of its own within the share, which nothing that
+  a program says takes.
 
 ## When a program fails
 
@@ -61,7 +66,8 @@ with `gave_up` and exits.
 When the kernel itself fails it can only leave little, in a place that is not
 encrypted, that the firmware keeps and that another system started on the machine could
 write. So a `panic` entry has the release, where in its source it gave up and the calls
-before, and no text made while it ran; and whoever reads it holds it for a hint.
+before, and no text made while it ran; and whoever reads it holds all of it for a
+hint, when it was included.
 
 ## For whoever writes a program
 

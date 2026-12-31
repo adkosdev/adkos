@@ -327,7 +327,7 @@ impl<'a> wire::Wire<'a> for Record<'a> {
 /// `dropped` is how many the program could not write since the last that it did.
 /// It is answered at once, also if the record is more than the share of the
 /// program and is only counted, so one that writes without end pushes out no
-/// record of another.
+/// record of another capsule.
 pub const WRITE: u32 = 1;
 
 /// The request of [`WRITE`].
@@ -412,6 +412,7 @@ impl wire::Wire<'_> for WantedEvent {
 /// The program ends now, as it found something that its own code says can never
 /// be: a `panic`. It was at that line of that source file. What it says of why, in
 /// which there may be data, it writes as any other record or not at all.
+/// `dropped` is as in `write`.
 pub const GAVE_UP: u32 = 3;
 
 /// The request of [`GAVE_UP`].
@@ -420,6 +421,7 @@ pub const GAVE_UP: u32 = 3;
 pub struct GaveUpRequest<'a> {
     pub file: wire::Text<'a, MAX_FILE>,
     pub line: u32,
+    pub dropped: u32,
 }
 
 impl<'a> GaveUpRequest<'a> {
@@ -436,12 +438,20 @@ impl<'a> GaveUpRequest<'a> {
         self.line = line;
         self
     }
+
+    /// Sets `dropped`.
+    #[must_use]
+    pub const fn with_dropped(mut self, dropped: u32) -> Self {
+        self.dropped = dropped;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for GaveUpRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.file, encoder)?;
         wire::Wire::encode(&self.line, encoder)?;
+        wire::Wire::encode(&self.dropped, encoder)?;
         Ok(())
     }
 
@@ -449,6 +459,7 @@ impl<'a> wire::Wire<'a> for GaveUpRequest<'a> {
         Ok(Self {
             file: wire::Wire::decode(decoder)?,
             line: wire::Wire::decode(decoder)?,
+            dropped: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -762,7 +773,8 @@ mod tests {
         assert_eq!(
             GaveUpRequest::default()
                 .with_file(<wire::Text<'_, MAX_FILE>>::default())
-                .with_line(<u32>::default()),
+                .with_line(<u32>::default())
+                .with_dropped(<u32>::default()),
             GaveUpRequest::default()
         );
     }

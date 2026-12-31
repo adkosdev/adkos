@@ -5,7 +5,8 @@
 //! `docs/log.md` tells who gets which.
 //!
 //! What a program says of itself is only its word, the texts in it included: a
-//! reader shows them without the characters that a terminal obeys.
+//! reader shows them with control characters, line separators and direction marks
+//! escaped.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -571,7 +572,8 @@ impl<'a> wire::Wire<'a> for Crash<'a> {
 /// it could keep it. The entry has the `boot` in which it was, its `at`, and no
 /// `time`. It holds no text that was made while it ran, as that could have data
 /// in it. It was kept where another system started on this machine can write too,
-/// so its texts are shown as those of a program.
+/// so all of it is a hint, its `boot` and its `at` too. It comes among the entries
+/// where it was found.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Panic<'a> {
@@ -821,7 +823,7 @@ impl wire::Wire<'_> for Exit {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Lost {
-    /// How many the program itself dropped.
+    /// How many the program itself dropped, in its word.
     pub dropped: u64,
     /// How many were past its share.
     pub refused: u64,
@@ -859,7 +861,8 @@ impl wire::Wire<'_> for Lost {
 }
 
 /// Something of a program, whose `Source` the entry has, but `panic`. A reader of an
-/// older level is not sent the kinds that it does not know.
+/// older level is not sent an entry in which there is anything that it does not
+/// know, a value of a field included.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum What<'a> {
@@ -939,7 +942,7 @@ impl<'a> wire::Wire<'a> for What<'a> {
 pub struct FromFile<'a> {
     /// The SHA-512 of the file.
     pub image: wire::Bytes<'a, MAX_IMAGE>,
-    /// As whoever started it calls it.
+    /// As whoever started it calls it, which is only their word.
     pub name: wire::Text<'a, MAX_LABEL>,
 }
 
@@ -974,7 +977,7 @@ impl<'a> wire::Wire<'a> for FromFile<'a> {
     }
 }
 
-/// Who it is of, in the word of the base.
+/// Who it is of, in the word of the base, but for the `name` of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Source<'a> {
@@ -1054,9 +1057,10 @@ impl<'a> wire::Wire<'a> for Source<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Entry<'a> {
-    /// Higher than that of the entry before in this log, and never given twice,
-    /// even if the one that had it was lost. The oldest go first when there is no
-    /// more room, and none is changed.
+    /// From 1 up, higher than that of the entry before in this log, and never given
+    /// twice, even if the one that had it was lost. Numbers are missing where a
+    /// capsule had no more room and its oldest went (`docs/log.md`). None is
+    /// changed.
     pub number: u64,
     pub scope: Scope,
     /// Of 16 bytes, drawn at random each time that the machine starts.
@@ -1243,8 +1247,10 @@ impl wire::Wire<'_> for Failure {
 
 /// The first entry after that `number` which `filter` lets through; after 0 it is
 /// the oldest. The service looks at some and answers, so without an entry there may
-/// still be one: `reached` is the last number that it looked at, from which to go
-/// on, and there is no more if it is `newest`. What was before `oldest` is gone.
+/// still be one. `reached` is the last number that it looked at, from which to go
+/// on, or `number` if there is none after it, and there is no more for now unless
+/// `reached` is lower than `newest`. `oldest` and `newest` are of the whole log, and 0
+/// if it is empty.
 ///
 /// Fails with [`Failure`].
 pub const AFTER: u32 = 1;
@@ -1348,7 +1354,8 @@ impl<'a> wire::Wire<'a> for AfterResponse<'a> {
 }
 
 /// The same the other way: the last before that `number`, which is the newest for
-/// the highest `u64`. There is no more if `reached` is `oldest`.
+/// the highest `u64`. `reached` is 0 if there is none before it, and there is no more
+/// unless `reached` is higher than `oldest`.
 ///
 /// Fails with [`Failure`].
 pub const BEFORE: u32 = 2;
@@ -1451,8 +1458,9 @@ impl<'a> wire::Wire<'a> for BeforeResponse<'a> {
     }
 }
 
-/// There is an entry after `newest`, whatever the filter. It is sent once after an
-/// `after` that reached it without an entry, until the next that does.
+/// There is a new entry, whatever the filter. It is sent once after each `after` that
+/// told that there is no more, with an entry or without, and at once if one came
+/// meanwhile.
 pub const MORE: u32 = 3;
 
 /// The event of [`MORE`].
@@ -1462,9 +1470,9 @@ pub struct MoreEvent;
 
 wire::empty!(MoreEvent);
 
-/// Asks the programs of that `id`, or all, for what matters as little as `least`, in
-/// place of what this channel asked before. It ends with the channel. What they
-/// write meanwhile is kept for all who read this log.
+/// Asks the programs of that `id`, or all, that write to this log for what matters as
+/// little as `least`, in place of what this channel asked before. It ends with the
+/// channel. What they write meanwhile is kept for all who read this log.
 ///
 /// Fails with [`Failure`].
 pub const ASK: u32 = 4;

@@ -67,7 +67,7 @@ fn what_a_program_writes_is_bounded() {
         (name, log::MAX_NAME, 48, field(0, 1, 0)),
         (value, log::MAX_VALUE, 160, field(0, 1, 0)),
         (trace, log::MAX_TRACE, 16, field(0, 1, 8)),
-        (gave_up, log::MAX_FILE, 128, field(0, 1, 4)),
+        (gave_up, log::MAX_FILE, 128, field(0, 1, 8)),
     ]);
     check_fields(log::MAX_FIELDS, 17, record);
 }

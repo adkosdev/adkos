@@ -71,7 +71,7 @@ protocol log = 63 @since(0) {
     /// `dropped` is how many the program could not write since the last that it did.
     /// It is answered at once, also if the record is more than the share of the
     /// program and is only counted, so one that writes without end pushes out no
-    /// record of another.
+    /// record of another capsule.
     @1 write(record: Record, dropped: u32) -> ();
     /// What matters less than `least` is not kept, so to write it is in vain. It is
     /// `info`, or less while a reader asks for it, and is told when it changes.
@@ -79,7 +79,8 @@ protocol log = 63 @since(0) {
     /// The program ends now, as it found something that its own code says can never
     /// be: a `panic`. It was at that line of that source file. What it says of why, in
     /// which there may be data, it writes as any other record or not at all.
-    @3 gave_up(file: string<MAX_FILE> @text, line: u32) -> ();
+    /// `dropped` is as in `write`.
+    @3 gave_up(file: string<MAX_FILE> @text, line: u32, dropped: u32) -> ();
 
     lane { write }
 }

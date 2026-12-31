@@ -94,6 +94,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for GaveUpRequest<'a> {
         Self {
             file: wire::arbitrary::Arbitrary::arbitrary(source, level),
             line: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            dropped: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
