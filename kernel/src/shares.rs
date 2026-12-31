@@ -243,6 +243,14 @@ mod tests {
     }
 
     #[test]
+    fn the_time_service_holds_few_handles_and_messages() {
+        let (quota, _) = service(frames(1 << 20), &[SHELL, FILES, TIME], TIME);
+        assert_eq!((quota.handles, quota.messages), (16, 16));
+        assert!(quota.handles < SERVICE.handles && quota.messages < SERVICE.messages);
+        assert!(quota.pages > 0);
+    }
+
+    #[test]
     fn a_password_can_be_stretched_before_the_rest_is_split() {
         let ids = [SHELL, FILES, USERS, INPUT];
         let pages = |free: u64| ids.map(|id| service(frames(free), &ids, id).0.pages);

@@ -1031,7 +1031,7 @@ fn start_drivers(
         if echo {
             system.grant(ECHO, Object::Console, Rights::WRITE);
         }
-        grant_hardware(system, &hardware, keys, sockets, mode == Mode::SelfTest);
+        grant_hardware(system, &hardware, keys, sockets, dma_rights(mode));
         grant_ends(system, files_ends);
         for &(id, interrupt) in &interrupts {
             system.grant(id, Object::Interrupt { number: interrupt }, Rights::READ);
@@ -1067,18 +1067,26 @@ fn start_drivers(
     ))
 }
 
+/// The rights of a driver over its DMA. In test mode it may also read the DMA of
+/// its device that the IOMMU blocked, to show that the IOMMU does block it.
+fn dma_rights(mode: Mode) -> process::Rights {
+    use process::Rights;
+    match mode {
+        Mode::SelfTest => Rights::MAP.with(Rights::READ),
+        _ => Rights::MAP,
+    }
+}
+
 /// Grants each driver its device, DMA and the console, and a channel to the
 /// service it serves: `xhci` sends keys, `net` serves `echo` and the
 /// sockets, and the disk drivers serve `files`. A virtio driver also reads
-/// its device's configuration space, to find its registers. In test mode a
-/// driver may also read through its DMA handle the DMA of its device that the
-/// IOMMU blocked, to show that the IOMMU does block it.
+/// its device's configuration space, to find its registers.
 fn grant_hardware<L: Locks>(
     system: &mut process::System<L>,
     hardware: &[Driven],
     keys: process::Object,
     sockets: process::Object,
-    selftest: bool,
+    dma: process::Rights,
 ) {
     use process::{Object, Rights};
     let both = Rights::READ.with(Rights::WRITE);
@@ -1089,11 +1097,6 @@ fn grant_hardware<L: Locks>(
             both
         };
         system.grant(id, object, rights);
-        let dma = if selftest {
-            Rights::MAP.with(Rights::READ)
-        } else {
-            Rights::MAP
-        };
         system.grant(id, Object::Dma, dma);
         system.grant(id, Object::Console, Rights::WRITE);
         if is_usb(id) {
@@ -2728,6 +2731,17 @@ mod tests {
         assert!(users(&mut system, None, Mode::Normal).is_some());
         assert!(users(&mut system, None, Mode::Install).is_none());
         assert!(users(&mut system, None, Mode::SelfTest).is_none());
+    }
+
+    #[test]
+    fn only_test_mode_lets_a_driver_read_the_dma_that_was_blocked() {
+        use process::Rights;
+        let read = Rights::MAP.with(Rights::READ);
+        assert_eq!(dma_rights(Mode::SelfTest), read);
+        assert_ne!(read, Rights::MAP);
+        for mode in [Mode::Normal, Mode::Install, Mode::Closed] {
+            assert_eq!(dma_rights(mode), Rights::MAP);
+        }
     }
 
     #[test]
