@@ -19,6 +19,8 @@ pub const CHANNEL_DEPTH: usize = 16;
 /// ([`CHANNEL_DEPTH`]), with at most half as many channels, counting those it
 /// closed while their messages were unread.
 pub const SERVICE_MESSAGES: usize = 256;
+/// The handles each service the kernel starts may hold at once.
+pub const SERVICE_HANDLES: usize = 1024;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
 /// The one size of DMA buffer past [`MAX_DMA_PAGES`]: 2 MiB, for a pool a

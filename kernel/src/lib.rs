@@ -720,7 +720,7 @@ const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
 const SERVICE: process::Quota = process::Quota {
     pages: 0,
-    handles: 1024,
+    handles: adkos_abi::SERVICE_HANDLES as u64,
     messages: adkos_abi::SERVICE_MESSAGES as u64,
     programs: 64,
 };
