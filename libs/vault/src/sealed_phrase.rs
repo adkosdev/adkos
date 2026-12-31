@@ -29,13 +29,16 @@ pub const FILE: usize = MAGIC.len() + NAMES + SHARE + CIPHERTEXT + NONCE + PHRAS
 
 const SUITE: [u8; 2] = 1_u16.to_le_bytes();
 const ID: usize = 64;
-const NAMES: usize = ID + 32 + 32;
+const NAMES: usize = ID + ID + 32 + 32;
 
 /// What the file says in the clear and nobody can change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Names {
     /// The [`recipient`] that it is for.
     pub recipient: [u8; ID],
+    /// The identity of the signed document that the machine was installed from, so that
+    /// its administrator sees whether it is the one that they signed.
+    pub setup: [u8; ID],
     /// The volume, from which the key of the machine is made too.
     pub volume: [u8; 32],
     /// The installation id.
@@ -113,6 +116,7 @@ pub fn close(
 pub fn read(file: &[u8]) -> Option<Sealed<'_>> {
     let rest = file.strip_prefix(MAGIC)?;
     let (recipient, rest) = split::<ID>(rest)?;
+    let (setup, rest) = split::<ID>(rest)?;
     let (volume, rest) = split::<32>(rest)?;
     let (machine, rest) = split::<32>(rest)?;
     let (share, rest) = rest.split_first_chunk()?;
@@ -122,6 +126,7 @@ pub fn read(file: &[u8]) -> Option<Sealed<'_>> {
     Some(Sealed {
         names: Names {
             recipient,
+            setup,
             volume,
             machine,
         },
@@ -135,7 +140,8 @@ pub fn read(file: &[u8]) -> Option<Sealed<'_>> {
 impl Sealed<'_> {
     /// The phrase, or `None` if `shared` is not what this file was closed with or any of it
     /// changed. Anybody can close one for a public key, so whoever opens it still has to
-    /// see that the machine has the key that this phrase gives.
+    /// see that `setup` is what they signed and that the machine has the key that this
+    /// phrase gives.
     #[must_use]
     pub fn open(&self, shared: &Shared) -> Option<Secret<[u8; PHRASE]>> {
         let key = key(&self.names, self.sent, shared);
@@ -146,7 +152,13 @@ impl Sealed<'_> {
 
 impl Names {
     fn bytes(&self) -> Vec<u8> {
-        [&self.recipient[..], &self.volume, &self.machine].concat()
+        [
+            &self.recipient[..],
+            &self.setup,
+            &self.volume,
+            &self.machine,
+        ]
+        .concat()
     }
 }
 

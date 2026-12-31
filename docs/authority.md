@@ -100,24 +100,31 @@ exchanges, which the base cannot do yet, and nothing calls it.
 
 - **What it is for.** A key of the administrator, made on another machine: a suite
   (`u16`, 1), the public key of X25519 (32 bytes) and that of ML-KEM-768 (1184). Its
-  identifier is the SHA-512 of `adkos-kem-key-1`, a zero byte and those 1218 bytes.
-- **The file** has 1343 bytes: `adkos-phrase-1` and a zero byte, the identifier of the
-  key (64), the volume id (32), the installation id (32), an X25519 public key drawn for
+  identifier is the SHA-512 of `adkos-kem-key-1`, a zero byte and those 1218 bytes. With
+  several such keys there is a file for each.
+- **The file** has 1407 bytes: `adkos-phrase-1` and a zero byte, the identifier of the
+  key (64), the identity of the signed document that the machine was installed from
+  (64), the volume id (32), the installation id (32), an X25519 public key drawn for
   this file alone (32), the ML-KEM-768 ciphertext (1088), a random nonce (16), the 32
   bytes of the phrase encrypted and a tag (32).
 - **The key that wraps it** is HKDF-SHA-512, no salt, of both shared secrets, that of
   X25519 and that of ML-KEM, then the public key drawn and the ciphertext, with info
-  `adkos-crypt5 sealed phrase`, a zero byte, and the identifier and the two ids as they
-  are in the file. So neither exchange alone opens it, and nothing in the file can be
-  changed. An exchange of X25519 that gives zeros, and a public key that FIPS 203
+  `adkos-crypt5 sealed phrase`, a zero byte, and the two identifiers and the two ids as
+  they are in the file. So neither exchange alone opens it, and nothing in the file can
+  be changed. An exchange of X25519 that gives zeros, and a public key that FIPS 203
   refuses, are refused before.
-- **Order.** The file is written, flushed and read back before the disk is touched. If
-  it cannot be, nothing is installed: a machine whose phrase nobody has is worse than
-  none. The phrase is never shown, on the serial port neither.
-- **Who wrote it** is not in it, since anybody can encrypt to a public key: someone who
-  changed the file on its way could leave the administrator with another phrase. So the
-  administrator's tool makes the public device key from the phrase and the volume id,
-  and says that the phrase is good only once the machine itself shows that key.
+- **Order.** The volume, its phrase and the installation id are made at the first start,
+  as on any machine, and each file is written, flushed and read back before the volume
+  is. If one cannot be, there is no volume: a machine whose phrase nobody has is worse
+  than none. The phrase is never shown, on the serial port neither.
+- **Its name** has the installation id, so the file of one machine never takes the place
+  of another's, and one that is there already is never replaced.
+- **Who wrote it** is not in it, since anybody can encrypt to a public key. So the
+  administrator's tool opens it, sees that the document it names is the one that they
+  signed, with no other owner in it, makes the public device key from the phrase and the
+  volume id, and says that the phrase is good only once the machine itself shows that
+  key. That says that the phrase works, not that nobody else has it: somebody who
+  changed the whole install image could.
 - The administrator's tool writes the phrase as its 24 words, which open the machine as
   any other.
 

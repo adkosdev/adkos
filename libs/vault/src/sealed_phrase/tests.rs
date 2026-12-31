@@ -7,6 +7,7 @@ use super::*;
 const PHRASE_BYTES: [u8; PHRASE] = [1; PHRASE];
 const NAMES_SAID: Names = Names {
     recipient: [2; ID],
+    setup: [10; ID],
     volume: [3; 32],
     machine: [4; 32],
 };
@@ -34,7 +35,7 @@ fn opened(file: &[u8], shared: &Shared) -> Option<[u8; PHRASE]> {
 fn only_both_exchanges_together_open_it() {
     let file = file();
     assert_eq!(file.len(), FILE);
-    assert_eq!(FILE, 1343);
+    assert_eq!(FILE, 1407);
     let read = read(&file).unwrap();
     assert_eq!((read.names, read.sent), (NAMES_SAID, SENT));
     assert_eq!(opened(&file, &shared(7, 8)), Some(PHRASE_BYTES));
@@ -58,7 +59,7 @@ fn any_change_or_cut_is_refused() {
 #[test]
 fn the_file_is_what_the_document_says() {
     let secret = [&[7; 32][..], &[8; 32], &[5; 32], &[6; 1088]].concat();
-    let names = [&[2; 64][..], &[3; 32], &[4; 32]].concat();
+    let names = [&[2; 64][..], &[10; 64], &[3; 32], &[4; 32]].concat();
     let info = [&b"adkos-crypt5 sealed phrase\0"[..], &names].concat();
     let mut kept = PHRASE_BYTES;
     let tag = seal(&derive(&secret, &[], &info), &[9; 16], &mut kept);
