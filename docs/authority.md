@@ -51,7 +51,9 @@ without a limit, or open an account with its recovery key.
   highest bits of the first byte and the next, and so on; the first byte of the
   SHA-384 of the 32 bytes follows them. So 32 zeros are 23 times `abandon` and then
   `behave`. What is on paper cannot change, so 24 words of this list with this
-  checksum always mean this, and another scheme would have another number of words.
+  checksum always mean this. Those with the checksum of [a user's recovery
+  key](#a-users-recovery-key) are that, and another scheme would have another number of
+  words.
   In `libs/vault/src/phrase.rs`, which nothing shows yet: the code is still in
   hexadecimal.
 - It is typed whole, and only on the trusted path, on the machine itself. Capitals, numbers
@@ -88,6 +90,38 @@ without a limit, or open an account with its recovery key.
      device without users.
 - Splitting it into shares (two of three, as in SLIP-39) is an option for a
   family or a company, never the default.
+
+## A user's recovery key
+
+Each user keeps a key of their own that opens their account without the password and
+without the TPM. It is a prototype: `libs/vault/src/account.rs` reads its record, and
+nothing makes one yet: today's is a code of 160 bits in hexadecimal.
+
+- It is 256 random bits, written and typed as [the phrase](#the-phrase) is: 24 words of
+  the same list. Only the checksum is another, the first byte of the SHA-384 of
+  `adkos-crypt5 user key`, a zero byte and the 32 bytes, so whoever types one in the
+  place of the other is told which it is, but for one in 256, which opens nothing.
+- **In the disk** it is the account's `recovery` record: the version 2, 16 random bytes
+  of salt, 16 of nonce, the account's key encrypted and a tag of 32, as version 1. The
+  key that wraps it is made as with a password, from the 32 bytes in its place, no
+  machine secret and `<name>/recovery/2`. Version 1, wrapped under the text of the code,
+  still opens, and a new key replaces it.
+- Something typed that is not a key, or is the phrase, is no attempt: it says nothing of
+  the right one. A key that is not the account's counts as a wrong password does.
+- **On paper** it goes with the name of the account and of the machine, the date, the
+  number of each word, and that it opens the files of that user and nothing else, to
+  anyone who has it and the disk. It is shown on the trusted path, once; printing it
+  will be a choice there, given to the printer and to no app.
+- The user replaces it with their password whenever they want, and the one before then
+  opens nothing on this disk. A copy of the disk made before still opens with it.
+- An old release reads only version 1, so version 2 is written once the release before
+  the current one reads it.
+- **It outlives the TPM, and so does what it opens.** After an account is removed, a
+  flash disk may still hold its record, which opens with the disk's secret and that key,
+  on whatever paper its user left. Destroying a key in the TPM too, as for a password,
+  would close that and lose every account with a broken board. So the recovery key stays
+  apart from the TPM, and whoever wants an account that is surely gone burns the paper
+  or resets the machine.
 
 ## Owners
 
