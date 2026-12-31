@@ -1464,22 +1464,17 @@ fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
 fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .cpus(2)
-        .option("-cpu", MELTDOWN_CPU)
+        .option(
+            "-cpu",
+            "qemu64,vendor=GenuineIntel,+smep,+smap,+rdtscp,+spec-ctrl",
+        )
         .boot()?;
     opens_the_scratch_disk(&mut session)?;
     session.expect("says shell ready")?;
+    session.sees("adkos: check cpu-state ok")?;
     let registers = session.monitor("info registers -a")?;
-    for set in [
-        "EFER=0000000000000d00",
-        "CR0=80010035 ",
-        "CR4=00300060",
-        "DR7=0000000000000400",
-        "LDT=0000 0000000000000000 00000000 ",
-    ] {
-        let cpus = registers.matches(set).count();
-        if cpus != 2 {
-            return Err(format!("{cpus} of 2 CPUs have {set}:\n{registers}").into());
-        }
+    if let Some(wrong) = mode_not_set(&registers, 2) {
+        return Err(format!("{wrong}:\n{registers}").into());
     }
     session.type_serial("run fault 12\rrun fault 13\r")?;
     session.expect("process 9 says > run fault 12")?;
@@ -1487,6 +1482,41 @@ fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     session.expect("process 9 says > run fault 13")?;
     session.expect("process 9 says killed ")?;
     session.reject("adkos: exception")
+}
+
+/// The first mode that `registers`, as QEMU's monitor prints them, do not show
+/// on all of `cpus` CPUs as the kernel sets it.
+fn mode_not_set(registers: &str, cpus: usize) -> Option<String> {
+    let modes = [
+        "EFER=0000000000000d00",
+        "CR0=80010035 ",
+        "CR4=00300060",
+        "DR7=0000000000000400",
+    ];
+    let without_table = registers
+        .lines()
+        .filter(|line| has_no_local_table(line))
+        .count();
+    modes
+        .map(|mode| (mode, registers.matches(mode).count()))
+        .into_iter()
+        .chain([("no local descriptor table", without_table)])
+        .find(|(_, found)| *found != cpus)
+        .map(|(mode, found)| format!("{found} of {cpus} CPUs have {mode}"))
+}
+
+/// Whether `line` is that of a local descriptor table that no selector can
+/// reach. What a CPU keeps of one that was cleared depends on its maker, under
+/// KVM the host's: Intel marks it not present, AMD and QEMU empty it.
+fn has_no_local_table(line: &str) -> bool {
+    const PRESENT: u32 = 1 << 15;
+    let fields: Vec<_> = line.split_whitespace().collect();
+    let ["LDT=0000", _, limit, attributes, ..] = fields[..] else {
+        return false;
+    };
+    let not_present =
+        u32::from_str_radix(attributes, 16).is_ok_and(|attributes| attributes & PRESENT == 0);
+    limit == "00000000" || not_present
 }
 
 /// An NMI that arrives while a program runs, on the fault stack and with the
@@ -4022,7 +4052,7 @@ fn repeats_the_checks_without_losing_memory_in_a_long_test(esp: &Path) -> Result
     session.expect("adkos: check long ok minutes=1 rounds=")?;
     session.expect("adkos: time long ms=")?;
     session.expect("adkos: process 19 says ok   long")?;
-    session.expect("adkos: process 19 says selftest done checks=9 failed=0")?;
+    session.expect("adkos: process 19 says selftest done checks=10 failed=0")?;
     session.expect("says shell ready").map(drop)
 }
 
@@ -4153,6 +4183,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.expect("adkos: pci 00:00.0 8086:29c0 class=060000")?;
     let checks = [
         "page-tables",
+        "cpu-state",
         "memory",
         "heap",
         "threads",
@@ -4165,7 +4196,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     }
     session.sees("adkos: time drivers ms=")?;
     session.sees("adkos: process 19 says selftest time ms=")?;
-    session.sees("adkos: process 19 says selftest done checks=8 failed=0")?;
+    session.sees("adkos: process 19 says selftest done checks=9 failed=0")?;
     session.sees("adkos: process 19 says verdict strict=no no-iommu=no unproven-tpm=no")?;
     session.sees(&format!(
         "adkos: process 26 says xhci reports zone sectors={}",
@@ -4263,7 +4294,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("header", "machine").is_some_and(|machine| machine.starts_with("QEMU "))
         && field("checks", "stress") == Some("ok")
         && field("checks", "locks") == Some("ok")
-        && field("totals", "checks") == Some("8")
+        && field("totals", "checks") == Some("9")
         && field("totals", "failed") == Some("0")
         && field("devices", "00:04.0")
             == Some("1b36:000d class=0c03 kind=usb driver=xhci isolated=yes")
@@ -4293,6 +4324,10 @@ fn summarizes_this_boot(report: &str) -> bool {
         .is_sorted_by(|before, after| before.is_some() && before <= after)
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
+        && field("timing", "disk-password-us").is_some_and(ten_repetitions)
+        && field("timing", "tpm-answer-ns") == Some("none")
+        && field("memory", "ecc") == Some("multi-bit")
+        && field("memory", "ecc-modules") == Some("0/1")
         && field("timing", "xts-4k-ns").is_some_and(ten_repetitions)
         && field("proofs", "crypto").is_some_and(|crypto| crypto.starts_with("computed:"))
         && field("proofs", "handles").is_some_and(|handles| handles.starts_with("attack:"))
@@ -4704,6 +4739,7 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 /// banks, says that its EK certificate chains to a CA `users` trusts, and
 /// replays its event log. On a stick, each report says whether the loader
 /// (PCR 4) and the Secure Boot state (PCR 7) are those of the one before.
+/// Reading the boot counter is timed once a normal boot has made it.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -4719,9 +4755,12 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     let mut session = machine().boot()?;
     session.expect("adkos: process 19 says verdict strict=yes no-iommu=no unproven-tpm=yes")?;
     session.expect("adkos: process 19 says report saved")?;
-    session.expect("adkos: process 19 says [tpm]")?;
     for line in [
+        "tpm-answer-ns=min:",
+        "tpm-counter-ns=none",
+        "[tpm]",
         "interface=crb",
+        "place=chip or processor",
         "started=yes",
         "vendor=",
         "lockout=",
@@ -4740,7 +4779,15 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     let loader = esp.join(build::LOADER_PATH);
     fs::write(&loader, with_another_timestamp(&fs::read(&loader)?)?)?;
     build::sign_images_with(esp, &build::signing_seed()?)?;
-    marks_the_report(machine(), "changed")
+    marks_the_report(machine(), "changed")?;
+    fs::write(esp.join(COMMAND_LINE_PATH), "")?;
+    let mut session = machine().boot()?;
+    sets_up_the_disk(&mut session)?;
+    drop(session);
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let mut session = machine().boot()?;
+    session.expect("adkos: process 19 says tpm-counter-ns=min:")?;
+    Ok(())
 }
 
 /// Boots `machine` in test mode with a stick that has a report of it, whose
@@ -4764,11 +4811,12 @@ fn reports_a_silent_tpm_in_test_mode(esp: &Path) -> Result {
     session.expect("adkos: tpm interface=fifo")?;
     session.silence_the_tpm()?;
     for line in [
-        "selftest done checks=8 failed=0",
+        "selftest done checks=9 failed=0",
         "verdict strict=no no-iommu=no unproven-tpm=no",
         "  tpm: the TPM did not answer",
         "[tpm]",
         "interface=fifo",
+        "place=chip",
         "unreachable=no answer",
         "event-log=yes",
         "replay=unchecked",
@@ -6958,6 +7006,45 @@ mod tests {
         ] {
             let version = format!("QEMU emulator version {number} (Debian)");
             assert_eq!(repeats_large_amd_pages(&version), repeats, "{number}");
+        }
+    }
+
+    /// The modes of a CPU whose local descriptor table QEMU prints as `table`.
+    fn modes_with(table: &str) -> String {
+        format!(
+            "LDT=0000 0000000000000000 {table}\r\n\
+             CR0=80010035 CR2=0000349c03c8d064 CR3=000000000eb05000 CR4=00300060\r\n\
+             DR6=00000000ffff0ff0 DR7=0000000000000400\r\nEFER=0000000000000d00\r\n"
+        )
+    }
+
+    #[test]
+    fn a_cleared_local_table_counts_on_every_maker_of_cpus() {
+        let on_intel = modes_with("ffffffff 00c00000");
+        let emptied = modes_with("00000000 00008200 DPL=0 LDT");
+        assert_eq!(mode_not_set(&on_intel, 1), None);
+        assert_eq!(mode_not_set(&emptied, 1), None);
+        assert_eq!(mode_not_set(&(on_intel + &emptied), 2), None);
+    }
+
+    #[test]
+    fn a_mode_the_firmware_left_is_found() {
+        let set = modes_with("00000000 00008200 DPL=0 LDT");
+        let after_reset = modes_with("0000ffff 00008200 DPL=0 LDT");
+        assert!(mode_not_set(&(set.clone() + &after_reset), 2).is_some());
+        assert!(mode_not_set(&set, 2).is_some());
+        let in_use = set.replace("LDT=0000", "LDT=0028");
+        assert!(mode_not_set(&in_use, 1).is_some());
+        for (kept, left) in [
+            ("EFER=0000000000000d00", "EFER=0000000000000d01"),
+            ("CR0=80010035", "CR0=80050035"),
+            ("CR4=00300060", "CR4=00300068"),
+            ("DR7=0000000000000400", "DR7=0000000000000700"),
+        ] {
+            assert!(
+                mode_not_set(&set.replace(kept, left), 1).is_some(),
+                "{left}"
+            );
         }
     }
 

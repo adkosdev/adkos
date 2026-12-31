@@ -269,6 +269,13 @@ kernel stack of the next thread on every switch.
   local descriptor table. A boot scenario shows that a program that uses
   either instruction is killed, and reads EFER, CR0, CR4, DR7 and the
   descriptor table on every CPU.
+- **One list of CPU state.** `core/src/arch/x86_64/state.rs` lists what the
+  firmware could leave set, or one process to the next, and what the kernel
+  does with each. Every CPU sets the registers of its table whole and reads
+  them back, and once they run boot says so (`adkos: check cpu-state ok`, or `failed` with
+  their names). In the images of the boot scenarios each register first gets
+  another value, so one that the kernel stops setting fails there (the
+  speculation control only under KVM, as emulated CPUs have none).
 - **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user
@@ -378,7 +385,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   kernel heap the services' quotas can take, between them by weight, so
   their budgets never add up to more than was free: 8 for the shell, which
   lends from it to the programs it runs, 4 for `files` and for `users`, and 1
-  for every other service. Before that split `users` takes 64 MiB, or three
+  for every other service. Before that split `users`, or in test mode `selftest`, takes 64 MiB, or three
   quarters of what there is on a smaller machine, since stretching a disk password takes
   that much; what is too small for it starts, says so and keeps the disk
   closed ([the least memory](../limits.md#services-shell-and-reports)). A

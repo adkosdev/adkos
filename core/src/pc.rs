@@ -571,6 +571,7 @@ fn discover(
         })
         .ok()?;
     let online = start_processors(machine, memory, &processors);
+    log_state(machine);
     Some(Hardware {
         processors: topology.processors,
         online: online as u32,
@@ -602,6 +603,19 @@ fn start_processors(machine: &mut Machine, memory: &[MemoryRegion], processors: 
             1
         }
     }
+}
+
+/// Logs whether every CPU that started keeps the state the kernel set.
+fn log_state(machine: &mut Machine) {
+    if arch::state_left().next().is_none() {
+        say!(machine, "adkos: check cpu-state ok");
+        return;
+    }
+    logged(write!(machine, "adkos: check cpu-state failed:"));
+    for name in arch::state_left() {
+        logged(write!(machine, " {name}"));
+    }
+    say!(machine);
 }
 
 /// The TPM the firmware names, with a CRB's buffers read from its control
@@ -747,6 +761,25 @@ fn log_firmware_time(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) 
     }
 }
 
+/// Logs how the firmware says the memory corrects errors, `untold` when it does not.
+fn log_error_correction(machine: &mut Machine, memory: &[MemoryRegion], smbios: u64) {
+    let firmware = Firmware {
+        physical_offset: machine.physical_offset,
+        memory,
+    };
+    let found = (smbios != 0).then(|| smbios::error_correction(&firmware, smbios));
+    match found.flatten() {
+        Some(found) => say!(
+            machine,
+            "adkos: ecc array={} modules={} wider={}",
+            found.array,
+            found.modules,
+            found.wider
+        ),
+        None => say!(machine, "adkos: ecc array=untold"),
+    }
+}
+
 /// Logs the barrier costs and starts the lock, heap and scheduler timing that
 /// the self-test reports.
 fn start_measuring(machine: &mut Machine) {
@@ -824,6 +857,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     log_protections(&mut machine);
     if adkos_kernel::selftest(command_line) {
         log_firmware_time(&mut machine, memory, info.acpi_rsdp);
+        log_error_correction(&mut machine, memory, info.smbios());
         start_measuring(&mut machine);
     }
     if let Some(exposure) = arch::speculation_left_open() {

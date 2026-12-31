@@ -2,6 +2,7 @@
 //!
 //! Attack: `mutants user/src/terminal.rs`
 
+use alloc::format;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
@@ -61,11 +62,16 @@ impl<D: Device> Terminal<D> {
         self.typing.expose_mut().set_layout(layout);
     }
 
-    /// Shows that a line can be typed, and says whether the screen still
-    /// shows what is typed.
-    pub fn prompt(&mut self) -> bool {
-        self.screen = self.screen && self.device.show(PROMPT).is_ok();
-        self.screen
+    /// Shows on the screen alone, before a secret, which layout the keys are
+    /// read in: a serial line sends its bytes, which have none.
+    fn show_layout(&mut self) {
+        let name = self.typing.expose().layout().name();
+        self.echo(format!("keyboard {name}, Tab changes it: ").as_bytes());
+    }
+
+    /// Shows that a line can be typed.
+    pub fn prompt(&mut self) {
+        self.echo(PROMPT);
     }
 
     /// Says why a line that lost what `missed` tells is refused, and drops the
@@ -153,6 +159,12 @@ impl<D: Device> Keys for Terminal<D> {
     fn echo(&mut self, bytes: &[u8]) {
         self.screen = self.screen && self.device.show(bytes).is_ok();
     }
+
+    fn change_layout(&mut self) {
+        self.set_layout(self.typing.expose().layout().next());
+        self.echo(b"\n");
+        self.show_layout();
+    }
 }
 
 impl<D: Device> Console for Terminal<D> {
@@ -167,6 +179,9 @@ impl<D: Device> Console for Terminal<D> {
         shown: bool,
     ) -> Result<&'l str, fmt::Error> {
         let mut editor = Editor::new();
+        if !shown {
+            self.show_layout();
+        }
         while let Err(missed) = prompt::type_line(self, &mut editor, shown)
             .ok_or(fmt::Error)?
             .and_then(|()| plain(&editor, shown))
@@ -174,6 +189,9 @@ impl<D: Device> Console for Terminal<D> {
             editor.finish(false);
             self.refuse(missed)?;
             writeln!(self, "type it again:")?;
+            if !shown {
+                self.show_layout();
+            }
         }
         let typed = editor.line();
         let copied = line.get_mut(..typed.len()).ok_or(fmt::Error)?;

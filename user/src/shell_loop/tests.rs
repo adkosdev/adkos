@@ -482,7 +482,7 @@ fn a_layout_changes_what_the_keys_write() {
         .extend([0x33, 0x34, 0x08, 0x28].map(key));
     let seen = desk.typed();
     assert!(
-        seen.starts_with("the keyboard layout is es until the machine stops; at each boot the password of the disk is typed in us\n"),
+        seen.starts_with("the keyboard layout is es until the machine stops\n"),
         "{seen}"
     );
     assert_eq!(
@@ -640,6 +640,16 @@ fn letters_are_typed_with_no_screen_too() {
     assert!(!seen.contains("error"), "{seen}");
     assert!(desk.files.borrow().contains_key("/a\u{f1}o.txt"));
     assert_eq!(desk.logged(), ["> new /a\\u{f1}o.txt text=\\u{e9}"]);
+}
+
+/// Nor does a tab in it change the layout and run what follows.
+#[test]
+fn a_tab_refuses_a_line_with_no_screen_too() {
+    let desk = desk(&["rm /caf\tnew /x text=a"]);
+    desk.dark.set(true);
+    let seen = desk.typed();
+    assert!(seen.contains("the line has a tab"), "{seen}");
+    assert!(desk.logged().is_empty() && desk.files.borrow().is_empty());
 }
 
 #[test]

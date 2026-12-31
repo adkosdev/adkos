@@ -48,7 +48,7 @@ pub use display::{DISPLAY_KEYS, display};
 pub use evidence::{NOT_FORGED, PROOF_KEYS, interrupts, proofs, remaps_interrupts};
 pub use spread::{MOST_SHOWN, NEAR_PERCENT, REPETITIONS, SLOW_TIMES, Spread};
 pub use timing::{MEMORY_KEYS, TIMING_KEYS, dma_map, memory, round_trips, timing, wakes};
-pub use tpm::{TPM_KEYS, lists_no_tpm, tpm_interface};
+pub use tpm::{TPM_KEYS, lists_no_tpm, tpm_interface, tpm_place};
 pub use usb::usb;
 pub use verdict::{VERDICT_KEYS, verdict};
 
@@ -119,9 +119,10 @@ pub enum Section {
     /// each boot stage took and what `selftest` measures with the cycle
     /// counter.
     Timing,
-    /// The keys of `MEMORY_KEYS`: the usable memory and what the base uses.
+    /// The keys of `MEMORY_KEYS`: the usable memory, what the base uses and
+    /// whether it corrects errors.
     Memory,
-    /// The keys of `TPM_KEYS`: the TPM's interface, maker, firmware, lockout
+    /// The keys of `TPM_KEYS`: the TPM's interface, place, maker, firmware, lockout
     /// counter, PCR banks, which endorsement key certificate slots hold
     /// something and whether the P-256 one chains to a manufacturer.
     Tpm,

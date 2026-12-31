@@ -108,6 +108,15 @@ impl Layout {
         Self::ALL.into_iter().find(|layout| layout.name() == name)
     }
 
+    /// The one after it, and the first after the last.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::UnitedStates => Self::Spanish,
+            Self::Spanish => Self::UnitedStates,
+        }
+    }
+
     /// Its keys that write something else than those of a US keyboard.
     pub(crate) const fn signs(self) -> &'static [(u8, Signs)] {
         match self {
@@ -145,6 +154,11 @@ impl Writer {
             layout,
             accent: None,
         }
+    }
+
+    #[must_use]
+    pub const fn layout(&self) -> Layout {
+        self.layout
     }
 
     /// What `press` writes, in two parts.
@@ -355,5 +369,14 @@ mod tests {
             assert_eq!(Layout::named(layout.name()), Some(layout));
         }
         assert_eq!(Layout::named("fr"), None);
+    }
+
+    #[test]
+    fn every_layout_comes_after_another() {
+        let mut layout = Layout::default();
+        for expected in Layout::ALL.into_iter().skip(1).chain([Layout::default()]) {
+            layout = layout.next();
+            assert_eq!(layout, expected);
+        }
     }
 }

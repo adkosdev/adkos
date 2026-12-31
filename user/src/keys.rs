@@ -108,6 +108,11 @@ impl Typing {
         self.sent.writer = Writer::new(layout);
     }
 
+    #[must_use]
+    pub const fn layout(&self) -> Layout {
+        self.sent.writer.layout()
+    }
+
     /// Whether `key`, typed while a program runs, stops it, which forgets the
     /// keys typed before; any other is kept for the next line.
     pub fn stops(&mut self, key: Typed) -> bool {

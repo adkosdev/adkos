@@ -963,6 +963,19 @@ pub fn increment_counter() -> Vec<u8> {
         .finish()
 }
 
+/// Reads the boot counter with its empty auth value and nothing to show that
+/// the value came from the TPM, which only timing the read can do without.
+#[must_use]
+pub fn read_counter_unproven() -> Vec<u8> {
+    Command::new(true, NV_READ)
+        .u32(COUNTER)
+        .u32(COUNTER)
+        .authorized(PASSWORD)
+        .u16(8)
+        .u16(0)
+        .finish()
+}
+
 /// Reads the boot counter with its empty auth value through `session`, a
 /// salted HMAC session, so that [`counter_value`] can check that the value
 /// came from the TPM.

@@ -9,7 +9,7 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/lib.rs::a_closed_boot_leaves_every_disk_off_and_test_mode_serves_none`,
   `scenario shows_every_check_in_selftest`.
 - Test mode sends the TPM only commands that read, the reads of the EK
-  certificate included, and reports whether that certificate chains to
+  certificate and of the boot counter, only timed, included, and reports whether that certificate chains to
   the manufacturers' CAs and which CA issued one that does not, never the
   certificate itself:
   `libs/tpm/src/tests.rs::a_report_asks_only_questions_that_read`,

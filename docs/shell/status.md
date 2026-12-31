@@ -139,7 +139,9 @@ resolves a name through the DNS server the DHCP lease names, and `set net dns
 server=<address>:<port>` replaces that server. The rest of `net` is not built
 yet, and the shell says which lines are. `set dev input layout=es` makes the
 keys write what a Spanish keyboard prints on them until the machine stops, and
-`layout=us` what a US one does.
+`layout=us` what a US one does. Where a password is asked for, which is never
+shown, the screen says which layout is in use, and Tab changes it until
+the machine stops and starts the password again.
 Before `shell ready`, the shell sets up or opens an encrypted disk: on a new
 one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code

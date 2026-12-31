@@ -121,7 +121,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         2,
         "scenario boots_with_memory_above_4_gib",
     ),
-    ("core/src/arch/x86_64/mod.rs", 34, CPUS),
+    ("core/src/arch/x86_64/mod.rs", 31, CPUS),
     ("core/src/arch/x86_64/port.rs", 8, BOOTS),
     ("core/src/arch/x86_64/serial.rs", 5, BOOTS),
     ("core/src/arch/x86_64/smp.rs", 6, CPUS),
@@ -129,6 +129,11 @@ const LEDGER: &[(&str, usize, &str)] = &[
         "core/src/arch/x86_64/speculation.rs",
         8,
         "scenario runs_no_programs_on_a_cpu_without_branch_controls",
+    ),
+    (
+        "core/src/arch/x86_64/state.rs",
+        2,
+        "scenario sets_every_mode_of_a_cpu_itself",
     ),
     (
         "core/src/arch/x86_64/steal.rs",

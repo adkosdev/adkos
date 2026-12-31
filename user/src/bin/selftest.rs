@@ -149,7 +149,7 @@ fn run_checks(argument: u64) -> u64 {
         let code = boot_of_a_run(boots, &log, &tally, time, (shell, reports));
         return shut_the_tpm_down(tpm_argument, reports_end, code, (&log, screen));
     }
-    let (mut tpm, pcrs) = read_tpm(tpm_argument, reports_end, event_log);
+    let (mut tpm, pcrs, mut asked) = read_tpm(tpm_argument, reports_end, event_log);
     let verdict = adkos_report::verdict(
         &String::from_utf8_lossy(&log),
         tpm_started(&tpm),
@@ -158,7 +158,7 @@ fn run_checks(argument: u64) -> u64 {
     show_verdict(screen, &verdict);
     show(screen, "saving the report");
     let settled = quiet_log();
-    let measured = measure();
+    let measured = measure(asked.as_mut());
     let quiet = settled.and_then(|_| read_all(LOG));
     let described = quiet.as_deref().unwrap_or(&log);
     let mut stick = reports
@@ -562,11 +562,23 @@ fn summary(boot: &Boot<'_>, shown: &Shown) -> String {
         .chain(restarts(&shown.milliseconds));
     add(&mut summary, Section::Timing, timing.collect());
     add(&mut summary, Section::Memory, adkos_report::memory(&log));
-    let interface = adkos_report::tpm_interface(&log).map(|interface| ("interface", interface));
+    let interface = adkos_report::tpm_interface(&log);
+    let vendor = tpm.iter().find(|(key, _)| *key == "vendor");
+    let place = interface
+        .as_deref()
+        .and_then(|interface| {
+            adkos_report::tpm_place(interface, vendor.map(|(_, vendor)| vendor.as_str()))
+        })
+        .map(|place| ("place", String::from(place)));
+    let interface = interface.map(|interface| ("interface", interface));
     add(
         &mut summary,
         Section::Tpm,
-        interface.into_iter().chain(tpm.iter().cloned()).collect(),
+        interface
+            .into_iter()
+            .chain(place)
+            .chain(tpm.iter().cloned())
+            .collect(),
     );
     devices(&mut summary, &log);
     String::from(summary.text())
@@ -659,23 +671,27 @@ const fn tpm_handles(first: u64) -> tpm::Handles {
 /// What the TPM the kernel described in `argument`, with its pages granted
 /// from handle `first`, answers to the report's questions, and whether the
 /// event log at handle `event_log` replays to its PCRs 0 to 7, with the
-/// values of those PCRs, kept only to mark the report; nothing without a
-/// TPM. When the TPM cannot be opened or fails the first question,
+/// values of those PCRs, kept only to mark the report, and the TPM, to time
+/// it; nothing without a TPM. When the TPM cannot be opened or fails the first question,
 /// `unreachable` says at which step it failed, and nothing more is asked, as
 /// each question may wait [`tpm::PATIENCE`].
-fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPcrs>) {
+fn read_tpm(
+    argument: u64,
+    first: u64,
+    event_log: u64,
+) -> (Fields, Option<BootPcrs>, Option<tpm::ReadOnly>) {
     if tpm::handle_count(argument) == 0 {
-        return (Vec::new(), None);
+        return (Vec::new(), None, None);
     }
     let log = read_all(event_log).unwrap_or_default();
     let mut tpm = match tpm::ReadOnly::open(argument, tpm_handles(first)) {
         Ok(tpm) => tpm,
-        Err(step) => return (unreachable(step, &log), None),
+        Err(step) => return (unreachable(step, &log), None, None),
     };
     let [first, others @ ..] = probe::questions();
     let first = match tpm.read(&first) {
         Ok(answer) => answer,
-        Err(step) => return (unreachable(step, &log), None),
+        Err(step) => return (unreachable(step, &log), None, None),
     };
     let [second, third, fourth] = others.map(|question| tpm.read(&question).ok());
     let answers = [Some(first), second, third, fourth];
@@ -686,7 +702,7 @@ fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPc
     let answer = tpm.read(&probe::read_boot_pcrs()).ok();
     let pcrs = answer.as_deref().and_then(probe::boot_pcr_values);
     fields.extend(replay_fields(&log, pcrs.as_ref()));
-    (fields, pcrs)
+    (fields, pcrs, Some(tpm))
 }
 
 /// Whether the ECC P-256 EK certificate chains to the manufacturers' CAs
@@ -755,10 +771,14 @@ const MAPS: usize = 1_000;
 /// How many account unlocks [`unlock`] times: one is milliseconds of work.
 const UNLOCKS: usize = 10;
 
+/// How many times a disk password is stretched, and the TPM asked, to time each.
+const SLOW_TRIES: usize = 10;
+
 /// The cycle counter's rate and how long an empty system call, encrypting
 /// 4 KiB as a disk's blocks are, mapping and unmapping a page, an account
-/// unlock and a crashed service's return take, in nanoseconds; nothing on an architecture without a counter.
-fn measure() -> Fields {
+/// unlock, stretching a disk password, what `tpm` answers and a crashed
+/// service's return take; nothing on an architecture without a counter.
+fn measure(tpm: Option<&mut tpm::ReadOnly>) -> Fields {
     let Some(rate) = measure::cycles_per_microsecond() else {
         return Vec::new();
     };
@@ -783,12 +803,62 @@ fn measure() -> Fields {
     if let Some(unlock) = unlock() {
         fields.push(("unlock-ns", format!("{}", unlock.nanoseconds(rate))));
     }
-    let back = service_return().map_or_else(
-        || String::from(NOT_TIMED),
-        |back| format!("{}", back.nanoseconds(rate)),
-    );
-    fields.push((SERVICE_RESTART, back));
+    let stretched = disk_password().map(|spread| spread.microseconds(rate));
+    fields.push(("disk-password-us", shown(stretched)));
+    let [answer, counter] = tpm.map_or([None, None], tpm_cost);
+    for (key, spread) in [("tpm-answer-ns", answer), ("tpm-counter-ns", counter)] {
+        fields.push((key, shown(spread.map(|spread| spread.nanoseconds(rate)))));
+    }
+    let back = service_return().map(|back| back.nanoseconds(rate));
+    fields.push((SERVICE_RESTART, shown(back)));
     fields
+}
+
+/// `spread` as the report gives it, or [`NOT_TIMED`].
+fn shown(spread: Option<measure::Spread>) -> String {
+    spread.map_or_else(|| String::from(NOT_TIMED), |spread| format!("{spread}"))
+}
+
+/// Times stretching a disk password at the least cost a volume may ask for,
+/// [`SLOW_TRIES`] times, over a random password and salt: no disk is read.
+/// Nothing when the memory it needs is not there.
+fn disk_password() -> Option<measure::Spread> {
+    use adkos_vault::header::{COST_FLOOR, Factor};
+    let (mut password, mut salt) = (Secret::<[u8; 32]>::unfilled(), Secret::unfilled());
+    for buffer in [&mut password, &mut salt] {
+        entropy(buffer.expose_mut()).ok()?;
+    }
+    let mut stretched = true;
+    let spread = measure::cycles_of(SLOW_TRIES, || {
+        let password = core::hint::black_box(password.expose());
+        stretched = stretched
+            && core::hint::black_box(Factor::password(password, salt.expose(), COST_FLOOR)).is_ok();
+    })?;
+    stretched.then_some(spread)
+}
+
+/// Times the shortest question `tpm` answers and reading the boot counter
+/// that an installed adkos keeps in it, each [`SLOW_TRIES`] times; nothing for
+/// one it does not answer, as the counter on a machine without adkos.
+fn tpm_cost(tpm: &mut tpm::ReadOnly) -> [Option<measure::Spread>; 2] {
+    let [shortest, ..] = probe::questions();
+    let Ok(public) = tpm.read(&adkos_tpm::read_counter_public()) else {
+        return [None, None];
+    };
+    let has_counter = adkos_tpm::counter_is_genuine(&public) == Ok(true);
+    let mut times = |command: &[u8]| {
+        let mut answered = true;
+        let spread = measure::cycles_of(SLOW_TRIES, || {
+            answered = answered
+                && tpm
+                    .read(command)
+                    .is_ok_and(|answer| adkos_tpm::done(&answer).is_ok());
+        })?;
+        answered.then_some(spread)
+    };
+    let answer = times(&shortest);
+    let counter = has_counter.then(|| times(&adkos_tpm::read_counter_unproven()));
+    [answer, counter.flatten()]
 }
 
 /// Times how long the service takes, once told to crash, to answer the

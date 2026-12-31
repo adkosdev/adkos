@@ -7,6 +7,7 @@
 pub const EXPECTED: &[&str] = &[
     "page-tables",
     "locks",
+    "cpu-state",
     "memory",
     "heap",
     "threads",
