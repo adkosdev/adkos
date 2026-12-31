@@ -566,11 +566,7 @@ fn discover(
             say!(machine, "adkos: no timer: {reason}");
         })
         .ok()?;
-    let online = arch::start_processors(machine.physical_offset, memory, &processors)
-        .unwrap_or_else(|reason| {
-            say!(machine, "adkos: cannot start other cpus: {reason}");
-            1
-        });
+    let online = start_processors(machine, memory, &processors);
     Some(Hardware {
         processors: topology.processors,
         online: online as u32,
@@ -581,6 +577,27 @@ fn discover(
         timer_input_hz: timer.input_hz,
         tpm,
     })
+}
+
+/// Starts the other CPUs among `processors`, says how many it asked for did not start, and
+/// returns how many run.
+fn start_processors(machine: &mut Machine, memory: &[MemoryRegion], processors: &[u32]) -> usize {
+    match arch::start_processors(machine.physical_offset, memory, processors) {
+        Ok(started) => {
+            if started.missing > 0 {
+                say!(
+                    machine,
+                    "adkos: cpus that did not start={}",
+                    started.missing
+                );
+            }
+            started.online
+        }
+        Err(reason) => {
+            say!(machine, "adkos: cannot start other cpus: {reason}");
+            1
+        }
+    }
 }
 
 /// The TPM the firmware names, with a CRB's buffers read from its control

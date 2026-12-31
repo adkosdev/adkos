@@ -1,7 +1,7 @@
 //! What the shell lends a program it runs: the one file, user's item or
 //! network share its line names after `with`, and nothing else.
 //!
-//! Attack: `mutants user/src/lending.rs`
+//! Attack: `mutants user/src/lending.rs`, `fuzz serve_program`
 
 use alloc::vec::Vec;
 

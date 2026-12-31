@@ -125,7 +125,9 @@ pub struct Roots {
     user: u64,
 }
 
-/// Loads the roots of a process, or the kernel root for `None`.
+/// Loads the roots of a process, or the kernel root for `None`, and clears the
+/// segment registers with them: programs may load those, and no entry or exit
+/// of the kernel saves them, so the next program would read what this one left.
 pub(super) fn set_root(roots: Option<Roots>) {
     let roots = roots.unwrap_or(Roots {
         full: KERNEL_ROOT.load(Ordering::Relaxed),
@@ -135,8 +137,19 @@ pub(super) fn set_root(roots: Option<Roots>) {
     let entry_root = if roots.user == 0 { 0 } else { root };
     set_entry_roots(entry_root, roots.user);
     if root_table() != root {
-        // SAFETY: every root shares the kernel half, so the running code stays mapped.
-        unsafe { core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
+        // SAFETY: every root shares the kernel half, so the running code stays mapped; 64-bit code ignores `ds` and `es`, and the kernel uses neither `fs` nor `gs`.
+        unsafe {
+            core::arch::asm!(
+                "mov cr3, {root}",
+                "mov ds, {null:x}",
+                "mov es, {null:x}",
+                "mov fs, {null:x}",
+                "mov gs, {null:x}",
+                root = in(reg) root,
+                null = in(reg) 0_u64,
+                options(nostack, preserves_flags),
+            );
+        }
         if root != KERNEL_ROOT.load(Ordering::Relaxed) {
             let cleared = super::speculation::barrier();
             super::speculation::note_switch(cleared);
