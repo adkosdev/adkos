@@ -3350,9 +3350,9 @@ fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
 /// anything but that it lacks memory, that it was not told the time or, once
 /// the disk's driver ended for lack of memory, that it found no disk to serve.
 fn goes_on(line: &str, driver_ended: bool) -> bool {
-    !line.contains(FILES_LACK_MEMORY)
-        && !line.contains(FILES_WITHOUT_TIME)
-        && !(driver_ended && line.contains(FILES_FOUND_NOTHING))
+    let without_disk = driver_ended && line.contains(FILES_FOUND_NOTHING);
+    let without_memory = line.contains(FILES_LACK_MEMORY) || line.contains(FILES_WITHOUT_TIME);
+    !(without_disk || without_memory)
 }
 
 fn no_panic_or_exception(session: &Session) -> Result {
