@@ -20,6 +20,7 @@ use adkos_fs::v7::memory::Memory;
 use adkos_fs::v7::volume::{New, Volume};
 
 use crate::ek::Issuer;
+use crate::registers::{self, Registers};
 use crate::{Result, run};
 
 const SHIFT_HOLD_MS: u64 = 20;
@@ -1560,9 +1561,24 @@ impl Session {
     }
 
     /// The reply of the QEMU monitor to `command`, which never reaches the
-    /// guest's console.
+    /// guest's console. The registers are read only through
+    /// [`Self::registers`], since what it prints of them depends on the host.
     pub fn monitor(&self, command: &str) -> Result<String> {
+        if registers::asks(command) {
+            return Err("read the registers through `registers`".into());
+        }
         self.monitor_within(command, MONITOR_TIMEOUT)
+    }
+
+    /// The registers of every CPU.
+    pub fn registers(&self) -> Result<Registers> {
+        self.monitor_within(registers::ASK_EVERY_CPU, MONITOR_TIMEOUT)
+            .map(Registers::new)
+    }
+
+    pub fn registers_of_first_cpu(&self) -> Result<Registers> {
+        self.monitor_within(registers::ASK_FIRST_CPU, MONITOR_TIMEOUT)
+            .map(Registers::new)
     }
 
     /// As [`Self::monitor`], waiting at most `patience` for each read.
@@ -1749,8 +1765,9 @@ impl Session {
     }
 
     fn instruction_pointer(&self) -> Result<String> {
-        let registers = self.monitor_within("info registers", STATE_PATIENCE)?;
-        instruction_pointer(&registers).ok_or_else(|| "no instruction pointer".into())
+        Registers::new(self.monitor_within(registers::ASK_FIRST_CPU, STATE_PATIENCE)?)
+            .instruction_pointer()
+            .ok_or_else(|| "no instruction pointer".into())
     }
 
     /// Whether QEMU's log says the guest triple faulted, which it does only
@@ -1794,19 +1811,6 @@ impl Session {
 /// firmware's.
 fn starts_adkos(line: &str) -> bool {
     line.contains("BdsDxe: starting") || line.contains("adkos-boot:")
-}
-
-/// The `RIP=` (or, outside long mode, `EIP=`) value of the monitor's
-/// `info registers`.
-fn instruction_pointer(registers: &str) -> Option<String> {
-    registers
-        .split_whitespace()
-        .find_map(|field| {
-            field
-                .strip_prefix("RIP=")
-                .or_else(|| field.strip_prefix("EIP="))
-        })
-        .map(|value| format!("0x{value}"))
 }
 
 /// The state the monitor's `info status` names, such as `running`.
@@ -2283,18 +2287,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_where_a_silent_machine_is() {
-        let registers = "info registers\r\nCPU#0\r\nRAX=0000000000000001 RBX=0\r\n\
-            RIP=000000007fe9a3c1 RFL=00000246 [---Z-P-] CPL=0\r\n(qemu) ";
-        assert_eq!(
-            instruction_pointer(registers).as_deref(),
-            Some("0x000000007fe9a3c1")
-        );
-        assert_eq!(
-            instruction_pointer("EIP=0000fff0 EFL=00000002").as_deref(),
-            Some("0x0000fff0")
-        );
-        assert_eq!(instruction_pointer("(qemu) "), None);
+    fn reads_the_state_of_a_silent_machine() {
         let status = "info status\r\nVM status: paused (internal-error)\r\n(qemu) ";
         assert_eq!(
             vm_status(status).as_deref(),
