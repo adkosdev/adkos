@@ -1,4 +1,4 @@
-use super::{IDENTIFY, MAX_SECTORS, ata_string, link_up, sectors};
+use super::{IDENTIFY, MAX_SECTORS, ata_string, cached, link_up, sectors};
 
 #[expect(clippy::arithmetic_side_effects, reason = "word indices below 256")]
 fn identify(words: &[(usize, u16)]) -> [u8; IDENTIFY] {
@@ -95,4 +95,20 @@ fn a_link_is_up_in_one_state_only() {
         assert_eq!(link_up(status), expected, "{status:#x}");
         assert_eq!(link_up(status | 0xffff_ff00), expected, "{status:#x}");
     }
+}
+
+#[test]
+fn only_a_valid_word_87_makes_the_disk_tell_of_its_cache() {
+    for (word_87, word_85, expected) in [
+        (0x4000, 1 << 5, Some(true)),
+        (0x7fff, 0xffff, Some(true)),
+        (0x4000, 0xffdf, Some(false)),
+        (0, 1 << 5, None),
+        (0x8000, 1 << 5, None),
+        (0xffff, 0xffff, None),
+    ] {
+        let data = identify(&[(87, word_87), (85, word_85)]);
+        assert_eq!(cached(&data), expected, "{word_87:#x} {word_85:#x}");
+    }
+    assert_eq!(cached(&[]), None);
 }

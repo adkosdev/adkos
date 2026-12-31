@@ -399,3 +399,13 @@ fn a_ps2_keyboard_tells_what_is_held() {
     assert_eq!(held(&[0xe0, 0x9d]), [false; 3]);
     assert_eq!(held(&[0x1d]), [false, true, false]);
 }
+
+#[test]
+fn only_an_unknown_command_or_no_reason_is_a_refusal() {
+    assert_eq!(usize::from(REQUEST_SENSE[4]), SENSE);
+    let mut sense = [0xff; SENSE];
+    for byte in 0..=u8::MAX {
+        sense[2] = byte;
+        assert_eq!(refuses(&sense), [0, 5].contains(&(byte % 16)), "{byte}");
+    }
+}

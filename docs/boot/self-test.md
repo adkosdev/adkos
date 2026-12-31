@@ -302,7 +302,9 @@ scratchpad pages, whether it has an interrupt and whether its stick has a
 reports zone (`reports-zone=yes|no`), and each device on its ports, keyed
 by the address, `/` and the port (`00:14.0/5.2`), with its speed, ids,
 class and interfaces and what the driver made of it (`use=hub ports=<n>`,
-`keyboard`, `storage` or `none`), or the stage at which it was skipped,
+`keyboard`, `storage` or `none`), for a stick whether it takes the order to empty
+its cache (`flush=accepted|refused|failed`: what was just written to one that does
+not may be lost with the power), or the stage at which it was skipped,
 put first so that a value cut at 96 bytes keeps it
 (`adkos_report::usb`). It reads only the lines of the processes the kernel
 names as `xhci` drivers and keeps only known words of them, so nothing a
