@@ -13,10 +13,10 @@ use adkos_wire::{Bytes, Handle, MAX_MESSAGE, Text, Wire};
 pub use adkos_protocols::directory::{About, Entry, How, Kind, MAX_NAME, MAX_PATH, Rights};
 
 use super::protocol::{self, patience};
-use super::{Shared, release};
+use super::{PAGE, Shared, release};
 
 pub use steps::explain;
-pub(super) use steps::{PAGE, Page, copied, either, paged, whole};
+pub(super) use steps::{Page, copied, either, paged, whole};
 
 #[cfg(test)]
 pub(super) use steps::MAX_COPIED;
@@ -266,8 +266,9 @@ impl File {
         copied(
             || Ok(self.about()?.size),
             |pages| {
-                let (memory, shared) = Shared::create(pages).map_err(Fault::Channel)?;
-                let read = self.read_into(memory, pages.saturating_mul(PAGE));
+                let bytes = pages.saturating_mul(PAGE);
+                let (memory, shared) = Shared::create(bytes).map_err(Fault::Channel)?;
+                let read = self.read_into(memory, bytes);
                 read.map(|read| (shared, read))
             },
         )

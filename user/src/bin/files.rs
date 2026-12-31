@@ -13,10 +13,12 @@ use core::fmt::Write;
 use adkos_crypto::Secret;
 use adkos_fs::v7::Block;
 use adkos_protocols::sealed;
+use adkos_serve::NO_DATE;
 use adkos_serve::sealed::SealedMemory;
 use adkos_user::driver::{Failure, Step, report};
 use adkos_user::lent_files::LentFiles;
 use adkos_user::protocol::{self, Beside, patience};
+use adkos_user::time::{self, Dates};
 use adkos_user::volume_mount::{
     self, New, NotReplaced, Opened, Part, Settled, System, Users, Volume, open,
 };
@@ -163,16 +165,33 @@ fn changed(memory: u64, length: u32, place: u8) -> Option<(usize, Vec<u8>)> {
 }
 
 /// The kernel, and the console.
-struct Kernel;
+#[derive(Clone, Copy)]
+struct Kernel(Option<Dates>);
 
 impl System for Kernel {
     fn random(&self, bytes: &mut [u8]) -> bool {
         entropy(bytes).is_ok()
     }
 
+    fn date(&self) -> u64 {
+        self.0.map_or(NO_DATE, Dates::now)
+    }
+
     fn say(&self, line: &[u8]) {
         log(CONSOLE, line);
     }
+}
+
+/// The dates by the time service on `channel`.
+fn dates(channel: u64) -> Option<Dates> {
+    let reading = time::read(channel).ok();
+    if reading.is_none() {
+        log(
+            CONSOLE,
+            b"files was not told the time, so no date is right until it is",
+        );
+    }
+    reading.map(Dates)
 }
 
 fn no_failure(_: u32) -> Option<()> {
@@ -184,8 +203,10 @@ fn main(argument: u64) -> u64 {
     let token = argument >> 8;
     let users = FIRST_DISK.saturating_add(disks);
     let staging_channel = users.saturating_add(1);
-    match mount_first(disks, token, (users, staging_channel)) {
-        Ok(Some((files, staging))) => serve(files, [SHELL, users], staging),
+    let time = staging_channel.saturating_add(1);
+    let kernel = Kernel(dates(time));
+    match mount_first(disks, token, (users, staging_channel), &kernel) {
+        Ok(Some((files, staging))) => serve(files, [SHELL, users], staging, (time, kernel)),
         Ok(None) => {
             if write(CONSOLE, b"files found no file system").is_err() {
                 return 1;
@@ -203,14 +224,14 @@ fn main(argument: u64) -> u64 {
 ///
 /// When there is no memory to open the channel to its driver, which says nothing
 /// of what the disk holds.
-fn look_at(index: u64, token: u64) -> Result<Option<Found>, Failure> {
+fn look_at(index: u64, token: u64, kernel: &Kernel) -> Result<Option<Found>, Failure> {
     let client = match block::Client::open(FIRST_DISK.saturating_add(index)) {
         Err(error) if error == adkos_user::Error::NoMemory => return Err(error).step("memory"),
         opened => opened.ok(),
     };
     let known = client.and_then(|client| client.sectors().map(|sectors| (client, sectors)));
     Ok(known.and_then(|(client, sectors)| {
-        let (mut disk, staging) = disk_parts::split(client, sectors, token, &Kernel);
+        let (mut disk, staging) = disk_parts::split(client, sectors, token, kernel);
         let held = disk::find(&mut disk)?;
         Some((index, disk, staging, held))
     }))
@@ -228,9 +249,10 @@ fn mount_first(
     disks: u64,
     token: u64,
     (users, staging_channel): (u64, u64),
+    kernel: &Kernel,
 ) -> Result<Option<Mounted>, ()> {
     let looks = (0..disks.min(MAX_DISKS))
-        .map(|index| protocol::within(patience::LOOK, || look_at(index, token)));
+        .map(|index| protocol::within(patience::LOOK, || look_at(index, token, kernel)));
     let (found, unseen) = volume_mount::before_unseen(looks);
     for (index, disk, staging, mut held) in found {
         if held.is_unfinished(disk.bytes()) {
@@ -256,7 +278,7 @@ fn mount_first(
             channel: users,
             staging: staging.as_mut(),
         };
-        let mut files = match open(disk, &held, &mut owner, &Kernel) {
+        let mut files = match open(disk, &held, &mut owner, kernel) {
             Ok(files) => files,
             Err(refusal) => {
                 log(CONSOLE, refusal);
@@ -346,16 +368,37 @@ impl Beside for StagingClient {
     }
 }
 
+/// The time service on `channel` tells that the time changed: dates go by the new
+/// one, or by the old if it does not answer. False once the channel failed.
+fn hears_the_time(channel: u64, kernel: &mut Kernel) -> bool {
+    let told = protocol::receive_message(channel, &mut [0; MAX_MESSAGE])
+        .map(|(_, _, moved)| moved.into_iter().for_each(release));
+    if told == Err(adkos_user::Error::PeerClosed) {
+        return false;
+    }
+    if let Some(dates) = dates(channel) {
+        *kernel = Kernel(Some(dates));
+    }
+    true
+}
+
 /// Serves directories and files to the shell and `users` on `clients`, until
 /// either closes its channel, and to whoever got a channel from them, the sealed
 /// protocol to `users`, and to it too the block protocol on the staging
-/// partition while that channel lasts. A message that cannot be read, or an
+/// partition while that channel lasts. `time` tells when
+/// the time changes, which is heard before all others. A message that cannot be read, or an
 /// answer its client has no room for, is dropped.
-fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<StagingClient>) -> u64 {
+fn serve(
+    mut files: Volume<Disk>,
+    clients: [u64; 2],
+    mut staging: Option<StagingClient>,
+    (time, mut kernel): (u64, Kernel),
+) -> u64 {
     let mut request = [0; MAX_MESSAGE];
     let mut keyed = protocol::Session::default();
     let mut lent = LentFiles::new(clients[0], clients[1]);
     let mut last = 0;
+    let mut time = Some(time);
     loop {
         let until = if lent.tell() {
             FOREVER
@@ -366,12 +409,21 @@ fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<Staging
         let known = known.chain(staging.as_ref().map(|staging| staging.channel));
         let mut channels: Vec<_> = known.chain(lent.others()).collect();
         channels.sort_unstable_by_key(|channel| (*channel <= last, *channel));
+        channels.splice(..0, time);
         let client = match wait_any(&channels, until).map(|ready| channels.get(ready)) {
             Ok(Some(client)) => *client,
             Err(adkos_user::Error::TimedOut) => continue,
             _ => return 0,
         };
+        if time == Some(client) {
+            if !hears_the_time(client, &mut kernel) {
+                release(client);
+                time = None;
+            }
+            continue;
+        }
         last = client;
+        let now = kernel.date();
         if let Some(served) = &mut staging
             && client == served.channel
         {
@@ -385,11 +437,11 @@ fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<Staging
             Ok((header, body, moved)) => {
                 let message = (&header, body, moved);
                 if client == clients[1] && header.protocol == sealed::PROTOCOL {
-                    let sent = reply_sealed(&mut files, (client, &mut keyed), message);
+                    let sent = reply_sealed(&mut files, (client, &mut keyed), message, kernel);
                     moved.into_iter().for_each(release);
                     sent
                 } else {
-                    lent.answer(&mut files, client, message)
+                    lent.answer(&mut files, (client, now), message)
                 }
             }
             Err(error) => Err(error),
@@ -398,7 +450,7 @@ fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<Staging
             if clients.contains(&client) {
                 return 0;
             }
-            lent.close(&mut files, client);
+            lent.close(&mut files, (client, now));
         }
     }
 }
@@ -409,6 +461,7 @@ fn reply_sealed(
     files: &mut Volume<Disk>,
     (client, session): (u64, &mut protocol::Session),
     (header, body, moved): (&wire::Header, &[u8], Option<u64>),
+    kernel: Kernel,
 ) -> Result<(), adkos_user::Error> {
     if header.kind != wire::Kind::Request {
         return Ok(());
@@ -424,12 +477,12 @@ fn reply_sealed(
     let sent = match request {
         Ok(sealed::Request::Headers(_)) => send_headers(files, client, (header, level)),
         Ok(sealed::Request::ReplaceHeader(request)) => {
-            let stored = replace_header(files, &request);
+            let stored = replace_header(files, &request, kernel);
             let result = stored.as_ref().map_err(|failure| failure.value());
             protocol::answer(client, header, result, level)
         }
         Ok(request) => protocol::send_with(client, |bytes, _| {
-            let asked = (header, &request);
+            let asked = (header, &request, kernel.date());
             adkos_serve::sealed::answer(files, &mut Lent, asked, (level, bytes)).map(|len| (len, 0))
         }),
         Err(error) => refuse(client, header, error, level),
@@ -471,10 +524,11 @@ fn send_headers(
 fn replace_header(
     files: &mut Volume<Disk>,
     request: &sealed::ReplaceHeaderRequest,
+    kernel: Kernel,
 ) -> Result<sealed::ReplaceHeaderResponse, sealed::Failure> {
     let [stored, _] = headers::read(request.header.raw(), [request.length, 0])
         .ok_or(sealed::Failure::BadMemory)?;
-    match volume_mount::replace_header(files, request.place, &stored, &Kernel) {
+    match volume_mount::replace_header(files, request.place, &stored, &kernel) {
         Ok(()) => Ok(sealed::ReplaceHeaderResponse::default()),
         Err(NotReplaced::BadHeader) => Err(sealed::Failure::BadHeader),
         Err(NotReplaced::Device) => Err(sealed::Failure::Device),

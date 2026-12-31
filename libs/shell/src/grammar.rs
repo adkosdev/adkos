@@ -703,6 +703,19 @@ enum Stage {
 }
 
 impl<'a> Line<'a> {
+    /// The value of `name`, when that field is all that follows the object.
+    pub(crate) fn only_field(&self, name: &str) -> Option<&'a str> {
+        let mut fields = self.fields.iter();
+        let field = fields.next().filter(|_| fields.next().is_none());
+        let bare = !self.options.has_other_than(&[])
+            && self.lent.is_empty()
+            && self.filters.is_empty()
+            && self.save.is_none();
+        field
+            .filter(|&(found, _)| bare && found == name)
+            .map(|(_, value)| value)
+    }
+
     /// Parses one line.
     ///
     /// # Errors

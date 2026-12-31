@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod asked;
+pub mod clock;
 pub mod danger;
 pub mod disk;
 pub mod files;

@@ -7,6 +7,7 @@ use core::fmt::{self, Display, Formatter};
 
 use adkos_hid::Layout;
 
+use crate::clock;
 use crate::disk;
 use crate::files::{self, Place};
 use crate::grammar::{self, Line};
@@ -30,6 +31,8 @@ pub enum Asked<'a> {
     Net(net::Ask<'a>),
     /// The keyboard writes in this layout from now on.
     Layout(Layout),
+    /// It is this time, in nanoseconds since 1970.
+    Time(u64),
     Disk(disk::Ask<'a>),
     Run(run::Launch<'a>),
     Help(Help),
@@ -47,6 +50,7 @@ pub enum Refused<'a> {
     Grammar(grammar::Error<'a>),
     Net(net::Refused),
     Layout(keyboard::Refused),
+    Time(clock::Refused),
     Disk(disk::Refused),
     Run(run::Refused<'a>),
     Help(help::Refused),
@@ -90,6 +94,9 @@ fn step<'a>(line: &'a str, here: &Place) -> Result<Asked<'a>, Refused<'a>> {
     if let Some(asked) = keyboard::ask(&line) {
         return asked.map(Asked::Layout).map_err(Refused::Layout);
     }
+    if let Some(asked) = clock::ask(&line) {
+        return asked.map(Asked::Time).map_err(Refused::Time);
+    }
     if let Some(asked) = disk::ask(&line) {
         return asked.map(Asked::Disk).map_err(Refused::Disk);
     }
@@ -113,6 +120,7 @@ impl Display for Refused<'_> {
             Self::Grammar(error) => error.fmt(f),
             Self::Net(refused) => refused.fmt(f),
             Self::Layout(refused) => refused.fmt(f),
+            Self::Time(refused) => refused.fmt(f),
             Self::Disk(refused) => refused.fmt(f),
             Self::Run(refused) => refused.fmt(f),
             Self::Help(refused) => refused.fmt(f),

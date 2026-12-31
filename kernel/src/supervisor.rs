@@ -1,9 +1,10 @@
 //! Which drivers and services the kernel starts again when they are killed,
-//! and how many times.
+//! how many times, and what a driver may do with its DMA.
 //!
 //! Attack: none, the kernel's own list of what it starts
 
 use crate::lock::Locks;
+use crate::process::Rights;
 use crate::{ANSWERS, Driven, Mode, USERS, is_usb, process};
 
 pub const DRIVER_RESTARTS: u8 = 3;
@@ -38,6 +39,15 @@ pub fn supervise<L: Locks>(
             .find(|entry| entry.0 == id)
             .map(|entry| entry.2);
         system.supervise(id, device, restarts(id, mode));
+    }
+}
+
+/// The rights of a driver over its DMA. In test mode it may also read the DMA of
+/// its device that the IOMMU blocked, to show that the IOMMU does block it.
+pub(crate) fn dma_rights(mode: Mode) -> Rights {
+    match mode {
+        Mode::SelfTest => Rights::MAP.with(Rights::READ),
+        _ => Rights::MAP,
     }
 }
 
@@ -79,5 +89,15 @@ mod tests {
             assert_eq!(restarts(id, Mode::Normal), DRIVER_RESTARTS);
         }
         assert_eq!(system.restart(USERS, true), None);
+    }
+
+    #[test]
+    fn only_test_mode_lets_a_driver_read_the_dma_that_was_blocked() {
+        let read = Rights::MAP.with(Rights::READ);
+        assert_eq!(dma_rights(Mode::SelfTest), read);
+        assert_ne!(read, Rights::MAP);
+        for mode in [Mode::Normal, Mode::Install, Mode::Closed] {
+            assert_eq!(dma_rights(mode), Rights::MAP);
+        }
     }
 }

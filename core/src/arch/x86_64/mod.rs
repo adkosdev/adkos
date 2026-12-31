@@ -34,10 +34,11 @@ mod user;
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count};
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use adkos_kernel::cores::MAX_CPUS;
-use adkos_kernel::process::GrantedPort;
+use adkos_kernel::process::{GrantedPort, call};
 use adkos_kernel::{Fault, Use};
 pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, message_address, start_timer,
@@ -56,6 +57,9 @@ pub use state::state_left;
 pub use steal::start as start_stolen_time;
 pub use tsc::rate as counter_rate;
 pub use user::{LARGE, PAGE};
+
+/// The system calls only `x86_64` has: port I/O.
+pub const OWN_CALLS: Range<u64> = call::PORT_IN..call::PORT_OUT + 1;
 
 /// `x86_64`, the architecture the kernel is built for: the type that
 /// implements the traits of [`crate::arch`] it has so far.

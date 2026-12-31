@@ -524,15 +524,7 @@ impl Clock {
     }
 
     fn later(self, seconds: i64) -> Option<Self> {
-        let date = DateTime::new(
-            self.year,
-            self.month,
-            self.day,
-            self.hour,
-            self.minute,
-            self.second,
-        );
-        let since_1970 = date.ok()?.unix_duration().as_secs();
+        let since_1970 = self.since_1970()?.as_secs();
         let moved = Duration::from_secs(since_1970.checked_add_signed(seconds)?);
         let date = DateTime::from_unix_duration(moved).ok()?;
         Some(Self {
@@ -543,6 +535,44 @@ impl Clock {
             minute: date.minutes(),
             second: date.seconds(),
         })
+    }
+
+    fn since_1970(self) -> Option<Duration> {
+        let date = DateTime::new(
+            self.year,
+            self.month,
+            self.day,
+            self.hour,
+            self.minute,
+            self.second,
+        );
+        Some(date.ok()?.unix_duration())
+    }
+
+    /// The nanoseconds since 1970 when the clock reads UTC, or `None` for a
+    /// date that is not a real one since then, or that they do not reach
+    /// (past 2554).
+    #[must_use]
+    pub fn nanoseconds(self) -> Option<u64> {
+        u64::try_from(self.since_1970()?.as_nanos()).ok()
+    }
+
+    /// The clock with these [`Self::digits`], if every field is in range.
+    #[must_use]
+    pub fn from_digits(digits: u64) -> Option<Self> {
+        let field = |unit| {
+            let field = digits.checked_div(unit).unwrap_or(0) % 100;
+            u8::try_from(field).unwrap_or(u8::MAX)
+        };
+        let clock = Self {
+            year: u16::try_from(digits / 10_000_000_000).ok()?,
+            month: field(100_000_000),
+            day: field(1_000_000),
+            hour: field(10_000),
+            minute: field(100),
+            second: field(1),
+        };
+        (clock.checked() != Self::UNKNOWN).then_some(clock)
     }
 
     /// The clock as one decimal number, `20261206140209` for
@@ -1838,14 +1868,33 @@ mod tests {
     }
 
     fn clock(digits: u64) -> Clock {
-        let field = |unit: u64| u8::try_from(digits.checked_div(unit).unwrap() % 100).unwrap();
-        Clock {
-            year: u16::try_from(digits / 10_000_000_000).unwrap(),
-            month: field(100_000_000),
-            day: field(1_000_000),
-            hour: field(10_000),
-            minute: field(100),
-            second: field(1),
+        Clock::from_digits(digits).unwrap()
+    }
+
+    #[test]
+    fn a_clock_comes_back_from_its_digits() {
+        let read = clock(20_261_206_140_209);
+        let fields = (read.year, read.month, read.day);
+        assert_eq!(fields, (2026, 12, 6));
+        assert_eq!((read.hour, read.minute, read.second), (14, 2, 9));
+        assert_eq!(read.digits(), 20_261_206_140_209);
+        for wrong in [0, 20_261_306_140_209, 20_261_206_240_209, u64::MAX] {
+            assert_eq!(Clock::from_digits(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_clock_counts_nanoseconds_since_1970() {
+        for (digits, seconds) in [
+            (19_700_101_000_000, Some(0)),
+            (20_240_229_235_959, Some(1_709_251_199)),
+            (20_261_206_140_209, Some(1_796_565_729)),
+            (19_691_231_235_959, None),
+            (20_260_231_000_000, None),
+            (99_991_231_235_959, None),
+        ] {
+            let nanoseconds = seconds.map(|seconds: u64| seconds * 1_000_000_000);
+            assert_eq!(clock(digits).nanoseconds(), nanoseconds, "{digits}");
         }
     }
 

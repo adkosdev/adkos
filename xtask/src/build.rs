@@ -52,7 +52,7 @@ const USER_PACKAGE: &str = "adkos-user";
 const USER_PROGRAMS: &[&str] = &[
     "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
     "files", "net", "echo", "xhci", "users", "shout", "fetch", "crowd", "stress", "selftest",
-    "install",
+    "install", "time",
 ];
 /// The programs of the boot archive: all of them for the boot scenarios,
 /// otherwise those an image that ships holds.
@@ -716,7 +716,7 @@ fn remapped_paths(cargo_home: &Path) -> Result<Vec<String>> {
 /// built from, as `rustc -vV` prints it; it changes with that file. A
 /// compiler with the same version number, such as a distribution's or one
 /// linked into rustup, can build other bytes.
-const RUSTC_COMMIT: &str = "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf";
+const RUSTC_COMMIT: &str = "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25";
 
 /// The pinned toolchain's sysroot and the commit its `rustc` was built from;
 /// fails if the `rustc` that Cargo would run is another one.

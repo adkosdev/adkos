@@ -49,7 +49,7 @@ const ADMIN_COMPLETION_AT: usize = PAGE;
 const SUBMISSION_AT: usize = 2 * PAGE;
 const COMPLETION_AT: usize = 3 * PAGE;
 const DATA: usize = 4 * PAGE;
-const PAGES: u64 = 5;
+const BYTES: u64 = 5 * PAGE as u64;
 const IDENTIFY: u8 = 0x06;
 const GET_FEATURES: u8 = 0x0a;
 /// The feature `GET_FEATURES` reads in test mode: arbitration, which every
@@ -123,7 +123,7 @@ impl Controller {
             .ok_or(Error::WrongObject)
             .step("capabilities")?;
         stop(&mut registers, timeout).step("reset")?;
-        let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
+        let memory = Dma::allocate(MEMORY, BYTES).step("memory")?;
         let (submissions, completions) = (
             memory.bus(ADMIN_SUBMISSION_AT).step("memory")?,
             memory.bus(ADMIN_COMPLETION_AT).step("memory")?,
@@ -366,7 +366,7 @@ impl Stray {
         let mut registers = Registers::map(REGISTERS).step("registers")?;
         let timeout = ready_timeout(u64::from(registers.read(CAPABILITIES)));
         stop(&mut registers, timeout).step("reset")?;
-        let memory = Dma::allocate(MEMORY, 1).step("memory")?;
+        let memory = Dma::allocate(MEMORY, PAGE as u64).step("memory")?;
         let submissions = memory.bus(0).step("memory")?;
         Ok(Self {
             registers,
@@ -447,7 +447,7 @@ fn prove_blocked_dma() -> u64 {
     };
     let blocked = driver::prove_blocked_dma(&mut stray);
     driver::say_disk_proof(CONSOLE, "nvme", blocked, || {
-        Dma::allocate(MEMORY, 1).is_ok()
+        Dma::allocate(MEMORY, PAGE as u64).is_ok()
     });
     0
 }

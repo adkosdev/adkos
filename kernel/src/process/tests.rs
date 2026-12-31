@@ -10,7 +10,7 @@ use adkos_protocols::process::{Fault, MAX_FAULT};
 
 use super::*;
 use adkos_abi::{
-    MAX_OPTIONS,
+    MAX_DMA, MAX_OPTIONS, PAGE, map,
     process::{Launch, Start},
     rights,
 };
@@ -51,6 +51,8 @@ struct User {
     stray: u64,
     blocked: Vec<(Pci, u64)>,
     no_iommu: bool,
+    /// Those of `x86_64` when none.
+    own_calls: Option<Range<u64>>,
     unreadable_from: Option<u64>,
     unwritable_from: Option<u64>,
     /// How far each reading of the clock moves it.
@@ -80,6 +82,11 @@ impl UserAccess for User {
     /// Smaller than `x86_64`'s, so the tests show the kernel takes the end
     /// from here; every test mapping lies far below it.
     const USER_END: u64 = 1 << 38;
+
+    fn own_calls(&self) -> Range<u64> {
+        let ports = call::PORT_IN..call::PORT_OUT + 1;
+        self.own_calls.clone().unwrap_or(ports)
+    }
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         let end = address.checked_add(len as u64)?;
         if address < 0x1000 || self.unreadable_from.is_some_and(|from| end > from) {
@@ -408,7 +415,7 @@ fn map_and_read_refuse_a_nonzero_argument_the_object_does_not_use() {
         size: 0x4000,
     };
     let registers = system.grant(A, registers, Rights::MAP).unwrap();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let dma = system.grant(A, Object::Dma, Rights::READ).unwrap();
     for (number, arguments) in [
         (call::MAP, [display, 1, 0, map::DISPLAY]),
@@ -660,7 +667,7 @@ fn only_the_queue_calls_and_exit_enter_directly() {
             Outcome::Return(Error::BadAddress.code())
         );
     }
-    let last = User::USER_END - PAGE_BYTES;
+    let last = User::USER_END - PAGE;
     assert_eq!(
         enter(&mut system, &mut user, A, call::QUEUE, [last, 0, 0, 0]),
         Outcome::Return(0)
@@ -670,6 +677,37 @@ fn only_the_queue_calls_and_exit_enter_directly() {
             call(&mut system, &mut user, A, number, [QUEUE_AT, 0, 0, 0]),
             Error::BadCall.code()
         );
+    }
+}
+
+#[test]
+fn only_the_architecture_that_has_a_call_of_its_own_answers_it() {
+    let (mut system, mut user) = system();
+    let ports = Object::Ports {
+        base: 0x60,
+        count: 5,
+    };
+    let ports = system.grant(A, ports, Rights::READ).unwrap();
+    let mut read = |number, own| {
+        user.own_calls = own;
+        call(&mut system, &mut user, A, number, [ports, 0, 1, 0])
+    };
+    let refused = Error::BadCall.code();
+    assert_eq!(call::PORT_IN, 0x8001_0000);
+    assert_eq!(read(call::PORT_IN, None), 0x6001);
+    assert_eq!(read(call::PORT_IN, Some(0..0)), refused);
+    for number in [
+        10,
+        11,
+        CALLS,
+        call::own(0),
+        call::PORT_IN - 1,
+        call::PORT_OUT + 1,
+        call::own(adkos_abi::architecture::AARCH64),
+        call::PORT_IN + (1 << 32),
+        u64::MAX,
+    ] {
+        assert_eq!(read(number, None), refused, "{number:#x}");
     }
 }
 
@@ -1621,19 +1659,38 @@ fn a_full_handle_table_is_out_of_memory() {
     );
 }
 
+/// Maps DMA memory for the driver `A` as `words` ask, and returns the answer.
+fn map_within(system: &mut System, user: &mut User, dma: u64, words: &[u64]) -> u64 {
+    user.memory.insert(
+        0x5000,
+        words.iter().flat_map(|word| word.to_le_bytes()).collect(),
+    );
+    let arguments = [dma, 0x5000, 0x2000, map::DMA_WITHIN];
+    call(system, user, A, call::MAP, arguments)
+}
+
+/// Maps `pages` of DMA memory for the driver `A`, and returns the answer.
+fn map_dma(system: &mut System, user: &mut User, dma: u64, pages: u64) -> u64 {
+    map_within(system, user, dma, &[32, pages.saturating_mul(PAGE), 0, 0])
+}
+
+/// `quota` as a launch asks for it, its memory cut to what a word holds.
+fn lending(quota: Quota) -> adkos_abi::Quota {
+    adkos_abi::Quota {
+        memory: quota.pages.min(u64::MAX / PAGE).saturating_mul(PAGE),
+        handles: quota.handles,
+        messages: quota.messages,
+        programs: quota.programs,
+    }
+}
+
 #[test]
 fn a_dma_buffer_the_iommu_cannot_map_stays_charged() {
     let (mut system, mut user) = system();
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
     for (pages, charged) in [(3, 3), (4, 3)] {
         assert_eq!(
-            call(
-                &mut system,
-                &mut user,
-                A,
-                call::MAP,
-                [dma, pages, 0x2000, 0]
-            ),
+            map_dma(&mut system, &mut user, dma, pages),
             Error::NoMemory.code()
         );
         assert_eq!(system.processes[A].used, charged);
@@ -1654,27 +1711,14 @@ fn dma_memory_is_mapped_in_bounded_runs_and_ports_take_widths() {
             Rights::ALL,
         )
         .unwrap();
-    assert_eq!(
-        call(&mut system, &mut user, A, call::MAP, [dma, 2, 0x2000, 0]),
-        0x7000_0000
-    );
+    assert_eq!(map_dma(&mut system, &mut user, dma, 2), 0x7000_0000);
     assert_eq!(user.memory[&0x2000], 0x2000_u64.to_le_bytes());
-    for pages in [0, MAX_DMA_PAGES + 1] {
+    for bytes in [0, MAX_DMA + 1] {
         assert_eq!(
-            call(
-                &mut system,
-                &mut user,
-                A,
-                call::MAP,
-                [dma, pages, 0x2000, 0]
-            ),
-            Error::BadAddress.code()
+            map_within(&mut system, &mut user, dma, &[32, bytes, 0, 0]),
+            Error::BadCall.code()
         );
     }
-    assert_eq!(
-        call(&mut system, &mut user, A, call::MAP, [dma, 1, 0, 0]),
-        Error::BadAddress.code()
-    );
     assert_eq!(
         call(
             &mut system,
@@ -1779,9 +1823,9 @@ fn entropy_blocks_without_a_strong_source() {
 fn heap_allocations_are_bounded_by_the_free_memory_reserve() {
     let (mut system, mut user) = system();
     let allocate = |system: &mut System, user: &mut User, pages| {
-        call(system, user, A, call::ALLOCATE, [pages, 0, 0, 0])
+        call(system, user, A, call::ALLOCATE, [pages * PAGE, 0, 0, 0])
     };
-    for pages in [0, MAX_ALLOCATION_PAGES + 1] {
+    for pages in [0, MAX_ALLOCATION / PAGE + 1] {
         assert_eq!(
             allocate(&mut system, &mut user, pages),
             Error::BadAddress.code()
@@ -1789,7 +1833,7 @@ fn heap_allocations_are_bounded_by_the_free_memory_reserve() {
     }
     assert_eq!(allocate(&mut system, &mut user, 7), Error::NoMemory.code());
     assert_eq!(
-        allocate(&mut system, &mut user, MAX_ALLOCATION_PAGES),
+        allocate(&mut system, &mut user, MAX_ALLOCATION / PAGE),
         0x9000_0000
     );
     user.free_kib = Some((RESERVE_PAGES + 10) * 4);
@@ -1803,13 +1847,13 @@ fn heap_memory_grows_only_at_the_end_of_the_callers_own() {
     let (mut system, mut user) = connected();
     let start = 0x9000_0000;
     let mut allocate = |id, pages, end| {
-        let words = [pages, end, 0, 0];
+        let words = [pages * PAGE, end, 0, 0];
         call(&mut system, &mut user, id, call::ALLOCATE, words)
     };
     assert_eq!(allocate(A, 1, start), Error::BadAddress.code());
     assert_eq!(allocate(A, 2, 0), start);
-    let end = start + 2 * PAGE_BYTES;
-    for wrong in [1, start, end - PAGE_BYTES, end + PAGE_BYTES, u64::MAX] {
+    let end = start + 2 * PAGE;
+    for wrong in [1, start, end - PAGE, end + PAGE, u64::MAX] {
         assert_eq!(
             allocate(A, 1, wrong),
             Error::BadAddress.code(),
@@ -1817,13 +1861,13 @@ fn heap_memory_grows_only_at_the_end_of_the_callers_own() {
         );
     }
     assert_eq!(allocate(B, 1, end), Error::BadAddress.code());
-    let over = MAX_ALLOCATION_PAGES + 1;
+    let over = MAX_ALLOCATION / PAGE + 1;
     assert_eq!(allocate(A, over, end), Error::BadAddress.code());
     assert_eq!(allocate(A, 7, end), Error::NoMemory.code());
     assert_eq!(allocate(A, 3, end), end);
-    assert_eq!(allocate(A, 1, end + 3 * PAGE_BYTES), end + 3 * PAGE_BYTES);
+    assert_eq!(allocate(A, 1, end + 3 * PAGE), end + 3 * PAGE);
     let free = |system: &mut System, user: &mut User, at, pages| {
-        call(system, user, A, call::FREE, [at, pages, 0, 0])
+        call(system, user, A, call::FREE, [at, pages * PAGE, 0, 0])
     };
     assert_eq!(free(&mut system, &mut user, end, 3), 0);
     assert_eq!(system.processes[A].used, 3);
@@ -1847,11 +1891,23 @@ fn a_parent_grants_its_child_a_budget_out_of_its_own() {
     );
     let child = FIRST_LAUNCHED;
     assert_eq!(
-        call(&mut system, &mut user, child, call::ALLOCATE, [60, 0, 0, 0]),
+        call(
+            &mut system,
+            &mut user,
+            child,
+            call::ALLOCATE,
+            [60 * PAGE, 0, 0, 0]
+        ),
         0x9000_0000
     );
     assert_eq!(
-        call(&mut system, &mut user, child, call::ALLOCATE, [1, 0, 0, 0]),
+        call(
+            &mut system,
+            &mut user,
+            child,
+            call::ALLOCATE,
+            [PAGE, 0, 0, 0]
+        ),
         Error::NoMemory.code()
     );
     system.finish(child, crate::UserRun::default());
@@ -1867,24 +1923,30 @@ fn launched_programs_spend_a_share_of_free_memory() {
     spawn(&mut system, &mut user, launcher, (0x2000, 5));
     let budget = (1 << 20) / 4 / LAUNCH_SHARE;
     let child = FIRST_LAUNCHED;
-    for _ in 0..budget / MAX_ALLOCATION_PAGES {
+    for _ in 0..budget / (MAX_ALLOCATION / PAGE) {
         assert_eq!(
             call(
                 &mut system,
                 &mut user,
                 child,
                 call::ALLOCATE,
-                [MAX_ALLOCATION_PAGES, 0, 0, 0]
+                [MAX_ALLOCATION, 0, 0, 0]
             ),
             0x9000_0000
         );
     }
     assert_eq!(
-        call(&mut system, &mut user, child, call::ALLOCATE, [1, 0, 0, 0]),
+        call(
+            &mut system,
+            &mut user,
+            child,
+            call::ALLOCATE,
+            [PAGE, 0, 0, 0]
+        ),
         Error::NoMemory.code()
     );
     assert_eq!(
-        call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]),
+        call(&mut system, &mut user, A, call::ALLOCATE, [PAGE, 0, 0, 0]),
         0x9000_0000
     );
 }
@@ -2107,13 +2169,13 @@ fn interrupts_are_waited_on_and_consumed() {
 #[test]
 fn shared_memory_maps_with_its_rights_and_lives_until_its_last_reference() {
     let (mut system, mut user) = connected();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [2 * PAGE, 0, 0, 0]);
     assert_eq!(memory, 2);
     assert_eq!(
         call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]),
         0x5000_0000
     );
-    assert_eq!(user.memory[&0x6000], 2_u64.to_le_bytes());
+    assert_eq!(user.memory[&0x6000], (2 * PAGE).to_le_bytes());
     assert_eq!(
         call(&mut system, &mut user, A, call::MAP, [memory, 0, 0, 0]),
         Error::BadAddress.code()
@@ -2157,17 +2219,23 @@ fn shared_memory_maps_with_its_rights_and_lives_until_its_last_reference() {
 #[test]
 fn shared_memory_is_bounded_and_counts_against_the_budget() {
     let (mut system, mut user) = system();
-    for pages in [0, MAX_SHARED_PAGES + 1] {
+    for pages in [0, MAX_SHARED / PAGE + 1] {
         assert_eq!(
-            call(&mut system, &mut user, A, call::SHARE, [pages, 0, 0, 0]),
+            call(
+                &mut system,
+                &mut user,
+                A,
+                call::SHARE,
+                [pages * PAGE, 0, 0, 0]
+            ),
             Error::BadAddress.code()
         );
     }
     assert_eq!(
-        call(&mut system, &mut user, A, call::SHARE, [9, 0, 0, 0]),
+        call(&mut system, &mut user, A, call::SHARE, [9 * PAGE, 0, 0, 0]),
         Error::NoMemory.code()
     );
-    let first = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let first = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     for _ in 0..MAX_MAPPINGS {
         call(&mut system, &mut user, A, call::MAP, [first, 0, 0x6000, 0]);
     }
@@ -2177,7 +2245,7 @@ fn shared_memory_is_bounded_and_counts_against_the_budget() {
     );
     user.free_kib = Some((RESERVE_PAGES + 1) * 4);
     assert_eq!(
-        call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]),
+        call(&mut system, &mut user, A, call::SHARE, [2 * PAGE, 0, 0, 0]),
         Error::NoMemory.code()
     );
     assert_eq!(user.audit, ["process 7 exceeded its memory budget"]);
@@ -2189,7 +2257,7 @@ fn shared_memory_is_bounded_and_counts_against_the_budget() {
 fn a_restart_drops_the_mappings_of_the_killed_run() {
     let (mut system, mut user) = system();
     system.supervise(A, None, 1);
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
     assert_eq!(system.restart(A, true), Some((1, 1)));
     call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
@@ -2199,7 +2267,7 @@ fn a_restart_drops_the_mappings_of_the_killed_run() {
 #[test]
 fn a_process_maps_and_unmaps_shared_memory_without_end() {
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     for _ in 0..1000 {
         let address = call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
         assert_eq!(
@@ -2215,7 +2283,7 @@ fn a_process_maps_and_unmaps_shared_memory_without_end() {
 #[test]
 fn unmap_takes_only_a_shared_mapping_at_its_address() {
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let address = call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
     for at in [address + 0x1000, 0x9000_0000] {
         assert_eq!(
@@ -2243,7 +2311,7 @@ fn unmap_takes_only_a_shared_mapping_at_its_address() {
 #[test]
 fn closing_the_handle_of_an_unmapped_memory_frees_its_frames() {
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let address = call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
     call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
     assert!(system.freed().is_empty());
@@ -2329,10 +2397,10 @@ fn launch(
 ) -> u64 {
     let options = Launch {
         arguments: (0x2600, 1),
-        quota: Quota {
+        quota: lending(Quota {
             pages,
             ..Quota::default()
-        },
+        }),
         ..Launch::default()
     };
     user.memory.insert(0x2600, b"3".to_vec());
@@ -2887,10 +2955,10 @@ fn explicit_quotas_and_bad_launch_options_are_checked() {
         Error::BadAddress.code()
     );
     let greedy = Launch {
-        quota: Quota {
+        quota: lending(Quota {
             programs: QUOTA.programs,
             ..asked
-        },
+        }),
         ..Launch::default()
     };
     assert_eq!(
@@ -2913,7 +2981,7 @@ fn explicit_quotas_and_bad_launch_options_are_checked() {
         &mut system,
         &mut user,
         Launch {
-            quota: asked,
+            quota: lending(asked),
             ..Launch::default()
         },
     ));
@@ -3365,12 +3433,12 @@ fn arguments_are_text_that_fills_at_most_one_message() {
 #[test]
 fn a_launch_lends_exactly_what_the_parent_can_spare() {
     let quota = |pages, handles, messages| Launch {
-        quota: Quota {
+        quota: lending(Quota {
             pages,
             handles,
             messages,
             programs: 0,
-        },
+        }),
         ..Launch::default()
     };
     let (mut system, mut user, launcher) = launcher();
@@ -3402,10 +3470,10 @@ fn moved_handles_count_toward_the_child_and_its_table() {
     let spare = system.processes[A].handles.with(|handles| handles.spare());
     let moving = |handles| Launch {
         handles: (0x2800, 1),
-        quota: Quota {
+        quota: lending(Quota {
             handles,
             ..Quota::default()
-        },
+        }),
         ..Launch::default()
     };
     assert!(Error::decode(launch_with(&mut system, &mut user, handle, moving(1))).is_ok());
@@ -3481,9 +3549,21 @@ fn a_parent_and_its_child_are_woken_when_the_child_nears_its_budget() {
         wait(&mut system, &mut user, child, &[own], FOREVER),
         Outcome::Block(FOREVER)
     );
-    call(&mut system, &mut user, child, call::ALLOCATE, [70, 0, 0, 0]);
+    call(
+        &mut system,
+        &mut user,
+        child,
+        call::ALLOCATE,
+        [70 * PAGE, 0, 0, 0],
+    );
     assert!(system.wakes().is_empty());
-    call(&mut system, &mut user, child, call::ALLOCATE, [10, 0, 0, 0]);
+    call(
+        &mut system,
+        &mut user,
+        child,
+        call::ALLOCATE,
+        [10 * PAGE, 0, 0, 0],
+    );
     let mut woken = system.wakes();
     woken.sort_unstable();
     assert_eq!(woken, [A, child]);
@@ -3497,7 +3577,13 @@ fn a_parent_and_its_child_are_woken_when_the_child_nears_its_budget() {
         Outcome::Block(FOREVER)
     );
     assert_eq!(level(&mut system, &mut user, child, own), pressure::LOW);
-    call(&mut system, &mut user, child, call::ALLOCATE, [15, 0, 0, 0]);
+    call(
+        &mut system,
+        &mut user,
+        child,
+        call::ALLOCATE,
+        [15 * PAGE, 0, 0, 0],
+    );
     assert_eq!(system.wakes(), [A]);
     assert_eq!(
         level(&mut system, &mut user, A, watched),
@@ -3552,7 +3638,7 @@ fn pressure_never_tells_the_free_memory_of_the_system() {
         );
     }
     user.free_kib = Some((RESERVE_PAGES + 1) * 4);
-    let taken = call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]);
+    let taken = call(&mut system, &mut user, A, call::ALLOCATE, [PAGE, 0, 0, 0]);
     assert!(Error::decode(taken).is_ok());
     assert!(system.wakes().is_empty());
 }
@@ -3704,7 +3790,7 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
 #[test]
 fn mappings_close_when_the_handle_they_came_from_expires() {
     let (mut system, mut user) = connected();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [2 * PAGE, 0, 0, 0]);
     let all = Rights::ALL.0;
     let lent = call(
         &mut system,
@@ -3749,7 +3835,7 @@ fn mappings_close_when_the_handle_they_came_from_expires() {
 #[test]
 fn an_expired_mapping_closes_at_the_next_call_of_its_process() {
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let lent = call(
         &mut system,
         &mut user,
@@ -3771,7 +3857,7 @@ fn an_expired_mapping_closes_at_the_next_call_of_its_process() {
 #[test]
 fn a_process_whose_expired_mapping_cannot_close_is_killed() {
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let lent = call(
         &mut system,
         &mut user,
@@ -3802,7 +3888,7 @@ fn a_process_whose_expired_mapping_cannot_close_is_killed() {
 fn a_restart_drops_revoked_mappings_not_yet_closed() {
     let (mut system, mut user) = expiring();
     system.supervise(B, None, 1);
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let lent = call(
         &mut system,
         &mut user,
@@ -3839,7 +3925,7 @@ fn a_restart_drops_revoked_mappings_not_yet_closed() {
 #[test]
 fn a_timer_tick_expires_and_closes_a_mapping_without_any_call() {
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let lent = call(
         &mut system,
         &mut user,
@@ -3860,7 +3946,7 @@ fn a_timer_tick_expires_and_closes_a_mapping_without_any_call() {
 #[test]
 fn expired_mappings_count_against_the_limit_until_unmapped() {
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let lent = call(
         &mut system,
         &mut user,
@@ -3897,7 +3983,7 @@ fn expired_mappings_count_against_the_limit_until_unmapped() {
 #[test]
 fn a_blocked_process_wakes_to_close_its_expired_mapping() {
     let (mut system, mut user) = expiring();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let lent = call(
         &mut system,
         &mut user,
@@ -3919,7 +4005,7 @@ fn a_blocked_process_wakes_to_close_its_expired_mapping() {
 #[test]
 fn a_wait_right_after_its_mapping_expires_wakes_at_once_to_close_it() {
     let (mut system, mut user) = expiring();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let lent = call(
         &mut system,
         &mut user,
@@ -3946,7 +4032,7 @@ fn a_wait_right_after_its_mapping_expires_wakes_at_once_to_close_it() {
 #[test]
 fn a_wait_wakes_by_the_deadline_of_its_own_mappings() {
     let (mut system, mut user) = expiring();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let lent = call(
         &mut system,
         &mut user,
@@ -3973,13 +4059,19 @@ fn a_wait_wakes_by_the_deadline_of_its_own_mappings() {
 fn freed_heap_pages_return_to_the_budget_in_any_piece_of_an_allocation() {
     let (mut system, mut user) = system();
     let free = |system: &mut System, user: &mut User, address: u64, pages| {
-        call(system, user, A, call::FREE, [address, pages, 0, 0])
+        call(system, user, A, call::FREE, [address, pages * PAGE, 0, 0])
     };
-    let start = call(&mut system, &mut user, A, call::ALLOCATE, [8, 0, 0, 0]);
+    let start = call(
+        &mut system,
+        &mut user,
+        A,
+        call::ALLOCATE,
+        [8 * PAGE, 0, 0, 0],
+    );
     assert_eq!(start, 0x9000_0000);
     for (address, pages) in [
         (start, 0),
-        (start, MAX_ALLOCATION_PAGES + 1),
+        (start, MAX_ALLOCATION / PAGE + 1),
         (start + 1, 1),
         (start - 0x1000, 1),
         (start + 0x7000, 2),
@@ -4010,10 +4102,22 @@ fn freed_heap_pages_return_to_the_budget_in_any_piece_of_an_allocation() {
 #[test]
 fn heap_pages_the_space_cannot_free_stay_allocated() {
     let (mut system, mut user) = system();
-    let start = call(&mut system, &mut user, A, call::ALLOCATE, [2, 0, 0, 0]);
+    let start = call(
+        &mut system,
+        &mut user,
+        A,
+        call::ALLOCATE,
+        [2 * PAGE, 0, 0, 0],
+    );
     user.refuse = true;
     assert_eq!(
-        call(&mut system, &mut user, A, call::FREE, [start, 2, 0, 0]),
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::FREE,
+            [start, 2 * PAGE, 0, 0]
+        ),
         Error::BadAddress.code()
     );
     assert_eq!(system.processes[A].used, 2);
@@ -4028,16 +4132,28 @@ fn heap_pages_holding_the_system_call_queue_are_not_freed() {
     process.used += 2;
     process.owned += 2;
     assert_eq!(
-        call(&mut system, &mut user, A, call::FREE, [QUEUE_AT, 2, 1, 0]),
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::FREE,
+            [QUEUE_AT, 2 * PAGE, 1, 0]
+        ),
         Error::BadCall.code()
     );
     assert_eq!(
-        call(&mut system, &mut user, A, call::FREE, [QUEUE_AT, 2, 0, 0]),
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::FREE,
+            [QUEUE_AT, 2 * PAGE, 0, 0]
+        ),
         Error::BadAddress.code()
     );
     let after = QUEUE_AT + 0x1000;
     assert_eq!(
-        call(&mut system, &mut user, A, call::FREE, [after, 1, 0, 0]),
+        call(&mut system, &mut user, A, call::FREE, [after, PAGE, 0, 0]),
         0
     );
     assert_eq!(user.freed_heap, [(after, 1)]);
@@ -4067,8 +4183,14 @@ fn a_restart_keeps_charging_what_the_last_run_lent() {
         ),
         8
     );
-    let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
-    call(&mut system, &mut user, A, call::ALLOCATE, [5, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [2 * PAGE, 0, 0, 0]);
+    call(
+        &mut system,
+        &mut user,
+        A,
+        call::ALLOCATE,
+        [5 * PAGE, 0, 0, 0],
+    );
     assert_eq!(system.processes[A].used, 7);
     assert!(system.restart(A, true).is_some());
     user.held = 0;
@@ -4091,7 +4213,7 @@ fn a_restart_keeps_charging_what_the_last_run_lent() {
 fn shared_memory_stays_charged_across_a_restart_until_it_is_freed() {
     let (mut system, mut user) = system();
     system.supervise(A, None, 1);
-    let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [2 * PAGE, 0, 0, 0]);
     let copy = call(
         &mut system,
         &mut user,
@@ -4149,7 +4271,13 @@ fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
     }
     let (_, talk) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 60));
     let child = FIRST_LAUNCHED;
-    let memory = call(&mut system, &mut user, child, call::SHARE, [3, 0, 0, 0]);
+    let memory = call(
+        &mut system,
+        &mut user,
+        child,
+        call::SHARE,
+        [3 * PAGE, 0, 0, 0],
+    );
     assert_eq!(
         call(
             &mut system,
@@ -4180,7 +4308,7 @@ fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
 #[test]
 fn an_expiry_wakes_only_waiting_processes_whose_handles_expired() {
     let (mut system, mut user) = expiring();
-    let memory = call(&mut system, &mut user, B, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, B, call::SHARE, [PAGE, 0, 0, 0]);
     call(
         &mut system,
         &mut user,
@@ -4200,7 +4328,7 @@ fn an_expiry_wakes_only_waiting_processes_whose_handles_expired() {
 #[test]
 fn expired_mappings_not_yet_closed_count_against_the_limit() {
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let lent = call(
         &mut system,
         &mut user,
@@ -4224,10 +4352,10 @@ fn a_bounded_parent_is_charged_the_pages_it_lends() {
     system.processes.get_mut(A).unwrap().budget = 10;
     let before = system.processes[A].used;
     let lend = Launch {
-        quota: Quota {
+        quota: lending(Quota {
             pages: 4,
             ..Quota::default()
-        },
+        }),
         ..Launch::default()
     };
     assert!(Error::decode(launch_with(&mut system, &mut user, launcher, lend)).is_ok());
@@ -4255,7 +4383,7 @@ fn frames_the_kernel_holds_for_a_process_are_charged_to_it() {
     assert_eq!(system.processes[A].used, 40);
     user.held = 40 + 3;
     let allocate = |system: &mut System, user: &mut User, pages| {
-        call(system, user, A, call::ALLOCATE, [pages, 0, 0, 0])
+        call(system, user, A, call::ALLOCATE, [pages * PAGE, 0, 0, 0])
     };
     assert_eq!(allocate(&mut system, &mut user, 10), 0x9000_0000);
     assert_eq!(system.processes[A].used, 53);
@@ -4272,7 +4400,7 @@ fn frames_the_kernel_holds_for_a_process_are_charged_to_it() {
             &mut user,
             A,
             call::FREE,
-            [0x9000_0000, 10, 0, 0]
+            [0x9000_0000, 10 * PAGE, 0, 0]
         ),
         0
     );
@@ -4310,7 +4438,7 @@ fn a_dma_buffer_needs_room_for_its_page_tables_and_iommu_tables() {
     let room = 2 * tables_for(16);
     for (tables, mapped) in [(room - 1, false), (room, true)] {
         system.limit_tables(A, tables);
-        let address = call(&mut system, &mut user, A, call::MAP, [dma, 16, 0x2000, 0]);
+        let address = map_dma(&mut system, &mut user, dma, 16);
         assert_eq!(address == 0x7000_0000, mapped);
     }
     assert_eq!(system.processes[A].used, 16);
@@ -4319,7 +4447,7 @@ fn a_dma_buffer_needs_room_for_its_page_tables_and_iommu_tables() {
 #[test]
 fn writes_into_shared_memory_land_in_its_frames() {
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [2 * PAGE, 0, 0, 0]);
     user.memory.insert(0x2000, vec![5; 10]);
     let write = |system: &mut System, user: &mut User, handle, offset| {
         call(system, user, A, call::FILL, [handle, 0x2000, 10, offset])
@@ -4378,16 +4506,15 @@ fn a_map_that_fails_after_taking_page_tables_costs_only_them() {
         let tables = tables_for(pages);
         system.limit_tables(A, table_sets * tables);
         let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
-        let arguments = if number == call::MAP {
-            [dma, pages, 0x2000, 0]
-        } else {
-            [pages, 0, 0, 0]
+        let ask = |system: &mut System, user: &mut User| match number {
+            call::MAP => map_dma(system, user, dma, pages),
+            _ => call(system, user, A, number, [pages * PAGE, 0, 0, 0]),
         };
         user.stray = tables;
-        let failed = call(&mut system, &mut user, A, number, arguments);
+        let failed = ask(&mut system, &mut user);
         assert_eq!(failed, Error::NoMemory.code());
         assert!(user.audit.is_empty());
-        let again = call(&mut system, &mut user, A, number, arguments);
+        let again = ask(&mut system, &mut user);
         assert_eq!(again, Error::NoMemory.code());
         assert_eq!(user.audit, ["process 7 exceeded its memory budget"]);
         let process = &system.processes[A];
@@ -4406,16 +4533,15 @@ fn a_restart_charges_only_the_new_run() {
     user.held = 10;
     assert!(system.admit(A, user.held, 0));
     for (pages, mapped) in [(2, 0x7000_0000), (3, Error::NoMemory.code())] {
-        let map = call(
-            &mut system,
-            &mut user,
-            A,
-            call::MAP,
-            [dma, pages, 0x2000, 0],
-        );
-        assert_eq!(map, mapped);
+        assert_eq!(map_dma(&mut system, &mut user, dma, pages), mapped);
     }
-    let heap = call(&mut system, &mut user, A, call::ALLOCATE, [79, 0, 0, 0]);
+    let heap = call(
+        &mut system,
+        &mut user,
+        A,
+        call::ALLOCATE,
+        [79 * PAGE, 0, 0, 0],
+    );
     assert_eq!(heap, 0x9000_0000);
     let process = &system.processes[A];
     assert_eq!(
@@ -4535,15 +4661,12 @@ fn a_dma_map_refused_for_a_bad_result_address_charges_nothing() {
         call(&mut system, &mut user, A, call::MAP, [registers, 0, 0, 0]),
         Error::BadAddress.code()
     );
+    let options = [32, MAX_DMA, 0, 0].map(u64::to_le_bytes).concat();
+    user.memory.insert(0x5000, options);
+    let unanswered = [dma, 0x5000, 0, map::DMA_WITHIN];
     for _ in 0..10 {
         assert_eq!(
-            call(
-                &mut system,
-                &mut user,
-                A,
-                call::MAP,
-                [dma, MAX_DMA_PAGES, 0, 0]
-            ),
+            call(&mut system, &mut user, A, call::MAP, unanswered),
             Error::BadAddress.code()
         );
     }
@@ -4888,14 +5011,13 @@ fn a_process_starts_with_its_image_its_stack_their_tables_and_roots() {
     assert_eq!(start_pages(u64::MAX), u64::MAX);
     assert_eq!(start_tables(0), stack);
     assert_eq!(start_tables(7), tables_for(7) + stack);
-    assert!(start_tables(u64::MAX) > MAX_ALLOCATION_PAGES);
+    assert!(start_tables(u64::MAX) > MAX_ALLOCATION / PAGE);
 }
 
 #[test]
 fn lent_memory_maps_only_writable_and_for_good() {
-    use adkos_abi::{map, rights};
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let mut lend = |rights, until| {
         let lent = call(
             &mut system,
@@ -4921,7 +5043,6 @@ fn lent_memory_maps_only_writable_and_for_good() {
 
 #[test]
 fn a_map_that_names_a_kind_refuses_every_other_kind() {
-    use adkos_abi::map;
     let (mut system, mut user) = system();
     let display = Display {
         base: 0x8000_0000,
@@ -4935,7 +5056,7 @@ fn a_map_that_names_a_kind_refuses_every_other_kind() {
         base: 0xfebf_0000,
         size: 0x4000,
     };
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let handles = [
         (
             system
@@ -4947,26 +5068,31 @@ fn a_map_that_names_a_kind_refuses_every_other_kind() {
             system.grant(A, registers, Rights::MAP).unwrap(),
             map::REGISTERS,
         ),
-        (system.grant(A, Object::Dma, Rights::MAP).unwrap(), map::DMA),
+        (
+            system.grant(A, Object::Dma, Rights::MAP).unwrap(),
+            map::DMA_WITHIN,
+        ),
         (memory, map::MEMORY),
     ];
+    let unnamed = [handles[2].0, 0x5000, 0x3000, map::ANY];
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, unnamed),
+        Error::WrongObject.code()
+    );
     let kinds = [
         map::DISPLAY,
         map::REGISTERS,
-        map::DMA,
+        3,
         map::MEMORY,
         map::LENT,
         6,
         map::DMA_WITHIN,
         u64::MAX,
     ];
+    let options = [32, PAGE, 0, 0].map(u64::to_le_bytes).concat();
+    user.memory.insert(0x5000, options);
     for (handle, own) in handles {
-        let also = |kind| {
-            matches!(
-                (own, kind),
-                (map::MEMORY, map::LENT) | (map::DMA, map::DMA_WITHIN)
-            )
-        };
+        let also = |kind| matches!((own, kind), (map::MEMORY, map::LENT));
         for kind in kinds.into_iter().filter(|&kind| kind != own && !also(kind)) {
             assert_eq!(
                 call(
@@ -4974,7 +5100,7 @@ fn a_map_that_names_a_kind_refuses_every_other_kind() {
                     &mut user,
                     A,
                     call::MAP,
-                    [handle, 1, 0x3000, kind]
+                    [handle, 0x5000, 0x3000, kind]
                 ),
                 Error::WrongObject.code(),
                 "handle of kind {own} mapped as {kind}"
@@ -4982,7 +5108,7 @@ fn a_map_that_names_a_kind_refuses_every_other_kind() {
         }
         let arguments = match own {
             map::DISPLAY => [handle, 0, 0, own],
-            map::DMA => [handle, 1, 0x3000, own],
+            map::DMA_WITHIN => [handle, 0x5000, 0x3000, own],
             _ => [handle, 0, 0x3000, own],
         };
         let mapped = call(&mut system, &mut user, A, call::MAP, arguments);

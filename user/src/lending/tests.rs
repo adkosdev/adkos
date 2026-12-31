@@ -40,7 +40,9 @@ pub(crate) struct Shell {
     /// readable as it was.
     pub writes: Cell<u64>,
     /// The channel the network service gives.
-    network: Option<u64>,
+    pub network: Option<u64>,
+    /// What the time service tells.
+    pub time: Option<Reading>,
     /// How many channels it made.
     pub made: Cell<u64>,
     /// It has no handle left for a channel.
@@ -149,6 +151,10 @@ impl Lender for &Shell {
 
     fn network(&self) -> Option<u64> {
         self.network
+    }
+
+    fn time(&self) -> Option<Reading> {
+        self.time
     }
 }
 
@@ -301,6 +307,52 @@ fn the_channels_of_an_item_close_with_the_program() {
     loan.close();
     assert_eq!(*shell.released.borrow(), [FIRST]);
     assert_eq!(loan.channels(), [OWN]);
+}
+
+/// The program's end of the channel to the time that it gets.
+fn given_time(shell: &Shell, loan: &mut Lent<'_, &Shell>) -> Result<u64, u32> {
+    loan.serve(
+        OWN,
+        &asks(&program::Request::Time(<_>::default()), ASKED),
+        None,
+    );
+    if shell.sent.borrow()[0].1.kind == Kind::Error {
+        return Err(shell.error());
+    }
+    let (_, body, handle) = shell.answer(None);
+    let given: program::TimeResponse = wire::decode(&body, &[handle.unwrap()], 0).unwrap();
+    Ok(given.time.raw())
+}
+
+#[test]
+fn any_program_gets_the_time_and_only_its_last_channel_to_it_is_served() {
+    let shell = Shell {
+        time: Some(Reading::default()),
+        ..Shell::default()
+    };
+    let mut loan = Lent::new(&shell, None, None, None);
+    assert_eq!(given_time(&shell, &mut loan), Ok(FIRST + 1));
+    assert_eq!(loan.channels(), [OWN, FIRST]);
+    assert_eq!(given_time(&shell, &mut loan), Ok(FIRST + 3));
+    assert_eq!(*shell.released.borrow(), [FIRST]);
+    assert_eq!(loan.channels(), [OWN, FIRST + 2]);
+    let now = adkos_protocols::time::Request::Now(<_>::default());
+    let mut bytes = [0; MAX_MESSAGE];
+    let (len, _) = now.encode(ASKED, 0, &mut bytes, &mut []).unwrap();
+    loan.serve(FIRST, &bytes[..len], None);
+    assert!(shell.sent.borrow().is_empty());
+    loan.serve(FIRST + 2, &bytes[..len], None);
+    assert_eq!(shell.answer(Some(FIRST + 2)).0.kind, Kind::Response);
+    shell.full.set(true);
+    assert_eq!(given_time(&shell, &mut loan), Err(ABSENT));
+    assert_eq!(loan.channels(), [OWN, FIRST + 2]);
+    shell.full.set(false);
+    loan.closed(FIRST + 2);
+    assert_eq!(loan.channels(), [OWN]);
+    assert_eq!(given_time(&shell, &mut loan), Ok(FIRST + 7));
+    loan.close();
+    assert_eq!(loan.channels(), [OWN]);
+    assert_eq!(*shell.released.borrow(), [FIRST, FIRST + 2, FIRST + 6]);
 }
 
 #[test]

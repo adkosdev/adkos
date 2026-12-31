@@ -75,7 +75,9 @@ starts at the root with `/` and at the current directory otherwise, `.` and
 `..` are resolved by the shell, and `..` at the root stays there; `cd`
 alone goes to the root, and `cd` to a path that is no directory, or is
 missing, says so. `ls` takes every
-filter. A file's text is shown
+filter, and shows when each file or directory changed last (`modified`), by the
+[clock of the machine](../time.md) and to the minute: two
+changed in the same one sort by name. A file's text is shown
 with its control characters escaped. `cp <from> <to>` copies a file, and
 `mv` and `cp` put it inside `<to>` when that is a directory. `> file` after
 `ls`, `get` or `grep`, on files and on `proc`, `sys` and `dev`, writes what the
@@ -111,7 +113,7 @@ last line says how many. The names of a directory come in the order of their
 bytes; the tree of the users service is not among them. A directory is listed with size 0. `ls --json` writes the entries as JSON,
 as on `proc`. Not built yet: `cp` of a directory,
 `--all`,
-readable sizes and times in the table, `edit`, the levels of other
+readable sizes in the table, the `age` of a file, `edit`, the levels of other
 kinds and the current directory in the
 prompt.
 
@@ -124,7 +126,7 @@ which reports `stopped`, and forgets the keys typed before it, unless the progra
 wait for the next line, up to 640 of them. A line past that is dropped
 whole with those after it, which the shell says once it has run the lines
 before, unless one of those asks a question or is refused, which drops all that
-was typed after it. `run <program> ... memory=<size>`, such as `memory=4M`, sets the page budget it lends the
+was typed after it. `run <program> ... memory=<size>`, such as `memory=4M`, sets the memory budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
 from the file system and starts it only if the signature verifies (see
 [boot.md](../boot/loader.md#signed-programs)). `run <program> with net` lends the
@@ -139,7 +141,8 @@ resolves a name through the DNS server the DHCP lease names, and `set net dns
 server=<address>:<port>` replaces that server. The rest of `net` is not built
 yet, and the shell says which lines are. `set dev input layout=es` makes the
 keys write what a Spanish keyboard prints on them until the machine stops, and
-`layout=us` what a US one does. Where a password is asked for, which is never
+`layout=us` what a US one does. `set sys time now=2026-12-31T14:30` sets the time of
+day, in UTC, until then too ([boot.md](../boot/services.md#time-of-day)). Where a password is asked for, which is never
 shown, the screen says which layout is in use, and Tab changes it until
 the machine stops and starts the password again. The disk keeps the layout in
 use when its password is typed, at the start or for `set disk password`, and

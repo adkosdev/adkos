@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 use adkos_user::run_steps::Programs;
 use adkos_user::shell_loop::{self, Machine};
 use adkos_user::terminal::{Device, Terminal};
+use adkos_user::time::{self, Dates, NotSet};
 use adkos_user::{
     Child, Error, MAX_MESSAGE, Options, duplicate, files, input, keys, load, query, release,
     rights, screen, spawn, wait, write,
@@ -31,8 +32,9 @@ const LAUNCHER: u64 = 3;
 const FILES: u64 = 4;
 const NET: u64 = 5;
 const USERS: u64 = 6;
-const SELFTEST: u64 = 7;
-const SCREEN: u64 = 8;
+const TIME: u64 = 7;
+const SELFTEST: u64 = 8;
+const SCREEN: u64 = 9;
 
 /// What the kernel granted.
 struct Granted;
@@ -109,6 +111,14 @@ impl Machine for Granted {
             reason = "checks that ended without a word are over too"
         )]
         let _ = wait(SELFTEST, &mut [0; 8]);
+    }
+
+    fn now(&self) -> Option<u64> {
+        time::read(TIME).ok().map(|reading| Dates(reading).now())
+    }
+
+    fn set_time(&self, nanoseconds: u64) -> Result<(), NotSet> {
+        time::set(TIME, nanoseconds)
     }
 
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error> {

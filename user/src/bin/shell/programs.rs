@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+use adkos_protocols::time::Reading;
 use adkos_wire as wire;
 
 use adkos_user::client::Client;
@@ -11,11 +12,11 @@ use adkos_user::lending::Lender;
 use adkos_user::run_steps::{Next, Program};
 use adkos_user::{
     Child, Ended, Error, FOREVER, MAX_MESSAGE, account, channel, input, keys, net_steps, receive,
-    release, send, sleep, wait_any,
+    release, send, sleep, time, wait_any,
 };
 
-use super::INPUT;
 use super::services::Net;
+use super::{INPUT, TIME};
 
 /// A program that was started, on its channel.
 pub struct Started(pub Child);
@@ -90,5 +91,9 @@ impl Lender for Started {
 
     fn network(&self) -> Option<u64> {
         net_steps::share(&Net)
+    }
+
+    fn time(&self) -> Option<Reading> {
+        time::read(TIME).ok()
     }
 }

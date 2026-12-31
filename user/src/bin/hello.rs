@@ -8,7 +8,7 @@ extern crate alloc;
 use core::sync::atomic::Ordering;
 
 use adkos_user::{
-    Cause, Ended, Error, FOREVER, Options, Shared, VERSION, call, clock, close, deadline,
+    Cause, Ended, Error, FOREVER, Options, PAGE, Shared, VERSION, call, clock, close, deadline,
     duplicate, duplicate_until, entropy, pressure, pressure_level, raw_call, rights, share, sleep,
     spawn, version, wait_any, write,
 };
@@ -102,7 +102,7 @@ fn raw(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
 /// when it is killed never gets to exit, and the check passes without having
 /// tried anything.
 fn killed_before_it_exits() -> bool {
-    let Ok((memory, shared)) = Shared::create(1) else {
+    let Ok((memory, shared)) = Shared::create(PAGE) else {
         return false;
     };
     let Ok(lent) = duplicate(memory, rights::MAP | rights::WRITE | rights::TRANSFER) else {
@@ -227,14 +227,14 @@ fn expires() -> bool {
 /// may be gone before it is mapped on a machine that stalls, so it gets a
 /// few tries.
 fn mapping_expires() -> bool {
-    let Ok(memory) = share(1) else {
+    let Ok(memory) = share(PAGE) else {
         return false;
     };
     let map_until = |after| {
         let lent = duplicate_until(memory, rights::MAP | rights::WRITE, deadline(after))?;
-        let mut pages = 0_u64;
-        let pages_at = (&raw mut pages).addr() as u64;
-        raw(call::MAP, [lent, 0, pages_at, 0])
+        let mut bytes = 0_u64;
+        let bytes_at = (&raw mut bytes).addr() as u64;
+        raw(call::MAP, [lent, 0, bytes_at, 0])
     };
     let lasting = map_until(LASTING);
     let brief = (0..BRIEF_TRIES).find_map(|_| map_until(BRIEF_MAPPING).ok());

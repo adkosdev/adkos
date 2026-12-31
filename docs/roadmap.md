@@ -20,7 +20,7 @@ of the base is outside the stages.
 
 - **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models; on `aarch64`, the signed loader boots on QEMU `virt` and the kernel reaches its log there, reading its console and virtio-mmio devices from the Devicetree.
 - **Kernel core**: physical and virtual memory, frame allocator, 1 GiB pages for the physical window and 2 MiB pages for large heap allocations (with 2 MiB and 4 KiB pages as the fallback), exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
-- **Objects and user mode**: handles with audited rights that can be narrowed and given an expiry, revoked with their objects released and the mappings made through them closed when it passes, even while queued in a message, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of pages, handles, messages and programs lent by the parent, memory pressure handles that wake a process or its parent as memory tightens, file snapshots through `map` in `files`, written into memory the reader lends, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
+- **Objects and user mode**: handles with audited rights that can be narrowed and given an expiry, revoked with their objects released and the mappings made through them closed when it passes, even while queued in a message, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of memory, handles, messages and programs lent by the parent, memory pressure handles that wake a process or its parent as memory tightens, file snapshots through `map` in `files`, written into memory the reader lends, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes and requester IDs aliased by conventional PCI bridges, queued invalidation and interrupt remapping that checks each interrupt's source and turns off compatibility-format interrupts the firmware left on; AMD-Vi with one DMA domain per driver from the IVRS device ranges, the same bridge aliases and those the IVRS lists, and one interrupt table per device; PCI enumeration; display, PS/2 input and, in test mode, serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with USB 2 hubs (USB 3 hubs written, run by no scenario), a USB keyboard and bulk-only mass storage probing.
 - **Storage and network**: `adkfs` format 7 on blocks of 4 KiB (volumes up to 1 EiB), with every block encrypted and checked against a tree of keyed 256-bit tags, a journal that keeps each operation whole or absent and records small ones in one block, names up to 255 bytes in directories indexed by a keyed hash, atomic `rename` (`mv`) and replacing writes of any size; and the `files` service, which programs can also write at an offset; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings, parsers, handles and shared memory release, an exhaustive test of channel collection, fuzzing of system calls (with unreachable channels freed) and of the services guided by the IDL, property tests of `adkfs` with power loss, public API checks, Miri on the host tests of the kernel, the `adkos` library and the shared libraries including the cryptography at reduced sizes, a 96 % line coverage floor and mutation testing.
@@ -185,9 +185,9 @@ in part B is a new format version, never an edit of a frozen one.
 
 **The stable ABI.** The system calls freeze in part A with the IDL, and
 some of today's choices would otherwise be carried forever. Before the
-freeze: calls 10 and 11 (`PORT_IN`, `PORT_OUT`) are retired for good and port
-I/O becomes two `x86_64`-only operations on a ports handle, numbered from
-4096, the range kept for each architecture's own calls; call 4 (`VERSION`) is
+freeze: calls 10 and 11 are retired for good and port I/O is two calls only
+`x86_64` has, on a ports handle, each architecture having a range of numbers
+for its own (done: `call::own`); call 4 (`VERSION`) is
 retired too, instead of changing its meaning, and the ABI level is read
 through the final `hello`; calls 28 and 29 are reserved for the direct
 `call` and `reply_receive` of item 12, which enter the kernel directly, not
@@ -196,7 +196,8 @@ instruction (`syscall` on `x86_64`, `svc #0` on `aarch64`, `ecall` on
 `riscv64`), the number register, the six argument and result registers and
 the registers the hardware clobbers are fixed per architecture; quotas,
 `Launch`, `ALLOCATE`, `FREE`, `MAP` and `SHARE` count bytes in multiples of a
-page size the CPU query reports, since `aarch64` may use 16 or 64 KiB pages; the system call queue
+page size the CPU query reports, since `aarch64` may use 16 or 64 KiB pages
+(done, but for the report: `PAGE`); the system call queue
 gets its final header of eight words, each index written by one side only (done:
 `queue`);
 errors take the range −4095 to −1 (done: `MAX_ERROR_CODE`, with
@@ -250,7 +251,7 @@ time and the terminal) are designed so that Rust's `std`, `mio` and
   ([files](files.md), [the network](network.md)).
 - Time: a monotonic clock that never goes back, for `Instant`, and the time of
   day of the `time` protocol, which may jump, for `SystemTime`. The protocol is
-  defined and not served yet ([time](time.md)).
+  served to `files` alone so far ([time](time.md)).
 - The terminal: today `screen` and `input` carry the text console one way,
   keys as bytes and output with the VT sequences that `libs/console` lists,
   with no size and no resize. Item 6 gives it a versioned protocol,

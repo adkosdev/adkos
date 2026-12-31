@@ -64,11 +64,11 @@ const MAC_FEATURE: u32 = 1 << 5;
 const HEADER: usize = 12;
 const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
-const RECEIVE_PAGES: u64 = 8;
 /// Frames taken in one turn, as many as the receive queue has slots: each
 /// turn may send a question for every client, and answers left behind would
 /// fill the queue and be lost.
-const FRAMES: u64 = RECEIVE_PAGES * 2;
+const FRAMES: u64 = 16;
+const RECEIVE_BYTES: u64 = FRAMES * SLOT as u64;
 const RETRY: u64 = 2000;
 const INTERRUPT: u64 = 6;
 const LIMIT: u64 = 2000;
@@ -141,8 +141,8 @@ impl Card {
         }
         let mut receive = Queue::open(device, MEMORY, 0, interrupts).step("queues")?;
         let transmit = Queue::open(device, MEMORY, 1, interrupts).step("queues")?;
-        let slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
-        let outgoing = Dma::allocate(MEMORY, 1).step("memory")?;
+        let slots = Dma::allocate(MEMORY, RECEIVE_BYTES).step("memory")?;
+        let outgoing = Dma::allocate(MEMORY, SLOT as u64).step("memory")?;
         let count = u16::try_from(slots.len() / SLOT)
             .map_err(|_| Error::BadAddress)
             .step("memory")?

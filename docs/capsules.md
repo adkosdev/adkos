@@ -30,7 +30,7 @@ capsule manifest:
   [performance path](architecture.md#performance-path) exposes them through;
   until it exists no program reads them.
 - **Offers**: the protocols it serves.
-- **Resources**: pages, handles, messages and programs (the `Quota` that already
+- **Resources**: memory, handles, messages and programs (the `Quota` that already
   exists), a scheduling class (real time, interactive, normal, background or
   idle) and its own storage.
 - **Lifecycle**: on demand (started at the first connection to what it offers

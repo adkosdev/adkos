@@ -7,7 +7,8 @@ use core::cell::{Cell, RefCell};
 use adkos_console::{MAX_LINE, STOP};
 use adkos_hid::{Held, Press};
 use adkos_protocols::directory::Failure;
-use adkos_protocols::{account, install, program, socket};
+use adkos_protocols::time::Reading;
+use adkos_protocols::{account, clock, install, program, socket};
 use adkos_shell::help::Help;
 use adkos_wire::{Handle, Text, Wire};
 
@@ -34,6 +35,8 @@ struct Services {
     lines: Rc<RefCell<Vec<String>>>,
     room: Rc<Cell<Option<usize>>>,
     screen: Rc<RefCell<Vec<u8>>>,
+    /// The time of day, before which it cannot be set, if there is a service.
+    now: Rc<Cell<Option<u64>>>,
     /// Whether there is no screen.
     dark: Rc<Cell<bool>>,
     /// The messages the next program sends; one with no bytes is not received.
@@ -135,12 +138,14 @@ impl Files for Services {
             name: "apps",
             kind: Kind::Directory,
             size: 0,
+            modified: 0,
         });
         for (name, data) in &*self.files.borrow() {
             each(Entry {
                 name: name.trim_start_matches('/'),
                 kind: Kind::File,
                 size: data.len() as u64,
+                modified: 0,
             });
         }
         Ok(())
@@ -290,6 +295,10 @@ impl Lender for Services {
     fn network(&self) -> Option<u64> {
         None
     }
+
+    fn time(&self) -> Option<Reading> {
+        None
+    }
 }
 
 impl Program for Services {
@@ -383,9 +392,23 @@ impl Machine for Services {
         self.note(String::from("checks"));
     }
 
+    fn now(&self) -> Option<u64> {
+        self.now.get()
+    }
+
+    fn set_time(&self, nanoseconds: u64) -> Result<(), NotSet> {
+        let now = self.now.get().ok_or(Fault::Channel(GONE))?;
+        if nanoseconds < now {
+            return Err(Fault::Failed(clock::Failure::Refused));
+        }
+        self.now.set(Some(nanoseconds));
+        Ok(())
+    }
+
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error> {
         self.note(format!("kernel {path}"));
         let records = match path {
+            "/sys/time" => String::from("name=time ticks=7\n"),
             "/sys/mem" => String::from("name=mem total=64 free=9\n"),
             "/sys/long" => "name=a\n".repeat(200),
             "/sys/slow" => return Err(GONE),
@@ -466,6 +489,25 @@ fn a_list_of_accounts_that_cannot_be_read_is_refused_not_empty() {
     let seen = desk(&["ls user"]).typed();
     let refused = "error: the users service could not be reached";
     assert!(seen.contains(refused), "{seen}");
+}
+
+#[test]
+fn the_time_is_set_and_shown() {
+    let set = "set sys time now=2026-12-31T14:30";
+    let shown = |now, lines: &[&str]| {
+        let desk = desk(lines);
+        desk.now.set(now);
+        desk.typed()
+    };
+    assert_eq!(
+        shown(Some(1), &[set, "get sys time now"]),
+        "it is 2026-12-31T14:30 in UTC; the machine forgets it when it stops\n2026-12-31T14:30\n"
+    );
+    let refused = "error: the time was not set: it cannot be before 2026\n";
+    assert_eq!(shown(Some(u64::MAX), &[set]), refused);
+    let gone = "error: the time service could not be reached\n";
+    assert_eq!(shown(None, &[set]), gone);
+    assert_eq!(shown(None, &["get sys time ticks"]), "7\n");
 }
 
 #[test]
@@ -743,16 +785,20 @@ fn a_file_or_a_disk_that_is_not_there_says_why() {
 }
 
 #[test]
-fn an_entry_keeps_its_name_its_kind_and_its_size() {
+fn an_entry_keeps_its_name_and_what_is_told_of_it() {
     for (kind, taken) in [
         (files::Kind::File, Kind::File),
         (files::Kind::Directory, Kind::Directory),
     ] {
-        let about = files::About::default().with_kind(kind).with_size(9);
+        let about = files::About::default()
+            .with_kind(kind)
+            .with_size(9)
+            .with_modified(7);
         let expected = Entry {
             name: "notes",
             kind: taken,
             size: 9,
+            modified: 7,
         };
         assert_eq!(entry("notes", &about), expected);
     }

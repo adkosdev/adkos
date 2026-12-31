@@ -36,6 +36,8 @@ struct Memory {
     held: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
     /// The call, by name, and the path that fail.
     broken: Cell<Option<(&'static str, &'static str)>>,
+    /// When every file changed last.
+    modified: Cell<u64>,
     /// The file that another program makes just before the next move.
     appears: Cell<Option<&'static str>>,
     /// Every call that changes something, in order.
@@ -146,6 +148,7 @@ impl Files for Memory {
                     Kind::Directory
                 },
                 size: data.as_ref().map_or(0, |bytes| bytes.len() as u64),
+                modified: self.modified.get(),
             });
         }
         Ok(())
@@ -457,6 +460,22 @@ fn cd_moves_only_into_a_directory() {
     memory.broken.set(Some(("about", "/d")));
     run_by(&memory, "cd d", &mut here, &mut person);
     assert_eq!(here.as_str(), "/");
+}
+
+#[test]
+fn ls_shows_when_each_file_changed_and_finds_by_it() {
+    let memory = some_files();
+    memory.modified.set(1_796_565_729_000_000_000);
+    for (line, seen) in [
+        (
+            "ls a",
+            "name  kind  size  modified\na     file  4     2026-12-06T14:02\n",
+        ),
+        ("ls | where modified > 2026-12-06 | count", "count=3\n"),
+        ("ls | where modified > 2026-12-07 | count", "count=0\n"),
+    ] {
+        assert_eq!(run(&memory, line, false).seen, seen, "{line}");
+    }
 }
 
 #[test]

@@ -776,6 +776,9 @@ const USB: u32 = 17;
 const MORE_USB: core::ops::Range<u32> = 26..process::FIRST_LAUNCHED;
 const USERS: u32 = 18;
 const SELFTEST: u32 = 19;
+/// The time service, whose argument is the firmware clock
+/// ([`adkos_bootinfo::Clock::digits`]), or 0 without one.
+const TIME: u32 = 20;
 /// The service `selftest` crashes to time how long it takes to answer again:
 /// `fault`, as the check's process that is restarted, which ended before, and
 /// the argument with which it answers.
@@ -1028,8 +1031,8 @@ fn start_drivers(
         if echo {
             system.grant(ECHO, Object::Console, Rights::WRITE);
         }
-        grant_hardware(system, &hardware, keys, sockets, mode == Mode::SelfTest);
-        let _ = files_ends.map(|ends| ends.map(|end| system.grant(FILES, end, both)));
+        grant_hardware(system, &hardware, keys, sockets, mode);
+        grant_ends(system, files_ends);
         for &(id, interrupt) in &interrupts {
             system.grant(id, Object::Interrupt { number: interrupt }, Rights::READ);
         }
@@ -1042,6 +1045,7 @@ fn start_drivers(
     let mut arguments = Vec::from([
         (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |tpm| tpm.argument())),
+        (TIME, boot.clock.map_or(0, adkos_bootinfo::Clock::digits)),
         (DISPLAY, driver(DISPLAY)),
         (SHELL, mode as u64),
         (late_dma::PROCESS, late_dma::ARGUMENT),
@@ -1066,15 +1070,13 @@ fn start_drivers(
 /// Grants each driver its device, DMA and the console, and a channel to the
 /// service it serves: `xhci` sends keys, `net` serves `echo` and the
 /// sockets, and the disk drivers serve `files`. A virtio driver also reads
-/// its device's configuration space, to find its registers. In test mode a
-/// driver may also read through its DMA handle the DMA of its device that the
-/// IOMMU blocked, to show that the IOMMU does block it.
+/// its device's configuration space, to find its registers.
 fn grant_hardware<L: Locks>(
     system: &mut process::System<L>,
     hardware: &[Driven],
     keys: process::Object,
     sockets: process::Object,
-    selftest: bool,
+    mode: Mode,
 ) {
     use process::{Object, Rights};
     let both = Rights::READ.with(Rights::WRITE);
@@ -1085,12 +1087,7 @@ fn grant_hardware<L: Locks>(
             both
         };
         system.grant(id, object, rights);
-        let dma = if selftest {
-            Rights::MAP.with(Rights::READ)
-        } else {
-            Rights::MAP
-        };
-        system.grant(id, Object::Dma, dma);
+        system.grant(id, Object::Dma, supervisor::dma_rights(mode));
         system.grant(id, Object::Console, Rights::WRITE);
         if is_usb(id) {
             system.grant(id, keys, Rights::WRITE);
@@ -1147,7 +1144,9 @@ fn services(
 ) -> Vec<(u32, &'static str)> {
     let mut services = Vec::from([(INPUT, "input"), (SHELL, "shell")]);
     match mode {
-        Mode::Normal => services.extend([(FILES, "files"), (USERS, "users")]),
+        Mode::Normal => {
+            services.extend([(FILES, "files"), (USERS, "users"), (TIME, "time")]);
+        }
         Mode::SelfTest => services.extend([(SELFTEST, "selftest"), (ANSWERS, "fault")]),
         Mode::Install => services.push((FILES, "install")),
         Mode::Closed => {}
@@ -1227,7 +1226,8 @@ fn checks_under_load(mode: Mode, command_line: &str) -> bool {
     mode == Mode::SelfTest || (testing(mode) && has_option(command_line, STRESS_OPTION))
 }
 
-/// Grants `users` its handles and the shell its channel to `users`, and
+/// Grants `users` its handles and the shell its channels to `users` and to the
+/// time service, which does not run outside a normal boot, and
 /// answers the ends of its channels that `files` serves: the file system,
 /// and the staging partition, which only a machine with a TPM uses. Outside
 /// a normal boot it answers none, so `install`, which runs as [`FILES`],
@@ -1241,6 +1241,9 @@ fn users<L: Locks>(
     let both = Rights::READ.with(Rights::WRITE);
     let [accounts, shell_accounts] = system.channel();
     system.grant(SHELL, shell_accounts, both);
+    let [time, shell_time] = system.channel();
+    system.grant(TIME, time, both);
+    system.grant(SHELL, shell_time, both);
     let [vault, storage] = system.channel();
     let [stager, staging] = system.channel();
     system.grant(USERS, Object::Console, Rights::WRITE);
@@ -1260,6 +1263,20 @@ fn users<L: Locks>(
         }
     }
     (mode == Mode::Normal).then_some([storage, staging])
+}
+
+/// Grants `files` its `ends` of the channels to `users`, and after them its
+/// channel to the time service, which starts with it.
+fn grant_ends<L: Locks>(system: &mut process::System<L>, ends: Option<[process::Object; 2]>) {
+    let both = process::Rights::READ.with(process::Rights::WRITE);
+    let Some(ends) = ends else {
+        return;
+    };
+    let [time, dates] = system.channel();
+    system.grant(TIME, time, both);
+    for end in ends.into_iter().chain([dates]) {
+        system.grant(FILES, end, both);
+    }
 }
 
 /// What device registers must stay clear of: the memory map, the kernel's
@@ -2344,7 +2361,7 @@ mod tests {
     fn initrd() -> &'static [u8] {
         let files: Vec<(&str, &[u8])> = [
             "hello", "fault", "ping", "pong", "input", "shell", "files", "users", "stress",
-            "selftest",
+            "selftest", "time",
         ]
         .into_iter()
         .map(|name| (name, name.as_bytes()))
@@ -2649,18 +2666,43 @@ mod tests {
         };
         let normal = ids(Mode::Normal);
         let selftest = ids(Mode::SelfTest);
-        assert!(normal.contains(&FILES) && normal.contains(&USERS));
-        assert!(!selftest.contains(&FILES) && !selftest.contains(&USERS));
+        for id in [FILES, USERS, TIME] {
+            assert!(normal.contains(&id) && !selftest.contains(&id));
+        }
         assert!(selftest.contains(&SELFTEST));
         assert!((BLOCK..BLOCK + 4).all(is_disk));
         assert!(![FILES, NET, USB].into_iter().any(is_disk));
     }
 
     #[test]
+    fn the_time_service_gets_the_clock_and_the_shell_and_files_a_channel_to_it() {
+        let mut platform = FakePlatform::new();
+        platform.user_flaw = Some(UserFlaw::Running);
+        boot(&mut platform, "").unwrap();
+        let time = platform.launched.iter().find(|entry| entry.0 == TIME);
+        assert_eq!(time, Some(&(TIME, 20_261_206_090_507)));
+        platform.system(&mut |system| {
+            let peer = |object: process::Object| match object {
+                process::Object::Channel { id, end: 0 } => process::Object::Channel { id, end: 1 },
+                other => panic!("{other:?} is no first end"),
+            };
+            let clients: Vec<_> = system.held(TIME).into_iter().map(peer).collect();
+            assert_eq!(clients.len(), 2);
+            assert_eq!(system.held(SHELL).get(7), clients.first());
+            let held = system.held(FILES);
+            assert_eq!((held.len(), held.last()), (5, clients.last()));
+        });
+    }
+
+    #[test]
     fn install_mode_runs_install_in_place_of_files_and_users() {
         let started = services(&[], false, false, Mode::Install);
         assert!(started.contains(&(FILES, "install")));
-        assert!(!started.iter().any(|&(id, _)| id == USERS || id == SELFTEST));
+        assert!(
+            !started
+                .iter()
+                .any(|&(id, _)| [USERS, SELFTEST, TIME].contains(&id))
+        );
         let strict = Some(adkos_bootinfo::STRICT);
         assert_eq!(mode("stress", true, strict), Mode::Install);
         assert_eq!(mode("selftest", true, strict), Mode::SelfTest);
@@ -2715,7 +2757,7 @@ mod tests {
              adkos: woke after 1000 ms\n\
              adkos: check threads ok count=16 cpus=3\n\
              adkos: time threads ms=\n\
-             adkos: initrd files=10 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5 stress=6 selftest=8\n\
+             adkos: initrd files=11 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5 stress=6 selftest=8 time=4\n\
              adkos: process 1 code=0x200000000 stack=0x20000000000 exited code=0\n\
              adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffff800000000000\n\
              adkos: process 3 code=0x400000000 stack=0x40000000000 killed general-protection code=0x0\n\
@@ -3127,7 +3169,7 @@ mod tests {
         assert!(!platform.console.contains("sleeping"));
         assert!(!platform.console.contains("drivers started"));
         assert!(!platform.console.contains("adkos: idle"));
-        let services = [INPUT, SHELL, FILES, USERS];
+        let services = [INPUT, SHELL, FILES, USERS, TIME];
         assert!(
             !platform
                 .launched
@@ -3622,7 +3664,9 @@ mod tests {
     #[test]
     fn usb_ids_take_no_other_fixed_id_or_a_launched_one() {
         let fixed = PROCESSES.iter().chain(stress::STRESS).map(|entry| entry.0);
-        let services = [DISPLAY, INPUT, SHELL, FILES, NET, ECHO, USERS, SELFTEST];
+        let services = [
+            DISPLAY, INPUT, SHELL, FILES, NET, ECHO, USERS, SELFTEST, TIME,
+        ];
         let mut taken: Vec<u32> = fixed.chain(services).collect();
         taken.extend((BLOCK..).take(MAX_BLOCKS));
         assert!(usb_ids().all(|id| id < process::FIRST_LAUNCHED && !taken.contains(&id)));
