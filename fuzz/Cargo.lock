@@ -3,6 +3,19 @@
 version = 4
 
 [[package]]
+name = "adkos"
+version = "0.31.0"
+dependencies = [
+ "adkos-abi",
+ "adkos-bytes",
+ "adkos-heap",
+ "adkos-protocols",
+ "adkos-ring",
+ "adkos-wire",
+ "zeroize",
+]
+
+[[package]]
 name = "adkos-abi"
 version = "0.1.0"
 dependencies = [
@@ -26,6 +39,13 @@ dependencies = [
 [[package]]
 name = "adkos-bytes"
 version = "0.1.0"
+
+[[package]]
+name = "adkos-console"
+version = "0.1.0"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "adkos-crypto"
@@ -92,6 +112,7 @@ dependencies = [
  "adkos-serve",
  "adkos-shell",
  "adkos-tpm",
+ "adkos-user",
  "adkos-vault",
  "adkos-wire",
  "libfuzzer-sys",
@@ -104,6 +125,10 @@ dependencies = [
  "adkos-bytes",
  "crc32fast",
 ]
+
+[[package]]
+name = "adkos-heap"
+version = "0.1.0"
 
 [[package]]
 name = "adkos-hid"
@@ -197,6 +222,9 @@ dependencies = [
 [[package]]
 name = "adkos-shell"
 version = "0.1.0"
+dependencies = [
+ "adkos-hid",
+]
 
 [[package]]
 name = "adkos-sign"
@@ -218,6 +246,32 @@ dependencies = [
  "rustls-pki-types",
  "rustls-webpki",
  "untrusted",
+]
+
+[[package]]
+name = "adkos-user"
+version = "0.25.0"
+dependencies = [
+ "adkos",
+ "adkos-abi",
+ "adkos-bootinfo",
+ "adkos-bytes",
+ "adkos-console",
+ "adkos-crypto",
+ "adkos-disk",
+ "adkos-fs",
+ "adkos-gpt",
+ "adkos-hid",
+ "adkos-net",
+ "adkos-protocols",
+ "adkos-report",
+ "adkos-secure-boot",
+ "adkos-serve",
+ "adkos-shell",
+ "adkos-tpm",
+ "adkos-vault",
+ "adkos-wire",
+ "zeroize",
 ]
 
 [[package]]

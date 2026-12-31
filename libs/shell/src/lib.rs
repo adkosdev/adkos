@@ -14,6 +14,7 @@ pub mod files;
 pub mod grammar;
 pub mod help;
 pub mod home;
+pub mod keyboard;
 pub mod net;
 pub mod records;
 pub mod run;

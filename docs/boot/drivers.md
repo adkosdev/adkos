@@ -56,13 +56,19 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   serial port (read only, the kernel still writes logs there) and its line.
   `input` sleeps until one of them interrupts, polling every 10 ms only when
   it did not get a port's line, could not turn the keyboard's interrupt on or
-  was restarted, translates PS/2 scancodes (set 1, US layout
-  with shift) and sends each key to the shell as `key` events of the
-  `input` protocol (`idl/input.adl`). It and `xhci` share one table of what
-  each key sends (`libs/hid`): the keypad always sends its digits, and the
+  was restarted, tells the shell of each key of a PS/2 keyboard
+  (scancode set 1), and of whether shift, Ctrl or the right alt is held, as a
+  `press` event of the `input` protocol (`idl/input.adl`), and of each byte of
+  the serial port as a `key` event. `xhci` tells of its keys the same way, and
+  only the shell knows what a key writes, from one table for both
+  (`libs/hid`), in the US layout or, after `set dev input layout=es`, in the
+  Spanish one, where the right alt gives a third sign and an accent waits
+  for its letter; the shell starts in the US layout, also to ask for the
+  password of the disk. The keypad always sends its digits, and the
   key that European keyboards add next to the left shift, `<` and `>`. The
-  arrows, home, end and delete become the VT sequences a serial terminal sends for them, so the shell
-  reads the keyboard and the serial port the same way.
+  arrows, home, end and delete become the VT sequences a serial terminal
+  sends for them, so a line reads the keyboard and the serial port the same
+  way.
 
 - **Text on screen.** After its self-test, which leaves the framebuffer in
   the terminal's background color, `display` becomes the text terminal: it
@@ -123,8 +129,6 @@ PCI devices without MSI-X but with plain MSI (AHCI on q35) get one vector
 programmed into the capability, with INTx turned off. `ahci` enables the
 port's completion and task-file-error interrupts and sleeps on its handle
 between checks.
-
-Not done yet: there is one keyboard layout.
 
 ## PCI bridges
 
@@ -544,8 +548,7 @@ every keyboard without knowing where they come from. The driver:
   sets the configuration, the boot protocol and idle rate 0, and configures
   that endpoint;
 - keeps one 8-byte report request queued for each keyboard, and for each
-  report sends every key that was not down in the previous one (US layout with
-  shift, and the arrows, home, end and delete as VT sequences, as `input` sends
+  report tells of every key that was not down in the previous one (as `input` tells
   them); a device that is both a keyboard and a stick is used as a stick once
   another keyboard was found;
 - gives a command, a control transfer or a bulk transfer one second. After a

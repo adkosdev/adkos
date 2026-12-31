@@ -341,7 +341,7 @@ protocol surface = 57 @since(0) {
     /// that same act opens none.
     @15 menu(beside: Beside) -> (menu: handle<surface>) ! Failure;
     /// These are for windows, and `refused` for the rest.
-    @16 title(title: string<MAX_TITLE>) -> () ! Failure;
+    @16 title(title: string<MAX_TITLE> @text) -> () ! Failure;
     @17 sizes(sizes: Sizes) -> () ! Failure;
     /// Asks for a whole screen, or for none. A new configuration tells if it is
     /// so, and it never is for one that the person is not using.

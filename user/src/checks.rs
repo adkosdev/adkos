@@ -12,6 +12,7 @@ pub const EXPECTED: &[&str] = &[
     "threads",
     "user-mode",
     "stress",
+    "wakes",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -2,7 +2,8 @@
 //! carry whole messages of the channel's protocol, with `kick` on the
 //! channel as the doorbell.
 //!
-//! Attack: `mutants libs/adkos/src/lane.rs`, `fuzz ring_ops`
+//! Attack: `mutants libs/adkos/src/lane.rs`, `fuzz ring_ops`,
+//! `fuzz protocol_bytes`
 
 pub use adkos_protocols::lane::{KICK, OPEN, PROTOCOL};
 use adkos_protocols::lane::{KickRequest, OpenRequest, Request, SINCE, speaks};

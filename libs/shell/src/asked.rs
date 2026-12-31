@@ -5,11 +5,14 @@
 
 use core::fmt::{self, Display, Formatter};
 
+use adkos_hid::Layout;
+
 use crate::disk;
 use crate::files::{self, Place};
 use crate::grammar::{self, Line};
 use crate::help::{self, Help};
 use crate::home;
+use crate::keyboard;
 use crate::net;
 use crate::run;
 use crate::{system, users};
@@ -25,6 +28,8 @@ pub enum Asked<'a> {
     /// A file of the user unlocked.
     Home(home::Request<'a>),
     Net(net::Ask<'a>),
+    /// The keyboard writes in this layout from now on.
+    Layout(Layout),
     Disk(disk::Ask<'a>),
     Run(run::Launch<'a>),
     Help(Help),
@@ -41,6 +46,7 @@ pub enum Refused<'a> {
     /// The line does not follow the grammar.
     Grammar(grammar::Error<'a>),
     Net(net::Refused),
+    Layout(keyboard::Refused),
     Disk(disk::Refused),
     Run(run::Refused<'a>),
     Help(help::Refused),
@@ -81,6 +87,9 @@ fn step<'a>(line: &'a str, here: &Place) -> Result<Asked<'a>, Refused<'a>> {
     if let Some(asked) = net::ask(&line) {
         return asked.map(Asked::Net).map_err(Refused::Net);
     }
+    if let Some(asked) = keyboard::ask(&line) {
+        return asked.map(Asked::Layout).map_err(Refused::Layout);
+    }
     if let Some(asked) = disk::ask(&line) {
         return asked.map(Asked::Disk).map_err(Refused::Disk);
     }
@@ -103,6 +112,7 @@ impl Display for Refused<'_> {
             Self::Home(refused) => refused.fmt(f),
             Self::Grammar(error) => error.fmt(f),
             Self::Net(refused) => refused.fmt(f),
+            Self::Layout(refused) => refused.fmt(f),
             Self::Disk(refused) => refused.fmt(f),
             Self::Run(refused) => refused.fmt(f),
             Self::Help(refused) => refused.fmt(f),

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adkos"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "adkos-abi",
  "adkos-bytes",
@@ -234,6 +234,9 @@ dependencies = [
 [[package]]
 name = "adkos-shell"
 version = "0.1.0"
+dependencies = [
+ "adkos-hid",
+]
 
 [[package]]
 name = "adkos-sign"

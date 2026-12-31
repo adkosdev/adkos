@@ -10,6 +10,9 @@ Part of the [guarantees](../guarantees.md).
 - The kernel never runs with the flags of the program it interrupted: the boot
   check kills a program that faults with the direction and alignment flags
   set, which would turn the kernel's copies around and SMAP off: `xtask/src/scenarios.rs::boots_with`.
+- A program finds nothing in the segment registers that another program loaded
+  there: a program that loads them all runs twice in
+  `xtask/src/scenarios.rs::runs_programs`, sure to meet its own on one CPU.
 - A program cannot read the CPU's performance counters on x86_64: the
   kernel clears `CR4.PCE` as it starts each CPU, and the boot check kills a
   program that runs `rdpmc`:

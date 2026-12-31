@@ -5,11 +5,13 @@
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_console::{Ahead, Editor, MAX_LINE, Missed};
+use adkos_console::{Editor, MAX_LINE, Missed};
 use adkos_crypto::Secret;
+use adkos_hid::Layout;
 use adkos_shell::steps;
 use zeroize::Zeroize;
 
+use crate::keys::{Typed, Typing};
 use crate::prompt::{self, Console, Keys, MAX_PRINTED, Printed, confirmed};
 use crate::run_steps::{Followed, Running, follow};
 use crate::{Error, FOREVER, MAX_MESSAGE, Text, files, protocol};
@@ -22,7 +24,7 @@ const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 /// What a terminal is made of.
 pub trait Device {
     /// Waits for the next key.
-    fn key(&self) -> Result<u8, Error>;
+    fn key(&self) -> Result<Typed, Error>;
     /// Drops the keys that wait.
     fn drop_keys(&self) -> Result<(), Error>;
     /// Writes a line to the log.
@@ -39,7 +41,7 @@ pub trait Device {
 )]
 pub struct Terminal<D> {
     pub device: D,
-    ahead: Secret<Ahead>,
+    typing: Secret<Typing>,
     line: Printed,
     screen: bool,
 }
@@ -48,10 +50,15 @@ impl<D: Device> Terminal<D> {
     pub fn new(device: D) -> Self {
         Self {
             device,
-            ahead: Secret::new(Ahead::new()),
+            typing: Secret::new(Typing::default()),
             line: Printed::default(),
             screen: true,
         }
+    }
+
+    /// Reads the keys as a keyboard with `layout` prints them from now on.
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.typing.expose_mut().set_layout(layout);
     }
 
     /// Shows that a line can be typed, and says whether the screen still
@@ -80,7 +87,7 @@ impl<D: Device> Terminal<D> {
         program: &mut impl Running,
         reply: &'r mut [u8; MAX_MESSAGE],
     ) -> Followed<'r> {
-        protocol::within(FOREVER, || follow(program, self.ahead.expose_mut(), reply))
+        protocol::within(FOREVER, || follow(program, self.typing.expose_mut(), reply))
     }
 }
 
@@ -135,12 +142,12 @@ fn show_line(device: &impl Device, line: &[u8]) -> bool {
 impl<D: Device> Keys for Terminal<D> {
     fn next(&mut self) -> Option<u8> {
         let device = &self.device;
-        self.ahead.expose_mut().next_key(|| device.key()).ok()
+        self.typing.expose_mut().next_byte(|| device.key()).ok()
     }
 
     fn lost(&mut self) -> bool {
         let device = &self.device;
-        self.ahead.expose_mut().lost(|| device.key())
+        self.typing.expose_mut().lost(|| device.key())
     }
 
     fn echo(&mut self, bytes: &[u8]) {
@@ -150,7 +157,7 @@ impl<D: Device> Keys for Terminal<D> {
 
 impl<D: Device> Console for Terminal<D> {
     fn drop_pending(&mut self) -> Result<(), Error> {
-        self.ahead.expose_mut().zeroize();
+        self.typing.expose_mut().zeroize();
         self.device.drop_keys()
     }
 

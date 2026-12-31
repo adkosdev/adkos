@@ -118,29 +118,29 @@ protocol account = 8 @since(0) {
     /// shown once. `proof` is the disk password or the disk recovery code:
     /// only the machine's owner adds accounts, and the owner never learns
     /// the password or the recovery code its user then sets.
-    @0 create(name: string<MAX_NAME>, proof: string<MAX_SECRET>)
+    @0 create(name: string<MAX_NAME> @name, proof: string<MAX_SECRET> @text)
         -> (code: string<MAX_CODE>) ! Failure;
-    @1 unlock(name: string<MAX_NAME>, password: string<MAX_SECRET>) -> (session: handle<account>) ! Failure;
+    @1 unlock(name: string<MAX_NAME> @name, password: string<MAX_SECRET> @text) -> (session: handle<account>) ! Failure;
     /// The plain contents of an item of the session's account.
-    @3 get(item: string<MAX_NAME>) -> (data: bytes<MAX_ITEM>) ! Failure;
+    @3 get(item: string<MAX_NAME> @name) -> (data: bytes<MAX_ITEM>) ! Failure;
     /// Replaces an item, readable only while the account is unlocked; answers
     /// the size of what was stored.
-    @4 set(item: string<MAX_NAME>, text: string<MAX_ITEM>) -> (sealed: u32) ! Failure;
-    @7 password(name: string<MAX_NAME>, old: string<MAX_SECRET>, new: string<MAX_SECRET>)
+    @4 set(item: string<MAX_NAME> @name, text: string<MAX_ITEM> @text) -> (sealed: u32) ! Failure;
+    @7 password(name: string<MAX_NAME> @name, old: string<MAX_SECRET> @text, new: string<MAX_SECRET> @text)
         -> () ! Failure;
     /// Removes an account and everything it holds. `proof` is the account's
     /// own password, or the disk password or the disk recovery code.
-    @8 remove(name: string<MAX_NAME>, proof: string<MAX_SECRET>) -> () ! Failure;
-    @9 erase(item: string<MAX_NAME>) -> () ! Failure;
+    @8 remove(name: string<MAX_NAME> @name, proof: string<MAX_SECRET> @text) -> () ! Failure;
+    @9 erase(item: string<MAX_NAME> @name) -> () ! Failure;
     /// Like `set`, but readable after the first unlock since boot.
-    @10 keep(item: string<MAX_NAME>, text: string<MAX_ITEM>) -> (sealed: u32) ! Failure;
+    @10 keep(item: string<MAX_NAME> @name, text: string<MAX_ITEM> @text) -> (sealed: u32) ! Failure;
     /// Sets a new password with the recovery code, and unlocks. An empty `new`
     /// only unlocks, on a volume that is only read, and is `weak_password` on
     /// any other, before the code is tried.
-    @11 recover(name: string<MAX_NAME>, code: string<MAX_CODE>, new: string<MAX_SECRET>)
+    @11 recover(name: string<MAX_NAME> @name, code: string<MAX_CODE> @text, new: string<MAX_SECRET> @text)
         -> (session: handle<account>) ! Failure;
     /// Writes `text` at `offset`, at most the item's size, sealed in its class.
-    @12 write(item: string<MAX_NAME>, offset: u64, text: string<MAX_ITEM>)
+    @12 write(item: string<MAX_NAME> @name, offset: u64, text: string<MAX_ITEM> @text)
         -> (sealed: u32) ! Failure;
     /// The state of the encrypted disk.
     @13 disk() -> (state: Disk) ! Failure;
@@ -150,14 +150,14 @@ protocol account = 8 @since(0) {
     /// and the server's secret (empty with a name), each shown once. The disk
     /// is not written until `confirm`, so a power loss before that leaves it
     /// `new`.
-    @14 setup(name: string<MAX_NAME>, password: string<MAX_SECRET>)
+    @14 setup(name: string<MAX_NAME> @name, password: string<MAX_SECRET> @text)
         -> (recovery: string<DISK_CODE>, secret: string<DISK_CODE>)
         ! Failure;
     /// Opens a locked disk with its password, a server's secret or the
     /// recovery code. One `out_of_step` or `only_read` takes only the recovery
     /// code. Answers whether the disk takes no writes on this boot, so that it is
     /// `only_read`.
-    @15 start(secret: string<MAX_SECRET>) -> (only_read: bool) ! Failure;
+    @15 start(secret: string<MAX_SECRET> @text) -> (only_read: bool) ! Failure;
     /// Opens a locked disk that `start` answered `reseal`, after a new
     /// loader, firmware or TPM, or a boot counter the TPM lost, with its
     /// recovery `code`; seals a new machine secret, or the same one when only
@@ -166,45 +166,45 @@ protocol account = 8 @since(0) {
     /// server: `users` makes a new disk secret and answers it, shown once. A
     /// locked disk whose password was forgotten takes it too, on the boot its
     /// header records.
-    @16 reseal(code: string<DISK_CODE>, password: string<MAX_SECRET>)
+    @16 reseal(code: string<DISK_CODE> @text, password: string<MAX_SECRET> @text)
         -> (secret: string<DISK_CODE>) ! Failure;
     /// The first unlock of an account `create` made: with the `code` it
     /// answered, sets the user's own `password` and a new key, which the
     /// code no longer opens, then unlocks; answers the account's recovery
     /// code, shown once to the user alone.
-    @17 claim(name: string<MAX_NAME>, code: string<MAX_CODE>, password: string<MAX_SECRET>)
+    @17 claim(name: string<MAX_NAME> @name, code: string<MAX_CODE> @text, password: string<MAX_SECRET> @text)
         -> (recovery: string<MAX_CODE>, session: handle<account>) ! Failure;
     /// Replaces the recovery code of account `name`, proved by its
     /// `password`, and answers the new one, shown once: the old code no
     /// longer recovers the account. A wrong password counts as a failed
     /// unlock.
-    @18 renew_recovery(name: string<MAX_NAME>, password: string<MAX_SECRET>)
+    @18 renew_recovery(name: string<MAX_NAME> @name, password: string<MAX_SECRET> @text)
         -> (recovery: string<MAX_CODE>) ! Failure;
     /// Sets up the disk with the volume `setup` made, once `end` is the last
     /// group of the recovery code it answered, which shows that the person has
     /// it; any other is refused with `wrong_code` and may be typed again.
     /// Creates the first account, left locked, and answers its recovery code,
     /// shown once: empty on a server, or when it could not be created.
-    @19 confirm(end: string<CODE_GROUP>) -> (account: string<MAX_CODE>) ! Failure;
+    @19 confirm(end: string<CODE_GROUP> @text) -> (account: string<MAX_CODE>) ! Failure;
     /// Replaces the password of the open disk with `password`. `proof` is the
     /// one it has or the disk recovery code. The TPM no longer opens the disk,
     /// nor an older copy of it, with the one before; if it fails to forget it,
     /// the console says so and the next boot tries again. No account's password
     /// changes. After a failure to store it, `unavailable` until the next boot.
-    @20 renew_disk(proof: string<MAX_SECRET>, password: string<MAX_SECRET>) -> () ! Failure;
+    @20 renew_disk(proof: string<MAX_SECRET> @text, password: string<MAX_SECRET> @text) -> () ! Failure;
     /// Makes a new recovery code for the open disk and answers it. `proof` is
     /// the disk's password or the code it has, which goes on opening it until
     /// `confirm_disk_code`. Asked again before that, it makes another.
-    @21 new_disk_code(proof: string<MAX_SECRET>) -> (recovery: string<DISK_CODE>) ! Failure;
+    @21 new_disk_code(proof: string<MAX_SECRET> @text) -> (recovery: string<DISK_CODE>) ! Failure;
     /// Replaces the recovery code of the open disk with the one
     /// `new_disk_code` made, once `end` is its last group; any other is refused
     /// with `wrong_code` and may be typed again. An empty one forgets the new
     /// code. `proof` is as there. A copy of
     /// the disk's header from before still opens with the old code.
-    @22 confirm_disk_code(proof: string<MAX_SECRET>, end: string<CODE_GROUP>) -> () ! Failure;
+    @22 confirm_disk_code(proof: string<MAX_SECRET> @text, end: string<CODE_GROUP> @text) -> () ! Failure;
     /// The accounts whose names come after `after`, or from the first if it is
     /// empty, in the order of the bytes of their names, and whether more
     /// follow. It takes no proof: whoever is at the shell of an open disk learns
     /// the names and states of the accounts, and nothing else.
-    @23 list(after: string<MAX_NAME>) -> (accounts: vec<Account, MAX_LISTED>, more: bool) ! Failure;
+    @23 list(after: string<MAX_NAME> @name) -> (accounts: vec<Account, MAX_LISTED>, more: bool) ! Failure;
 }

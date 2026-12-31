@@ -147,6 +147,10 @@ fn a_time_within_the_margin_or_a_fixed_check_is_not_worse() {
     assert!(!change("totals", "time-ms", "1000", "1250").is_worse());
     assert!(!change("checks", "heap", "failed", "ok").is_worse());
     assert!(!change("totals", "failed", "2", "1").is_worse());
+    assert!(change("boots", "failed", "0", "1").is_worse());
+    assert!(change("boots", "not-ready", "1", "2").is_worse());
+    assert!(!change("boots", "not-ready", "2", "2").is_worse());
+    assert!(!change("boots", "total-ready", "1", "9").is_worse());
     assert!(!change("header", "commit", "1", "999").is_worse());
 }
 
@@ -766,6 +770,20 @@ fn reads_round_trip_times_only_from_pings_and_pongs_processes() {
     assert!(
         round_trips("adkos: process 9 says adkos: process 5 says ping rtt-ns=min:1\n").is_empty()
     );
+}
+
+#[test]
+fn only_the_wake_checks_sleeper_says_how_late_it_woke() {
+    let said = "stress wakes tries=298 slowest-ns=41000000 late-ns=min:1,avg:2\n";
+    assert_eq!(
+        wakes(&format!("adkos: process 20 says {said}")),
+        [
+            ("busy-wake-ns", String::from("min:1,avg:2")),
+            ("busy-wake-slowest-ns", String::from("41000000")),
+            ("busy-wake-tries", String::from("298")),
+        ]
+    );
+    assert!(wakes(&format!("adkos: process 21 says {said}")).is_empty());
 }
 
 #[test]
@@ -1394,4 +1412,18 @@ fn only_an_install_mode_that_was_allowed_can_be_lost() {
     assert!(!worse("strict=no", "strict=yes"));
     assert!(!worse("no-iommu=no", "strict=no"));
     assert!(!worse("strict=yes", "no-iommu=yes"));
+}
+
+#[test]
+fn only_the_kernels_last_tpm_line_says_that_the_firmware_lists_none() {
+    let none = "adkos: tpm interface=none table=no";
+    assert!(lists_no_tpm(&format!("adkos: idle\n{none}\nadkos: idle\n")));
+    assert!(!lists_no_tpm(&format!(
+        "{none}\nadkos: tpm interface=fifo control=0x1\n"
+    )));
+    assert!(!lists_no_tpm(
+        "adkos: tpm interface=none table=unreadable\n"
+    ));
+    assert!(!lists_no_tpm(&format!("adkos: process 9 says {none}\n")));
+    assert!(!lists_no_tpm(""));
 }

@@ -2,6 +2,7 @@ extern crate std;
 
 use std::vec::Vec;
 
+use super::keys::usage_of;
 use super::*;
 
 const QEMU_KEYBOARD: [u8; 34] = [
@@ -141,16 +142,16 @@ fn a_ps2_keyboard_types_its_rows_in_order() {
 
 #[test]
 fn reports_only_newly_pressed_keys() {
-    let mut keys = Vec::new();
+    let mut keys: Vec<u8> = Vec::new();
     let previous = [0, 0, 0x0b, 0, 0, 0, 0, 0];
-    pressed(&previous, &[0x02, 0, 0x0b, 0x0c, 1, 0, 0, 0], |key| {
-        keys.push(key);
+    pressed(&previous, &[0x02, 0, 0x0b, 0x0c, 1, 0, 0, 0], |press| {
+        keys.extend(press.sent(Layout::default()));
     });
     assert_eq!(keys, b"I");
     for no_shift in [0, 0x40] {
         keys.clear();
-        pressed(&[0; 8], &[no_shift, 0, 0x0c, 0, 0, 0, 0, 0], |key| {
-            keys.push(key);
+        pressed(&[0; 8], &[no_shift, 0, 0x0c, 0, 0, 0, 0, 0], |press| {
+            keys.extend(press.sent(Layout::default()));
         });
         assert_eq!(keys, b"i");
     }
@@ -159,20 +160,24 @@ fn reports_only_newly_pressed_keys() {
 #[test]
 fn with_either_ctrl_held_only_c_sends_a_byte() {
     for control in [0x01, 0x10] {
-        let mut keys = Vec::new();
+        let mut keys: Vec<u8> = Vec::new();
         let report = [control, 0, 0x04, 0x06, 0x28, 0x52, 0, 0];
-        pressed(&[0; 8], &report, |key| keys.push(key));
+        pressed(&[0; 8], &report, |press| {
+            keys.extend(press.sent(Layout::default()));
+        });
         assert_eq!(keys, b"\x03");
-        pressed(&report, &report, |key| keys.push(key));
+        pressed(&report, &report, |press| {
+            keys.extend(press.sent(Layout::default()));
+        });
         assert_eq!(keys, b"\x03");
     }
 }
 
 #[test]
 fn editing_keys_send_vt_sequences() {
-    let mut keys = Vec::new();
-    pressed(&[0; 8], &[0, 0, 0x52, 0x50, 0x4c, 0x68, 0, 0], |key| {
-        keys.push(key);
+    let mut keys: Vec<u8> = Vec::new();
+    pressed(&[0; 8], &[0, 0, 0x52, 0x50, 0x4c, 0x68, 0, 0], |press| {
+        keys.extend(press.sent(Layout::default()));
     });
     assert_eq!(keys, b"\x1b[A\x1b[D\x1b[3~");
 }
@@ -329,4 +334,68 @@ fn names_the_port_speeds() {
             "other"
         ]
     );
+}
+
+fn sent(usage: u8, shift: bool, control: bool) -> &'static [u8] {
+    let held = Held {
+        shift,
+        control,
+        right_alt: false,
+    };
+    Press { usage, held }.sent(Layout::default())
+}
+
+/// The right alt is told of, for a layout with a third sign on its keys, and
+/// a key that sends nothing is not.
+#[test]
+fn a_report_tells_what_is_held() {
+    let mut presses = Vec::new();
+    pressed(&[0; 8], &[0x40, 0, 0x1f, 0x3a, 0, 0, 0, 0], |press| {
+        presses.push(press);
+    });
+    let held = Held {
+        right_alt: true,
+        ..Held::default()
+    };
+    assert_eq!(presses, [Press { usage: 0x1f, held }]);
+    presses.clear();
+    pressed(&[0; 8], &[0x05, 0, 0x1f, 0, 0, 0, 0, 0], |press| {
+        presses.push(press);
+    });
+    let held = Held {
+        control: true,
+        ..Held::default()
+    };
+    assert_eq!(presses, [Press { usage: 0x1f, held }]);
+}
+
+/// Some keyboards wrap the arrows and the like in shifts with the prefix,
+/// which hold nothing.
+#[test]
+fn a_ps2_keyboard_tells_what_is_held() {
+    let mut keyboard = Scancodes::default();
+    let mut held = |codes: &[u8]| {
+        for &code in codes {
+            assert_eq!(keyboard.press(code), None, "{code:#x}");
+        }
+        let press = keyboard.press(0x03).unwrap();
+        assert_eq!(press.usage, 0x1f);
+        assert_eq!(keyboard.press(0x83), None);
+        let Held {
+            shift,
+            control,
+            right_alt,
+        } = press.held;
+        [shift, control, right_alt]
+    };
+    assert_eq!(held(&[0x38]), [false; 3]);
+    assert_eq!(held(&[0xe0, 0x38]), [false, false, true]);
+    assert_eq!(held(&[0xb8, 0xe0, 0x2a]), [false, false, true]);
+    assert_eq!(held(&[0xe0, 0xb8, 0x36]), [true, false, false]);
+    assert_eq!(held(&[0xe0, 0xaa]), [true, false, false]);
+    assert_eq!(held(&[0xb6, 0x2a]), [true, false, false]);
+    assert_eq!(held(&[0xaa, 0x1d, 0xe0, 0x1d]), [false, true, false]);
+    assert_eq!(held(&[0x9d]), [false, true, false]);
+    assert_eq!(held(&[0xe0, 0x9d]), [false; 3]);
+    assert_eq!(held(&[0x1d]), [false, true, false]);
 }

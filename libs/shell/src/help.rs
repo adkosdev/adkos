@@ -173,7 +173,7 @@ pub const DISKS: [Step; 5] = [
 ];
 
 /// The steps on `proc`, `sys` and `dev`.
-pub const QUERIES: [Step; 3] = [
+pub const QUERIES: [Step; 4] = [
     step("ls <kind> [| filters]", "lists its records", Level::Normal),
     step(
         "get <kind> <name> [field]",
@@ -183,6 +183,11 @@ pub const QUERIES: [Step; 3] = [
     step(
         "help <kind>",
         "names the fields of its records",
+        Level::Normal,
+    ),
+    step(
+        "set dev input layout=us|es",
+        "changes the keyboard layout until the machine stops",
         Level::Normal,
     ),
 ];

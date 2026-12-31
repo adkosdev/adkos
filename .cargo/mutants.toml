@@ -91,6 +91,7 @@ examine_globs = [
     "user/src/volume_desk/setup.rs",
     "user/src/boot_records.rs",
     "user/src/keyboard_controller.rs",
+    "user/src/keys.rs",
     "user/src/lending.rs",
     "user/src/lent_item.rs",
     "user/src/net_steps.rs",

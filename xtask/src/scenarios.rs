@@ -50,6 +50,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "boots_after_an_interrupted_variable_write",
         boots_after_an_interrupted_variable_write,
     ),
+    (
+        "boots_over_and_over_in_test_mode",
+        boots_over_and_over_in_test_mode,
+    ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("boots_the_install_image", boots_the_install_image),
     ("boots_the_kernel_on_aarch64", boots_the_kernel_on_aarch64),
@@ -370,6 +374,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "sends_no_stray_nvme_dma_without_an_iommu_in_test_mode",
         sends_no_stray_nvme_dma_without_an_iommu_in_test_mode,
+    ),
+    (
+        "sets_every_mode_of_a_cpu_itself",
+        sets_every_mode_of_a_cpu_itself,
     ),
     (
         "shows_every_check_in_selftest",
@@ -957,6 +965,7 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
 /// never falls back to the legacy configuration ports, sees no PCI device
 /// and starts no driver, and the rest of the system still comes up.
 fn boots_without_acpi(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "stress\n")?;
     let mut session = Machine::new(esp.to_path_buf())
         .iommu(None)
         .option("-machine", "acpi=off")
@@ -1140,12 +1149,17 @@ fn uses_the_network_in_test_mode(esp: &Path) -> Result {
     session.reject("panic")
 }
 
-/// Boots the system in test mode with its echo on port 7, and returns once
-/// the echo listens.
-pub fn boots_with_echo(esp: &Path) -> Result<Session> {
-    fs::write(esp.join(COMMAND_LINE_PATH), "selftest echo\n")?;
-    let mut session = Machine::new(esp.to_path_buf()).modern_virtio().boot()?;
-    session.expect("says echo listening on tcp and udp port 7")?;
+/// Boots `machine` in test mode with a modern virtio network card and its
+/// echo on port 7, and returns once the echo listens and the self-test, which
+/// measures and kills a service on purpose, ended its report. The network
+/// driver and the echo lived through it.
+pub fn boots_with_echo(machine: Machine) -> Result<Session> {
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest echo\n")?;
+    let mut session = machine.modern_virtio().boot()?;
+    session.expect(adkos_report::END)?;
+    session.sees("says echo listening on tcp and udp port 7")?;
+    session.reject("adkos: process 15 killed")?;
+    session.reject("adkos: process 16 killed")?;
     Ok(session)
 }
 
@@ -1440,6 +1454,39 @@ fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
     finds_no_registers(&session, false)?;
     session.type_serial("run fault 5\r")?;
     finds_no_registers(&session, true)
+}
+
+/// Every CPU has the modes that the kernel sets, no local descriptor table
+/// and no breakpoint, though the image left others on first, and a program
+/// that uses `syscall` or `sysenter` is killed. For `sysenter` AMD raises an
+/// invalid opcode where Intel raises a general protection fault, and under KVM
+/// the host decides.
+fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .cpus(2)
+        .option("-cpu", MELTDOWN_CPU)
+        .boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.expect("says shell ready")?;
+    let registers = session.monitor("info registers -a")?;
+    for set in [
+        "EFER=0000000000000d00",
+        "CR0=80010035 ",
+        "CR4=00300060",
+        "DR7=0000000000000400",
+        "LDT=0000 0000000000000000 00000000 ",
+    ] {
+        let cpus = registers.matches(set).count();
+        if cpus != 2 {
+            return Err(format!("{cpus} of 2 CPUs have {set}:\n{registers}").into());
+        }
+    }
+    session.type_serial("run fault 12\rrun fault 13\r")?;
+    session.expect("process 9 says > run fault 12")?;
+    session.expect("process 9 says killed invalid-opcode")?;
+    session.expect("process 9 says > run fault 13")?;
+    session.expect("process 9 says killed ")?;
+    session.reject("adkos: exception")
 }
 
 /// An NMI that arrives while a program runs, on the fault stack and with the
@@ -2479,11 +2526,17 @@ fn presses_the_keys_of_every_keyboard(session: &mut Session) -> Result {
     session.expect("process 9 says > get *+<")?;
     session.press_keys("rm lost\tname\n")?;
     session.expect("process 9 says error: nothing was done: the line has")?;
+    session.press_keys("set dev input layout=es\n")?;
+    session.expect("process 9 says the keyboard layout is es")?;
+    session.press_keys("get ñ´e@\n")?;
+    session.expect("process 9 says > get \\u{f1}\\u{e9}@")?;
+    session.type_serial("set dev input layout=us\r")?;
+    session.expect("process 9 says the keyboard layout is us")?;
     Ok(())
 }
 
 fn runs_programs(session: &mut Session) -> Result {
-    session.type_serial("run hello\rrun fault 1\rrun fault 7\rrun fault 8\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
+    session.type_serial("run hello\rrun fault 1\rrun fault 7\rrun fault 8\rrun fault 11\rrun fault 11\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
     for line in [
         "process 9 says > run hello",
         "process 100 says hello from user mode",
@@ -2494,6 +2547,10 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says killed invalid-opcode",
         "process 9 says > run fault 8",
         "process 9 says killed device-not-available",
+        "process 9 says > run fault 11",
+        "process 9 says exited code=11",
+        "process 9 says > run fault 11",
+        "process 9 says exited code=11",
         "process 9 says > run net",
         "process 9 says error: no command or program has that name",
         "process 9 says > run fault x",
@@ -2753,9 +2810,7 @@ const SENT_DURING_THE_DROP: &[u8] = b"sent during the drop";
 /// [`LINK_BACK_TIME`], never hangs, and a new connection streams; no
 /// process is killed or restarted from the drop on, and nothing faults.
 pub fn reconnects_after_the_link_drops(machine: Machine, down: Duration) -> Result {
-    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest echo\n")?;
-    let mut session = machine.modern_virtio().boot()?;
-    session.expect("says echo listening on tcp and udp port 7")?;
+    let mut session = boots_with_echo(machine)?;
     echoes_udp(&session)?;
     let mut connection = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
     connection.set_read_timeout(Some(LINK_BACK_TIME))?;
@@ -3953,21 +4008,119 @@ fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
     Ok(())
 }
 
-/// With `long=1` besides `selftest`, the boot repeats its checks of programs
-/// for a minute, which kill some, start one again and take all the memory
+/// With `long=1` besides `selftest`, the boot times for a minute how late a
+/// program wakes, then repeats its checks of programs for another, which kill some, start one again and take all the memory
 /// they may have, and loses no page; the boot log keeps none of their
 /// lines, and `selftest` shows the outcome with the other checks.
 fn repeats_the_checks_without_losing_memory_in_a_long_test(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest long=1\n")?;
     let mut session = Machine::new(esp.to_path_buf()).cpus(2).boot()?;
-    session.allow(Duration::from_secs(60));
+    session.allow(Duration::from_mins(2));
+    session.expect("adkos: check wakes ok processes=5 seconds=60")?;
     session.expect("adkos: long test minutes=1")?;
     session.expect("adkos: process 4 restarted 2 of 2")?;
     session.expect("adkos: check long ok minutes=1 rounds=")?;
     session.expect("adkos: time long ms=")?;
     session.expect("adkos: process 19 says ok   long")?;
-    session.expect("adkos: process 19 says selftest done checks=8 failed=0")?;
+    session.expect("adkos: process 19 says selftest done checks=9 failed=0")?;
     session.expect("says shell ready").map(drop)
+}
+
+/// How many boots the run of the scenario below asks for.
+const RUN: usize = 10;
+
+/// With `loop=10` besides `selftest`, the machine restarts by itself until it
+/// booted ten times, each boot's report on the stick tells the run so far, the
+/// TPM learns of every restart, and the last boot leaves the machine on with the shell ready.
+fn boots_over_and_over_in_test_mode(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    fs::write(
+        esp.join(COMMAND_LINE_PATH),
+        format!("selftest loop={RUN}\n"),
+    )?;
+    let [log, stick] = ["tpm.log", "stick.img"].map(|name| esp.with_extension(name));
+    fs::write(&stick, reports_stick()?)?;
+    let mut session = Machine::new(esp.to_path_buf())
+        .cpus(2)
+        .crb_tpm()
+        .tpm_log(log.clone())
+        .stick(stick.clone())
+        .restarts()
+        .boot()?;
+    session.allow(Duration::from_mins(3));
+    for boot in 1..=RUN {
+        session.expect("adkos-boot: kernel at")?;
+        session.expect(&format!("adkos: loop boots={RUN}"))?;
+        session.expect("adkos: process 9 says shell ready")?;
+        session.expect(&format!("adkos: process 19 says loop boot={boot}/{RUN}"))?;
+        session.expect("adkos: process 19 says report saved")?;
+        if boot < RUN {
+            session.expect("adkos: restarting the machine")?;
+        }
+    }
+    session.expect("adkos: loop ended")?;
+    session.press_keys("get sys mem free\n")?;
+    session.expect("adkos: process 9 says > get sys mem free")?;
+    if session.triple_faulted() {
+        return Err("the reset register does not restart the machine".into());
+    }
+    tells_the_tpm_of_each_restart(&fs::read_to_string(&log)?)?;
+    let image = fs::read(&stick)?;
+    let reports = saved_reports(&image[REPORTS_ZONE.start * adkos_gpt::BLOCK..])?;
+    if reports.len() != RUN {
+        return Err(format!("the stick holds {} reports, not {RUN}", reports.len()).into());
+    }
+    let last = reports.last().ok_or("no report")?;
+    if !tells_the_whole_run(last) {
+        return Err(format!("the last report does not tell the run:\n{last}").into());
+    }
+    let kept = build::target_directory().join("reports");
+    fs::create_dir_all(&kept)?;
+    fs::write(kept.join("loop.txt"), last.as_bytes())?;
+    Ok(())
+}
+
+/// Whether in `log`, the TPM's, the last command of each boot says that the
+/// machine restarts, so that no boot counts towards the TPM's lockout.
+fn tells_the_tpm_of_each_restart(log: &str) -> Result {
+    let commands = crate::firmware_update::commands(log);
+    let [startup, shutdown] = [adkos_tpm::startup(), adkos_tpm::shutdown()];
+    let told = commands.iter().filter(|command| **command == shutdown);
+    let last = commands
+        .windows(2)
+        .filter(|pair| pair[0] == shutdown)
+        .all(|pair| pair[1] == startup);
+    if told.count() != RUN || !last || commands.last() != Some(&shutdown) {
+        return Err("a boot of the run ends without a TPM shutdown as its last command".into());
+    }
+    Ok(())
+}
+
+/// Whether `report` tells a run of [`RUN`] boots that were all ready with no
+/// failed check, and how long the fastest, the mean and the slowest took.
+fn tells_the_whole_run(report: &str) -> bool {
+    let Some(parsed) = adkos_report::parse(report) else {
+        return false;
+    };
+    let fields: BTreeMap<&str, &str> = parsed
+        .sections
+        .iter()
+        .filter(|(name, _)| *name == "boots")
+        .flat_map(|(_, fields)| fields.iter().copied())
+        .collect();
+    let time = |key| fields.get(key)?.parse::<u64>().ok();
+    let times = ["fastest-ms", "mean-ms", "slowest-ms"].map(time);
+    adkos_report::BOOTS_KEYS
+        .iter()
+        .all(|key| fields.contains_key(key))
+        && fields.get("boot") == Some(&format!("{RUN}/{RUN}").as_str())
+        && fields.get("failed") == Some(&"0")
+        && fields.get("not-ready") == Some(&"0")
+        && times.is_sorted()
+        && times[0] > Some(0)
+        && parsed.log.is_empty()
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,
@@ -4005,13 +4158,14 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
         "threads",
         "user-mode",
         "stress",
+        "wakes",
     ];
     for check in checks {
         session.sees(&format!("adkos: process 19 says ok   {check}"))?;
     }
     session.sees("adkos: time drivers ms=")?;
     session.sees("adkos: process 19 says selftest time ms=")?;
-    session.sees("adkos: process 19 says selftest done checks=7 failed=0")?;
+    session.sees("adkos: process 19 says selftest done checks=8 failed=0")?;
     session.sees("adkos: process 19 says verdict strict=no no-iommu=no unproven-tpm=no")?;
     session.sees(&format!(
         "adkos: process 26 says xhci reports zone sectors={}",
@@ -4109,7 +4263,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("header", "machine").is_some_and(|machine| machine.starts_with("QEMU "))
         && field("checks", "stress") == Some("ok")
         && field("checks", "locks") == Some("ok")
-        && field("totals", "checks") == Some("7")
+        && field("totals", "checks") == Some("8")
         && field("totals", "failed") == Some("0")
         && field("devices", "00:04.0")
             == Some("1b36:000d class=0c03 kind=usb driver=xhci isolated=yes")
@@ -4157,6 +4311,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "bhi-cycles").is_some_and(ten_repetitions)
         && field("timing", "user-mode-lock-hold").is_some_and(ten_repetitions)
         && field("timing", "stress-lock-wait").is_some_and(ten_repetitions)
+        && field("timing", "busy-wake-ns").is_some_and(waited_for_a_turn)
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
         && field("proofs", "cpu").is_some_and(cleared_at_every_switch)
@@ -4186,6 +4341,16 @@ fn cleared_at_every_switch(cpu: &str) -> bool {
 /// Whether an average count of kernel entries shows at least one entry.
 fn entered(entries: &str) -> bool {
     entries.contains('.') && entries != "0.00"
+}
+
+/// Whether a program that woke while every CPU was busy was late by a turn of
+/// another, 10 ms, on average, as it is without priorities; if not, nothing
+/// kept the CPUs busy.
+fn waited_for_a_turn(late: &str) -> bool {
+    let mean = late
+        .split_once("avg:")
+        .and_then(|(_, rest)| rest.split(',').next()?.parse::<u64>().ok());
+    ten_repetitions(late) && mean.is_some_and(|mean| mean >= 10_000_000)
 }
 
 /// Whether a timing shows the spread of ten repetitions.
@@ -4599,7 +4764,7 @@ fn reports_a_silent_tpm_in_test_mode(esp: &Path) -> Result {
     session.expect("adkos: tpm interface=fifo")?;
     session.silence_the_tpm()?;
     for line in [
-        "selftest done checks=7 failed=0",
+        "selftest done checks=8 failed=0",
         "verdict strict=no no-iommu=no unproven-tpm=no",
         "  tpm: the TPM did not answer",
         "[tpm]",

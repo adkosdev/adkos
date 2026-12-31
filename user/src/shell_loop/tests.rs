@@ -5,6 +5,7 @@ use alloc::string::ToString;
 use core::cell::{Cell, RefCell};
 
 use adkos_console::{MAX_LINE, STOP};
+use adkos_hid::{Held, Press};
 use adkos_protocols::directory::Failure;
 use adkos_protocols::{account, install, program, socket};
 use adkos_shell::help::Help;
@@ -12,6 +13,7 @@ use adkos_wire::{Handle, Text, Wire};
 
 use super::*;
 use crate::client::Client;
+use crate::keys::Typed;
 use crate::lending::Lender;
 use crate::run_steps::Next;
 use crate::{Cause, Ended, Killed, Options};
@@ -27,7 +29,7 @@ const CLOSED: &[u8] = b"closed";
 struct Services {
     asked: Rc<RefCell<Vec<String>>>,
     files: Rc<RefCell<BTreeMap<String, Vec<u8>>>>,
-    keys: Rc<RefCell<VecDeque<u8>>>,
+    keys: Rc<RefCell<VecDeque<Typed>>>,
     /// The lines logged, of which `room` more fit if it is limited.
     lines: Rc<RefCell<Vec<String>>>,
     room: Rc<Cell<Option<usize>>>,
@@ -186,7 +188,7 @@ impl Files for Services {
 }
 
 impl Device for Services {
-    fn key(&self) -> Result<u8, Error> {
+    fn key(&self) -> Result<Typed, Error> {
         self.keys.borrow_mut().pop_front().ok_or(GONE)
     }
 
@@ -296,7 +298,7 @@ impl Program for Services {
             self.note(String::from("waits for its end"));
         }
         if self.stops.take() {
-            return Ok(Next::Key(Some(STOP)));
+            return Ok(Next::Key(Some(Typed::Byte(STOP))));
         }
         let ended = self.sends.borrow().is_empty();
         assert!(!self.waits.replace(!ended), "a message is never received");
@@ -399,7 +401,7 @@ impl Machine for Services {
 fn desk(lines: &[&str]) -> Services {
     let services = Services::default();
     let keys = lines.iter().flat_map(|line| line.bytes().chain(*b"\r"));
-    services.keys.borrow_mut().extend(keys);
+    services.keys.borrow_mut().extend(keys.map(Typed::Byte));
     services
 }
 
@@ -464,6 +466,29 @@ fn a_list_of_accounts_that_cannot_be_read_is_refused_not_empty() {
     let seen = desk(&["ls user"]).typed();
     let refused = "error: the users service could not be reached";
     assert!(seen.contains(refused), "{seen}");
+}
+
+#[test]
+fn a_layout_changes_what_the_keys_write() {
+    let desk = desk(&["set dev input layout=es"]);
+    let key = |usage| {
+        Typed::Press(Press {
+            usage,
+            held: Held::default(),
+        })
+    };
+    desk.keys
+        .borrow_mut()
+        .extend([0x33, 0x34, 0x08, 0x28].map(key));
+    let seen = desk.typed();
+    assert!(
+        seen.starts_with("the keyboard layout is es until the machine stops; at each boot the password of the disk is typed in us\n"),
+        "{seen}"
+    );
+    assert_eq!(
+        desk.logged(),
+        ["> set dev input layout=es", "> \\u{f1}\\u{e9}"]
+    );
 }
 
 #[test]

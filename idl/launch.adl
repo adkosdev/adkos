@@ -27,7 +27,7 @@ protocol launch = 46 @since(0) {
     struct FromFile {
         file: handle<open_file>;
         /// Its first argument. Nobody else takes it for what the program is.
-        name: string<MAX_NAME>;
+        name: string<MAX_NAME> @text;
         limits: Limits;
     }
 
@@ -35,7 +35,7 @@ protocol launch = 46 @since(0) {
         /// A capsule, by its identifier: `org.example.calc`. The profile and
         /// its manifest say what it may use, and it goes on when the client
         /// ends.
-        @1 capsule: string<MAX_NAME>;
+        @1 capsule: string<MAX_NAME> @name;
         @2 file: FromFile;
     }
 

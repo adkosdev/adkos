@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::parse::{
-    Decl, Deprecation, Field, Member, Method, Older, Position, Protocol, Scalar, Size, Type,
+    Decl, Deprecation, Field, Member, Method, Older, Position, Protocol, Said, Scalar, Size, Type,
     Variant,
 };
 use super::rust::camel;
@@ -666,6 +666,73 @@ fn restricts(protocol: &Protocol, ty: &Type) -> bool {
     }
 }
 
+/// A field of a request, or a variant of a union in one.
+struct Asked<'p> {
+    at: Position,
+    name: &'p str,
+    said: Option<Said>,
+    ty: &'p Type,
+}
+
+/// Every string that a client sends in `asked` says what the server does with
+/// it, so that nobody serves a name without seeing that it is one.
+fn said<'p>(
+    protocol: &'p Protocol,
+    asked: impl IntoIterator<Item = Asked<'p>>,
+) -> Result<(), Error> {
+    for Asked { at, name, said, ty } in asked {
+        let refuse = |why| Err(Error::at(at, format!("{name} {why}")));
+        match (innermost(ty), said) {
+            (Type::Text(_), None) => {
+                return refuse(
+                    "is a string of a client: say `@name` if the server looks it up, or `@text`",
+                );
+            }
+            (Type::Text(_), Some(_)) | (Type::Bytes(_), Some(Said::Name)) => {}
+            (_, Some(_)) => return refuse("is no string"),
+            (Type::Named(name), None) => said_in(protocol, name)?,
+            (_, None) => {}
+        }
+    }
+    Ok(())
+}
+
+/// [`said`] for the struct or union `named`.
+fn said_in(protocol: &Protocol, named: &str) -> Result<(), Error> {
+    protocol.decls.iter().try_for_each(|decl| match decl {
+        Decl::Struct { name, fields, .. } if name == named => {
+            said(protocol, fields.iter().map(asked))
+        }
+        Decl::Union { name, variants, .. } if name == named => said(
+            protocol,
+            variants.iter().map(|variant| Asked {
+                at: variant.at,
+                name: &variant.name,
+                said: variant.said,
+                ty: &variant.ty,
+            }),
+        ),
+        _ => Ok(()),
+    })
+}
+
+fn asked(field: &Field) -> Asked<'_> {
+    Asked {
+        at: field.at,
+        name: &field.name,
+        said: field.said,
+        ty: &field.ty,
+    }
+}
+
+/// What a list or an optional value holds, or `ty` itself.
+fn innermost(ty: &Type) -> &Type {
+    match ty {
+        Type::List(item, _) | Type::Optional(item) => innermost(item),
+        _ => ty,
+    }
+}
+
 /// Field names, types and levels of what is there from level `start`: a field
 /// added later goes after the others.
 fn fields(
@@ -745,17 +812,23 @@ fn method(protocol: &Protocol, context: &Context, method: &Method) -> Result<(),
     }
     let start = method.since.unwrap_or(protocol.since);
     fields(protocol, context, start, &method.params)?;
+    if !method.event {
+        said(protocol, method.params.iter().map(asked))?;
+    }
     let told = if method.event {
         Some(&method.params)
     } else {
         method.reply.as_ref()
     };
-    let mut told = told.into_iter().flatten();
-    if let Some(field) = told.find(|field| restricts_in(protocol, field)) {
-        return Err(Error::at(
-            field.at,
-            format!("{} restricts, which only a request can", field.name),
-        ));
+    for field in told.into_iter().flatten() {
+        let why = if restricts_in(protocol, field) {
+            "restricts, which only a request can"
+        } else if field.said.is_some() {
+            "goes to the client: only what a request brings says `@name` or `@text`"
+        } else {
+            continue;
+        };
+        return Err(Error::at(field.at, format!("{} {why}", field.name)));
     }
     if let Some(reply) = &method.reply {
         fields(protocol, context, start, reply)?;

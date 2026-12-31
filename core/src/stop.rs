@@ -1,6 +1,7 @@
 //! What the kernel does when it cannot go on: after a panic or an exception of its own, it stops
 //! the other CPUs, leaves the report on the screen for a few seconds and restarts the machine. In
-//! test mode it stays stopped, so that a person can read the report.
+//! test mode it stays stopped, so that a person can read the report. A run of boots in test mode
+//! also restarts it, with nothing failed.
 //!
 //! Attack: none, runs once the kernel failed, on nothing a program gives
 
@@ -53,6 +54,18 @@ pub fn after(write: impl FnOnce()) -> ! {
         while Arch::timestamp().saturating_sub(start) < REPORT_STAYS {
             core::hint::spin_loop();
         }
+    }
+    Arch::restart(fadt::reset_register())
+}
+
+/// Restarts the machine, once the other CPUs stopped. A CPU that failed
+/// before stops the machine instead.
+pub fn restart() -> ! {
+    Arch::disable_interrupts();
+    let taken = STOPPING.compare_exchange(NO_CPU, Arch::cpu(), Ordering::SeqCst, Ordering::SeqCst);
+    halt_if_another_stops();
+    if taken.is_ok() {
+        stop_and_write(|| say!(Serial::console(), "adkos: restarting the machine"));
     }
     Arch::restart(fadt::reset_register())
 }
