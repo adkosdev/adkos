@@ -249,7 +249,7 @@ time and the terminal) are designed so that Rust's `std`, `mio` and
   ([files](files.md), [the network](network.md)).
 - Time: a monotonic clock that never goes back, for `Instant`, and the time of
   day of the `time` protocol, which may jump, for `SystemTime`. The protocol is
-  defined and not served yet ([time](time.md)).
+  served to `files` alone so far ([time](time.md)).
 - The terminal: today `screen` and `input` carry the text console one way,
   keys as bytes and output with the VT sequences that `libs/console` lists,
   with no size and no resize. Item 6 gives it a versioned protocol,

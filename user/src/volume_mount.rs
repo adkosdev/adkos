@@ -16,8 +16,6 @@ use adkos_vault::header::{self, FILE_SYSTEM};
 
 const BLOCK_BYTES: u64 = BLOCK as u64;
 const _: () = assert!(BLOCK == disk::UNIT);
-/// The date of what is made without a clock, which none serves yet.
-const NO_DATE: u64 = 0;
 /// Bytes of a volume's key.
 pub const KEY: usize = 64;
 
@@ -67,6 +65,8 @@ pub trait Users {
 pub trait System {
     /// Fills `bytes` from the kernel's entropy, and says whether it could.
     fn random(&self, bytes: &mut [u8]) -> bool;
+    /// The nanoseconds since 1970, or 0 when nobody tells the time.
+    fn date(&self) -> u64;
     /// Writes `line` to the console.
     fn say(&self, line: &[u8]);
 }
@@ -422,7 +422,7 @@ fn format_encrypted<D: Part>(
         name_key,
         epoch: new.epoch,
         header_generation,
-        created: NO_DATE,
+        created: system.date(),
     };
     let mut files = volume::Volume::create(Blocks(disk), keys, identity, &start)
         .and_then(Files::mount)

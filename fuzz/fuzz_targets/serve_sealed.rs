@@ -74,8 +74,8 @@ fn ask<'a>(
         method: request.method(),
         transaction: 1,
     };
-    let len =
-        answer(files, lent, (&header, request), (sealed::SINCE, bytes)).expect("every answer fits");
+    let len = answer(files, lent, (&header, request, 0), (sealed::SINCE, bytes))
+        .expect("every answer fits");
     let (header, body) = Header::decode(&bytes[..len]).expect("the answer has a header");
     (header.kind == Sort::Response).then_some(body)
 }

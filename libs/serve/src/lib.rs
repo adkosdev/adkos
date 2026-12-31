@@ -21,8 +21,9 @@ mod names;
 pub mod open_file;
 pub mod sealed;
 pub mod socket;
+pub mod time;
 
-/// The date of every change: none, until a clock is served.
+/// The date of a change when nobody tells the time.
 pub const NO_DATE: u64 = 0;
 
 #[cfg(test)]
@@ -33,3 +34,5 @@ mod open_file_tests;
 mod sealed_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_tests;

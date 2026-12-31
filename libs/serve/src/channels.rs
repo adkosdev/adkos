@@ -15,8 +15,8 @@ use adkos_protocols::directory::{MAX_ENTRIES, Rights};
 use adkos_protocols::open_file;
 
 /// The channels of `files` that it always has: the shell, `users`, its staging
-/// partition and the disk.
-const FIXED: usize = 4;
+/// partition, the disk and the time.
+const FIXED: usize = 5;
 
 /// How many channels `files` lends at once, to every client: a quarter of its
 /// messages, with the fixed ones. Up to half, it always has a message for each
