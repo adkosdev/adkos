@@ -56,11 +56,21 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   serial port (read only, the kernel still writes logs there) and its line.
   `input` sleeps until one of them interrupts, polling every 10 ms only when
   it did not get a port's line, could not turn the keyboard's interrupt on or
-  was restarted, translates PS/2 scancodes (set 1, US layout
-  with shift) and sends each key to the shell as `key` events of the
-  `input` protocol (`idl/input.adl`). The arrows, home, end and delete
-  become the VT sequences a serial terminal sends for them, so the shell
-  reads the keyboard and the serial port the same way.
+  was restarted, tells the shell of each key of a PS/2 keyboard
+  (scancode set 1), and of whether shift, Ctrl or the right alt is held, as a
+  `press` event of the `input` protocol (`idl/input.adl`), and of each byte of
+  the serial port as a `key` event. `xhci` tells of its keys the same way, and
+  only the shell knows what a key writes, from one table for both
+  (`libs/hid`), in the US layout or, after `set dev input layout=es`, in the
+  Spanish one, where the right alt gives a third sign and an accent waits
+  for its letter; the shell starts in the layout that last typed the disk's
+  secret, which [the header of the disk](../volume.md#slots-and-records)
+  keeps, or in the US one, and wherever it asks
+  for a secret the screen shows the layout, which Tab changes. The keypad
+  always sends its digits, and the key that European keyboards add next to the left shift, `<` and `>`. The
+  arrows, home, end and delete become the VT sequences a serial terminal
+  sends for them, so a line reads the keyboard and the serial port the same
+  way.
 
 - **Text on screen.** After its self-test, which leaves the framebuffer in
   the terminal's background color, `display` becomes the text terminal: it
@@ -92,7 +102,17 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   serial port only where it is a full console. It echoes
   what is typed as it is typed, with the line editor of `libs/console`:
   backspace, delete, the arrows to move and to go through the last 32 lines,
-  home and end. Secrets typed at a prompt are not echoed and not kept.
+  home and end. A line can have printable ASCII, the letters and signs of
+  Latin-1, such as `ñ` and `é`, and `€`, so it is always in Unicode normalization
+  form C, as the names of new files are. One that reached the shell with a tab,
+  another character or one after Escape, or that went past 160 bytes, does nothing
+  and is not kept, and the shell says why: what is left of it could name another
+  file. The keys typed after it with no pause are dropped, since they may be
+  a password that it would have asked for. Secrets typed at a prompt are not
+  echoed and not kept, and one that lost something, or that has a character
+  that is not ASCII, is asked for again: not every keyboard has the others. A tab in one changes
+  the layout of the keyboard and starts it again. The log is
+  ASCII, so the shell writes `ñ` there as `\u{f1}`.
 
 The boot scenarios take a QEMU screen dump after the shell session and compare
 every pixel of the lines it printed that are still on screen with the font:
@@ -112,8 +132,6 @@ PCI devices without MSI-X but with plain MSI (AHCI on q35) get one vector
 programmed into the capability, with INTx turned off. `ahci` enables the
 port's completion and task-file-error interrupts and sleeps on its handle
 between checks.
-
-Not done yet: there is one keyboard layout.
 
 ## PCI bridges
 
@@ -292,7 +310,8 @@ claim it as a BAR.
   the kernel keeps every frame of that process until reboot instead of
   reusing memory the device may still reach, and leaves bus mastering off
   outside test mode.
-  Then it starts the same program again, up to three times, with the same
+  Then it starts the same program again, up to three times (thirteen in test
+  mode for `xhci` and the service that `selftest` crashes), with the same
   handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back once the new instance
   takes DMA memory, which every driver does only after it has reset or
@@ -302,7 +321,8 @@ claim it as a BAR.
   one's bus addresses (`keeps_late_dma_out_of_new_memory_behind_an_iommu`). Where
   no IOMMU holds the device back (`no-iommu` or test mode) the kernel keeps
   every frame of a killed driver until reboot too, and says
-  `keeps its frames`, so at most the memory of four instances of each driver
+  `keeps its frames`, so at most the memory of four instances of each driver,
+  fourteen of an `xhci` in test mode
   (`keeps_late_dma_out_of_new_memory_without_an_iommu`). The kernel
   leaves bus mastering off for a driver it does not start again. A clean exit is never restarted,
   and neither is `users`, whose count of wrong disk secrets lives in its memory.
@@ -531,8 +551,7 @@ every keyboard without knowing where they come from. The driver:
   sets the configuration, the boot protocol and idle rate 0, and configures
   that endpoint;
 - keeps one 8-byte report request queued for each keyboard, and for each
-  report sends every key that was not down in the previous one (US layout with
-  shift, and the arrows, home, end and delete as VT sequences, as `input` sends
+  report tells of every key that was not down in the previous one (as `input` tells
   them); a device that is both a keyboard and a stick is used as a stick once
   another keyboard was found;
 - gives a command, a control transfer or a bulk transfer one second. After a

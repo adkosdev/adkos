@@ -22,6 +22,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 10;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 /// Lends the memory that holds both rings, the client's first; sent once.
 pub const OPEN: u32 = 0;
@@ -55,7 +64,8 @@ impl wire::Wire<'_> for OpenRequest {
     }
 }
 
-/// The sender pushed at least one message into its ring.
+/// The sender pushed one message into its ring; the receiver takes one
+/// for each `kick` and never looks without one.
 pub const KICK: u32 = 1;
 
 /// The request of [`KICK`].

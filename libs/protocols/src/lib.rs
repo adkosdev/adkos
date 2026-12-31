@@ -13,6 +13,7 @@
     reason = "the note names the protocol level, which is not a version of this crate"
 )]
 
+pub mod accessibility;
 pub mod account;
 pub mod audio;
 pub mod audio_stream;
@@ -30,7 +31,6 @@ pub mod directory;
 pub mod display;
 pub mod display_frames;
 pub mod echo;
-pub mod file;
 pub mod firmware;
 pub mod gpio;
 #[cfg(test)]
@@ -46,6 +46,7 @@ pub mod launch;
 pub mod launch_program;
 pub mod network;
 pub mod network_queue;
+pub mod offer;
 pub mod open_file;
 pub mod output_aid;
 pub mod pointer;
@@ -66,6 +67,7 @@ pub mod tcp;
 pub mod tcp_listener;
 pub mod terminal;
 pub mod time;
+pub mod transfer;
 pub mod udp;
 pub mod usb_c;
 pub mod usb_device;
@@ -86,6 +88,7 @@ macro_rules! every_protocol {
         $run!(
             $($given,)*
             [
+                accessibility,
                 account,
                 audio,
                 audio_stream,
@@ -103,7 +106,6 @@ macro_rules! every_protocol {
                 display,
                 display_frames,
                 echo,
-                file,
                 firmware,
                 gpio,
                 health,
@@ -116,6 +118,7 @@ macro_rules! every_protocol {
                 launch_program,
                 network,
                 network_queue,
+                offer,
                 open_file,
                 output_aid,
                 pointer,
@@ -133,6 +136,7 @@ macro_rules! every_protocol {
                 tcp_listener,
                 terminal,
                 time,
+                transfer,
                 udp,
                 usb_c,
                 usb_device,
@@ -145,6 +149,7 @@ macro_rules! every_protocol {
                 wireless,
             ],
             [
+                accessibility,
                 audio,
                 audio_stream,
                 block_queue,
@@ -178,6 +183,7 @@ macro_rules! every_protocol {
                 tcp_listener,
                 terminal,
                 time,
+                transfer,
                 udp,
                 usb_c,
                 video,
@@ -187,6 +193,7 @@ macro_rules! every_protocol {
                 wireless,
             ],
             [
+                accessibility,
                 account,
                 audio,
                 audio_stream,
@@ -204,7 +211,6 @@ macro_rules! every_protocol {
                 display,
                 display_frames,
                 echo,
-                file,
                 firmware,
                 gpio,
                 health,
@@ -216,6 +222,7 @@ macro_rules! every_protocol {
                 launch_program,
                 network,
                 network_queue,
+                offer,
                 open_file,
                 output_aid,
                 pointer,
@@ -232,6 +239,7 @@ macro_rules! every_protocol {
                 tcp_listener,
                 terminal,
                 time,
+                transfer,
                 udp,
                 usb_c,
                 usb_device,

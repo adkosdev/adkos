@@ -4,6 +4,7 @@
 )]
 
 mod accelerators;
+mod accessibility;
 mod buses;
 mod classes;
 mod devices;
@@ -17,13 +18,14 @@ mod sealed;
 mod surfaces;
 mod terminals;
 mod time;
+mod transfer;
 mod videos;
 
 extern crate std;
 
 use adkos_wire::{
-    Bytes, Error, HEADER_SIZE, Handle, Header, Kind as MessageKind, List, Text, Wire, decode,
-    encode, reply,
+    Bytes, Error, HEADER_SIZE, Handle, Header, Kind as MessageKind, List, MAX_MESSAGE, Text, Wire,
+    decode, encode, reply,
 };
 
 use crate::{echo, greeter, sample};
@@ -134,11 +136,7 @@ fn entry(level: u32) -> sample::Entry<'static> {
         flags: sample::Flags::HIDDEN.union(sample::Flags::SYSTEM),
         size: 1 << 40,
         weight: if level >= 2 { 0.5 } else { 0.0 },
-        origin: if level >= 2 {
-            Some(sample::Point { x: -1, y: 2 })
-        } else {
-            None
-        },
+        origin: (level >= 2).then_some(sample::Point { x: -1, y: 2 }),
     }
 }
 
@@ -157,12 +155,34 @@ fn fields_added_later_are_left_out_below_their_level() {
 #[test]
 fn a_newer_value_sent_at_an_older_level_loses_only_what_that_level_lacks() {
     let mut bytes = [0; 64];
-    let (len, _) = encode(&entry(2), 1, &mut bytes, &mut []).unwrap();
+    let newer = sample::Entry {
+        origin: None,
+        ..entry(2)
+    };
+    let (len, _) = encode(&newer, 1, &mut bytes, &mut []).unwrap();
     assert_eq!(decode(&bytes[..len], &[], 1), Ok(entry(1)));
     assert_eq!(
         decode::<sample::Entry>(&bytes[..len], &[], 2),
         Err(Error::Short)
     );
+}
+
+#[test]
+fn a_request_passed_on_at_an_older_level_is_refused_rather_than_widened() {
+    let aim = |only| sample::Request::Aim(sample::AimRequest::default().with_only(only));
+    let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; 1]);
+    for (only, passed_on) in [
+        (None, Ok(())),
+        (Some(false), Err(Error::Level)),
+        (Some(true), Err(Error::Level)),
+    ] {
+        let (len, _) = aim(only).encode(7, 3, &mut bytes, &mut handles).unwrap();
+        let (header, body) = Header::decode(&bytes[..len]).unwrap();
+        let received = sample::Request::decode(&header, body, &[], 3).unwrap();
+        assert_eq!(received, aim(only));
+        let older = received.encode(8, 2, &mut [0; MAX_MESSAGE], &mut [0; 1]);
+        assert_eq!(older.map(|_| ()), passed_on);
+    }
 }
 
 #[test]
@@ -267,6 +287,7 @@ fn requests() -> [sample::Request<'static>; 5] {
             mid: -300,
             big: i64::MIN,
             tiny: 65_535,
+            only: None,
         }),
     ]
 }
@@ -294,7 +315,8 @@ fn every_request_decodes_back_by_its_ordinal() {
     let (header, body) = message(&bytes[..len]);
     assert_eq!(
         sample::Request::decode(&header, body, &[], 1),
-        Err(Error::Method)
+        Err(Error::Level),
+        "level 1 is below the floor"
     );
     assert_eq!(
         [sample::LIST, sample::LEND, sample::CLOSE, sample::AIM],
@@ -363,12 +385,15 @@ fn events_have_no_transaction_and_their_own_level() {
 
 #[test]
 fn a_named_protocol_is_served_only_to_a_hello_with_its_name() {
-    use adkos_wire::control::{Accepted, HELLO, Hello, Session, Speaks, Welcome};
+    use adkos_wire::control::{Accepted, HELLO, Hello, Session, Welcome};
 
-    let speaks = Speaks {
-        name: Some(greeter::NAME),
-        ..Speaks::levels(greeter::SINCE, greeter::SINCE)
-    };
+    let speaks = greeter::speaks::<{ greeter::SINCE }>();
+    assert_eq!(speaks.name, Some(greeter::NAME));
+    let newer = sample::speaks::<3>();
+    assert_eq!(
+        (newer.first, newer.floor, newer.max, newer.name),
+        (1, 2, 3, None)
+    );
     let hello = Hello {
         min: greeter::SINCE,
         max: greeter::SINCE,

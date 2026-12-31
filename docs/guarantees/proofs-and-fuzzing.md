@@ -136,9 +136,16 @@ Part of the [guarantees](../guarantees.md).
   table never overwrites a partition:
   `libs/gpt/src/proofs.rs::a_kept_table_lies_outside_the_partitions`.
 - Parsers, rings and services are fuzzed:
-  `fuzz ring_ops`, `fuzz wire_echo`, `fuzz wire_hello`, `fuzz protocols`, `fuzz serve_block`,
-  `fuzz serve_file`, `fuzz serve_sealed`, `fuzz serve_socket`, `fuzz fs_v7_structures`,
-  `fuzz fs_v7_files`, `fuzz fs_v7_volume`, `fuzz net_frames`, `fuzz dns_answer`.
+  `fuzz ring_ops`, `fuzz wire_echo`, `fuzz wire_hello`, `fuzz protocols`, `fuzz serve_account`,
+  `fuzz serve_block`, `fuzz serve_directory`, `fuzz serve_program`, `fuzz serve_sealed`,
+  `fuzz serve_socket`,
+  `fuzz fs_v7_structures`, `fuzz fs_v7_files`, `fuzz fs_v7_volume`, `fuzz net_frames`, `fuzz dns_answer`.
+- A request whose bell does not ring is taken back from its ring, so the
+  driver never does it later with the data of another, and a lane whose
+  answer did not come takes no more calls:
+  `libs/adkos/src/lane/tests.rs::a_bell_that_fails_never_lets_a_call_do_the_work_of_another`,
+  `libs/adkos/src/lane/tests.rs::a_lane_whose_answer_never_came_takes_no_more_calls`,
+  `loom/src/tests.rs::a_message_taken_back_never_comes_out`.
 - Any text typed as a shell line never panics the parser of the
   [shell's grammar](../shell/grammar.md#grammar), and a line that parses reads back the
   same from the canonical form the parser writes:

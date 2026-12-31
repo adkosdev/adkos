@@ -272,11 +272,12 @@ volume key under one factor, so factors can be added or removed without
 encrypting the volume again. `users` makes three kinds today, a password with
 the TPM, a password on a machine without a TPM and the recovery code (which
 works without the TPM); the others the document fixes wait for the changes
-that use them. No kind opens the volume with the TPM alone, passwords need
-eight characters with letters and digits, and each goes through Argon2id
-(64 MiB, three passes) outside the TPM, so a TPM whose attempt limit is
-bypassed still leaves an offline search. Setup does not raise that cost to
-the machine's speed yet ([Known debt](../debt.md#known-debt)). A reader
+that use them. No kind opens the volume with the TPM alone, passwords
+follow the rule of `disk_secret::strong_pin` below, with at least fourteen
+characters without a TPM, and each goes through
+Argon2id (64 MiB and three passes, or up to sixteen when they fit in about a
+second on the machine that sets the password) outside the TPM, so a TPM whose attempt limit is
+bypassed still leaves an offline search. A reader
 refuses a cost below that floor or above its ceiling, and an HMAC-SHA512 under
 a key derived from the volume key covers the whole header: a changed, added or
 removed slot opens nothing. An older header of the same volume still
@@ -289,7 +290,9 @@ such as one for a post-quantum TPM, needs no new format.
 
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`new` or `open`, then
-`advance` after an `open` checked against the boot counter, below). `users`
+`reseal` when the person has the disk sealed again, and
+`advance` once the volume recorded the boot, answered 0 when the boot counter
+is not checked, below). `users`
 makes and reads the header, and `files` stores it. A header can take almost
 1 MiB, more than a message, so it goes in shared memory lent for the call
 (`user/src/headers.rs`): the receiver copies it once into its own memory and
@@ -330,7 +333,9 @@ write it over.
   cannot stand in for the encrypted disk. When no disk holds a volume,
   `files` prints `files found no file system` and ends, which closes its
   channel to `users`; `users` then leaves the disk closed (`users
-  unavailable reason=no storage`);
+  unavailable reason=no storage`). Without the memory to
+  open the channel to a disk, and no volume on those before it, it ends the
+  same way and says that instead (`files failed at memory: NoMemory`);
 - a volume that does not open once its key is asked for ends `files` the
   same way, after one line that says why: it is damaged (`files cannot
   mount the volume: it is damaged`), the disk failed to read or write it,
@@ -348,8 +353,13 @@ While `files` waits for its answer, `users` serves the shell, which asks
   on every machine, and refuses an empty one. The person types a name and a
   password, twice; the password is the disk secret (one secret, as FileVault does)
   and must pass `disk_secret::strong_pin` (eight characters with letters and
-  digits). `setup` makes and seals the volume in memory and the shell prints
-  the disk recovery code, shown only then, and asks for its last nine
+  digits, or fourteen with letters, at least three characters from the first
+  letter to the last that do not just repeat, and not a common password in other capitals, with digits
+  or signs around it or with them in place of letters: `password`, `P4ssw0rd!`
+  and `Password2026` are one), and without a TPM have fourteen characters in any case, since a
+  copy of the disk is then all that a search for it takes. Every new password of an account must pass
+  `strong_pin` too. `setup` makes and seals the volume in memory and the shell prints
+  the disk recovery code, which nothing shows again, and asks for its last nine
   characters. `confirm` takes them: only then does `files` get the volume and
   write the disk, so a power loss while the code is on the screen leaves a new
   disk, never one in use whose code nobody has. It creates that first account
@@ -362,7 +372,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   install will, with a disk PIN apart from the first user's password
   ([installer](../installer.md#the-installer)).
 - `locked`: the shell prints `disk locked: type its password or recovery
-  code` and sends what is typed with `start`. `users` tries the PIN slot with
+  code, or forgot to set a new password` and sends what is typed with `start`. `users` tries the PIN slot with
   the TPM's secret, which it released when `files` asked, and, when the text
   parses as a recovery code, the recovery slot; a server's secret is typed
   the same way, in either case. A wrong secret answers `wrong password` and
@@ -384,10 +394,13 @@ While `files` waits for its answer, `users` serves the shell, which asks
   then asks for the disk recovery code (`tpm changed: type the disk recovery
   code; each user may then need their recovery key`) and a new disk password,
   twice, refusing an empty one, and sends them with `reseal`. `users` opens
-  the recovery slot (a wrong code counts as a wrong disk secret), seals a new
+  the recovery slot (a wrong code counts as a wrong disk secret) and answers
+  `open` with the volume key alone; `files` mounts the volume, refuses a header
+  older than it (the TPM is as it was, and so are the accounts) and asks
+  `reseal`. `users` then seals a new
   machine secret to the TPM, builds a header with the same volume key, a slot
   for the new password (or, for an empty one, a new server secret)
-  with that secret, and the recovery slot, and answers `open` with it. The
+  with that secret, and the recovery slot, and answers `reseal` with it. The
   old password's slot is dropped. When the TPM
   still holds the boot counter, the volume is checked against it as on any
   boot, so an older copy of the disk asks for the recovery code again (below); a new or cleared TPM, or one
@@ -398,13 +411,14 @@ While `files` waits for its answer, `users` serves the shell, which asks
   password, and only the counter is new (when the released secret is not the
   one of the proved header, a new one is made as above). A counter that is there but cannot be
   read is left where it is and fails the open or the reseal, to be tried again
-  on the next boot. `files` mounts the volume, records the adopted epoch, then writes
+  on the next boot. `files` records the adopted epoch, then writes
   the header over the older copy of the header (`files replaced
   the volume header`), so a power loss before it leaves the old header,
   which is sealed again on the next boot, or, when only the counter was lost
   and the volume recorded the new one, opens with the old password (before that
-  record it is out of step, and asks for the recovery code); a header it cannot write refuses
-  the disk for that boot. The shell prints `disk open and sealed again`. A
+  record it is out of step, and asks for the recovery code). The shell prints `disk open and sealed again`. A disk that refuses the
+  header can only be read on that boot (`files cannot seal the disk again: the
+  disk refused its header`). A
   seal that is corrupt or from an earlier release, or a disk in the previous
   format, which cannot take a new header, is not sealed again: the shell
   prints `tpm changed, type the recovery code`, the recovery code opens the
@@ -426,6 +440,17 @@ While `files` waits for its answer, `users` serves the shell, which asks
   shell says what that means and asks for the recovery code, which `start`
   sends (below). After a reseal of a server, `reseal` sends it again and
   answers the new secret.
+- `only_read`: the disk opened, but it takes no writes, so its volume cannot
+  record the boot counter ([a disk that takes no
+  writes](../volume.md#an-older-disk)), or it refused the header it was sealed
+  again with. `files` asks `users` (`only_read` of
+  `idl/volume.adl`) instead of asking it to move the counter, and the shell says
+  what that means and asks for the recovery code, as for `out_of_step`; when the counter is not
+  checked, as without a TPM, it asks for none and the state is `open`, which the
+  shell says is only to be read. Then
+  the files can be read, every change answers `read_only`, and accounts
+  whose password or recovery key opens them unlock to read their items: `users` then keeps the counts of wrong passwords in
+  memory, going on from those on the disk.
 - `failed`: the disk could not be set up or opened (a refused volume, a TPM
   error); the shell goes on without it. When `files` refuses a volume that
   `users` opened before the boot counter moves (not sealed, or with a header
@@ -447,6 +472,16 @@ survives_a_power_cut_changing_the_disk_password` cuts the power on both sides
 of the moment the disk has the new one, and puts a copy of the disk from
 before back: the old password is refused, and the recovery code opens it after
 the warning that it is an older copy.
+A disk password that nobody knows is replaced at the disk prompt: `forgot`
+there, once the person confirms it, takes the recovery code and a new password
+through `reseal`, as after a change of TPM and under the same condition, that
+the boot is the one the header records. What the TPM keeps for the forgotten
+password is never released, so the disk gets a new machine secret and each
+account opens next with its own recovery key. After many wrong passwords the
+TPM first makes everyone wait: the disk is sealed again and opens with the
+recovery code, and its accounts and the new password answer `too many
+attempts, wait` until the count goes down
+(`user/src/volume_desk/tests/renewing.rs::a_forgotten_password_is_replaced_with_the_recovery_code`).
 
 With a TPM, a sealed volume is also checked against a boot counter, so a
 whole copy of the disk put back from an earlier boot opens only with the
@@ -475,7 +510,7 @@ does not open at the next one either. `users` reads the counter again, has
 moves the counter: `users anchored the disk`. A power loss or a TPM that fails
 in between leaves the volume one ahead, which opens, and `users` finishes that
 anchor at a later look, with one more if the disk was written in between. It
-anchors right after a password, the disk's too, or a recovery key is replaced, a one-use code
+anchors right after a password or a recovery key, the disk's too, is replaced, a one-use code
 is spent or an account is removed, and otherwise looks every 10 minutes
 whether anything was written. The counter is in the TPM's NV memory, which
 wears, so there are at most 4 anchors in a row, the last 2 only for those
@@ -532,7 +567,8 @@ derived from the account's name and the record's kind
 under another account, opens nothing; a record of another version or size,
 as a cut write leaves it, answers `tampered` before any password is tried
 and counts no attempt (`adkos_vault::account`).
-`recover` uses the recovery key to set a new password. Every boot scenario without a TPM that mounts the scratch disk types its
+`recover` uses the recovery key to set a new password; on a disk only read it
+only opens the account. Every boot scenario without a TPM that mounts the scratch disk types its
 password and
 expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
@@ -581,16 +617,18 @@ next user of that name.
 The shell is the session: it holds the only channels to `files` and `users`,
 and every program it starts gets just the console and a channel back to the
 shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
-person picks one file, by its path or under `~`, and the shell answers
-`get`, `set` and `write` from that child (`file` requests with an empty path)
-for that file only, and `map` too for a file outside `~`; for a file under
-`~` it turns them into the `account` calls `get`, `set` and `write`
-on the session of the user unlocked when the program started, and `users` opens
-the sealed file, writes at the offset (at most its size, at most 256 bytes in
-all) and seals it again in the same class; any request that names a path, or
-comes from a child given no file,
-answers `Denied`. `shout`, an allowed test program of the scenarios build, tries another path, then
-reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
+person picks one file, by its path or under `~`, and the child asks the shell
+for it with `lent` of the `program` protocol, which gives it once. For a file
+outside `~` that is a channel to `files`, which the shell opened, for that file
+alone. For one under `~` it is a channel to the shell, which answers `open_file`
+there with the `account` calls `get`, `write` and `set` on the session of the
+user unlocked when the program started (at most 256 bytes in all), and `users`
+opens the sealed file and seals it again: in the same class when a part of it is
+written, and as readable only while the account is unlocked when it is replaced
+or cut. A child given no file, or
+that asks for anything else, is told that there is none. `shout`, a test program
+of the scenarios build, asks for another file and for a directory, then reads its
+file, puts it back in capitals and appends `!`; the boot scenarios run it on
 `/shout.txt`, and the TPM scenario on an encrypted note.
 
 Creating and removing a user need a proof that `users` checks, not the
@@ -604,7 +642,10 @@ accepted` or `refused reason=...`. `rm user <name>` deletes the user's files, ke
 and counter and frees their blocks, which stay encrypted, and `rm ~/<file>` erases one
 file of the user unlocked; it asks first, and so does `set` before replacing one.
 
+`users` lists the accounts to the shell without a proof (`ls user`): their
+names, and whether each is unlocked, locked, waits for its first unlock, is
+broken or could not be read. A session learns nothing of the other accounts.
+
 Not done yet: disk slots for users created after the first, a server's disk
-secret that can be changed for another, a disk recovery code that can be
-replaced, a recovery key that can be printed, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
+secret that can be changed for another, a recovery key that can be printed, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
 is not restarted, so its accounts stay closed until a reboot.

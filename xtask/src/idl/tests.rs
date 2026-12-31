@@ -2,10 +2,10 @@ use super::rust::{PROOF_BODY, PROOF_UNWIND, camel, literal};
 use super::{Compiled, MARK, compile, leftovers, registry};
 
 /// The protocols a test protocol's handles may name.
-const KNOWN: &[&str] = &["file"];
+const KNOWN: &[&str] = &["echo"];
 
 fn error(source: &str) -> String {
-    match compile(source, "test", false, KNOWN, false) {
+    match compile(source, "test", false, KNOWN, 0) {
         Ok(_) => panic!("accepted:\n{source}"),
         Err(error) => error.to_string(),
     }
@@ -19,9 +19,9 @@ fn wrap(body: &str) -> String {
 fn a_small_protocol_compiles() {
     let source = wrap(
         "/// Doc.\nconst MAX = 0x1_0;\nenum E : u32 { a = 1, b = 2 @since(2), }\n\
-         @1 go(name: string<MAX>, more: vec<u8, 2>?) -> (ok: bool) ! E;",
+         @1 go(name: string<MAX> @text, more: vec<u8, 2>?) -> (ok: bool) ! E;",
     );
-    let Compiled { name, code, id, .. } = compile(&source, "test", false, KNOWN, false).unwrap();
+    let Compiled { name, code, id, .. } = compile(&source, "test", false, KNOWN, 0).unwrap();
     assert_eq!((name.as_str(), id), ("demo", 3));
     assert!(code.contains("pub const MAX: usize = 16;"));
     assert!(code.contains("Fails with [`E`]."));
@@ -36,7 +36,7 @@ fn the_arbitrary_impls_are_in_a_module_of_their_own() {
     );
     let Compiled {
         code, arbitrary, ..
-    } = compile(&source, "test", false, KNOWN, false).unwrap();
+    } = compile(&source, "test", false, KNOWN, 0).unwrap();
     assert!(code.contains("#[cfg(feature = \"arbitrary\")]\nmod arbitrary;"));
     assert!(!code.contains("Arbitrary"));
     for name in ["E", "F", "S", "GoRequest", "Request"] {
@@ -71,10 +71,139 @@ fn errors_name_the_line_and_column() {
 }
 
 #[test]
+fn a_floor_is_a_level_the_protocol_has() {
+    let floor = |level: u64| {
+        format!(
+            "protocol demo = 3 @since(1) @floor({level}) {{ struct S {{ a: u8; b: u8 @since(3) @droppable; }} }}"
+        )
+    };
+    for level in 1..=3 {
+        let compiled = compile(&floor(level), "test", false, KNOWN, 0).unwrap();
+        let line = format!("pub const FLOOR: u32 = {level};");
+        assert!(compiled.code.contains(&line));
+    }
+    assert!(error(&floor(0)).ends_with("level 0 is before the protocol's 1"));
+    assert!(error(&floor(4)).ends_with("the floor is past the last level"));
+    let compiled = compile(&wrap("@1 go();"), "test", false, KNOWN, 0).unwrap();
+    assert!(compiled.code.contains("pub const FLOOR: u32 = 1;"));
+}
+
+#[test]
+fn a_newer_field_says_what_older_levels_do_with_it() {
+    let cases = [
+        (
+            "struct S { a: u8 @since(2); }",
+            "a needs `@restricts` or `@droppable`, as older levels lack it",
+        ),
+        (
+            "@1 go(a: u8 @since(1) @restricts);",
+            "a is in every level, so nothing leaves it out",
+        ),
+        (
+            "struct S { a: u8 @droppable; }",
+            "a is in every level, so nothing leaves it out",
+        ),
+        (
+            "@1 go(a: u8 @since(2) @restricts) @since(2);",
+            "a is in every level, so nothing leaves it out",
+        ),
+        (
+            "struct S { a: handle @since(2) @droppable; }",
+            "a has a handle older levels lack, so it must be optional",
+        ),
+        (
+            "struct In { h: handle; } struct S { a: In @since(2) @droppable; }",
+            "a has a handle older levels lack, so it must be optional",
+        ),
+        (
+            "union U { @1 h: handle; @2 b: u8; } struct S { a: U @since(2) @droppable; }",
+            "a has a handle older levels lack, so it must be optional",
+        ),
+        (
+            "struct In { r: u8? @since(2) @restricts; } struct S { a: vec<In, 2> @since(3) @droppable; }",
+            "a holds a field that restricts, so it needs `@restricts` too",
+        ),
+        (
+            "struct In { r: u8? @since(2) @restricts; } union U { @1 a: u8; @2 i: In; } \
+             struct S { a: U? @since(3) @droppable; }",
+            "a holds a field that restricts, so it needs `@restricts` too",
+        ),
+        (
+            "enum How : u8 { read = 0, write = 1 } struct S { a: How @since(2) @restricts; }",
+            "a restricts, so it must be optional, for a sender that does not say",
+        ),
+        (
+            "@1 go() -> (a: u8? @since(2) @restricts);",
+            "a restricts, which only a request can",
+        ),
+        (
+            "struct S { r: u8? @since(2) @restricts; } @1 event gone(a: vec<S, 2>);",
+            "a restricts, which only a request can",
+        ),
+        (
+            "struct S { a: u8 @since(2) @restricts @droppable; }",
+            "expected `;`, found `@`",
+        ),
+        (
+            "enum E : u8 { a = 1, b = 2 @since(2) @restricts }",
+            "expected `,` or `}`, found `@`",
+        ),
+    ];
+    for (body, expected) in cases {
+        let got = error(&wrap(body));
+        assert!(got.ends_with(expected), "{body}: {got}");
+    }
+    for body in [
+        "struct S { a: u8? @since(2) @deprecated(3) @restricts; }",
+        "struct S { a: f64? @since(2) @restricts; b: handle? @since(3) @restricts; }",
+        "struct In { a: u8? @since(2) @restricts; } struct S { b: In? @since(3) @restricts; }",
+        "struct In { a: u8 @since(2) @droppable; } struct S { b: In? @since(3) @droppable; }",
+        "union U { @1 a: u8; @2 b: handle; } struct S { u: U? @since(2) @restricts; }",
+        "@1 go(a: u8 @since(2)) -> (b: u8 @since(3) @droppable) @since(2);",
+    ] {
+        let result = compile(&wrap(body), "test", false, KNOWN, 0);
+        assert!(result.is_ok(), "{body}");
+    }
+}
+
+#[test]
+fn a_string_of_a_client_says_whether_it_is_a_name() {
+    let unsaid = "a is a string of a client: say `@name` if the server looks it up, or `@text`";
+    let cases = [
+        ("@1 go(a: string<4>);", unsaid),
+        ("@1 go(a: vec<string<4>, 2>?);", unsaid),
+        (
+            "struct S { a: string<4>; } @1 go(b: vec<S, 2>) -> ();",
+            unsaid,
+        ),
+        (
+            "struct S { a: string<4>; } union U { @1 s: S; } @1 go(b: U);",
+            unsaid,
+        ),
+        ("union U { @1 a: string<4>; } @1 go(b: U?);", unsaid),
+        ("@1 go(a: u8 @name);", "a is no string"),
+        ("@1 go(a: bytes<4> @text);", "a is no string"),
+        (
+            "@1 go() -> (a: string<4> @name);",
+            "a goes to the client: only what a request brings says `@name` or `@text`",
+        ),
+    ];
+    for (body, expected) in cases {
+        let got = error(&wrap(body));
+        assert!(got.ends_with(expected), "{body}: {got}");
+    }
+    let told = "struct S { a: string<4>; } @1 go() -> (b: S); @2 event gone(a: string<4>);";
+    assert!(compile(&wrap(told), "test", false, KNOWN, 0).is_ok());
+    let named = wrap("@1 go(a: string<4> @name, b: string<4> @text, c: bytes<4> @name);");
+    let code = compile(&named, "test", false, KNOWN, 0).unwrap().code;
+    assert_eq!(code.matches("looked up with only the reach").count(), 2);
+}
+
+#[test]
 fn the_checker_refuses_what_could_break_the_wire() {
     let cases = [
         (
-            "struct S { a: u8 @since(2); b: u8; }",
+            "struct S { a: u8 @since(2) @droppable; b: u8; }",
             "b must come before the fields added at level 2",
         ),
         (
@@ -183,7 +312,7 @@ fn the_checker_refuses_more_handles_than_a_message_carries() {
         "{got}"
     );
     let fits = wrap("struct H { a: handle; } struct S { a: vec<H, 16>; }");
-    assert!(compile(&fits, "t.adl", false, KNOWN, false).is_ok());
+    assert!(compile(&fits, "t.adl", false, KNOWN, 0).is_ok());
 }
 
 #[test]
@@ -191,14 +320,14 @@ fn identifiers_are_split_between_the_system_and_tests() {
     assert!(
         error("protocol demo = 0xE0000000 @since(1) {}").ends_with("demo must be below 0xe0000000")
     );
-    assert!(compile("protocol demo = 3 @since(1) {}", "test", true, KNOWN, false).is_err());
+    assert!(compile("protocol demo = 3 @since(1) {}", "test", true, KNOWN, 0).is_err());
     assert!(
         compile(
             "protocol demo = 0xF0000001 @since(1) {}",
             "test",
             true,
             KNOWN,
-            false
+            0
         )
         .is_ok()
     );
@@ -211,14 +340,8 @@ fn identifiers_are_split_between_the_system_and_tests() {
 #[test]
 fn third_party_protocols_go_by_a_reverse_domain_name() {
     let named = |name: &str| format!("protocol greeter = \"{name}\" @since(1) {{ @1 greet(); }}");
-    let Compiled { code, id, .. } = compile(
-        &named("dev.adkos.example.greeter"),
-        "test",
-        true,
-        KNOWN,
-        false,
-    )
-    .unwrap();
+    let Compiled { code, id, .. } =
+        compile(&named("dev.adkos.example.greeter"), "test", true, KNOWN, 0).unwrap();
     assert_eq!(id, 0xE000_0000);
     assert!(
         code.contains("pub const PROTOCOL: u32 = 0xe000_0000;"),
@@ -239,7 +362,7 @@ fn third_party_protocols_go_by_a_reverse_domain_name() {
             "test",
             true,
             KNOWN,
-            false
+            0
         )
         .is_ok()
     );
@@ -255,13 +378,13 @@ fn third_party_protocols_go_by_a_reverse_domain_name() {
         "",
         &long,
     ] {
-        let got = compile(&named(bad), "test", true, KNOWN, false)
+        let got = compile(&named(bad), "test", true, KNOWN, 0)
             .map(|_| ())
             .unwrap_err()
             .to_string();
         assert!(got.contains("must be a reverse domain"), "{bad}: {got}");
     }
-    assert!(compile(&named(&long[1..]), "test", true, KNOWN, false).is_ok());
+    assert!(compile(&named(&long[1..]), "test", true, KNOWN, 0).is_ok());
     assert!(
         error("protocol greeter = \"dev.adkos.greeter @since(1) {}")
             .ends_with("the text has no closing `\"`")
@@ -271,12 +394,12 @@ fn third_party_protocols_go_by_a_reverse_domain_name() {
             .ends_with("expected a number or a quoted name, found `greeter`")
     );
     let clash = "protocol greeter = \"dev.adkos.greeter\" @since(1) { const NAME = 1; }";
-    let got = compile(clash, "test", true, KNOWN, false)
+    let got = compile(clash, "test", true, KNOWN, 0)
         .map(|_| ())
         .unwrap_err()
         .to_string();
     assert!(got.ends_with("NAME is declared twice"), "{got}");
-    assert!(compile(&wrap("@1 name();"), "test", false, KNOWN, false).is_ok());
+    assert!(compile(&wrap("@1 name();"), "test", false, KNOWN, 0).is_ok());
 }
 
 #[test]
@@ -317,22 +440,33 @@ fn the_generated_code_in_the_repository_is_up_to_date() {
 }
 
 #[test]
-fn the_types_of_a_protocol_can_be_in_a_module_of_their_own() {
+fn the_types_of_a_protocol_can_be_in_modules_of_their_own() {
     let source = "/// What it is.\n///\n/// Attack: `fuzz demo`\nprotocol demo = 3 @since(1) {\n\
                   const MAX = 2;\nenum E : u8 { a = 1 }\nstruct S { all: vec<E, MAX>; }\n\
                   @1 go(s: S) -> ();\n}\n";
-    let whole = compile(source, "test", false, KNOWN, false).unwrap();
-    assert_eq!(whole.types, None);
-    let apart = compile(source, "test", false, KNOWN, true).unwrap();
-    let types = apart.types.unwrap();
-    assert!(types.contains("//! Attack: `fuzz demo`") && !types.contains("What it is"));
-    assert!(apart.code.contains("mod types;\n\npub use types::*;"));
-    assert!(apart.code.contains("pub const MAX"));
-    for item in ["pub enum E ", "pub struct S "] {
-        assert!(whole.code.contains(item));
-        assert!(types.contains(item) && !apart.code.contains(item));
+    let compiled = |apart| compile(source, "test", false, KNOWN, apart).unwrap();
+    let whole = compiled(0);
+    assert!(whole.types.is_empty());
+    for (apart, of_enum) in [(1, 0), (2, 1)] {
+        let compiled = compiled(apart);
+        assert_eq!(compiled.types.len(), apart);
+        assert!(compiled.code.contains("mod types;\n\npub use types::*;"));
+        assert!(compiled.code.contains("pub const MAX"));
+        for types in &compiled.types {
+            assert!(types.contains("//! Attack: `fuzz demo`") && !types.contains("What it is"));
+        }
+        for (item, file) in [("pub enum E ", of_enum), ("pub struct S ", 0)] {
+            assert!(whole.code.contains(item) && !compiled.code.contains(item));
+            let holds: Vec<bool> = compiled
+                .types
+                .iter()
+                .map(|types| types.contains(item))
+                .collect();
+            assert_eq!(holds.iter().position(|holds| *holds), Some(file));
+            assert_eq!(holds.iter().filter(|holds| **holds).count(), 1);
+        }
+        assert_eq!(whole.arbitrary, compiled.arbitrary);
     }
-    assert_eq!(whole.arbitrary, apart.arbitrary);
 }
 
 #[test]
@@ -344,7 +478,7 @@ fn the_messages_of_a_protocol_with_many_values_get_a_test_of_their_own() {
             "/// What it is.\n///\n/// Attack: `fuzz demo`\nprotocol demo = 3 @since(1) {{\n\
              enum E : u8 {{ {members} }}\n@1 go(e: E) -> ();\n}}\n"
         );
-        let compiled = compile(&source, "test", false, KNOWN, false).unwrap();
+        let compiled = compile(&source, "test", false, KNOWN, 0).unwrap();
         compiled.code.contains("fn every_message_round_trips")
     };
     assert!(!split(88));
@@ -376,7 +510,7 @@ fn the_example_in_the_wire_format_document_compiles() {
         .nth(1)
         .and_then(|rest| rest.split("```").next())
         .unwrap();
-    let Compiled { name, id, .. } = compile(example, "docs/wire.md", false, KNOWN, false).unwrap();
+    let Compiled { name, id, .. } = compile(example, "docs/wire.md", false, KNOWN, 0).unwrap();
     assert_eq!((name.as_str(), id), ("file", 5));
 }
 
@@ -387,7 +521,7 @@ fn a_lane_lists_calls_without_handles() {
         "test",
         false,
         KNOWN,
-        false,
+        0,
     )
     .unwrap();
     assert!(code.contains("pub const LANE: [u32; 2] = [GO, STOP];"));
@@ -421,7 +555,7 @@ fn a_lane_lists_calls_without_handles() {
 #[test]
 fn every_message_that_cbmc_can_take_gets_a_kani_proof() {
     let source = wrap(
-        "struct S { at: u64?; }\nstruct Two { a: u64; b: u8; }\nstruct Named { label: string<4>; }\nunion Either { @1 n: Named; @2 x: u8; }\n\
+        "struct S { at: u64?; }\nstruct Two { a: u64; b: u8; }\nstruct Named { label: string<4> @text; }\nunion Either { @1 n: Named; @2 x: u8; }\n\
          @1 go(x: u8, data: bytes<4>) -> (name: Named);\n\
          @2 pick(e: Either) -> (all: vec<u16, 2>?);\n\
          @3 event changed(label: string<4>);\n\
@@ -432,7 +566,7 @@ fn every_message_that_cbmc_can_take_gets_a_kani_proof() {
          @8 maybe(all: vec<S, 2>?) -> ();\n\
          @9 wide(all: vec<Two, 2>) -> (all: vec<u64, 4>);",
     );
-    let Compiled { code, .. } = compile(&source, "test", false, KNOWN, false).unwrap();
+    let Compiled { code, .. } = compile(&source, "test", false, KNOWN, 0).unwrap();
     let (_, proofs) = code.split_once("mod proofs").unwrap();
     let unwind = format!("#[kani::unwind({PROOF_UNWIND})]");
     let names: Vec<&str> = proofs
@@ -464,7 +598,7 @@ fn deprecated_items_name_their_level_and_replacement() {
          struct S { x: u8 @deprecated(3); }\n\
          @1 go() @since(1) @deprecated(2, run);\n@2 run();",
     );
-    let Compiled { code, .. } = compile(&source, "test", false, KNOWN, false).unwrap();
+    let Compiled { code, .. } = compile(&source, "test", false, KNOWN, 0).unwrap();
     assert!(code.contains("#[deprecated(note = \"since level 2: use `C` instead\")]"));
     assert!(code.contains("#[deprecated(note = \"since level 3: kept only for older programs\")]"));
     assert!(code.contains("#[deprecated(note = \"since level 2: use `RUN` instead\")]"));
@@ -529,7 +663,7 @@ fn the_checker_refuses_a_deprecation_that_cannot_hold() {
 #[test]
 fn a_replacement_may_be_deprecated_later() {
     let body = "enum E : u8 { a = 1, b = 2 @deprecated(2, c), c = 3 @deprecated(5, d), d = 4 }";
-    assert!(compile(&wrap(body), "test", false, KNOWN, false).is_ok());
+    assert!(compile(&wrap(body), "test", false, KNOWN, 0).is_ok());
 }
 
 #[test]
@@ -546,7 +680,7 @@ fn bits_fit_in_a_wit_flags() {
             "test",
             false,
             KNOWN,
-            false
+            0
         )
         .is_ok()
     );
@@ -559,14 +693,14 @@ fn bits_fit_in_a_wit_flags() {
 #[test]
 fn handles_carry_what_they_refer_to() {
     let source = wrap(
-        "@1 go(memory: handle<memory>, any: handle<channel>, back: handle<demo>, other: handle<file>?, raw: handle, point: handle<timeline>);",
+        "@1 go(memory: handle<memory>, any: handle<channel>, back: handle<demo>, other: handle<echo>?, raw: handle, point: handle<timeline>);",
     );
-    let Compiled { code, .. } = compile(&source, "test", false, KNOWN, false).unwrap();
+    let Compiled { code, .. } = compile(&source, "test", false, KNOWN, 0).unwrap();
     for typed in [
         "memory: wire::Handle<wire::kind::Memory>",
         "any: wire::Handle<wire::kind::Channel>",
         "back: wire::Handle<Endpoint>",
-        "other: Option<wire::Handle<crate::file::Endpoint>>",
+        "other: Option<wire::Handle<crate::echo::Endpoint>>",
         "raw: wire::Handle,",
         "point: wire::Handle<wire::kind::Timeline>",
     ] {

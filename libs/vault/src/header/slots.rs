@@ -56,6 +56,9 @@ pub const COST_CEILING: Cost = Cost {
     lanes: 4,
 };
 
+/// How long a new password should take to try, in milliseconds.
+const NEW_TAKES: u64 = 1000;
+
 /// 32 secret bytes: the machine secret, or an auth value of the TPM.
 pub type Secret32 = Secret<[u8; SECRET]>;
 
@@ -233,6 +236,32 @@ impl Factor {
         })
     }
 
+    /// Stretches `typed` for a new slot, with as many passes as take this
+    /// machine up to about a second, and gives the cost it settled on. `clock` reads
+    /// milliseconds. The memory stays at the least, since a disk must open with
+    /// less of it free than when it was set up, or on another machine.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NoMemory`] when there was no memory to stretch it even
+    /// once; with none for the second time, the first and its cost are kept.
+    pub fn new_password(
+        typed: &[u8],
+        salt: &[u8; SALT],
+        clock: impl Fn() -> u64,
+    ) -> Result<(Self, Cost), Refused> {
+        let before = clock();
+        let least = Self::password(typed, salt, COST_FLOOR)?;
+        let cost = cost_from(clock().saturating_sub(before));
+        if cost == COST_FLOOR {
+            return Ok((least, cost));
+        }
+        match Self::password(typed, salt, cost) {
+            Err(Refused::NoMemory) => Ok((least, COST_FLOOR)),
+            made => Ok((made?, cost)),
+        }
+    }
+
     /// From a secret with 256 random bits or more, which needs no stretching.
     #[must_use]
     pub fn random(secret: &[u8], salt: &[u8; SALT]) -> Self {
@@ -255,6 +284,20 @@ impl Factor {
         let machine = machine.map_or(&[][..], |machine| machine.expose());
         let secret = Secret::new([&self.value.expose()[..], machine].concat());
         Secret::new(derive(secret.expose(), &self.salt, &info.concat()))
+    }
+}
+
+/// The cost for a new password on a machine that took `least` milliseconds for
+/// [`COST_FLOOR`]. A clock that did not move says nothing about the machine.
+fn cost_from(least: u64) -> Cost {
+    let passes = u64::from(COST_FLOOR.passes)
+        .saturating_mul(NEW_TAKES)
+        .checked_div(least)
+        .and_then(|passes| u32::try_from(passes).ok())
+        .unwrap_or(COST_FLOOR.passes);
+    Cost {
+        passes: passes.clamp(COST_FLOOR.passes, COST_CEILING.passes),
+        ..COST_FLOOR
     }
 }
 

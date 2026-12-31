@@ -1,4 +1,6 @@
 mod anchor;
+mod keyboard;
+mod only_read;
 mod renewing;
 mod serving;
 mod world;
@@ -14,11 +16,11 @@ use adkos_wire::Text;
 use super::release::NEWER_SEEN;
 use super::*;
 use crate::account::{
-    ConfirmRequest, CreateRequest, Disk as State, DiskRequest, ResealRequest, SetupRequest,
-    StartRequest, UnlockRequest,
+    ConfirmRequest, CreateRequest, Disk as State, DiskRequest, ListRequest, ResealRequest,
+    SetupRequest, StartRequest, UnlockRequest,
 };
 use crate::tests::machine::Kernel;
-use world::{PARTITION, ROOT_KEY, World};
+use world::{PARTITION, ROOT_KEY, WithTheKey, World};
 
 const PASSWORD: &str = "correct horse 1";
 const OTHER_PASSWORD: &str = "battery staple 2";
@@ -58,10 +60,21 @@ fn setup(desk: &mut Service<'_>, name: &str, password: &str) -> Result<[String; 
     Ok([recovery, secret, account])
 }
 
+/// How many accounts `desk` lists.
+fn listed(desk: &mut Service<'_>) -> Result<usize, Failure> {
+    match desk.handle(&Request::List(ListRequest::default()))? {
+        Answer::Accounts(accounts, false) => Ok(accounts.len()),
+        _ => panic!("no list"),
+    }
+}
+
 fn start(desk: &mut Service<'_>, secret: &str) -> Result<(), Failure> {
     let request = StartRequest::default().with_secret(Text(secret));
     match desk.handle(&Request::Start(request))? {
-        Answer::Done => Ok(()),
+        Answer::Opened { only_read } => {
+            assert_eq!(only_read, desk.desk.check_writable().is_err());
+            Ok(())
+        }
         _ => panic!("not what a start answers"),
     }
 }
@@ -79,7 +92,15 @@ fn reseal(desk: &mut Service<'_>, code: &str, password: &str) -> Result<String, 
 
 fn state(desk: &mut Service<'_>) -> State {
     match desk.handle(&Request::Disk(DiskRequest::default())) {
-        Ok(Answer::Disk(state)) => state,
+        Ok(Answer::Disk { state, .. }) => state,
+        _ => panic!("no state"),
+    }
+}
+
+/// The keyboard layout `desk` says the disk records.
+fn keyboard(desk: &mut Service<'_>) -> u16 {
+    match desk.handle(&Request::Disk(DiskRequest::default())) {
+        Ok(Answer::Disk { keyboard, .. }) => keyboard,
         _ => panic!("no state"),
     }
 }
@@ -141,6 +162,7 @@ fn a_disk_set_up_opens_with_its_password_on_every_boot() {
     let world = World::default();
     let mut desk = world.boot();
     assert_eq!(state(&mut desk), State::New);
+    assert_eq!(listed(&mut desk), Err(NO_STORAGE));
     assert_eq!(start(&mut desk, PASSWORD), Err("bad request"));
     let [recovery, secret, account] = setup(&mut desk, "ana", PASSWORD).unwrap();
     assert!(!recovery.is_empty() && secret.is_empty() && !account.is_empty());
@@ -155,11 +177,13 @@ fn a_disk_set_up_opens_with_its_password_on_every_boot() {
         let counted = world.chip.borrow().counter;
         let mut desk = world.boot();
         assert_eq!(state(&mut desk), State::Locked);
+        assert_eq!(listed(&mut desk), Err(NO_STORAGE));
         assert_eq!(unlock(&mut desk), Err("starting"));
         assert_eq!(start(&mut desk, WRONG_PASSWORD), Err(WRONG));
         assert_eq!(state(&mut desk), State::Locked);
         assert!(!world.disk.serving.get());
         assert_eq!(start(&mut desk, PASSWORD), Ok(()));
+        assert_eq!(listed(&mut desk), Ok(1));
         assert_eq!(state(&mut desk), State::Open);
         assert_eq!(unlock(&mut desk), Ok(()));
         assert_eq!(world.chip.borrow().counter, counted.unwrap().checked_add(1));
@@ -289,7 +313,7 @@ fn the_recovery_code_opens_the_disk_but_not_the_accounts() {
     assert_eq!(start(&mut desk, PASSWORD), Err("tpm changed"));
     assert_eq!(
         reseal(&mut desk, &recovery, OTHER_PASSWORD),
-        Err("bad request")
+        Err("tpm changed")
     );
     let counted = world.chip.borrow().counter;
     assert_eq!(start(&mut desk, &recovery), Ok(()));
@@ -314,7 +338,7 @@ fn a_boot_with_options_keeps_the_machine_secret() {
         let mut desk = world.boot();
         assert_eq!(start(&mut desk, PASSWORD), Err("boot options"));
         let code = reseal(&mut desk, &recovery, OTHER_PASSWORD);
-        assert_eq!(code, Err("bad request"));
+        assert_eq!(code, Err("boot options"));
         assert_eq!(start(&mut desk, &recovery), Ok(()));
         assert_eq!(unlock(&mut desk), Err("boot options"));
     }
@@ -923,19 +947,6 @@ fn a_reseal_checks_the_boot_and_mode_the_header_proves() {
     assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
 }
 
-#[test]
-#[cfg_attr(miri, ignore = "Argon2id takes too long")]
-fn a_reseal_the_disk_does_not_store_is_refused() {
-    let (world, recovery) = ready();
-    world.replace_tpm();
-    world.disk.worn.set(true);
-    let mut desk = world.boot();
-    let code = reseal(&mut desk, &recovery, PASSWORD);
-    assert_eq!(code, Err("disk header not stored"));
-    assert_eq!(state(&mut desk), State::Failed);
-    assert!(!world.disk.serving.get());
-}
-
 /// A machine that staged its Secure Boot key and now runs under it.
 fn enrolled() -> (World, String) {
     let world = World::default();
@@ -1031,11 +1042,38 @@ fn memory_no_one_took_is_closed_again() {
 
     let (world, recovery) = ready();
     world.replace_tpm();
-    let mut desk = world.boot();
-    world.disk.gone.set(true);
-    let code = reseal(&mut desk, &recovery, PASSWORD);
-    assert_eq!(code, Err(NO_STORAGE));
+    world.disk.with_the_key.set(WithTheKey::Leaves);
+    assert_eq!(resealed(&world, &recovery).err(), Some(NO_STORAGE));
+    assert!(world.disk.gone.get());
     assert!(world.disk.holds_no_memory());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn nothing_is_sealed_again_until_files_asks_for_it() {
+    let (world, recovery) = ready();
+    world.replace_tpm();
+    world.disk.with_the_key.set(WithTheKey::Advances);
+    let held = held_by_the_tpm(&world);
+    let mut desk = world.boot();
+    let refused = reseal(&mut desk, &recovery, PASSWORD);
+    assert_eq!(refused, Err(NO_STORAGE));
+    assert_eq!(state(&mut desk), State::Failed);
+    assert_eq!(world.disk.refused.get(), 1);
+    assert_eq!(held_by_the_tpm(&world), held);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_reseal_goes_over_the_damaged_copy_of_the_header_first() {
+    for damaged in [0, 1] {
+        let (world, recovery) = ready();
+        world.replace_tpm();
+        world.disk.copies.borrow_mut().as_mut().unwrap()[damaged].truncate(100);
+        world.disk.cut.set(true);
+        assert_eq!(resealed(&world, &recovery).err(), None);
+        assert_eq!(world.disk.whole(), [true; 2]);
+    }
 }
 
 #[test]
@@ -1145,6 +1183,21 @@ fn a_reseal_revokes_every_older_copy_of_the_header() {
     assert_eq!(opens(&world, OTHER_PASSWORD), Ok(()));
 }
 
+/// The revocation indexes, the objects, the keys, the release index and the
+/// boot counter of the TPM.
+type HeldByTheTpm = (Vec<u32>, [usize; 2], Option<(u64, u64)>, Option<u64>);
+
+fn held_by_the_tpm(world: &World) -> HeldByTheTpm {
+    let chip = world.chip.borrow();
+    let index = chip.index.as_ref().map(|(_, values)| *values);
+    (
+        revocations(world),
+        [chip.objects.len(), chip.keys.len()],
+        index,
+        chip.counter,
+    )
+}
+
 /// Puts the header of a disk made before its seals needed a revocation index
 /// in place of the one `world` has.
 fn name_no_index(world: &World) {
@@ -1160,7 +1213,7 @@ fn name_no_index(world: &World) {
 
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
-fn sealing_an_older_header_again_spares_the_index_in_use() {
+fn sealing_an_older_header_again_changes_nothing_in_the_tpm() {
     for (reseals, named) in [(1, true), (2, true), (1, false), (2, false)] {
         let (world, recovery) = ready();
         if !named {
@@ -1172,8 +1225,9 @@ fn sealing_an_older_header_again_spares_the_index_in_use() {
         }
         let used = revocation(&world);
         let current = world.disk.copies.replace(older);
+        let held = held_by_the_tpm(&world);
         assert_eq!(resealed(&world, &recovery).err(), Some(NO_STORAGE));
-        assert_eq!(revocations(&world), HANDLES);
+        assert_eq!(held_by_the_tpm(&world), held);
         world.disk.copies.replace(current);
         let accounts = if named { Ok(()) } else { Err("tpm changed") };
         assert_eq!(opens(&world, PASSWORD), accounts);

@@ -6,6 +6,7 @@
 #[macro_use]
 extern crate alloc;
 
+mod boots;
 pub mod clock;
 pub mod cores;
 pub mod cpu_time;
@@ -15,17 +16,20 @@ pub mod lock;
 mod lock_times;
 mod log;
 mod memory;
+mod options;
 pub mod pci;
 pub mod process;
 pub mod random;
 mod shares;
 mod soak;
 pub mod speculation;
+mod stage;
 mod stress;
 mod supervisor;
 mod terminal;
 pub mod topology;
 pub mod tpm;
+mod wakes;
 mod warnings;
 mod zones;
 
@@ -46,6 +50,7 @@ use lock::Locks;
 pub use lock_times::{LockCycles, LockTimes};
 pub use log::logged;
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary, wipe_stack};
+use stage::{Stage, log_since_loader};
 use terminal::KEYBOARD_LINE;
 pub use zones::{FreeFrames, Plan, Use, ZONE_MAPS, Zones};
 
@@ -61,7 +66,8 @@ const HEAP_CHECK_ITEMS: u64 = if cfg!(miri) { 4_096 } else { 65_536 };
 const IMPOSSIBLE_ALLOCATION: usize = 1 << 43;
 const THREADS: usize = 16;
 const THREAD_CHECK_SECONDS: u64 = 10;
-/// The boot's sleep, which the boot scenarios time against the host's clock.
+/// How long a boot with [`STRESS_OPTION`] or in test mode sleeps, which the
+/// boot scenarios time against the host's clock.
 const SLEEP_MS: u64 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +146,10 @@ impl UserRun {
     }
 }
 
+/// The longest line the kernel writes. A platform keeps a line this long
+/// until its end and writes it whole, so that no other CPU's cuts it.
+pub const MAX_LINE: usize = 1024;
+
 const KERNEL_ADDRESS: u64 = 0xffff_8000_0000_0000;
 const PAGE_FAULT_USER_READ: u64 = 0x5;
 const PAGE_FAULT_USER_WRITE: u64 = 0x7;
@@ -159,6 +169,8 @@ pub trait Platform: Write + pci::Config {
     fn ticks(&self) -> u64;
     /// Milliseconds of the kernel's clock.
     fn milliseconds(&self) -> u64;
+    /// Milliseconds since the loader started, where the platform can tell.
+    fn since_loader(&self) -> Option<u64>;
     /// What the CPUs saw of the protections against speculation at their
     /// switches between programs, in a boot that counts them.
     fn switches(&self) -> Option<adkos_report::records::Switches> {
@@ -229,6 +241,8 @@ pub trait Platform: Write + pci::Config {
     /// Stops this CPU for good, once the kernel has said why; the others
     /// idle with nothing to run. Returns only on a test platform.
     fn stop(&mut self);
+    /// Restarts the machine. Returns only on a test platform.
+    fn restart(&mut self);
 }
 
 /// A message interrupt: the device writes `data` to `address`, and the kernel
@@ -323,8 +337,10 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     report(platform, "memory", frames)?;
     let heap = check_heap(platform).map(|mapped| format!("mapped={} KiB", mapped / 1024));
     report(platform, "heap", heap)?;
+    let mut looping = false;
     match boot.hardware {
         Some(hardware) => {
+            log_since_loader(platform, "hardware")?;
             writeln!(
                 platform,
                 "adkos: cpus={} online={} io-apics={} apic={} clock={} timer={} Hz input={} Hz",
@@ -336,11 +352,14 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 hardware.timer_hz,
                 hardware.timer_input_hz
             )?;
-            writeln!(platform, "adkos: sleeping {SLEEP_MS} ms")?;
-            let elapsed = sleep(platform, SLEEP_MS);
-            writeln!(platform, "adkos: woke after {elapsed} ms")?;
+            let stressed = checks_under_load(mode, boot.command_line);
+            if stressed {
+                writeln!(platform, "adkos: sleeping {SLEEP_MS} ms")?;
+                let elapsed = sleep(platform, SLEEP_MS);
+                writeln!(platform, "adkos: woke after {elapsed} ms")?;
+            }
             let deadline = check_deadline(hardware.timer_hz);
-            let mut stage = Stage::start(platform, hardware.timer_hz);
+            let mut stage = Stage::start(platform);
             let threads = check_threads(platform, hardware.online, deadline)
                 .map(|cpus| format!("count={THREADS} cpus={cpus}"));
             report(platform, "threads", threads)?;
@@ -350,48 +369,44 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 .map(|count| format!("processes={count} aslr=yes"));
             report(platform, "user-mode", user)?;
             stage.done(platform, "user-mode")?;
-            log_lock_cycles(platform, "user-mode")?;
-            let asked = options.clone().any(|option| option == STRESS_OPTION);
-            if selftest || (asked && testing(mode)) {
+            lock_times::log(platform, "user-mode")?;
+            if stressed {
                 let stress = stress::check(platform, boot.initrd, deadline, false)
                     .map(|count| format!("processes={count}"));
                 report(platform, "stress", stress)?;
                 stage.done(platform, "stress")?;
-                log_lock_cycles(platform, "stress")?;
+                lock_times::log(platform, "stress")?;
                 log_switches(platform)?;
             }
-            if selftest && let Some(minutes) = options.clone().find_map(soak::minutes) {
+            let long = options.clone().find_map(soak::minutes);
+            if selftest {
+                let wakes =
+                    wakes::check(platform, boot.initrd, &hardware, deadline, long.is_some());
+                report(platform, "wakes", wakes)?;
+                stage.done(platform, "wakes")?;
+            }
+            if selftest && let Some(minutes) = long {
                 writeln!(platform, "adkos: long test minutes={minutes}")?;
                 let long = soak::check(platform, boot.initrd, deadline, minutes);
                 report(platform, "long", long)?;
                 stage.done(platform, "long")?;
                 log_switches(platform)?;
             }
+            looping = boots::watch(platform, boot.command_line, mode)?;
             if !drivers(platform, &boot, mode)? {
                 return Ok(());
             }
             stage.done(platform, "drivers")?;
+            log_since_loader(platform, "drivers")?;
         }
         None => writeln!(platform, "adkos: no timer")?,
     }
-    let known = [STRESS_OPTION, SELFTEST_OPTION, ECHO_OPTION];
-    for option in options.filter(|option| !known.contains(option)) {
-        if soak::minutes(option).is_some() {
-            if !selftest {
-                writeln!(platform, "adkos: {option} needs test mode")?;
-            }
-            continue;
-        }
-        match option.strip_prefix("fault=").and_then(Fault::parse) {
-            Some(_) if !testing(mode) => writeln!(platform, "adkos: {option} needs test mode")?,
-            Some(fault) => {
-                writeln!(platform, "adkos: injecting {option}")?;
-                platform.inject(fault);
-            }
-            None => writeln!(platform, "adkos: unknown boot option {option}")?,
-        }
+    options::take_the_rest(platform, boot.command_line, mode)?;
+    writeln!(platform, "adkos: idle")?;
+    if looping {
+        boots::restart(platform)?;
     }
-    writeln!(platform, "adkos: idle")
+    Ok(())
 }
 
 /// Starts the drivers and services and says how it went: `false` once the
@@ -505,31 +520,6 @@ pub fn window(log: &[u8], offset: u64, len: usize) -> &[u8] {
         .and_then(|offset| log.get(offset..))
         .unwrap_or_default();
     rest.get(..len).unwrap_or(rest)
-}
-
-/// Times the boot stages that run once the timer ticks.
-struct Stage {
-    started: u64,
-    timer_hz: u64,
-}
-
-impl Stage {
-    fn start(platform: &impl Platform, timer_hz: u32) -> Self {
-        Self {
-            started: platform.ticks(),
-            timer_hz: u64::from(timer_hz),
-        }
-    }
-
-    /// Logs `adkos: time <name> ms=<n>`, how long the stage since the last
-    /// one took, and starts the next.
-    fn done(&mut self, platform: &mut impl Platform, name: &str) -> fmt::Result {
-        let now = platform.ticks();
-        let thousandths = now.saturating_sub(self.started).saturating_mul(1000);
-        let ms = thousandths.checked_div(self.timer_hz).unwrap_or(0);
-        self.started = now;
-        writeln!(platform, "adkos: time {name} ms={ms}")
-    }
 }
 
 /// Writes the outcome of the check `name` in the line that `selftest` shows:
@@ -685,15 +675,6 @@ fn log_switches(platform: &mut impl Platform) -> fmt::Result {
     }
 }
 
-/// Logs the lock cycles of the calls made during `stage`, when the platform
-/// times them.
-fn log_lock_cycles(platform: &mut impl Platform, stage: &str) -> fmt::Result {
-    match platform.take_lock_cycles() {
-        Some(cycles) => writeln!(platform, "{}", cycles.line(stage)),
-        None => Ok(()),
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 enum Expected {
     Exit,
@@ -739,7 +720,7 @@ const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
 const SERVICE: process::Quota = process::Quota {
     pages: 0,
-    handles: 1024,
+    handles: adkos_abi::SERVICE_HANDLES as u64,
     messages: adkos_abi::SERVICE_MESSAGES as u64,
     programs: 64,
 };
@@ -795,6 +776,11 @@ const USB: u32 = 17;
 const MORE_USB: core::ops::Range<u32> = 26..process::FIRST_LAUNCHED;
 const USERS: u32 = 18;
 const SELFTEST: u32 = 19;
+/// The service `selftest` crashes to time how long it takes to answer again:
+/// `fault`, as the check's process that is restarted, which ended before, and
+/// the argument with which it answers.
+const ANSWERS: u32 = FAULT_RESTARTED;
+const ANSWERS_ARGUMENT: u64 = 10;
 /// `selftest`'s argument holds the shell's process id below this bit, the
 /// number of its reports channels from it, and from [`SELFTEST_TPM`] the
 /// TPM's [`tpm::Tpm::argument`], zero without one.
@@ -1050,7 +1036,7 @@ fn start_drivers(
         for (&id, &zone) in usb.iter().zip(&zones) {
             system.grant(id, zone, both);
         }
-        supervisor::supervise(system, &drivers, &hardware);
+        supervisor::supervise(system, &drivers, &hardware, mode);
     });
     let driver = |id| driver_argument(interrupts.iter().filter(|e| e.0 == id).count(), mode);
     let mut arguments = Vec::from([
@@ -1059,6 +1045,7 @@ fn start_drivers(
         (DISPLAY, driver(DISPLAY)),
         (SHELL, mode as u64),
         (late_dma::PROCESS, late_dma::ARGUMENT),
+        (ANSWERS, ANSWERS_ARGUMENT),
     ]);
     arguments.extend(hardware.iter().map(|entry| (entry.0, driver(entry.0))));
     arguments.push((SELFTEST, selftest_argument(usb.len(), tpm.ok())));
@@ -1161,7 +1148,7 @@ fn services(
     let mut services = Vec::from([(INPUT, "input"), (SHELL, "shell")]);
     match mode {
         Mode::Normal => services.extend([(FILES, "files"), (USERS, "users")]),
-        Mode::SelfTest => services.push((SELFTEST, "selftest")),
+        Mode::SelfTest => services.extend([(SELFTEST, "selftest"), (ANSWERS, "fault")]),
         Mode::Install => services.push((FILES, "install")),
         Mode::Closed => {}
     }
@@ -1176,7 +1163,7 @@ fn services(
 }
 
 /// The console, the boot log, the channel on which it tells the shell it is
-/// done, one channel to the reports zone of each of the `controllers` USB
+/// done, one to the service it crashes ([`ANSWERS`]), one channel to the reports zone of each of the `controllers` USB
 /// controllers, the TPM's register page and the pages of a CRB's command and
 /// response buffers, the TPM event log (empty without one), and, when
 /// there is a display, the shell's text channel
@@ -1193,6 +1180,9 @@ fn grant_selftest<L: Locks>(
     system.grant(SELFTEST, Object::Console, Rights::WRITE);
     system.grant(SELFTEST, Object::Record(Record::BootLog), Rights::READ);
     system.grant(SELFTEST, done, Rights::WRITE);
+    let [asks, answers] = system.channel();
+    system.grant(SELFTEST, asks, Rights::READ.with(Rights::WRITE));
+    system.grant(ANSWERS, answers, Rights::READ.with(Rights::WRITE));
     let zones = (0..controllers)
         .map(|_| {
             let [reports, zone] = system.channel();
@@ -1229,6 +1219,12 @@ fn serves_echo(scenarios: bool, net: bool, command_line: &str) -> bool {
 /// through it.
 fn testing(mode: Mode) -> bool {
     mode == Mode::SelfTest || cfg!(feature = "scenarios")
+}
+
+/// Whether the kernel sleeps and checks itself under load before the drivers
+/// start.
+fn checks_under_load(mode: Mode, command_line: &str) -> bool {
+    mode == Mode::SelfTest || (testing(mode) && has_option(command_line, STRESS_OPTION))
 }
 
 /// Grants `users` its handles and the shell its channel to `users`, and
@@ -1909,6 +1905,8 @@ mod tests {
 
     #[derive(Default)]
     struct FakePlatform {
+        lock_cycles: Option<LockCycles>,
+        yields: u32,
         console: String,
         memory: HashMap<u64, Box<[u8; FRAME_SIZE]>>,
         forgetful: bool,
@@ -1918,6 +1916,8 @@ mod tests {
         ticks: u64,
         /// How long a tick of its clock is.
         tick_ms: u64,
+        /// How long the loader ran before the clock started, if it said.
+        loader_ms: Option<u64>,
         frames: KeptFrames,
         growing_heap: bool,
         spawned: usize,
@@ -1947,6 +1947,8 @@ mod tests {
         bypassing: Vec<process::Pci>,
         /// Whether the kernel stopped the machine.
         stopped: bool,
+        /// How many times the kernel restarted the machine.
+        restarts: u32,
     }
 
     /// The legacy interrupt lines: not routed, routed, or routed on a machine
@@ -1980,6 +1982,8 @@ mod tests {
         Hung,
         /// No process exits, so the handles boot granted stay held.
         Running,
+        /// `selftest` asks for the next boot of a run.
+        Restarting,
     }
 
     const MEMORY: [MemoryRegion; 1] = [MemoryRegion {
@@ -2027,6 +2031,7 @@ mod tests {
             let words = vec![0; FrameAllocator::words(memory)].leak();
             Self {
                 tick_ms: 250,
+                loader_ms: None,
                 frames: KeptFrames(Some(FrameAllocator::new(memory, words, &storage))),
                 ..Self::default()
             }
@@ -2043,7 +2048,11 @@ mod tests {
 
     impl Write for FakePlatform {
         fn write_str(&mut self, text: &str) -> fmt::Result {
-            self.console.write_str(text)
+            self.console.write_str(text)?;
+            let ended = self.console.trim_end_matches('\n');
+            let line = ended.rsplit('\n').next().unwrap();
+            assert!(line.len() < MAX_LINE, "too long to write whole: {line}");
+            Ok(())
         }
     }
 
@@ -2081,6 +2090,8 @@ mod tests {
         /// hangs on how busy the host is.
         fn yield_now(&mut self) {
             self.ticks = self.ticks.saturating_add(1);
+            self.yields = self.yields.saturating_add(1);
+            assert!(self.yields < 1_000_000, "a wait never ends");
             let start = std::time::Instant::now();
             while !self
                 .running
@@ -2142,6 +2153,11 @@ mod tests {
             self.ticks.saturating_mul(self.tick_ms)
         }
 
+        fn since_loader(&self) -> Option<u64> {
+            self.loader_ms
+                .map(|before| before.saturating_add(self.milliseconds()))
+        }
+
         fn wait_for_interrupt(&mut self) {
             self.ticks = self.ticks.saturating_add(1);
         }
@@ -2167,6 +2183,9 @@ mod tests {
             };
             let outcome = match (id, argument) {
                 _ if self.user_flaw == Some(UserFlaw::Wrong(id)) => UserOutcome::Exited(1),
+                (SELFTEST, _) if self.user_flaw == Some(UserFlaw::Restarting) => {
+                    UserOutcome::Exited(adkos_report::RESTART)
+                }
                 (_, 1) => killed("page-fault", 5, Some(KERNEL_ADDRESS)),
                 (_, 2 | 4) => killed("general-protection", 0, None),
                 (_, 3) => killed("page-fault", 7, Some(code.saturating_add(0x14e))),
@@ -2280,8 +2299,16 @@ mod tests {
             (image.len() as u64).div_ceil(FRAME_SIZE as u64)
         }
 
+        fn take_lock_cycles(&mut self) -> Option<LockCycles> {
+            self.lock_cycles.take()
+        }
+
         fn stop(&mut self) {
             self.stopped = true;
+        }
+
+        fn restart(&mut self) {
+            self.restarts = self.restarts.saturating_add(1);
         }
 
         fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u32> {
@@ -2417,18 +2444,37 @@ mod tests {
     }
 
     #[test]
+    fn times_the_boot_from_the_start_of_the_loader_when_it_is_known() {
+        let mut platform = FakePlatform::new();
+        log_since_loader(&mut platform, "hardware").unwrap();
+        assert_eq!(platform.console, "");
+        platform.loader_ms = Some(40);
+        platform.ticks += 1;
+        log_since_loader(&mut platform, "drivers").unwrap();
+        assert_eq!(platform.console, "adkos: loader to drivers ms=290\n");
+    }
+
+    /// `stress` counts only in a build for the boot scenarios.
+    #[test]
+    fn only_a_boot_in_test_mode_or_told_to_checks_under_load() {
+        assert!(checks_under_load(Mode::SelfTest, ""));
+        for mode in [Mode::Normal, Mode::Install, Mode::Closed] {
+            assert!(!checks_under_load(mode, "stressed"));
+            let told = checks_under_load(mode, "quiet stress");
+            assert_eq!(told, cfg!(feature = "scenarios"));
+        }
+    }
+
+    #[test]
     fn stage_times_are_in_milliseconds() {
         let mut platform = FakePlatform::new();
-        let mut stage = Stage::start(&platform, 4);
+        let mut stage = Stage::start(&platform);
         platform.ticks += 3;
         stage.done(&mut platform, "one").unwrap();
         stage.done(&mut platform, "two").unwrap();
-        let mut unknown_rate = Stage::start(&platform, 0);
-        platform.ticks += 1;
-        unknown_rate.done(&mut platform, "three").unwrap();
         assert_eq!(
             platform.console,
-            "adkos: time one ms=750\nadkos: time two ms=0\nadkos: time three ms=0\n"
+            "adkos: time one ms=750\nadkos: time two ms=0\n"
         );
     }
 
@@ -2528,7 +2574,7 @@ mod tests {
         platform.masks.insert(0x8000_0010 | address, 0xffff_c000);
         platform.iommu = Some(vec![4]);
         platform.user_flaw = Some(UserFlaw::Running);
-        let names = ["input", "shell", "selftest", "nvme"];
+        let names = ["input", "shell", "selftest", "fault", "nvme"];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
@@ -2568,7 +2614,7 @@ mod tests {
         }
         platform.iommu = Some(vec![5]);
         platform.user_flaw = Some(UserFlaw::Running);
-        let names = ["input", "shell", "selftest", "net"];
+        let names = ["input", "shell", "selftest", "fault", "net"];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
@@ -2688,6 +2734,13 @@ mod tests {
              adkos: check stress ok processes=6\n\
              adkos: time stress ms=\n\
              adkos: switches cpus=1 count=13 cleared=none registers=none\n\
+             adkos: process 21 code=0xf00000000 stack=0xf0000000000 exited code=0\n\
+             adkos: process 22 code=0x1000000000 stack=0x100000000000 exited code=0\n\
+             adkos: process 23 code=0x1100000000 stack=0x110000000000 exited code=0\n\
+             adkos: process 24 code=0x1200000000 stack=0x120000000000 exited code=0\n\
+             adkos: process 20 code=0x1300000000 stack=0x130000000000 exited code=0\n\
+             adkos: check wakes ok processes=5 seconds=3\n\
+             adkos: time wakes ms=\n\
              adkos: memory free=81916 KiB before drivers\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: time drivers ms=\n\
@@ -2917,6 +2970,48 @@ mod tests {
     }
 
     #[test]
+    fn the_lock_cycles_are_logged_where_the_platform_times_them() {
+        let mut platform = FakePlatform::new();
+        lock_times::log(&mut platform, "wakes").unwrap();
+        assert_eq!(platform.console, "");
+        platform.lock_cycles = Some(LockCycles::default());
+        lock_times::log(&mut platform, "wakes").unwrap();
+        let said = LockCycles::default().line("wakes");
+        assert_eq!(platform.console, format!("{said}\n"));
+    }
+
+    #[test]
+    fn the_wake_check_keeps_each_cpu_busy_for_longer_than_a_program_sleeps() {
+        let run = |cpus, long| {
+            let mut platform = FakePlatform::new();
+            let hardware = Hardware {
+                online: cpus,
+                ..HARDWARE
+            };
+            let said = wakes::check(&mut platform, initrd(), &hardware, 10, long).unwrap();
+            (platform.launched, said)
+        };
+        let (launched, said) = run(1, false);
+        let (busy, sleeps) = (4000 << 40, 1 << 33 | 3000 << 40);
+        assert_eq!(launched, [(21, busy + 21), (22, busy + 22), (20, sleeps)]);
+        assert_eq!(said, "processes=3 seconds=3");
+        let (cpus, processes) = if cfg!(miri) {
+            (2, 5)
+        } else {
+            (u32::try_from(cores::MAX_CPUS).unwrap(), 80)
+        };
+        let (launched, said) = run(cpus, true);
+        assert_eq!(said, format!("processes={processes} seconds=60"));
+        assert!(launched.iter().all(|&(id, _)| id < process::FIRST_LAUNCHED));
+        let mut failing = FakePlatform::new();
+        failing.user_flaw = Some(UserFlaw::Wrong(20));
+        assert!(matches!(
+            wakes::check(&mut failing, initrd(), &HARDWARE, 10, false),
+            Err(UserCheckError::Unexpected(20, _))
+        ));
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore = "repeats a boot's checks for minutes under Miri")]
     fn the_long_option_repeats_the_checks_in_a_selftest_boot_only() {
         let mut platform = FakePlatform::new();
@@ -2947,6 +3042,44 @@ mod tests {
                 .contains("adkos: unknown boot option long=0\n")
         );
         assert!(absurd.log_kept.is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "boots six machines, which takes minutes under Miri")]
+    fn a_boot_of_a_run_restarts_the_machine_only_when_selftest_asks() {
+        let restarts = |command_line, flaw| {
+            let mut platform = FakePlatform::new();
+            platform.user_flaw = flaw;
+            boot(&mut platform, command_line).unwrap();
+            (platform.restarts, platform.console)
+        };
+        let asking = Some(UserFlaw::Restarting);
+        let (count, console) = restarts("selftest loop=3", asking);
+        assert_eq!(count, 1);
+        let before_the_drivers = console
+            .find("adkos: loop boots=3\n")
+            .zip(console.find("adkos: drivers started"))
+            .is_some_and(|(line, drivers)| line < drivers);
+        assert!(before_the_drivers, "{console}");
+        assert!(!console.contains("unknown boot option"));
+
+        let ended = Some(UserFlaw::Wrong(SELFTEST));
+        for flaw in [None, ended] {
+            let (count, console) = restarts("selftest loop=3", flaw);
+            assert_eq!(count, 0);
+            let code = u64::from(flaw.is_some());
+            let how = format!("exited code={code}");
+            let ended = console.lines().rev().take(2).collect::<Vec<_>>();
+            assert!(matches!(ended[..], ["adkos: loop ended", line] if line.contains(&how)));
+        }
+        for command_line in ["selftest", "selftest loop=0"] {
+            let (count, console) = restarts(command_line, asking);
+            assert_eq!(count, 0);
+            assert!(!console.contains("adkos: loop boots="));
+        }
+        let (count, console) = restarts("loop=3", asking);
+        assert_eq!(count, 0);
+        assert!(console.contains("adkos: loop=3 needs test mode\n"));
     }
 
     #[test]
@@ -2991,6 +3124,7 @@ mod tests {
             "adkos: stopped: not enough memory: input needs 132 KiB to start, \
              its share of the 17404 KiB free is 0 KiB\n"
         ));
+        assert!(!platform.console.contains("sleeping"));
         assert!(!platform.console.contains("drivers started"));
         assert!(!platform.console.contains("adkos: idle"));
         let services = [INPUT, SHELL, FILES, USERS];
@@ -3005,7 +3139,7 @@ mod tests {
     #[test]
     fn start_skips_the_sleep_without_a_timer() {
         let mut platform = FakePlatform::new();
-        boot_with(&mut platform, "", None).unwrap();
+        boot_with(&mut platform, "selftest", None).unwrap();
         assert!(platform.console.contains("adkos: no timer\n"));
         assert_eq!(platform.ticks, 0);
     }
@@ -3591,7 +3725,7 @@ mod tests {
         }
         platform.iommu = Some(vec![2, 4]);
         platform.user_flaw = Some(UserFlaw::Running);
-        let names = ["input", "shell", "selftest", "xhci"];
+        let names = ["input", "shell", "selftest", "fault", "xhci"];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
@@ -3660,7 +3794,7 @@ mod tests {
     fn test_mode_names_the_display_and_gives_it_the_test_flag() {
         let mut platform = FakePlatform::new();
         platform.user_flaw = Some(UserFlaw::Running);
-        let names = ["input", "shell", "selftest", "display"];
+        let names = ["input", "shell", "selftest", "fault", "display"];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
@@ -4140,7 +4274,7 @@ mod tests {
         platform.iommu = Some(vec![2, 3]);
         platform.probe = Some((true, true));
         platform.user_flaw = Some(UserFlaw::Running);
-        let names = ["input", "shell", "selftest", "xhci"];
+        let names = ["input", "shell", "selftest", "fault", "xhci"];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,

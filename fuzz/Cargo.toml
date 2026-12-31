@@ -33,6 +33,7 @@ adkos-serve = { path = "../libs/serve" }
 adkos-shell = { path = "../libs/shell" }
 adkos-ring = { path = "../libs/ring" }
 adkos-tpm = { path = "../libs/tpm" }
+adkos-user = { path = "../user" }
 adkos-vault = { path = "../libs/vault" }
 adkos-wire = { path = "../libs/wire", features = ["arbitrary"] }
 
@@ -180,6 +181,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "serve_account"
+path = "fuzz_targets/serve_account.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "serve_block"
 path = "fuzz_targets/serve_block.rs"
 test = false
@@ -187,8 +195,15 @@ doc = false
 bench = false
 
 [[bin]]
-name = "serve_file"
-path = "fuzz_targets/serve_file.rs"
+name = "serve_directory"
+path = "fuzz_targets/serve_directory.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serve_program"
+path = "fuzz_targets/serve_program.rs"
 test = false
 doc = false
 bench = false

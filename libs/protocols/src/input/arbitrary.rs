@@ -18,8 +18,30 @@ impl wire::arbitrary::Arbitrary<'_> for KeyEvent {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for Held {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self(
+            <u8 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
+                & Self::ALL.0
+                & !Self::later(level).0,
+        )
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for PressEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            usage: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            held: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for Event {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Key(wire::arbitrary::Arbitrary::arbitrary(source, level))
+        match source.pick(&[true, true]) {
+            1 => Self::Press(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Key(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
     }
 }

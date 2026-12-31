@@ -1,0 +1,4 @@
+cpus=3 online=3 memory=512 cpu=qemu64 disk-error=read-once@96332c607774e5e1
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine that draws a disk that fails to read a sector
+once.

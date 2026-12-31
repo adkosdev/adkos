@@ -48,14 +48,14 @@ pub(super) enum Break {
     Cut,
     /// The session starts with an empty nonce of the TPM.
     NoNonce,
-    /// The first byte of what `ActivateCredential` gives back is another one.
-    OtherCredential,
+    /// The first byte of what `CertifyCreation` states is another one.
+    OtherStatement,
 }
 
 impl Break {
     fn answer(self, recorded: &[u8]) -> Answer {
         const CUT: u8 = 14;
-        const CREDENTIAL: usize = HEADER + 4 + 2;
+        const STATEMENT: usize = HEADER + 4 + 2;
         let mut answer = recorded.to_vec();
         match self {
             Self::Failed => answer = FAILED.to_vec(),
@@ -70,7 +70,7 @@ impl Break {
                 answer.extend([0, 0]);
                 answer[5] = CUT + 2;
             }
-            Self::OtherCredential => answer[CREDENTIAL] ^= 1,
+            Self::OtherStatement => answer[STATEMENT] ^= 1,
         }
         Ok(answer)
     }
@@ -218,7 +218,7 @@ fn closed(command: &[u8]) -> Option<u32> {
     }
     let area = match code(command) {
         0x149 => 26,
-        EVICT | 0x122 | 0x134 | 0x135 | 0x137 | 0x147 | 0x14e | 0x151 => 22,
+        EVICT | 0x122 | 0x134 | 0x135 | 0x137 | 0x14a | 0x14e | 0x151 => 22,
         _ => 18,
     };
     let session = &command[area..];

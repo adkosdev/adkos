@@ -33,6 +33,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 58;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 mod types;
 
@@ -251,6 +260,95 @@ impl wire::Wire<'_> for PointerResponse {
     }
 }
 
+/// To tell what is on the window in words, for who does not see it or acts on
+/// it in other ways. It is given once, and `refused` after that.
+///
+/// Fails with [`Failure`].
+pub const ACCESSIBILITY: u32 = 6;
+
+/// The request of [`ACCESSIBILITY`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AccessibilityRequest;
+
+wire::empty!(AccessibilityRequest);
+
+/// The response to [`ACCESSIBILITY`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AccessibilityResponse {
+    pub accessibility: wire::Handle<crate::accessibility::Endpoint>,
+}
+
+impl AccessibilityResponse {
+    /// Sets `accessibility`.
+    #[must_use]
+    pub const fn with_accessibility(
+        mut self,
+        accessibility: wire::Handle<crate::accessibility::Endpoint>,
+    ) -> Self {
+        self.accessibility = accessibility;
+        self
+    }
+}
+
+impl wire::Wire<'_> for AccessibilityResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.accessibility, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            accessibility: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// To copy, paste and drag. It is given once, and `refused` after that.
+///
+/// Fails with [`Failure`].
+pub const TRANSFER: u32 = 7;
+
+/// The request of [`TRANSFER`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct TransferRequest;
+
+wire::empty!(TransferRequest);
+
+/// The response to [`TRANSFER`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct TransferResponse {
+    pub transfer: wire::Handle<crate::transfer::Endpoint>,
+}
+
+impl TransferResponse {
+    /// Sets `transfer`.
+    #[must_use]
+    pub const fn with_transfer(
+        mut self,
+        transfer: wire::Handle<crate::transfer::Endpoint>,
+    ) -> Self {
+        self.transfer = transfer;
+        self
+    }
+}
+
+impl wire::Wire<'_> for TransferResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.transfer, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            transfer: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 pub const LANE: [u32; 2] = [TAKE, FIELD];
 
 /// Whether calls with this ordinal may travel on the lane.
@@ -267,6 +365,8 @@ pub enum Request<'a> {
     Take(TakeRequest),
     Field(FieldRequest<'a>),
     Pointer(PointerRequest),
+    Accessibility(AccessibilityRequest),
+    Transfer(TransferRequest),
 }
 
 impl<'a> Request<'a> {
@@ -278,6 +378,8 @@ impl<'a> Request<'a> {
             Self::Take(_) => TAKE,
             Self::Field(_) => FIELD,
             Self::Pointer(_) => POINTER,
+            Self::Accessibility(_) => ACCESSIBILITY,
+            Self::Transfer(_) => TRANSFER,
         }
     }
 
@@ -296,6 +398,8 @@ impl<'a> Request<'a> {
             TAKE => wire::decode(body, handles, level).map(Self::Take),
             FIELD => wire::decode(body, handles, level).map(Self::Field),
             POINTER => wire::decode(body, handles, level).map(Self::Pointer),
+            ACCESSIBILITY => wire::decode(body, handles, level).map(Self::Accessibility),
+            TRANSFER => wire::decode(body, handles, level).map(Self::Transfer),
             _ => Err(wire::Error::Method),
         }
     }
@@ -319,6 +423,8 @@ impl<'a> Request<'a> {
             Self::Take(body) => wire::message(header, body, level, bytes, handles),
             Self::Field(body) => wire::message(header, body, level, bytes, handles),
             Self::Pointer(body) => wire::message(header, body, level, bytes, handles),
+            Self::Accessibility(body) => wire::message(header, body, level, bytes, handles),
+            Self::Transfer(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -347,6 +453,12 @@ pub fn reply_again(
             wire::arbitrary::reply_again::<FieldResponse>(header, body, handles, level, bytes, sent)
         }
         POINTER => wire::arbitrary::reply_again::<PointerResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        ACCESSIBILITY => wire::arbitrary::reply_again::<AccessibilityResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        TRANSFER => wire::arbitrary::reply_again::<TransferResponse>(
             header, body, handles, level, bytes, sent,
         ),
         _ => None,
@@ -584,6 +696,10 @@ mod tests {
             round_trip!(FieldResponse, level);
             round_trip!(PointerRequest, level);
             round_trip!(PointerResponse::default(), level);
+            round_trip!(AccessibilityRequest, level);
+            round_trip!(AccessibilityResponse::default(), level);
+            round_trip!(TransferRequest, level);
+            round_trip!(TransferResponse::default(), level);
         }
     }
 
@@ -676,6 +792,8 @@ mod tests {
             Request::Take(TakeRequest),
             Request::Field(FieldRequest::default()),
             Request::Pointer(PointerRequest),
+            Request::Accessibility(AccessibilityRequest),
+            Request::Transfer(TransferRequest),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -869,6 +987,20 @@ mod tests {
             PointerResponse::default()
         );
     }
+
+    #[test]
+    fn setters_build_values_2() {
+        assert_eq!(
+            AccessibilityResponse::default()
+                .with_accessibility(<wire::Handle<crate::accessibility::Endpoint>>::default()),
+            AccessibilityResponse::default()
+        );
+        assert_eq!(
+            TransferResponse::default()
+                .with_transfer(<wire::Handle<crate::transfer::Endpoint>>::default()),
+            TransferResponse::default()
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -915,5 +1047,29 @@ mod proofs {
     #[kani::unwind(34)]
     fn pointer_response() {
         wire::decodes_back!(PointerResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn accessibility_request() {
+        wire::decodes_back!(AccessibilityRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn accessibility_response() {
+        wire::decodes_back!(AccessibilityResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn transfer_request() {
+        wire::decodes_back!(TransferRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn transfer_response() {
+        wire::decodes_back!(TransferResponse, 32);
     }
 }

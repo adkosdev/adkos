@@ -1,0 +1,5 @@
+cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=renew@90de9a11db7fe1f7
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine that draws a power cut in a new disk
+password. The cut comes at one of the moments seen in that run, so it may
+move from one boot to another.

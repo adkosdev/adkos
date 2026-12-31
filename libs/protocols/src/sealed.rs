@@ -28,6 +28,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 41;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_PATH: usize = 512;
 
@@ -271,6 +280,8 @@ pub const OPEN: u32 = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct OpenRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
 }
 
@@ -337,7 +348,7 @@ impl<'a> wire::Wire<'a> for OpenResponse<'a> {
 
 /// Makes the directory that `open` finds, with its `key` wrapped for
 /// `file`, the answer of `next`. Its own directory has no key, so once
-/// empty it goes with `remove` of the `file` protocol, by its path.
+/// empty it goes with `remove` of a `directory`, by its path.
 ///
 /// Fails with [`Failure`].
 pub const MAKE: u32 = 1;
@@ -346,6 +357,8 @@ pub const MAKE: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct MakeRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
     pub file: File,
     pub key: wire::Bytes<'a, KEY>,
@@ -448,6 +461,8 @@ pub const FIND: u32 = 3;
 #[non_exhaustive]
 pub struct FindRequest<'a> {
     pub directory: File,
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Bytes<'a, MAX_NAME>,
 }
 
@@ -635,6 +650,8 @@ pub const CREATE: u32 = 5;
 #[non_exhaustive]
 pub struct CreateRequest<'a> {
     pub directory: File,
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Bytes<'a, MAX_NAME>,
     pub kind: Kind,
     pub file: File,
@@ -906,6 +923,8 @@ pub const REMOVE: u32 = 8;
 #[non_exhaustive]
 pub struct RemoveRequest<'a> {
     pub directory: File,
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Bytes<'a, MAX_NAME>,
 }
 
@@ -959,8 +978,12 @@ pub const RENAME: u32 = 9;
 #[non_exhaustive]
 pub struct RenameRequest<'a> {
     pub directory: File,
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Bytes<'a, MAX_NAME>,
     pub to: File,
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub new: wire::Bytes<'a, MAX_NAME>,
 }
 

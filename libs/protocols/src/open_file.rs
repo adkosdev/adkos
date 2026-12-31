@@ -32,6 +32,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 54;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_DATA: usize = 4032;
 
@@ -221,7 +230,7 @@ impl wire::Wire<'_> for AboutResponse {
 }
 
 /// The bytes from `offset`, at most `most`: fewer only at the end of the
-/// file or of what fits in the answer.
+/// file or past the most that one call gives.
 ///
 /// Fails with [`Failure`].
 pub const READ: u32 = 2;
@@ -484,11 +493,11 @@ pub struct DateResponse;
 wire::empty!(DateResponse);
 
 /// Lends memory for `read_into` and `write_from`, which is named by the
-/// number returned. Refused for memory the client holds for a limited time.
-/// One held only to read serves only to write from. Only the channel that
-/// lent it can name it. The loan ends when `take_back` is answered or, once
-/// that channel closed, when no call uses the memory any more: a client that
-/// wants to use it again waits for `take_back`.
+/// number returned. Refused for memory that the client holds only to read
+/// or for a limited time. Only the channel that lent it can name it. The
+/// loan ends when `take_back` is answered or, once that channel closed,
+/// when no call uses the memory any more: a client that wants to use it
+/// again waits for `take_back`.
 ///
 /// Fails with [`Failure`].
 pub const LEND_MEMORY: u32 = 7;
@@ -592,7 +601,8 @@ pub struct TakeBackResponse;
 
 wire::empty!(TakeBackResponse);
 
-/// As `read`, to `at` of a region.
+/// As `read`, to `at` of a region, which has room for `most`. One
+/// call gives 1 MiB at most.
 ///
 /// Fails with [`Failure`].
 pub const READ_INTO: u32 = 9;
@@ -686,7 +696,8 @@ impl wire::Wire<'_> for ReadIntoResponse {
 }
 
 /// As `write`, `length` bytes from `at` of a region. The client does not
-/// change them until it is answered, or the file may hold any mix.
+/// change them until it is answered, or the file may hold any mix. More than
+/// 1 MiB is a `bad_value`.
 ///
 /// Fails with [`Failure`].
 pub const WRITE_FROM: u32 = 10;
@@ -792,7 +803,7 @@ impl wire::Wire<'_> for WriteFromResponse {
 /// A new empty file, with the rights of this channel, whose bytes take the
 /// place of those of this file with `place`, so that nobody ever sees them
 /// half written. Until then nobody else sees it, and if its channels close
-/// before, it is gone. Needs `write`.
+/// before, it is gone. Needs `write`, and is `refused` for one made aside.
 ///
 /// Fails with [`Failure`].
 pub const ASIDE: u32 = 11;
@@ -838,8 +849,9 @@ impl wire::Wire<'_> for AsideResponse {
 /// stays the same file, and all its channels go on with the new bytes. Of
 /// two that do this, the last stays. After the power is cut either the old
 /// ones are there or these, whole, and with `durable` it is answered once
-/// these are on the disk. Then this channel is for that same file. Only the
-/// channel that `aside` gave may, and once.
+/// these are on the disk. Then this channel is for that same file, but after
+/// `failed` it is for none, and either bytes may be there. Only the channel
+/// that `aside` gave may, and once.
 ///
 /// Fails with [`Failure`].
 pub const PLACE: u32 = 12;

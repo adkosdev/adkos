@@ -1,13 +1,30 @@
 /// Keys as they are typed. `input` (PS/2 and serial) and `xhci` (USB) send
-/// them on the same one-way channel, so the shell reads keys without knowing
+/// them on the same one-way channel, a serial line its bytes and a keyboard
+/// its keys, so the shell reads keys without knowing
 /// where they come from.
 ///
 /// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 /// protocol
 protocol input = 2 @since(0) {
-    /// One byte of what is typed, as a serial terminal sends it: printable
-    /// ASCII, a newline for enter, 8 for backspace, 3 for Ctrl+C, and the VT
+    /// One byte of what is typed, as a serial terminal sends it: the UTF-8
+    /// of a character, a newline for enter, 8 for backspace, 3 for Ctrl+C, and the VT
     /// sequences of the arrows (`ESC [ A` to `ESC [ D`), home (`ESC [ H`), end
     /// (`ESC [ F`) and delete (`ESC [ 3 ~`), one byte per event.
     @0 event key(key: u8);
+
+    /// What is held while a key goes down.
+    bits Held : u8 {
+        shift = 0x1,
+        control = 0x2,
+        /// The right alt, which reaches the third sign of the keys that have one.
+        right_alt = 0x4,
+    }
+
+    /// A key of a keyboard goes down. Its driver tells which one it is, not
+    /// what it writes, which depends on the layout the reader keeps.
+    @1 event press(
+        /// Its usage in the keyboard page of the HID tables, wherever its sign is.
+        usage: u8,
+        held: Held,
+    );
 }

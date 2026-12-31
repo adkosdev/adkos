@@ -8,6 +8,7 @@
 
 use std::sync::LazyLock;
 
+use adkos_tpm::endorsement::{Creation, certified};
 use adkos_tpm::{Hash, Profile, Session, revocation};
 use libfuzzer_sys::fuzz_target;
 
@@ -114,6 +115,7 @@ fn check_plain_answers(data: &[u8]) {
     let _ = adkos_tpm::unpin(data);
     let _ = adkos_tpm::load(0x8100_0001, data);
     let _ = adkos_tpm::recorded_manager(data);
+    let _ = Creation::read(data).map(|creation| creation.certify(1, 2));
     check_certificate_answers(data);
     for profile in PROFILES {
         if let Ok(values) = adkos_tpm::pcr_values(data, profile.hash) {
@@ -140,6 +142,7 @@ fn check_forged_answers(data: &[u8]) {
     assert!(adkos_tpm::secret_proved(data, session, NONCE).is_err());
     assert!(adkos_tpm::release_values(data, session, NONCE).is_err());
     assert!(revocation::bits(data, session, NONCE).is_err());
+    assert_ne!(certified(data, &[0x5a; 32], &[]), Ok(true));
     assert!(REVOCATION.begin().done(data, session, NONCE).is_err());
 }
 

@@ -11,7 +11,8 @@ use std::vec::Vec;
 use adkos_fs::v7::files::Files;
 use adkos_fs::v7::inode::Kind;
 use adkos_fs::v7::memory::Memory;
-use adkos_fs::v7::{BLOCK, Block};
+use adkos_fs::v7::volume::Error;
+use adkos_fs::v7::{BLOCK, Block, Refused};
 use adkos_protocols::sealed::{
     self, AnchorRequest, CreateRequest, CreateResponse, Failure, File, FindRequest, FindResponse,
     KEY, ListRequest, ListResponse, MAX_BLOCKS, MAX_ENTRIES, MakeRequest, NextRequest,
@@ -20,7 +21,6 @@ use adkos_protocols::sealed::{
 };
 use adkos_wire::{Bytes, Handle, Header, MAX_MESSAGE, Text, Wire, decode};
 
-use crate::file::LentMemory;
 use crate::sealed::{SealedMemory, answer};
 use crate::tests::new_files;
 
@@ -30,15 +30,13 @@ const LENT: u64 = 1;
 /// Shared memory behind the handle [`LENT`].
 struct Lent(Vec<u8>);
 
-impl LentMemory for Lent {
+impl SealedMemory for Lent {
     fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool {
         let at = usize::try_from(offset).unwrap();
         let target = self.0.get_mut(at..at + bytes.len());
         into == LENT && target.map(|target| target.copy_from_slice(bytes)).is_some()
     }
-}
 
-impl SealedMemory for Lent {
     fn read(&mut self, from: u64, blocks: &mut [Block]) -> bool {
         let source = self.0.get(..blocks.len() * BLOCK);
         let copied = source.map(|source| blocks.as_flattened_mut().copy_from_slice(source));
@@ -75,7 +73,13 @@ impl<'d> Service<'d> {
             transaction: 9,
         };
         let asked = (&header, request);
-        let len = answer(&mut self.files, &mut self.lent, asked, &mut self.bytes).unwrap();
+        let len = answer(
+            &mut self.files,
+            &mut self.lent,
+            asked,
+            (sealed::SINCE, &mut self.bytes),
+        )
+        .unwrap();
         let (head, body) = Header::decode(&self.bytes[..len]).unwrap();
         assert_eq!((head.method, head.transaction), (request.method(), 9));
         if head.kind == adkos_wire::Kind::Error {
@@ -421,4 +425,20 @@ fn an_anchor_records_an_epoch_that_never_goes_back() {
     }
     service.home();
     assert!(written(&mut service));
+}
+
+#[test]
+fn a_sealed_file_says_why_the_file_system_refused() {
+    for (error, told) in [
+        (Error::Device, Failure::Device),
+        (Error::Refused(Refused::Corrupt), Failure::Corrupt),
+        (Error::NotFound, Failure::NotFound),
+        (Error::Exists, Failure::Exists),
+        (Error::NotEmpty, Failure::NotEmpty),
+        (Error::Full, Failure::Full),
+        (Error::ReadOnly, Failure::Denied),
+        (Error::OtherHandle, Failure::MovedOn),
+    ] {
+        assert_eq!(crate::sealed::failure(error), told);
+    }
 }

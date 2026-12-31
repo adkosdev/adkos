@@ -41,6 +41,18 @@ pub(super) struct World {
 /// A header with the copy it goes in first, and the counter's value.
 type Answered = (Option<(u8, Vec<u8>)>, u64);
 
+/// What the files service does with the key of a disk to seal again.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum WithTheKey {
+    /// It asks for the reseal.
+    #[default]
+    Asks,
+    /// It asks, and closes its channel before the answer.
+    Leaves,
+    /// It asks to move the boot counter on instead.
+    Advances,
+}
+
 /// The files service and what it keeps on the disk.
 #[derive(Default)]
 pub(super) struct Disk {
@@ -49,6 +61,8 @@ pub(super) struct Disk {
     pub(super) copies: RefCell<Option<[Vec<u8>; 2]>>,
     /// The boot counter the volume recorded last.
     pub(super) epoch: Cell<u64>,
+    /// The boot counter's value that `users` is to answer.
+    expects: Cell<u64>,
     /// Whether it says that something was written since.
     pub(super) written: Cell<bool>,
     /// The epoch cannot be recorded.
@@ -60,6 +74,12 @@ pub(super) struct Disk {
     key: RefCell<Vec<u8>>,
     /// It cannot store a header it is given.
     pub(super) worn: Cell<bool>,
+    /// The header it is given next seals it again.
+    resealing: Cell<bool>,
+    /// It asks for the counter to move on without the header that seals it again.
+    pub(super) moves_on: Cell<bool>,
+    /// Its volume cannot record the boot counter.
+    pub(super) unwritable: Cell<bool>,
     /// It says that it stored a header it did not.
     pub(super) forgets: Cell<bool>,
     /// The headers it stored after the setup's.
@@ -68,6 +88,7 @@ pub(super) struct Disk {
     pub(super) cut: Cell<bool>,
     /// It closed its channel, so nothing answers it.
     pub(super) gone: Cell<bool>,
+    pub(super) with_the_key: Cell<WithTheKey>,
     /// There is no memory to lend.
     pub(super) full: Cell<bool>,
     /// It asks again to adopt the counter's value once it may.
@@ -154,6 +175,7 @@ impl Disk {
     }
 
     fn open(&self, answer: &volume::OpenResponse<'_>) {
+        self.resealing.set(false);
         assert_eq!(answer.key.0, &self.key.borrow()[..]);
         if self.header().generation() < self.lowest.get() {
             if let Some(header) = answer.header {
@@ -165,31 +187,61 @@ impl Disk {
             let [stored] = self.given(header.raw(), [answer.length]);
             (answer.place, stored)
         });
-        let next = answer.epoch.checked_add(1).unwrap();
-        let recorded = self.epoch.get();
-        if answer.epoch == 0 || answer.adopt || [answer.epoch, next].contains(&recorded) {
-            self.go_on(header, answer.epoch);
+        if answer.reseal {
+            assert!(header.is_none() && answer.epoch == 0);
+            let does = self.with_the_key.get();
+            self.gone.set(does == WithTheKey::Leaves);
+            self.ask(&if does == WithTheKey::Advances {
+                volume::Request::Advance(volume::AdvanceRequest::default())
+            } else {
+                volume::Request::Reseal(volume::ResealRequest::default())
+            });
         } else {
-            *self.held.borrow_mut() = Some((header, answer.epoch));
+            self.settle(header, answer.epoch, answer.adopt);
+        }
+    }
+
+    /// Goes on with the `header` to store and the counter's value `epoch`, or
+    /// asks whether it may adopt that value.
+    fn settle(&self, header: Option<(u8, Vec<u8>)>, epoch: u64, adopt: bool) {
+        let next = epoch.checked_add(1).unwrap();
+        let recorded = self.epoch.get();
+        if epoch == 0 || adopt || [epoch, next].contains(&recorded) {
+            self.go_on(header, epoch, adopt);
+        } else {
+            *self.held.borrow_mut() = Some((header, epoch));
             let adopt = volume::AdoptRequest::default();
             self.ask(&volume::Request::Adopt(adopt));
         }
     }
 
-    /// Stores `header` and records the epoch after the counter's value `epoch`.
-    fn go_on(&self, header: Option<(u8, Vec<u8>)>, epoch: u64) {
+    /// Stores `header` and records the epoch after the counter's value `epoch`,
+    /// which the volume first `adopts` if it was out of step.
+    fn go_on(&self, header: Option<(u8, Vec<u8>)>, epoch: u64, adopts: bool) {
         let mut kept = false;
         if let Some((place, stored)) = header {
-            kept = self.worn.get();
+            kept = self.worn.get() || (adopts && self.unwritable.get());
             if !kept {
                 self.store(usize::from(place), stored);
             }
         }
-        if epoch == 0 {
-            self.serving.set(true);
+        if adopts && !self.unwritable.get() {
+            self.epoch.set(epoch);
+        }
+        if self.unwritable.get() || (kept && self.resealing.get() && !self.moves_on.get()) {
+            let read = volume::OnlyReadRequest::default().with_kept(kept);
+            self.ask(&volume::Request::OnlyRead(read));
             return;
         }
-        self.epoch.set(epoch.checked_add(1).unwrap());
+        let next = if epoch == 0 {
+            0
+        } else {
+            epoch.checked_add(1).unwrap()
+        };
+        if next != 0 {
+            self.epoch.set(next);
+        }
+        self.expects.set(next);
         self.lowest.set(self.header().generation());
         let advance = volume::AdvanceRequest::default().with_kept(kept);
         self.ask(&volume::Request::Advance(advance));
@@ -304,6 +356,14 @@ impl Files for &Disk {
     fn items(&self) -> &Shelf {
         &self.items
     }
+
+    fn homes(&self) -> Result<Vec<String>, Failure> {
+        assert!(self.serving.get(), "listed before the disk opened");
+        let entries = self.entries.borrow();
+        let keys = entries.keys().filter_map(|path| path.strip_suffix("/key"));
+        let names = keys.filter_map(|path| path.strip_prefix("/users/"));
+        Ok(names.map(String::from).collect())
+    }
 }
 
 impl Client for &Disk {
@@ -322,18 +382,26 @@ impl Client for &Disk {
         match asked {
             volume::NEW => self.set_up(&wire::decode(body, handles, volume::SINCE).unwrap()),
             volume::OPEN => self.open(&wire::decode(body, handles, volume::SINCE).unwrap()),
+            volume::RESEAL => {
+                self.resealing.set(true);
+                let answer: volume::ResealResponse =
+                    wire::decode(body, handles, volume::SINCE).unwrap();
+                let [stored] = self.given(answer.header.raw(), [answer.length]);
+                self.settle(Some((answer.place, stored)), answer.epoch, answer.adopt);
+            }
             volume::ADOPT => {
                 if self.insists.get() {
                     self.ask(&volume::Request::Adopt(volume::AdoptRequest::default()));
                 } else {
                     let (header, epoch) = self.held.take().unwrap();
-                    self.go_on(header, epoch);
+                    self.go_on(header, epoch, true);
                 }
             }
+            volume::ONLY_READ => self.serving.set(true),
             _ => {
                 let answer: volume::AdvanceResponse =
                     wire::decode(body, handles, volume::SINCE).unwrap();
-                self.serving.set(answer.epoch == self.epoch.get());
+                self.serving.set(answer.epoch == self.expects.get());
             }
         }
         Ok(())
@@ -424,7 +492,7 @@ impl Storage for &Disk {
 }
 
 /// A sealed object: its secret and auth value, and what it opens to.
-struct Object {
+pub(super) struct Object {
     secret: [u8; SECRET],
     auth: Vec<u8>,
     hash: Hash,
@@ -458,7 +526,7 @@ pub(super) struct ChipState {
     /// The firmware measures into its SHA-384 bank too.
     pub(super) both_banks: bool,
     pub(super) capped: bool,
-    objects: Vec<Object>,
+    pub(super) objects: Vec<Object>,
     /// The auth value of each signing key, from number 1 on.
     pub(super) keys: Vec<Vec<u8>>,
     /// The number of the key Secure Boot runs under.

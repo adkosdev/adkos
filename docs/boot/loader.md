@@ -32,8 +32,16 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    keeps it on the screen for 60 seconds before it returns to the firmware,
    since many firmwares clear the screen at once with a message of their own
    (`Boot Failed`).
+   When a step hangs instead, on a disk that stops answering for example, the
+   firmware's watchdog timer restarts the machine: the loader gives 60 seconds to
+   the enrolment of keys, to what comes before the first base slot, to each slot
+   it tries and to what follows the verified images, in place of the five minutes
+   the firmware gives. It turns the timer off while an error is on the screen, and
+   before ExitBootServices, since some firmware leaves it running under the OS, so
+   a hang there restarts nothing ([Known debt](../debt/restarts-without-end.md)).
 3. It reads the optional `\adkos\cmdline` boot options and the firmware
-   clock (UEFI `GetTime`, local time on most PCs), and finds the SMBIOS
+   clock (UEFI `GetTime`, turned to UTC if the firmware says its time zone,
+   which most do not), and finds the SMBIOS
    entry point. The kernel names the machine from the manufacturer, product
    and version of the SMBIOS System Information structure
    (`adkos_acpi::smbios`, which checks the entry point's checksum and never
@@ -119,8 +127,13 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    never used. The kernel rejects implausible results and starts the timer at 100 Hz,
    or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
-   crate, which sleeps one second of its clock to prove interrupts work and
-   prints `sleeping 1000 ms` and `woke after <n> ms`.
+   crate, which goes on at once. A boot with `selftest` or `stress`
+   (see [boot options](#boot-options)) first sleeps one second of the clock
+   and prints `sleeping 1000 ms` and `woke after <n> ms`, so that a scenario
+   compares it with the host's; every boot shows that timer interrupts work,
+   since each CPU but the first counts as ready only after two of its own, the
+   first counts its own to wait for the others, and with a single CPU only they
+   take the spinning threads of the threads check off it.
    The kernel's clock, in milliseconds, reads the TSC at the rate the kernel
    chose, so it counts the time a CPU does not run, such as while a
    hypervisor runs other work; timer interrupts missed then are not replayed,
@@ -396,7 +409,7 @@ All addresses are virtual, inside the physical memory window, except `acpi_rsdp`
 | `acpi_rsdp` | Physical address of the ACPI RSDP, or 0 |
 | `base_slot` | Token of the base slot booted, or 0 (see [base slots](#base-slots-ab)) |
 | `smbios` | From version 7: physical address of the SMBIOS entry point, or 0 |
-| `clock` | From version 7: the firmware clock when the loader ran, or all zero when it gave none or a value out of range |
+| `clock` | From version 7: the firmware clock when the loader ran, in UTC if the firmware says its time zone, or all zero when it gave none or a value out of range |
 | `release` | From version 8: the key list version and security floor the loader enforced |
 | `secure_boot`, `event_log` | From version 9: the firmware's Secure Boot state and a copy of the TPM event log |
 | `loader` | From version 10: the loader the release signature covers |
@@ -406,6 +419,7 @@ All addresses are virtual, inside the physical memory window, except `acpi_rsdp`
 | `root_buses` | From version 14: the root buses of PCI segment 0, a bit each, from the bus range of each root bridge's `EFI_PCI_ROOT_BRIDGE_IO_PROTOCOL`; none, as when a root bridge gives no range or none gives bus 0, or an older version means unknown |
 | `random` | From version 15: 32 bytes of SHA-512 over the TPM's `GetRandom` and the firmware's `EFI_RNG_PROTOCOL`, 32 bytes each; zeros when neither gave any, and an older version means none. The kernel hashes them into its [pool](kernel.md#user-mode) and erases this copy |
 | `devicetree` | From version 16: the loader's copy of the flattened Devicetree blob the firmware lists in its UEFI configuration table, when it starts with the blob's magic and its size is between a header's and `MAX_DEVICETREE` (2 MiB); empty otherwise, and an older version means none. A kernel that reads the machine's description takes the ACPI tables where the firmware lists them, and the blob only where it does not; adkos keeps no Devicetree of its own for any machine |
+| `loader_started` | From version 17: what the CPU's counter read when the loader started, from which the kernel [times the boot](self-test.md); an older version means unknown |
 
 From version 6 the structure only grows at its end: a kernel accepts any
 version from 6 on and reads only the fields that version has (the loader
@@ -427,7 +441,8 @@ longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
 
 ## Boot options
 
-Space separated. Unknown options are reported and ignored. `fault=`,
+Space separated; an empty `\adkos\cmdline` is the same as none. Unknown options
+are reported and ignored. `fault=`,
 `stress` and `echo` are test options. `fault=` and `stress` are taken only
 in test mode, or in an image built with the kernel's `scenarios` feature, which only the boot
 scenarios and `cargo xtask run` build. Anywhere else the kernel ignores them
@@ -440,10 +455,12 @@ port, test mode included.
 
 | Option | Effect |
 |---|---|
-| `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow`, `fault=nmi-in-entry` | Raise that fault after boot, to check memory protection and exception reporting |
-| `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
+| `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow`, `fault=nmi-in-entry` | Raise that fault after boot, to check memory protection, exception reporting and, in the `scenarios` image, the restart that follows |
+| `stress` | Sleep a second to check the clock, and run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, in the `scenarios` image only, for the boot scenarios and `cargo xtask bench net` to test the network (see [Network](services.md#network)); without it no service listens on the network |
 | `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no `files` or `users` starts and no disk is served (see [Self-test](self-test.md#self-test)) |
+| `long=<minutes>` | With `selftest`, repeat its checks for that long (see [A long test](self-test.md#a-long-test)) |
+| `loop=<boots>` | With `selftest`, restart the machine until it has booted that many times (see [A run of boots](self-test.md#a-run-of-boots)) |
 
 Install mode is not a boot option: the loader reports in the boot information
 that the disk it booted a slot from has no data partition, the install image

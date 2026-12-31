@@ -1,22 +1,22 @@
 //! How the `users` service answers a message: the request in it, the wire form
 //! of each answer, and what becomes of an answer that nobody receives.
 //!
-//! Attack: `mutants user/src/account_answers.rs`
+//! Attack: `mutants user/src/account_answers.rs`, `fuzz serve_account`
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos_crypto::Secret;
 use adkos_protocols::account::Request;
-use adkos_wire::control::{Accepted, Session, Speaks};
-use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, Text, Wire, status};
+use adkos_wire::control::{Accepted, Session};
+use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, List, Text, Wire, status};
 
 use crate::account::{
-    self, ClaimResponse, ConfirmResponse, CreateResponse, DiskResponse, GetResponse,
-    PasswordResponse, RenewRecoveryResponse, ResealResponse, SetResponse, SetupResponse,
-    UnlockResponse,
+    self, ClaimResponse, ConfirmResponse, CreateResponse, DiskResponse, GetResponse, ListResponse,
+    NewDiskCodeResponse, PasswordResponse, RenewRecoveryResponse, ResealResponse, SetResponse,
+    SetupResponse, StartResponse, UnlockResponse,
 };
-use crate::client::{self, Client};
+use crate::client::{self, Asked, Client};
 use crate::{Error, refusal};
 
 type Failure = &'static str;
@@ -29,12 +29,22 @@ type Failure = &'static str;
 )]
 pub enum Answer {
     Done,
+    /// The disk is open; whether only to be read.
+    Opened {
+        only_read: bool,
+    },
     Pending(Secret<String>),
     Claimed(Secret<String>, u64),
     Session(u64),
     Data(Secret<Vec<u8>>),
     Sealed(u64),
-    Disk(account::Disk),
+    /// The state of the disk, and the keyboard layout it records.
+    Disk {
+        state: account::Disk,
+        keyboard: u16,
+    },
+    /// The name and the state of each account, and whether more follow.
+    Accounts(Vec<(String, account::State)>, bool),
     Setup {
         recovery: Secret<String>,
         secret: Secret<String>,
@@ -42,6 +52,7 @@ pub enum Answer {
     Confirmed(Secret<String>),
     Resealed(Secret<String>),
     Renewed(Secret<String>),
+    DiskCode(Secret<String>),
 }
 
 /// Answers one message with what `serve` answers its request; an error means
@@ -56,23 +67,24 @@ pub fn answer_message(
     if header.kind != Kind::Request {
         return Ok(());
     }
-    let levels = Speaks::levels(account::SINCE, account::SINCE);
+    let levels = account::speaks::<{ account::SINCE }>();
     let level = match session.accept(header.method, body, levels) {
         Accepted::Serve(level) => level,
+        Accepted::Hello(_) if header.transaction == 0 => return Ok(()),
         Accepted::Hello(agreed) => {
-            return send(client, header, agreed.as_ref().map_err(|code| *code));
+            return send(client, (header, 0), agreed.as_ref().map_err(|code| *code));
         }
     };
     let answer = match Request::decode(header, body, &[], level) {
         Ok(request) => serve(&request),
         Err(_) if header.transaction == 0 => return Ok(()),
-        Err(wire::Error::Method) => return fail(client, header, status::UNKNOWN_METHOD),
-        Err(_) => return fail(client, header, status::BAD_MESSAGE),
+        Err(wire::Error::Method) => return fail(client, (header, level), status::UNKNOWN_METHOD),
+        Err(_) => return fail(client, (header, level), status::BAD_MESSAGE),
     };
     let sent = if header.transaction == 0 {
         Ok(false)
     } else {
-        reply(client, header, &answer).map(|()| true)
+        reply(client, (header, level), &answer).map(|()| true)
     };
     if let Ok(Answer::Claimed(_, session) | Answer::Session(session)) = answer
         && sent != Ok(true)
@@ -85,7 +97,7 @@ pub fn answer_message(
 /// Sends `answer` to `request` in its wire form; of a failure, only its code.
 fn reply(
     client: &impl Client,
-    request: &Header,
+    request: Asked<'_>,
     answer: &Result<Answer, Failure>,
 ) -> Result<(), Error> {
     let answer = match answer {
@@ -94,6 +106,10 @@ fn reply(
     };
     match answer {
         Answer::Done => send(client, request, Ok(&PasswordResponse::default())),
+        Answer::Opened { only_read } => {
+            let response = StartResponse::default().with_only_read(*only_read);
+            send(client, request, Ok(&response))
+        }
         Answer::Pending(code) => {
             let response = CreateResponse::default().with_code(Text(code.expose()));
             send(client, request, Ok(&response))
@@ -120,11 +136,26 @@ fn reply(
                 Ok(&SetResponse::default().with_sealed(sealed)),
             )
         }
-        Answer::Disk(state) => send(
+        Answer::Disk { state, keyboard } => send(
             client,
             request,
-            Ok(&DiskResponse::default().with_state(*state)),
+            Ok(&DiskResponse::default()
+                .with_state(*state)
+                .with_keyboard(*keyboard)),
         ),
+        Answer::Accounts(accounts, more) => {
+            let mut listed = List::default();
+            for (name, state) in accounts {
+                let account = account::Account::default()
+                    .with_name(Text(name))
+                    .with_state(*state);
+                listed.push(account).map_err(|_| Error::BadCall)?;
+            }
+            let response = ListResponse::default()
+                .with_accounts(listed)
+                .with_more(*more);
+            send(client, request, Ok(&response))
+        }
         Answer::Setup { recovery, secret } => {
             let response = SetupResponse::default()
                 .with_recovery(Text(recovery.expose()))
@@ -133,6 +164,10 @@ fn reply(
         }
         Answer::Confirmed(code) => {
             let response = ConfirmResponse::default().with_account(Text(code.expose()));
+            send(client, request, Ok(&response))
+        }
+        Answer::DiskCode(code) => {
+            let response = NewDiskCodeResponse::default().with_recovery(Text(code.expose()));
             send(client, request, Ok(&response))
         }
         Answer::Resealed(secret) => {
@@ -146,16 +181,16 @@ fn reply(
     }
 }
 
-fn fail(client: &impl Client, request: &Header, code: u32) -> Result<(), Error> {
+fn fail(client: &impl Client, request: Asked<'_>, code: u32) -> Result<(), Error> {
     send::<u32>(client, request, Err(code))
 }
 
 fn send<'a, T: Wire<'a>>(
     client: &impl Client,
-    request: &Header,
+    (request, level): Asked<'_>,
     result: Result<&T, u32>,
 ) -> Result<(), Error> {
-    client::answer(client, request, result, account::SINCE)
+    client::answer(client, request, result, level)
 }
 
 #[cfg(test)]

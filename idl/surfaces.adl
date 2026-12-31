@@ -41,7 +41,7 @@ protocol surfaces = 56 @since(0) {
     /// Opens a window, which is seen once it has a picture. The base puts it
     /// where the person or their launcher wants it, and does not say where. The
     /// title is shown beside the name of the program, never alone.
-    @1 open(title: string<MAX_TITLE>) -> (surface: handle<surface>) ! Failure;
+    @1 open(title: string<MAX_TITLE> @text) -> (surface: handle<surface>) ! Failure;
     /// The formats that a picture may have, the ones that cost least first, from
     /// the `from`th on, and whether more follow. Among them always are
     /// `XRGB8888` and `ARGB8888` in rows, with the modifier 0, for a program that

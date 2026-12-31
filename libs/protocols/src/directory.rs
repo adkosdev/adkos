@@ -4,8 +4,7 @@
 //! from here, as `notes/today.txt`, and one that is empty, begins with `/` or
 //! has a part that is empty, `.` or `..` is a `bad_name`, as is a new name that the
 //! file system does not take. There are no links, so a path never leads
-//! elsewhere. `docs/files.md` says how `std` uses this. It takes the place of
-//! `file`, which programs use until this is served.
+//! elsewhere. `docs/files.md` says how `std` uses this.
 //!
 //! The channel is for the directory itself, not for its path: it stays when that
 //! one is moved, and tells `gone` once it is removed. The files that a user's own
@@ -32,6 +31,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 53;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_PATH: usize = 512;
 
@@ -258,7 +266,7 @@ impl How {
     pub const EMPTY: Self = Self(4);
     /// Fails with `busy` if it is open, and nobody else opens it until all
     /// the channels that come from this one closed or the file is removed.
-    /// Needs `write`.
+    /// Those lent from a file made aside do not count. Needs `write`.
     pub const ALONE: Self = Self(8);
     /// Opens a new empty file to put in its place, as `aside` of
     /// `open_file` does. Needs `write`, and goes with `make` and `fresh`
@@ -385,6 +393,7 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+/// A file, to `read`, `write` or both; other `rights` are a `bad_value`.
 ///
 /// Fails with [`Failure`].
 pub const OPEN: u32 = 1;
@@ -393,6 +402,8 @@ pub const OPEN: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct OpenRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
     pub how: How,
     pub rights: Rights,
@@ -469,7 +480,8 @@ impl wire::Wire<'_> for OpenResponse {
 
 /// A channel to a directory below, or to this same one if the path is empty.
 /// `most` channels may come from it at once, set apart from those of this
-/// one; if absent, they count for this one.
+/// one; if absent, they count for this one, and the service lets only a
+/// part of what it has come from it.
 ///
 /// Fails with [`Failure`].
 pub const ENTER: u32 = 2;
@@ -478,6 +490,8 @@ pub const ENTER: u32 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct EnterRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
     pub rights: Rights,
     pub most: Option<u32>,
@@ -555,7 +569,8 @@ impl wire::Wire<'_> for EnterResponse {
 /// What comes after a name that was told, there or not any more, or from the
 /// first if it is empty, and whether more follows. The order is the service's
 /// own and never changes, so what is there all the time is told once,
-/// whatever changes meanwhile.
+/// whatever changes meanwhile. What is damaged is told as an empty file that
+/// never changed, and a file that a user's own key protects as any other.
 ///
 /// Fails with [`Failure`].
 pub const LIST: u32 = 3;
@@ -637,6 +652,8 @@ pub const ABOUT: u32 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct AboutRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
 }
 
@@ -710,6 +727,8 @@ pub const MAKE: u32 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct MakeRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
 }
 
@@ -752,6 +771,8 @@ pub const REMOVE: u32 = 6;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RemoveRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
     pub kind: Kind,
 }
@@ -795,7 +816,8 @@ pub struct RemoveResponse;
 wire::empty!(RemoveResponse);
 
 /// Moves a file or a directory below this one. A file takes the place of
-/// another if `replace`, which is then removed; else it tells `exists`.
+/// another if `replace`, which is then removed; else it tells `exists`. A
+/// directory into itself is a `bad_name`.
 ///
 /// Fails with [`Failure`].
 pub const MOVE_TO: u32 = 7;
@@ -804,7 +826,11 @@ pub const MOVE_TO: u32 = 7;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct MoveToRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub to: wire::Text<'a, MAX_PATH>,
     pub replace: bool,
 }

@@ -1,6 +1,6 @@
 # Windows and what they show
 
-Four protocols, defined and not served yet. Until they are, a program shows text
+Six protocols, defined and not served yet. Until they are, a program shows text
 ([the terminal](terminal.md)).
 
 - [`surfaces`](../idl/surfaces.adl): where a program opens windows, and how the
@@ -8,6 +8,8 @@ Four protocols, defined and not served yet. Until they are, a program shows text
 - [`surface`](../idl/surface.adl): one window, or a part or a menu of one.
 - [`window_input`](../idl/window_input.adl): what the person does on it.
 - [`pointer`](../idl/pointer.adl): how the pointer looks on it, and holding it.
+- [`transfer`](../idl/transfer.adl): copying, pasting and dragging, with
+  [`offer`](../idl/offer.adl) for what was pasted or dropped.
 
 The compositor of the base serves them ([capsules](capsules.md#compositor-and-input)).
 A program draws by itself or with a graphics card, in memory that it lends, and
@@ -43,7 +45,43 @@ then the compositor scales what there is.
 
 An input method and an aid are programs too, which the person allowed. They get
 nothing of a field that is `secret`, but that there is one, unless the person
-allowed that one for secrets, such as who types with the voice alone.
+allowed that one for secrets, such as who types with the voice alone. What an aid
+is told of a window is in [accessibility](accessibility.md).
+
+## Copying, pasting and dragging
+
+What is copied is kept by the base, and goes to another program only by an act of
+the person:
+
+- **To paste**, the person gives the command for it, by their keys, a menu of the
+  base, the voice or an aid, or says yes to the base when a program asks, as after
+  its own button. So no program reads what was copied behind the back of the person,
+  nor learns that there is any. The command is good for what there was then, and
+  not for what is copied later.
+- **To copy**, they act on the window first. A page in the background cannot put
+  something else in place of what they copied, and if the one in front does so
+  without a command to copy, the base shows it.
+- **What is dragged over a window** is told to it only as the kinds that it said it
+  takes. It gets the thing once dropped.
+- **Files go as files, not as paths**: who gets one may read that one and nothing
+  beside it. It may change it only if the person asked for a link, by the key for
+  that or when the base asks them, as when they drop it on an editor.
+- **A password** is marked as `secret`: it stays in no history and is forgotten soon.
+- **What can be dragged can also be copied or cut, and where it can be dropped it
+  can be pasted.** That is up to each program, for who cannot drag.
+- **To move between two programs is to copy and remove.** Within one program, as in
+  another folder of a file manager, it tells its own by `own` and moves it.
+- **Neither side learns who the other is.** The one that had it is told only that it
+  was moved, or how a drag ended.
+
+What comes from another program is not to be trusted: a form may hold anything,
+whatever kind it says that it is. So that any two understand each other, text is
+always given also as `text/plain;charset=utf-8` with lines that end in LF, formatted
+text also as `text/html;charset=utf-8`, and a picture also as `image/png`.
+
+"Just acted" means here, and for a [menu](../idl/surface.adl), that in the last five
+seconds the person pressed a key or a button, lifted a finger or gave a command
+there. To move the pointer or to scroll is not enough.
 
 ## What the base keeps to itself
 
@@ -61,7 +99,7 @@ A window can look like anything, also like a question of the base. So:
   focus moves and the person did not choose where, as when a window closes, what
   is typed goes to nobody until they stop for a moment or choose. To the one that
   they chose it goes at once.
-- What is pressed or touched goes to nothing that was not seen at that place for a
+- What is pressed, touched or dropped goes to nothing that was not seen at that place for a
   moment, whether it is new or what was over it went away.
 - Some keys never reach a program: those for the base, for locking the screen and
   for letting go of a pointer that is held.
@@ -91,6 +129,10 @@ with tests when they are served.
 | Frames of a surface that wait to be shown | 8 | `full` |
 | Channels of `surfaces` lent and not closed, of all that come from one | 16 | `full` |
 | Pixels on a side of a picture or a place | 16,384 | `unsupported` |
+| Forms of what is copied or dragged | 32 | `full` |
+| Files of it | 1,024 | `full` |
+| Bytes of all its forms, the best first | 64 MiB, or 1 MiB if it is `secret` | Those past it are left out |
+| Channels of `offer` of a program | 16 | `full` |
 | What was done on a window and waits | 256 | Moves are joined, as without `every`; then the oldest are dropped, and `lost` tells it |
 
 Pictures are in the memory of the program, so the compositor keeps none for it.
@@ -120,6 +162,7 @@ and what the screen cannot show is brought within what it can:
 | `CursorMoved`, `CursorLeft`, `MouseInput`, `MouseWheel` | `moved`, `left`, `press`, `scroll` |
 | `Touch`, `PinchGesture`, `RotationGesture` | `touch`, `pinch` |
 | `DeviceEvent::MouseMotion`, `set_cursor_grab(Locked)` | `pushed`, `hold` |
+| `DroppedFile`, `HoveredFile`, and the crate `arboard` | `dropped`, `over`; `copy`, `paste` |
 | `set_cursor`, `drag_window`, `drag_resize_window` | `look`, `drag` |
 | `outer_position`, `available_monitors`, `set_outer_position` | Not supported, as the program does not know |
 
@@ -135,15 +178,16 @@ and what the screen cannot show is brought within what it can:
 A bridge for the windows of a virtual machine finds here what Wayland has in
 `subsurface`, `viewporter`, `fractional-scale`, `linux-dmabuf`,
 `linux-drm-syncobj`, `presentation-time`, `commit-timing`, `fifo`,
-`tearing-control`, `relative-pointer`, the lock of `pointer-constraints` and `text-input`,
+`tearing-control`, `relative-pointer`, the lock of `pointer-constraints`, `data-device` and `text-input`,
 and most of `xdg-shell` and `color-management`.
 
 ## Left open
 
 Until these protocols are served they may still change. They lack:
 
-- Game controllers. Copying, pasting and dragging between programs. What a
-  program tells an aid of its window, such as a reader for one who does not see.
+- Game controllers.
+- How the base knows that a file it was lent to copy is of its own service of files.
+  A history of what was copied. Pasting what is selected with the middle button.
 - Keeping the pointer inside a window without holding it still, and what each key
   of the keyboard types, before it is pressed.
 - What an input method and a keyboard on the screen get from the base.

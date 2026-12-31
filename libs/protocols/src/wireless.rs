@@ -29,6 +29,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 33;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const ADDRESS: usize = 6;
 
@@ -654,6 +663,8 @@ pub struct ScanRequest<'a> {
     pub channels: wire::List<u16, MAX_SCANNED>,
     pub dwell: u16,
     pub ask: bool,
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Bytes<'a, MAX_NAME>,
 }
 
@@ -908,6 +919,8 @@ pub const JOIN: u32 = 10;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct JoinRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Bytes<'a, MAX_NAME>,
     pub elements: wire::Bytes<'a, MAX_ABILITIES>,
 }

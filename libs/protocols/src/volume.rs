@@ -27,6 +27,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 9;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const KEY: usize = 64;
 
@@ -178,7 +187,9 @@ impl<'a> wire::Wire<'a> for NewResponse<'a> {
 /// of `length` bytes, `files` stores that header in the copy at `place`,
 /// 0 or 1, and then in the other: `users` answers one after it changed
 /// the header, or when the copies differ. With `adopt` the TPM's boot
-/// counter is new and the volume takes `epoch` as its own.
+/// counter is new and the volume takes `epoch` as its own. With `reseal`
+/// only the key counts: the person had the disk sealed again, which `users`
+/// does once `files` asks `reseal`.
 ///
 /// Fails with [`Failure`].
 pub const OPEN: u32 = 2;
@@ -252,6 +263,7 @@ pub struct OpenResponse<'a> {
     pub length: u32,
     pub place: u8,
     pub adopt: bool,
+    pub reseal: bool,
 }
 
 impl<'a> OpenResponse<'a> {
@@ -296,6 +308,13 @@ impl<'a> OpenResponse<'a> {
         self.adopt = adopt;
         self
     }
+
+    /// Sets `reseal`.
+    #[must_use]
+    pub const fn with_reseal(mut self, reseal: bool) -> Self {
+        self.reseal = reseal;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for OpenResponse<'a> {
@@ -306,6 +325,7 @@ impl<'a> wire::Wire<'a> for OpenResponse<'a> {
         wire::Wire::encode(&self.length, encoder)?;
         wire::Wire::encode(&self.place, encoder)?;
         wire::Wire::encode(&self.adopt, encoder)?;
+        wire::Wire::encode(&self.reseal, encoder)?;
         Ok(())
     }
 
@@ -317,14 +337,16 @@ impl<'a> wire::Wire<'a> for OpenResponse<'a> {
             length: wire::Wire::decode(decoder)?,
             place: wire::Wire::decode(decoder)?,
             adopt: wire::Wire::decode(decoder)?,
+            reseal: wire::Wire::decode(decoder)?,
         })
     }
 }
 
 /// Moves the boot counter on, once the opened volume records the next
-/// epoch, and answers its new value. With `kept` the disk refused the
-/// header `open` answered and may hold only the one before: `users` then
-/// counts on nothing the new one changed, or refuses.
+/// epoch, and answers its new value, or 0 when it is not checked.
+/// With `kept` the disk refused the header `open` answered and may hold
+/// only the one before: `users` then counts on nothing the new one
+/// changed, or refuses.
 ///
 /// Fails with [`Failure`].
 pub const ADVANCE: u32 = 3;
@@ -410,6 +432,138 @@ pub struct AdoptResponse;
 
 wire::empty!(AdoptResponse);
 
+/// Seals the disk again, once `files` mounted the volume and found that its
+/// header is not older than the volume takes: until then `users` changes
+/// nothing in the TPM, but for a boot counter that is missing, which it may
+/// define. Answers what `open` left out, with the same meaning.
+///
+/// Fails with [`Failure`].
+pub const RESEAL: u32 = 5;
+
+/// The request of [`RESEAL`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ResealRequest;
+
+wire::empty!(ResealRequest);
+
+/// The response to [`RESEAL`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ResealResponse {
+    pub epoch: u64,
+    pub header: wire::Handle<wire::kind::Memory>,
+    pub length: u32,
+    pub place: u8,
+    pub adopt: bool,
+}
+
+impl ResealResponse {
+    /// Sets `epoch`.
+    #[must_use]
+    pub const fn with_epoch(mut self, epoch: u64) -> Self {
+        self.epoch = epoch;
+        self
+    }
+
+    /// Sets `header`.
+    #[must_use]
+    pub const fn with_header(mut self, header: wire::Handle<wire::kind::Memory>) -> Self {
+        self.header = header;
+        self
+    }
+
+    /// Sets `length`.
+    #[must_use]
+    pub const fn with_length(mut self, length: u32) -> Self {
+        self.length = length;
+        self
+    }
+
+    /// Sets `place`.
+    #[must_use]
+    pub const fn with_place(mut self, place: u8) -> Self {
+        self.place = place;
+        self
+    }
+
+    /// Sets `adopt`.
+    #[must_use]
+    pub const fn with_adopt(mut self, adopt: bool) -> Self {
+        self.adopt = adopt;
+        self
+    }
+}
+
+impl wire::Wire<'_> for ResealResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.epoch, encoder)?;
+        wire::Wire::encode(&self.header, encoder)?;
+        wire::Wire::encode(&self.length, encoder)?;
+        wire::Wire::encode(&self.place, encoder)?;
+        wire::Wire::encode(&self.adopt, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            epoch: wire::Wire::decode(decoder)?,
+            header: wire::Wire::decode(decoder)?,
+            length: wire::Wire::decode(decoder)?,
+            place: wire::Wire::decode(decoder)?,
+            adopt: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// Asks whether the opened volume may be served to be read only, since it
+/// cannot record this boot, as when the disk refuses writes or a newer
+/// release changed the volume, or the disk refuses the header it is sealed
+/// again with. `users` answers once the person at the shell
+/// typed the disk's recovery code, at once when the boot counter is not
+/// checked, and then opens accounts to be read. The counter does not move, and `files` writes nothing more in the volume
+/// until the next boot. With `kept` the disk refused the header it was
+/// answered, or was not given it.
+///
+/// Fails with [`Failure`].
+pub const ONLY_READ: u32 = 6;
+
+/// The request of [`ONLY_READ`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct OnlyReadRequest {
+    pub kept: bool,
+}
+
+impl OnlyReadRequest {
+    /// Sets `kept`.
+    #[must_use]
+    pub const fn with_kept(mut self, kept: bool) -> Self {
+        self.kept = kept;
+        self
+    }
+}
+
+impl wire::Wire<'_> for OnlyReadRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.kept, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            kept: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`ONLY_READ`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct OnlyReadResponse;
+
+wire::empty!(OnlyReadResponse);
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -418,6 +572,8 @@ pub enum Request {
     Open(OpenRequest),
     Advance(AdvanceRequest),
     Adopt(AdoptRequest),
+    Reseal(ResealRequest),
+    OnlyRead(OnlyReadRequest),
 }
 
 impl Request {
@@ -429,6 +585,8 @@ impl Request {
             Self::Open(_) => OPEN,
             Self::Advance(_) => ADVANCE,
             Self::Adopt(_) => ADOPT,
+            Self::Reseal(_) => RESEAL,
+            Self::OnlyRead(_) => ONLY_READ,
         }
     }
 
@@ -447,6 +605,8 @@ impl Request {
             OPEN => wire::decode(body, handles, level).map(Self::Open),
             ADVANCE => wire::decode(body, handles, level).map(Self::Advance),
             ADOPT => wire::decode(body, handles, level).map(Self::Adopt),
+            RESEAL => wire::decode(body, handles, level).map(Self::Reseal),
+            ONLY_READ => wire::decode(body, handles, level).map(Self::OnlyRead),
             _ => Err(wire::Error::Method),
         }
     }
@@ -470,6 +630,8 @@ impl Request {
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
             Self::Advance(body) => wire::message(header, body, level, bytes, handles),
             Self::Adopt(body) => wire::message(header, body, level, bytes, handles),
+            Self::Reseal(body) => wire::message(header, body, level, bytes, handles),
+            Self::OnlyRead(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -500,6 +662,12 @@ pub fn reply_again(
         ADOPT => {
             wire::arbitrary::reply_again::<AdoptResponse>(header, body, handles, level, bytes, sent)
         }
+        RESEAL => wire::arbitrary::reply_again::<ResealResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        ONLY_READ => wire::arbitrary::reply_again::<OnlyReadResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -535,6 +703,10 @@ mod tests {
             round_trip!(AdvanceResponse::default(), level);
             round_trip!(AdoptRequest, level);
             round_trip!(AdoptResponse, level);
+            round_trip!(ResealRequest, level);
+            round_trip!(ResealResponse::default(), level);
+            round_trip!(OnlyReadRequest::default(), level);
+            round_trip!(OnlyReadResponse, level);
         }
     }
 
@@ -554,6 +726,8 @@ mod tests {
             Request::Open(OpenRequest::default()),
             Request::Advance(AdvanceRequest::default()),
             Request::Adopt(AdoptRequest),
+            Request::Reseal(ResealRequest),
+            Request::OnlyRead(OnlyReadRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -612,7 +786,8 @@ mod tests {
                 .with_header(<Option<wire::Handle<wire::kind::Memory>>>::default())
                 .with_length(<u32>::default())
                 .with_place(<u8>::default())
-                .with_adopt(<bool>::default()),
+                .with_adopt(<bool>::default())
+                .with_reseal(<bool>::default()),
             OpenResponse::default()
         );
         assert_eq!(
@@ -622,6 +797,19 @@ mod tests {
         assert_eq!(
             AdvanceResponse::default().with_epoch(<u64>::default()),
             AdvanceResponse::default()
+        );
+        assert_eq!(
+            ResealResponse::default()
+                .with_epoch(<u64>::default())
+                .with_header(<wire::Handle<wire::kind::Memory>>::default())
+                .with_length(<u32>::default())
+                .with_place(<u8>::default())
+                .with_adopt(<bool>::default()),
+            ResealResponse::default()
+        );
+        assert_eq!(
+            OnlyReadRequest::default().with_kept(<bool>::default()),
+            OnlyReadRequest::default()
         );
     }
 }
@@ -676,5 +864,29 @@ mod proofs {
     #[kani::unwind(34)]
     fn adopt_response() {
         wire::decodes_back!(AdoptResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn reseal_request() {
+        wire::decodes_back!(ResealRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn reseal_response() {
+        wire::decodes_back!(ResealResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn only_read_request() {
+        wire::decodes_back!(OnlyReadRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn only_read_response() {
+        wire::decodes_back!(OnlyReadResponse, 32);
     }
 }

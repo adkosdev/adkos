@@ -1,0 +1,4 @@
+cpus=2 online=1 memory=224 cpu=qemu64 flush-cuts=b4133692fb1847a0
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine that draws power cuts at places of a run of
+file changes.

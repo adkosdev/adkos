@@ -1,4 +1,4 @@
-/// How the shell installs adkos on a disk: `install` serves it in install
+/// How the shell installs adkos on a disk or erases one: `install` serves it in install
 /// mode ([installer](../docs/installer.md)).
 ///
 /// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
@@ -14,7 +14,7 @@ protocol install = 18 @since(0) {
     enum Failure : u32 {
         /// No disk attached has that name.
         not_found = 1,
-        /// The install image's own disk, which it cannot install on.
+        /// The install image's own disk, which it neither installs on nor erases.
         own = 2,
         /// The confirmation is not what names the disk.
         unconfirmed = 3,
@@ -24,8 +24,22 @@ protocol install = 18 @since(0) {
         alike = 4,
         /// The disk cannot hold the partitions.
         too_small = 5,
-        /// A read or write failed, or installing is not built yet.
+        /// A read or write failed.
         failed = 6,
+        /// No disk attached, or more than one, holds the install image that
+        /// booted, so none is written: it could be the image's own.
+        no_image = 7,
+    }
+
+    /// What a disk to erase holds.
+    enum Contents : u8 {
+        /// No volume: its table lists none.
+        none = 1,
+        /// A volume, or what may be one but cannot be read.
+        volume = 2,
+        /// It has no table that can be read, or not both copies of it, so it
+        /// may hold a volume that `erase` does not find.
+        unlisted = 3,
     }
 
     /// How the installed machine guards device memory
@@ -74,6 +88,17 @@ protocol install = 18 @since(0) {
     /// no confirmation, but still refuses a disk it would refuse as `alike`.
     /// Either way it answers the partitions it writes. The disk keeps
     /// `mode` for good.
-    @2 install(name: string<MAX_NAME>, confirmation: string<MODEL>, dry: bool, mode: Mode)
+    @2 install(name: string<MAX_NAME> @name, confirmation: string<MODEL> @text, dry: bool, mode: Mode)
         -> (partitions: vec<Partition, PARTITIONS>) ! Failure;
+    /// Erases the disk `name`, once `confirmation` is what names it, as for
+    /// `install`: zeroes both copies of the header of every volume that its
+    /// table lists or that takes the whole disk, without which no password or
+    /// code opens the volume, and then writes an empty partition table. The
+    /// rest of the disk keeps what was written on it. With `dry` it writes
+    /// nothing and needs no confirmation, but still refuses a disk it would
+    /// refuse. Either way it answers what the disk held before; an
+    /// `unlisted` one may still hold it. `failed`
+    /// leaves a disk to erase again.
+    @3 erase(name: string<MAX_NAME> @name, confirmation: string<MODEL> @text, dry: bool)
+        -> (held: Contents) ! Failure;
 }

@@ -20,7 +20,7 @@ use crate::chip::Chip;
 use crate::volume;
 
 /// What the end of the recovery code typed back is not.
-const WRONG_CODE: Failure = "wrong code";
+pub(super) const WRONG_CODE: Failure = "wrong code";
 
 /// A disk that waits for its first setup: the request of `files` for the
 /// volume of a partition of `partition` bytes, and that volume once it is
@@ -58,8 +58,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         if !server && !valid(name) {
             return Err("bad name");
         }
-        if !server && !super::is_password(password) {
-            return Err("weak password");
+        if !server {
+            super::check_password(password, self.tpm.is_some())?;
         }
         let made = self.server_secret(server).and_then(|secret| {
             let pin = secret.as_ref().map_or(password, |secret| secret.expose());
@@ -175,7 +175,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
 }
 
 /// Whether `typed` is the last group of `code`, in either case.
-fn is_end(typed: &str, code: &str) -> bool {
+pub(super) fn is_end(typed: &str, code: &str) -> bool {
     code.rsplit('-')
         .next()
         .is_some_and(|end| end.eq_ignore_ascii_case(typed))

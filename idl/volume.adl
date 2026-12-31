@@ -26,13 +26,16 @@ protocol volume = 9 @since(0) {
     /// of `length` bytes, `files` stores that header in the copy at `place`,
     /// 0 or 1, and then in the other: `users` answers one after it changed
     /// the header, or when the copies differ. With `adopt` the TPM's boot
-    /// counter is new and the volume takes `epoch` as its own.
+    /// counter is new and the volume takes `epoch` as its own. With `reseal`
+    /// only the key counts: the person had the disk sealed again, which `users`
+    /// does once `files` asks `reseal`.
     @2 open(partition: u64, copies: handle<memory>, first: u32, second: u32)
-        -> (key: bytes<KEY>, epoch: u64, header: handle<memory>?, length: u32, place: u8, adopt: bool) ! Failure;
+        -> (key: bytes<KEY>, epoch: u64, header: handle<memory>?, length: u32, place: u8, adopt: bool, reseal: bool) ! Failure;
     /// Moves the boot counter on, once the opened volume records the next
-    /// epoch, and answers its new value. With `kept` the disk refused the
-    /// header `open` answered and may hold only the one before: `users` then
-    /// counts on nothing the new one changed, or refuses.
+    /// epoch, and answers its new value, or 0 when it is not checked.
+    /// With `kept` the disk refused the header `open` answered and may hold
+    /// only the one before: `users` then counts on nothing the new one
+    /// changed, or refuses.
     @3 advance(kept: bool) -> (epoch: u64) ! Failure;
     /// Asks whether the opened volume may take the boot counter's value
     /// although it is out of step with it: an older copy of the disk, one that
@@ -40,4 +43,19 @@ protocol volume = 9 @since(0) {
     /// answers once the person at the shell typed the disk's recovery code.
     /// Until then `files` records no epoch and stores no header.
     @4 adopt() -> () ! Failure;
+    /// Seals the disk again, once `files` mounted the volume and found that its
+    /// header is not older than the volume takes: until then `users` changes
+    /// nothing in the TPM, but for a boot counter that is missing, which it may
+    /// define. Answers what `open` left out, with the same meaning.
+    @5 reseal()
+        -> (epoch: u64, header: handle<memory>, length: u32, place: u8, adopt: bool) ! Failure;
+    /// Asks whether the opened volume may be served to be read only, since it
+    /// cannot record this boot, as when the disk refuses writes or a newer
+    /// release changed the volume, or the disk refuses the header it is sealed
+    /// again with. `users` answers once the person at the shell
+    /// typed the disk's recovery code, at once when the boot counter is not
+    /// checked, and then opens accounts to be read. The counter does not move, and `files` writes nothing more in the volume
+    /// until the next boot. With `kept` the disk refused the header it was
+    /// answered, or was not given it.
+    @6 only_read(kept: bool) -> () ! Failure;
 }

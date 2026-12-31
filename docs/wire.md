@@ -6,12 +6,12 @@ Every system protocol is described once, in an `.adl` file under `idl/`, and
 language that reads and writes these bytes can talk to the system, without
 Rust and without a runtime of ours.
 
-`echo`, `file`, `sealed`, `account`, `volume`, `install`, `screen`, `input`,
+`echo`, `directory`, `open_file`, `program`, `sealed`, `account`, `volume`, `install`, `screen`, `input`,
 `socket`, `block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format, and every protocol served today runs on it. The
 others (`device`, the buses, the unserved device classes, `health`, `firmware`,
-`terminal`, `launch`, `program`, `byte_stream`, `internet` and its
-sockets, `directory`, `open_file`, `time`, `surfaces`, `surface`, `window_input` and `pointer`) are defined in the IDL and are served on it when their servers come.
+`terminal`, `launch`, `byte_stream`, `internet` and its
+sockets, `time`, `surfaces`, `surface`, `window_input`, `pointer`, `accessibility`, `transfer` and `offer`) are defined in the IDL and are served on it when their servers come.
 
 ## Messages
 
@@ -99,9 +99,29 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   `adkos_wire::control::Session`, which the `adkos` library's
   `protocol::accept` uses with the `Speaks` (levels and name) of the
   server.
+- **Security floor.** A level kept for old clients also keeps its old
+  mistakes, so a client could ask for one on purpose. When a level turns out
+  unsafe, `@floor(N)` after the `@since` of the protocol raises the lowest one
+  that servers answer: a `hello` that reaches no higher gets `0xFFFF_0002`,
+  and so does any request of a client that sent none, if the first level is
+  below the floor. A server takes its floor from the generated
+  `speaks::<HIGHEST>()`, with the highest level it knows. That does not
+  compile while the server knows none above the floor, and `Request::decode`
+  refuses a lower level by itself.
 - **Layout by level.** Fields are only ever added at the end of a struct or a
-  parameter list, with a higher `@since`. At level L a field from a later
-  level is left out when encoding and takes its default value when decoding.
+  parameter list, with a higher `@since`, and then `@restricts` or
+  `@droppable`, which the generator demands. At level L a field from a later
+  level takes its default value when decoding, so that value must mean what
+  messages meant without the field. A handle has no such value, so it is added
+  as optional. When encoding, one that is `@droppable` is left out. One that
+  `@restricts`, such as `read_only`, must be optional: `None` says that the
+  sender asks for no such limit, and any other value, `false` and `0` included,
+  is refused with `Level` where it cannot be sent, so nobody widens it unseen.
+  Only a request can restrict: the handles that an answer or an event brings
+  hold their own rights, and one that could not be sent would leave its caller
+  waiting. The level is all this checks: a service that decodes a message and
+  builds another names every field it knows, and offers no level whose fields
+  it does not handle.
   Values, bits, variants and methods from a later level are refused at L.
 - **Deprecation.** A method, event, field, value, bit or variant marked
   `@deprecated(N)` or `@deprecated(N, other)`, before or after its
@@ -146,11 +166,11 @@ protocol file = 5 @since(0) {
         name: string<MAX_NAME>;
         kind: Kind;
         size: u64;
-        modified: u64 @since(3);
+        modified: u64 @since(3) @droppable;
     }
 
     union Where {
-        @1 path: string<MAX_NAME>;
+        @1 path: string<MAX_NAME> @name;
         @2 handle: handle<file>;
     }
 
@@ -161,6 +181,14 @@ protocol file = 5 @since(0) {
     @3 event changed(name: string<MAX_NAME>);
 }
 ```
+
+A service that looks a name up with its own reach, not its client's, lends the
+client that reach. So every string that a request brings says, right after its
+type, `@name` when the server looks something up by it, and `@text` when it
+only keeps, shows or compares it; the generator refuses one that says neither.
+A name in `bytes` may say `@name` too. A name is looked up with only the reach
+that the channel gives, and what is outside it is refused alike, whether it is
+there or not.
 
 A protocol whose bulk calls travel on a lane (`idl/lane.adl`: two rings in
 shared memory, with `kick` on the channel as the doorbell) lists them in one
@@ -209,7 +237,8 @@ header. Text and bytes are borrowed from the message and lists are kept
 inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
 A module that would pass the line limit of a source file has its types in
-`<name>/types.rs`.
+`<name>/types.rs`, and if that would pass it too, the enums and bits in
+`<name>/enums.rs`.
 A deprecated item, and the variant of `Request` or `Event` of a deprecated
 method, carries `#[deprecated]` with a note that names the level and the Rust
 item to use instead, so code built against it is warned; a server that still
@@ -227,12 +256,14 @@ header, the body and the handle that came with it. `user/src/bin/ping.rs` and
 and calls answered by transaction. `call` sends a request and waits for its
 answer, `ask` also decodes the answer or its typed failure, `answer`
 replies to a request, and `accept` answers a `hello` or returns the level
-of the channel a request is served at. `adkos::file`
-wraps the `file` protocol in one function per method,
+of the channel a request is served at. `adkos::files` calls `directory` and `open_file`,
 `adkos_user::account` gives `account` calls their failure reasons, and
 `adkos::socket` calls `socket` on the channel or, with `ask_lane`
 underneath, on a lane, and `adkos_user::block` does the same for `block`,
-with the sectors inside the messages or, once `buffer` lends a page, in that page. `adkos::screen` and `adkos::input` send and
+with the sectors inside the messages or, once `buffer` lends a page, in that page.
+A call on a lane whose bell cannot ring fails and leaves nothing in the ring;
+one whose answer does not come ends the use of the lane, as its peer may
+still be at work on it. `adkos::screen` and `adkos::input` send and
 receive on the one-way channels of the text console, waiting while a channel
 is full; a text gives up after `patience::SCREEN`, and in test mode, where the
 USB driver also serves a stick, so does a key from it after `patience::KEYS`.

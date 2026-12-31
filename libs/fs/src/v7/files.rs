@@ -7,12 +7,14 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
+use aside::Aside;
 use record::Record;
 
 use super::Block;
 use super::superblock::Superblock;
 use super::volume::{Device, Error, Volume};
 
+mod aside;
 mod content;
 mod encrypted;
 mod inodes;
@@ -24,6 +26,7 @@ mod replay;
 mod space;
 mod unfinished;
 
+pub use aside::MAX_ASIDE;
 pub use encrypted::{MAX_READ, MAX_WRITTEN};
 pub use operations::{Listed, ROOT};
 
@@ -55,6 +58,8 @@ pub struct Files<D> {
     freed_inodes: Vec<u64>,
     /// How many of those the last commit had.
     freed_before: usize,
+    /// The files made aside, by their inode, which wait in the unfinished list.
+    aside: BTreeMap<u64, Aside>,
     /// Whether the inode file grows no more until the next mount.
     is_inode_file_full: bool,
     /// What was done since the last commit.
@@ -75,6 +80,7 @@ impl<D: Device> Files<D> {
             to_discard: BTreeSet::new(),
             freed_inodes: Vec::new(),
             freed_before: 0,
+            aside: BTreeMap::new(),
             is_inode_file_full: false,
             record: Record::new(),
             is_written: true,
@@ -111,24 +117,40 @@ impl<D: Device> Files<D> {
         self.is_written
     }
 
+    /// Writes nothing more to the disk until the next mount, for a volume that
+    /// could not record a boot: a change is answered
+    /// [`Error::ReadOnly`].
+    pub fn only_read(&mut self) {
+        self.abort();
+        self.volume.only_read();
+    }
+
+    /// Whether [`Self::only_read`] was asked.
+    #[must_use]
+    pub const fn is_only_read(&self) -> bool {
+        self.volume.is_only_read()
+    }
+
     /// Records the `epoch` of the boot counter and the lowest generation of the
-    /// header that is taken, in one commit, unless the volume has both. Once it
-    /// answers they are safe from a power loss.
+    /// header that is taken, in one commit, also when the volume has both
+    /// already. Once it answers they are safe from a power loss, and the disk
+    /// took a write.
     ///
     /// # Errors
     ///
     /// Those of [`Volume::commit`], with nothing recorded.
     pub fn record_boot(&mut self, epoch: u64, header_generation: u64) -> Result<(), Error> {
         let before = *self.superblock()?;
-        if (before.epoch, before.header_generation) == (epoch, header_generation) {
-            return self.volume.secure();
-        }
         self.finish()?;
+        let was_written = self.is_written;
         let superblock = self.volume.superblock_mut()?;
         (superblock.epoch, superblock.header_generation) = (epoch, header_generation);
-        let recorded = self.commit_blocks();
+        let recorded = self.commit_blocks_with(Volume::commit_always);
         match recorded {
-            Ok(()) => self.is_written = before.epoch == epoch,
+            Ok(()) => {
+                let is_new = before.header_generation != header_generation;
+                self.is_written = before.epoch == epoch && (was_written || is_new);
+            }
             Err(_) => self.abort(),
         }
         recorded
@@ -151,9 +173,9 @@ impl<D: Device> Files<D> {
             return Ok(false);
         };
         let entries = entries.to_vec();
-        let is_unfinished =
-            self.volume.committed().first_unfinished != 0 || self.is_unfinished()?;
-        if is_unfinished || !self.has_free(chosen)? {
+        let first_unfinished = self.volume.superblock()?.first_unfinished;
+        let is_changed = first_unfinished != self.volume.committed().first_unfinished;
+        if is_changed || self.is_unfinished()? || !self.has_free(chosen)? {
             return Ok(false);
         }
         self.volume.log(&entries, chosen)
@@ -162,9 +184,19 @@ impl<D: Device> Files<D> {
     /// Puts the changes since the last commit and those of the log in the volume
     /// itself.
     fn commit_blocks(&mut self) -> Result<(), Error> {
+        self.commit_blocks_with(Volume::commit)
+    }
+
+    /// [`Self::commit_blocks`] with `commit`, one of the volume's.
+    fn commit_blocks_with(
+        &mut self,
+        commit: impl FnOnce(&mut Volume<D>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         self.is_written = true;
         self.to_discard.extend(self.freed.keys());
-        let done = self.list_freed_inodes().and_then(|()| self.volume.commit());
+        let done = self
+            .list_freed_inodes()
+            .and_then(|()| commit(&mut self.volume));
         if done.is_err() {
             self.abort();
             return done;
@@ -189,9 +221,13 @@ impl<D: Device> Files<D> {
 }
 
 #[cfg(test)]
+mod aside_props;
+#[cfg(test)]
 mod damage_props;
 #[cfg(test)]
 mod encrypted_props;
+#[cfg(test)]
+mod handle_props;
 #[cfg(test)]
 mod keyed_props;
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! from a volume in memory, which takes many minutes under Miri.
 #![cfg(not(miri))]
 
+use alloc::string::String;
 use alloc::{format, vec};
 use core::cell::{Cell, RefCell};
 
@@ -12,7 +13,6 @@ use adkos_fs::v7::files::Files;
 use adkos_fs::v7::inode::Kind;
 use adkos_fs::v7::memory::Memory;
 use adkos_fs::v7::volume::{Identity, New, Volume};
-use adkos_serve::file::LentMemory;
 use adkos_serve::sealed::{SealedMemory, answer};
 use adkos_vault::KEY;
 use adkos_vault::account::manage::Homes;
@@ -25,7 +25,7 @@ use adkos_wire::{Header, Wire};
 use super::*;
 use crate::Error;
 use crate::client::{Client, Message};
-use crate::file;
+use crate::files;
 
 const BLOCKS: u64 = 1024;
 const ID: Identity = Identity {
@@ -54,15 +54,13 @@ const WRAPPED: [u8; FILE_KEY] = {
 /// The memory behind [`HANDLE`].
 struct Lent(Vec<u8>);
 
-impl LentMemory for Lent {
+impl SealedMemory for Lent {
     fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool {
         assert_eq!((into, offset, bytes.len()), (HANDLE, 0, BLOCK));
         self.0.copy_from_slice(bytes);
         true
     }
-}
 
-impl SealedMemory for Lent {
     fn read(&mut self, from: u64, blocks: &mut [Block]) -> bool {
         assert_eq!((from, blocks.len()), (HANDLE, 1));
         blocks.as_flattened_mut().copy_from_slice(&self.0);
@@ -139,7 +137,7 @@ impl Service for Served<'_> {
         }
         let files = &mut *self.files.borrow_mut();
         let lent = &mut *self.lent.borrow_mut();
-        let len = answer(files, lent, (&header, &asked), buffer).unwrap();
+        let len = answer(files, lent, (&header, &asked), (0, buffer)).unwrap();
         decoded(&buffer[..len])
     }
 
@@ -154,24 +152,32 @@ impl Service for Served<'_> {
         Ok(answer)
     }
 
-    fn remove(&self, path: &str) -> Result<(), file::Fault> {
+    fn remove(&self, path: &str) -> Result<(), files::Fault> {
         self.files.borrow_mut().remove(path, 0).unwrap();
         Ok(())
     }
 
-    fn get(&self, _: &str, _: u64, _: &mut Vec<u8>) -> Result<usize, file::Fault> {
+    fn read(&self, _: &str, _: usize) -> Result<Option<Vec<u8>>, files::Fault> {
         unreachable!()
     }
 
-    fn set(&self, _: &str, _: &[u8]) -> Result<(), file::Fault> {
+    fn put(&self, _: &str, _: &[u8]) -> Result<(), files::Fault> {
         unreachable!()
     }
 
-    fn new_directory(&self, _: &str) -> Result<(), file::Fault> {
+    fn write_over(&self, _: &str, _: &[u8]) -> Result<(), files::Fault> {
         unreachable!()
     }
 
-    fn list(&self, _: &str, _: &mut dyn FnMut(&file::Entry<'_>)) -> Result<bool, file::Fault> {
+    fn directories(&self, _: &str, _: usize) -> Result<Vec<String>, files::Fault> {
+        unreachable!()
+    }
+
+    fn new_directory(&self, _: &str) -> Result<(), files::Fault> {
+        unreachable!()
+    }
+
+    fn answers(&self) -> Result<(), files::Fault> {
         unreachable!()
     }
 

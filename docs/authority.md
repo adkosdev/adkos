@@ -171,6 +171,6 @@ through anything the manufacturer kept. An edition is
 | Windows UAC | Confirmation on a secure screen | Consent by habit, prompts apps imitate, and many bypasses: owners confirm with a PIN or fingerprint, only for what matters |
 | ChromeOS | The first user is the owner, who decides who may log in and reads no one's data | Tying the owner to a cloud account |
 | Android and iOS | One owner, security delays for critical changes | Recovery that depends on a company's cloud |
-| Windows Hello, passkeys | A short PIN bound to hardware with an attempt limit | Trusting the TPM's limit alone: the unlock PIN only reopens a session already in memory, and disk slots need eight characters through Argon2id |
+| Windows Hello, passkeys | A short PIN bound to hardware with an attempt limit | Trusting the TPM's limit alone: the unlock PIN only reopens a session already in memory, and disk slots need eight characters, fourteen without a TPM, through Argon2id |
 | Bitcoin, BIP39 | A word list with a checksum, written by hand, working offline | Losing the phrase meaning losing everything, phrases photographed or typed into fake sites |
 | Mirai, the EU Cyber Resilience Act | — | Default passwords: every machine makes its own phrase, secure by default |

@@ -3,8 +3,7 @@
 /// from here, as `notes/today.txt`, and one that is empty, begins with `/` or
 /// has a part that is empty, `.` or `..` is a `bad_name`, as is a new name that the
 /// file system does not take. There are no links, so a path never leads
-/// elsewhere. `docs/files.md` says how `std` uses this. It takes the place of
-/// `file`, which programs use until this is served.
+/// elsewhere. `docs/files.md` says how `std` uses this.
 ///
 /// The channel is for the directory itself, not for its path: it stays when that
 /// one is moved, and tells `gone` once it is removed. The files that a user's own
@@ -61,7 +60,7 @@ protocol directory = 53 @since(0) {
         empty = 0x4,
         /// Fails with `busy` if it is open, and nobody else opens it until all
         /// the channels that come from this one closed or the file is removed.
-        /// Needs `write`.
+        /// Those lent from a file made aside do not count. Needs `write`.
         alone = 0x8,
         /// Opens a new empty file to put in its place, as `aside` of
         /// `open_file` does. Needs `write`, and goes with `make` and `fresh`
@@ -94,26 +93,30 @@ protocol directory = 53 @since(0) {
         bad_value = 14,
     }
 
-    @1 open(path: string<MAX_PATH>, how: How, rights: Rights) -> (file: handle<open_file>) ! Failure;
+    /// A file, to `read`, `write` or both; other `rights` are a `bad_value`.
+    @1 open(path: string<MAX_PATH> @name, how: How, rights: Rights) -> (file: handle<open_file>) ! Failure;
     /// A channel to a directory below, or to this same one if the path is empty.
     /// `most` channels may come from it at once, set apart from those of this
-    /// one; if absent, they count for this one.
-    @2 enter(path: string<MAX_PATH>, rights: Rights, most: u32?) -> (directory: handle<directory>) ! Failure;
+    /// one; if absent, they count for this one, and the service lets only a
+    /// part of what it has come from it.
+    @2 enter(path: string<MAX_PATH> @name, rights: Rights, most: u32?) -> (directory: handle<directory>) ! Failure;
     /// What comes after a name that was told, there or not any more, or from the
     /// first if it is empty, and whether more follows. The order is the service's
     /// own and never changes, so what is there all the time is told once,
-    /// whatever changes meanwhile.
-    @3 list(after: string<MAX_NAME>) -> (entries: vec<Entry, MAX_ENTRIES>, more: bool) ! Failure;
+    /// whatever changes meanwhile. What is damaged is told as an empty file that
+    /// never changed, and a file that a user's own key protects as any other.
+    @3 list(after: string<MAX_NAME> @text) -> (entries: vec<Entry, MAX_ENTRIES>, more: bool) ! Failure;
     /// What is at a path, or this directory if it is empty.
-    @4 about(path: string<MAX_PATH>) -> (about: About, rights: Rights) ! Failure;
+    @4 about(path: string<MAX_PATH> @name) -> (about: About, rights: Rights) ! Failure;
     /// Makes a directory.
-    @5 make(path: string<MAX_PATH>) -> () ! Failure;
+    @5 make(path: string<MAX_PATH> @name) -> () ! Failure;
     /// Removes a file or an empty directory, whichever is asked for. A channel
     /// that has it open tells `gone` from now on.
-    @6 remove(path: string<MAX_PATH>, kind: Kind) -> () ! Failure;
+    @6 remove(path: string<MAX_PATH> @name, kind: Kind) -> () ! Failure;
     /// Moves a file or a directory below this one. A file takes the place of
-    /// another if `replace`, which is then removed; else it tells `exists`.
-    @7 move_to(path: string<MAX_PATH>, to: string<MAX_PATH>, replace: bool) -> () ! Failure;
+    /// another if `replace`, which is then removed; else it tells `exists`. A
+    /// directory into itself is a `bad_name`.
+    @7 move_to(path: string<MAX_PATH> @name, to: string<MAX_PATH> @name, replace: bool) -> () ! Failure;
     /// Tells from now on, or no longer, what changes in this directory, but not
     /// further below: a name that comes, goes or leads to something else, and a
     /// file whose `about` changes, also by this same client.

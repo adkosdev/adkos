@@ -341,7 +341,7 @@ protocol window_input = 58 @since(0) {
         /// and the other end of what is selected, in bytes; one that is outside
         /// is told as the end of it. Empty if the program does not tell or it is
         /// secret.
-        around: string<MAX_AROUND>;
+        around: string<MAX_AROUND> @text;
         cursor: u16;
         anchor: u16;
         /// Where the cursor is, in whole pixels, to put nothing over it.
@@ -382,6 +382,13 @@ protocol window_input = 58 @since(0) {
     /// How the pointer looks and is held. It is given once, and `refused` after
     /// that.
     @5 pointer() -> (pointer: handle<pointer>) ! Failure;
+
+    /// To tell what is on the window in words, for who does not see it or acts on
+    /// it in other ways. It is given once, and `refused` after that.
+    @6 accessibility() -> (accessibility: handle<accessibility>) ! Failure;
+
+    /// To copy, paste and drag. It is given once, and `refused` after that.
+    @7 transfer() -> (transfer: handle<transfer>) ! Failure;
 
     lane { take, field }
 }

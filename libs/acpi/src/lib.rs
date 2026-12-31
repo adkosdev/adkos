@@ -8,6 +8,7 @@ use core::cmp::Reverse;
 
 use adkos_bytes::{Fields, le};
 
+pub mod fpdt;
 pub mod io_apic;
 pub mod registers;
 pub mod resources;
@@ -30,6 +31,9 @@ const FADT_FLAGS: usize = 112;
 const EXTENDED_PM_TIMER: usize = 208;
 const TIMER_32_BITS: u32 = 1 << 8;
 const HARDWARE_REDUCED: u32 = 1 << 20;
+const HAS_RESET_REGISTER: u32 = 1 << 10;
+const RESET_REGISTER: usize = 116;
+const RESET_VALUE: usize = 128;
 const FADT_REVISION: usize = 8;
 /// The IA-PC boot architecture flags, which say from FADT revision
 /// [`BOOT_FLAGS_REVISION`] (ACPI 2.0) on whether the machine has an 8042.
@@ -49,7 +53,7 @@ const CHIPSET_BLOCKS: [(usize, usize, usize); 8] = [
     (232, 84, 93),
 ];
 /// The FADT's one-byte registers in extended form: reset, sleep control and sleep status.
-const CHIPSET_REGISTERS: [usize; 3] = [116, 244, 256];
+const CHIPSET_REGISTERS: [usize; 3] = [RESET_REGISTER, 244, 256];
 /// The FADT's port that takes commands for the firmware's system management mode.
 const FIRMWARE_COMMAND: usize = 48;
 const SYSTEM_MEMORY: u8 = 0;
@@ -147,10 +151,35 @@ impl Default for Topology {
     }
 }
 
+/// An I/O port that the FADT gives a register of the machine, never 0. Only this crate makes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FadtPort(u16);
+
+impl FadtPort {
+    fn parse(number: u64) -> Option<Self> {
+        u16::try_from(number)
+            .ok()
+            .filter(|&number| number != 0)
+            .map(Self)
+    }
+
+    #[must_use]
+    pub const fn number(self) -> u16 {
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PmTimer {
-    pub port: u16,
+    pub port: FadtPort,
     pub wide: bool,
+}
+
+/// The FADT's reset register: writing `value` to `port` restarts the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResetRegister {
+    pub port: FadtPort,
+    pub value: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -738,6 +767,26 @@ pub fn pm_timer(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<PmTime
     Ok(find(memory, rsdp, *b"FACP")?.and_then(|(fadt, _)| parse_fadt(fadt)))
 }
 
+/// The register that restarts the machine, when the FADT says it has one and
+/// it is an I/O port; one in memory or in PCI configuration space, which PCs
+/// do not use, counts as none.
+pub fn reset_register(
+    memory: &impl PhysicalMemory,
+    rsdp: u64,
+) -> Result<Option<ResetRegister>, Error> {
+    Ok(find(memory, rsdp, *b"FACP")?.and_then(|(fadt, _)| parse_reset_register(fadt)))
+}
+
+fn parse_reset_register(fadt: &[u8]) -> Option<ResetRegister> {
+    if u32_at(fadt, FADT_FLAGS) & HAS_RESET_REGISTER == 0 {
+        return None;
+    }
+    Some(ResetRegister {
+        port: FadtPort::parse(extended_port(fadt, RESET_REGISTER)?)?,
+        value: *fadt.get(RESET_VALUE)?,
+    })
+}
+
 /// Whether the machine has a PS/2 (8042) keyboard controller: no when the
 /// FADT is hardware-reduced, which has no legacy devices, or clears its
 /// 8042 flag; yes without a FADT, or with one older than ACPI 2.0 or too
@@ -839,13 +888,11 @@ fn parse_fadt(fadt: &[u8]) -> Option<PmTimer> {
     if flags & HARDWARE_REDUCED != 0 {
         return None;
     }
-    u16::try_from(io_port(fadt, EXTENDED_PM_TIMER, PM_TIMER_BLOCK))
-        .ok()
-        .filter(|&port| port != 0)
-        .map(|port| PmTimer {
-            port,
-            wide: flags & TIMER_32_BITS != 0,
-        })
+    let port = FadtPort::parse(io_port(fadt, EXTENDED_PM_TIMER, PM_TIMER_BLOCK))?;
+    Some(PmTimer {
+        port,
+        wide: flags & TIMER_32_BITS != 0,
+    })
 }
 
 /// The I/O port of a FADT block: its extended form at `extended` if that is a nonzero I/O

@@ -29,5 +29,5 @@ protocol firmware = 28 @since(0) {
     /// image is revoked, also when the driver starts again, so the driver of
     /// a disk does not wait for an image on that disk. The base limits how
     /// much the images of a manifest take.
-    @1 load(name: string<MAX_NAME>) -> (image: handle<memory>, length: u64) ! Failure;
+    @1 load(name: string<MAX_NAME> @name) -> (image: handle<memory>, length: u64) ! Failure;
 }

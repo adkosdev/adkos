@@ -10,24 +10,32 @@ use adkos_user::client::Client;
 use adkos_user::lending::Lender;
 use adkos_user::run_steps::{Next, Program};
 use adkos_user::{
-    Child, Ended, Error, FOREVER, MAX_MESSAGE, account, file, input, net_steps, protocol, receive,
+    Child, Ended, Error, FOREVER, MAX_MESSAGE, account, channel, input, keys, net_steps, receive,
     release, send, sleep, wait_any,
 };
 
+use super::INPUT;
 use super::services::Net;
-use super::{FILES, INPUT};
 
 /// A program that was started, on its channel.
 pub struct Started(pub Child);
 
 impl Program for Started {
-    fn next(&self) -> Result<Next, Error> {
-        let ready = wait_any(&Next::awaited(&self.0, INPUT), FOREVER)?;
-        Ok(Next::of(ready, || input::take(INPUT).ok()))
+    fn next(&self, channels: &[u64]) -> Result<Next, Error> {
+        let awaited = Next::awaited(self.0.process, INPUT, channels);
+        let ready = wait_any(&awaited, FOREVER)?;
+        Next::of(ready, &awaited, || {
+            input::take(INPUT).ok().and_then(keys::typed)
+        })
+        .ok_or(Error::BadCall)
     }
 
-    fn receive(&self, message: &mut [u8; MAX_MESSAGE]) -> Result<(usize, Option<u64>), Error> {
-        receive(self.0.channel, message)
+    fn receive(
+        &self,
+        channel: u64,
+        message: &mut [u8; MAX_MESSAGE],
+    ) -> Result<(usize, Option<u64>), Error> {
+        receive(channel, message)
     }
 
     fn pause(&self) {
@@ -68,17 +76,16 @@ impl Lender for Started {
         account::call(session, request, reply, slot)
     }
 
-    fn files<'b>(
-        &self,
-        request: &file::Request<'_>,
-        reply: &'b mut [u8; MAX_MESSAGE],
-    ) -> Result<(wire::Header, &'b [u8], Option<u64>), Error> {
-        protocol::call(
-            FILES,
-            protocol::patience::FILES,
-            |call, bytes, handles| request.encode(call, file::SINCE, bytes, handles),
-            reply,
-        )
+    fn own(&self) -> u64 {
+        self.0.channel
+    }
+
+    fn channel(&self) -> Option<(u64, u64)> {
+        channel().ok()
+    }
+
+    fn answer_on(&self, channel: u64, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
+        send(channel, message, handle).map(drop)
     }
 
     fn network(&self) -> Option<u64> {

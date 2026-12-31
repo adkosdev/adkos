@@ -18,10 +18,14 @@ use adkos_protocols::sealed::{
 };
 use adkos_wire::{self as wire, Bytes, Header, List, Wire, status};
 
-use crate::file::{LentMemory, NO_DATE, check_new, last_name, private};
+use crate::NO_DATE;
+use crate::names::{PRIVATE, check_new};
 
 /// Shared memory that the users service lends for whole blocks.
-pub trait SealedMemory: LentMemory {
+pub trait SealedMemory {
+    /// Writes `bytes` at `offset` of the memory `into`; false when they do not fit.
+    fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool;
+
     /// Copies what `from` holds at its start into `blocks`; false when it holds
     /// less.
     fn read(&mut self, from: u64, blocks: &mut [Block]) -> bool;
@@ -37,7 +41,7 @@ pub fn answer<D: Device>(
     files: &mut Files<D>,
     lent: &mut impl SealedMemory,
     (header, request): (&Header, &Request<'_>),
-    bytes: &mut [u8],
+    answer: (u32, &mut [u8]),
 ) -> Result<usize, wire::Error> {
     let mut listed = vec![];
     match request {
@@ -48,16 +52,20 @@ pub fn answer<D: Device>(
                     .with_directory(shown(*file))
                     .with_key(Bytes(&inode.key))
             });
-            reply(header, response.as_ref().map_err(|failure| *failure), bytes)
+            reply(
+                header,
+                response.as_ref().map_err(|failure| *failure),
+                answer,
+            )
         }
         Request::Make(make) => {
             let done = made(files, make).map(|()| MakeResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
         Request::Next(_) => {
             let next = files.next_owner().map_err(failure);
             let response = next.map(|file| NextResponse::default().with_file(shown(file)));
-            reply(header, response.as_ref(), bytes)
+            reply(header, response.as_ref(), answer)
         }
         Request::Find(find) => {
             let found = found(files, find);
@@ -68,37 +76,42 @@ pub fn answer<D: Device>(
                     .with_size(inode.size)
                     .with_key(Bytes(&inode.key))
             });
-            reply(header, response.as_ref().map_err(|failure| *failure), bytes)
+            reply(
+                header,
+                response.as_ref().map_err(|failure| *failure),
+                answer,
+            )
         }
-        Request::List(list) => reply(header, entries(files, list, &mut listed).as_ref(), bytes),
+        Request::List(list) => reply(header, entries(files, list, &mut listed).as_ref(), answer),
         Request::Create(create) => {
             let done = created(files, create).map(|()| CreateResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
-        Request::Read(read) => reply(header, copied(files, lent, read).as_ref(), bytes),
+        Request::Read(read) => reply(header, copied(files, lent, read).as_ref(), answer),
         Request::Write(write) => {
             let done = written(files, lent, write).map(|()| WriteResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
         Request::Remove(remove) => {
             let done = removed(files, remove).map(|()| RemoveResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
         Request::Rename(rename) => {
             let done = renamed(files, rename).map(|()| RenameResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
         Request::Written(_) => {
             let response = WrittenResponse::default().with_written(files.is_written());
-            reply(header, Ok(&response), bytes)
+            reply(header, Ok(&response), answer)
         }
         Request::Anchor(anchor) => {
             let done = anchored(files, anchor.epoch).map(|()| AnchorResponse::default());
-            reply(header, done.as_ref(), bytes)
+            reply(header, done.as_ref(), answer)
         }
         _ => {
             let unknown = Err::<&u32, _>(status::UNKNOWN_METHOD);
-            wire::answer(header, unknown, sealed::SINCE, bytes, &mut []).map(|(len, _)| len)
+            let (level, bytes) = answer;
+            wire::answer(header, unknown, level, bytes, &mut []).map(|(len, _)| len)
         }
     }
 }
@@ -106,20 +119,20 @@ pub fn answer<D: Device>(
 fn reply<'v, T: Wire<'v>>(
     request: &Header,
     result: Result<&T, &Failure>,
-    bytes: &mut [u8],
+    (level, bytes): (u32, &mut [u8]),
 ) -> Result<usize, wire::Error> {
     let result = result.map_err(|failure| failure.value());
-    wire::answer(request, result, sealed::SINCE, bytes, &mut []).map(|(len, _)| len)
+    wire::answer(request, result, level, bytes, &mut []).map(|(len, _)| len)
 }
 
-const fn failure(error: Error) -> Failure {
+pub(crate) const fn failure(error: Error) -> Failure {
     match error {
         Error::Device => Failure::Device,
         Error::Refused(_) => Failure::Corrupt,
         Error::NotFound => Failure::NotFound,
         Error::Exists => Failure::Exists,
         Error::NotEmpty => Failure::NotEmpty,
-        Error::Full => Failure::Full,
+        Error::Full | Error::TooManyAside => Failure::Full,
         Error::BadName => Failure::BadName,
         Error::NotDirectory => Failure::NotDirectory,
         Error::IsDirectory => Failure::IsDirectory,
@@ -174,6 +187,11 @@ fn with_key<D: Device>(files: &mut Files<D>, file: File) -> Result<Owner, Failur
     }
 }
 
+/// Whether `path` is inside the users service's private tree.
+fn private(path: &str) -> bool {
+    path.split('/').find(|part| !part.is_empty()) == Some(PRIVATE)
+}
+
 fn opened<D: Device>(
     files: &mut Files<D>,
     request: &OpenRequest<'_>,
@@ -191,12 +209,12 @@ fn opened<D: Device>(
 
 fn made<D: Device>(files: &mut Files<D>, request: &MakeRequest<'_>) -> Result<(), Failure> {
     let path = request.path.0.trim_end_matches('/');
-    let name = last_name(path);
+    let name = path.rsplit('/').next().unwrap_or(path);
     let parent = path.strip_suffix(name).unwrap_or_default();
     if !private(parent) {
         return Err(Failure::Denied);
     }
-    check_new(path).map_err(failure)?;
+    check_new(name).map_err(failure)?;
     let (parent, inode) = files.lookup(parent).map_err(failure)?;
     if inode.has_key() {
         return Err(Failure::Denied);

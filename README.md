@@ -171,8 +171,8 @@ You need `rustup` (the toolchain is pinned in `rust-toolchain.toml` and
 installed automatically), QEMU and OVMF.
 
 ```sh
-sudo apt install qemu-system-x86 ovmf swtpm swtpm-tools   # Debian, Ubuntu
-brew install qemu swtpm                                   # macOS, ships OVMF
+sudo apt install qemu-system-x86 ovmf swtpm swtpm-tools xz-utils   # Debian, Ubuntu
+brew install qemu swtpm xz                                         # macOS, ships OVMF
 
 cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
@@ -186,9 +186,13 @@ A boot of `chaos` that fails keeps what it printed in
 `target/chaos/failed-seed-<seed>.txt`. The files stay until they are removed,
 so a loop of runs keeps every failure it met. A seed that found a failure is
 kept as `xtask/chaos-seeds/<seed>.txt`, whose first line is the machine it
-drew; `cargo xtask chaos --kept --release` boots each of those machines again,
-even once later changes make the seed draw another, and so does the nightly. A
-reset stops the machine and reads its console up to a mark written behind
+drew or a plainer one that fails alike. Each kind of machine has at least one
+there, failed or not; `cargo xtask chaos --kept --release`
+boots each of those machines again, even once later changes make the seed draw
+another, and so do `ci-full`, also under KASAN, and the nightly.
+`cargo xtask chaos --seed <n> --shrink` looks for a plainer machine that fails
+with the same error, booting each eight times or as many as `--boots` says, and
+prints the line to keep. A reset stops the machine and reads its console up to a mark written behind
 QEMU's output before the new boot starts, so no line of the old boot reaches
 the new boot's checks, however late a busy host delivers it. A wait for the
 machine's output that runs out says whether QEMU runs it, where its first CPU
@@ -203,7 +207,8 @@ runs out before the loader's first line also says how much QEMU wrote.
 
 Add `--release` to `build`, `run`, `test`, `chaos` or `bench` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
-swtpm and its `swtpm_setup` the TPM scenarios are skipped, before QEMU 10.1 the AMD-Vi DMA
+swtpm and its `swtpm_setup` the TPM scenarios are skipped, without `xz` the
+one of a firmware update is, before QEMU 10.1 the AMD-Vi DMA
 scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI
 (where `CI` is set), or with `ADKOS_REQUIRE_TOOLS=1`, every skipped scenario fails
 the run instead. Without KVM half as many scenarios run at once, so that the
@@ -220,7 +225,7 @@ CI runs in three tiers on GitHub-hosted runners, described in
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
 | `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, two clocks compared only through paired readings, no code compiled from a file other than a tracked `.rs` one (`#[path]`, `include!`, assembly outside the architecture layers, crate targets), modules named like test code (`tests`, `fuzz`, `proofs`, `arbitrary`) compiled only for what their name says, generated protocol code, size budget, guarantees tied to tests, limits tied to extreme tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
-| `ci-full` | the merge queue and every night (timing only at night); pull requests run only its boot scenarios (two again under KASAN), short fuzzing, mutants of the changed lines, Miri and Kani over the packages they reach and the secret-flow check when they touch the primitives | boot scenarios, the same under KASAN, coverage, Miri, Loom, the secret-flow check, timing, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
+| `ci-full` | the merge queue and every night (timing only at night); pull requests run only its boot scenarios (two again under KASAN), the kept chaos seeds, also under KASAN, short fuzzing, mutants of the changed lines, Miri and Kani over the packages they reach and the secret-flow check when they touch the primitives | boot scenarios, the kept chaos seeds, both again under KASAN, coverage, Miri, Loom, the secret-flow check, timing, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing, limits pushed far over and doubled in the code |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
@@ -256,7 +261,7 @@ docs/     design and guides
 
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 [the shell](docs/shell.md), [protocols and the wire format](docs/wire.md),
-[updates](docs/updates.md), [the terminal](docs/terminal.md), [windows](docs/surfaces.md), [starting programs](docs/launch.md), [files](docs/files.md), [the network](docs/network.md), [the time](docs/time.md), [Secure Boot](docs/secure-boot.md), [installer](docs/installer.md), [the final volume](docs/volume.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
+[updates](docs/updates.md), [releases](docs/releases.md), [the terminal](docs/terminal.md), [windows](docs/surfaces.md), [accessibility](docs/accessibility.md), [starting programs](docs/launch.md), [files](docs/files.md), [the network](docs/network.md), [the time](docs/time.md), [Secure Boot](docs/secure-boot.md), [installer](docs/installer.md), [the final volume](docs/volume.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
 [device authority](docs/authority.md), [audited code](docs/dependencies.md),
 [developing for adkos](docs/developers.md) and [names and versions](docs/naming.md).
 
@@ -279,4 +284,5 @@ under the SIL Open Font License 1.1
 compiled into the images keep their own licences: Apache-2.0 for `libcrux`,
 BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and `subtle`, and ISC for
 `rustls-webpki` and `untrusted`, in [LICENSES](LICENSES). So do the Unicode
-tables of `unicode-normalization`, under Unicode-3.0.
+tables of `unicode-normalization`, under Unicode-3.0, and the list of common
+passwords in `libs/vault`, from `zxcvbn` under MIT.

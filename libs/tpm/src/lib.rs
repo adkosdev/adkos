@@ -32,6 +32,7 @@ const SHA384: u16 = 0x000c;
 const NULL: u16 = 0x0010;
 const ECC: u16 = 0x0023;
 const KEYED_HASH: u16 = 0x0008;
+const HMAC: u16 = 0x0005;
 const AES: u16 = 0x0006;
 const XOR: u16 = 0x000a;
 const CFB: u16 = 0x0043;
@@ -50,6 +51,7 @@ const SIGNING: u32 = 0x0004_0472;
 /// UEFI firmware verifies.
 pub const MODULUS: usize = 256;
 const CREATE: u32 = 0x153;
+const LOAD: u32 = 0x157;
 const CREATE_PRIMARY: u32 = 0x131;
 const START_AUTH_SESSION: u32 = 0x176;
 const HIERARCHY_CHANGE_AUTH: u32 = 0x129;
@@ -466,6 +468,14 @@ pub fn startup() -> Vec<u8> {
     Command::new(false, 0x144).u16(CLEAR).finish()
 }
 
+/// Tells the TPM that the machine restarts and nothing else uses it before: a
+/// TPM that starts again without it may count a wrong guess towards its
+/// lockout. Any command after it takes it back.
+#[must_use]
+pub fn shutdown() -> Vec<u8> {
+    Command::new(false, 0x145).u16(CLEAR).finish()
+}
+
 #[must_use]
 pub fn random(count: u16) -> Vec<u8> {
     Command::new(false, 0x17b).u16(count).finish()
@@ -780,7 +790,7 @@ pub fn load(parent: u32, sealed: &[u8]) -> Option<Vec<u8>> {
     reader.sized()?;
     reader.sized()?;
     reader.0.is_empty().then(|| {
-        Command::new(true, 0x157)
+        Command::new(true, LOAD)
             .u32(parent)
             .authorized(PASSWORD)
             .bytes(sealed)
@@ -950,6 +960,19 @@ pub fn increment_counter() -> Vec<u8> {
         .u32(COUNTER)
         .u32(COUNTER)
         .authorized(PASSWORD)
+        .finish()
+}
+
+/// Reads the boot counter with its empty auth value and nothing to show that
+/// the value came from the TPM, which only timing the read can do without.
+#[must_use]
+pub fn read_counter_unproven() -> Vec<u8> {
+    Command::new(true, NV_READ)
+        .u32(COUNTER)
+        .u32(COUNTER)
+        .authorized(PASSWORD)
+        .u16(8)
+        .u16(0)
         .finish()
 }
 

@@ -111,8 +111,9 @@ which replaced `adkos-crypt4` and `adkos-slots-1`.
   loss leaves the older copy or the newer one, whole. A writer refuses a
   generation it cannot raise. When the disk refuses the first write, the other
   copy stays as it was and the volume opens with it, without what the new
-  header changed: a raise of the release waits, with the accounts closed, and
-  a new seal is refused ([known debt](debt.md#known-debt)); when it refuses only the second, or the zeros, the volume
+  header changed: a raise of the release waits, with the accounts closed ([known
+  debt](debt.md#known-debt)), and with a new seal the volume can only be read
+  ([a disk that takes no writes](#an-older-disk)); when it refuses only the second, or the zeros, the volume
   opens and the console says that an old copy is left.
 - **Put back by hand.** The superblock records the lowest header generation
   it accepts ([the superblock](volume/adkfs.md#the-superblock)), raised after
@@ -131,7 +132,10 @@ which replaced `adkos-crypt4` and `adkos-slots-1`.
 - **Bounds.** A reader refuses a header whose copy length, file system start,
   block size or length differ from the values above or do not fit the
   partition, before it uses them. What it reads before the MAC checks is used
-  only to choose what to ask for.
+  only to choose what to ask for, and in which keyboard layout: whoever
+  writes the disk can change the layout the shell starts in, which the screen
+  names wherever it asks for a secret and which stays until the person changes
+  it.
 - **Being made.** A disk that waits for its first setup starts with
   `adkos-scratch`, whatever follows. The installer, and each setup before it
   begins, writes that over the start of copy A, flushes, and then overwrites
@@ -198,6 +202,7 @@ the header must protect. Both start with the same 16 bytes:
 | 12 | record: the TPM profile and the revocation index | |
 | 13 | record: the highest release this volume was opened by | |
 | 14 | slot: the device phrase, with the same body as kind 3 | machine secret |
+| 15 | record: the keyboard layout that typed the disk's secret | |
 
 Kind 6 holds the hash of the PCR bank (a TPM algorithm id, big-endian as the
 TPM writes it) and the values of PCRs 4 and 7 in it; kind 7 the TPM's name of
@@ -209,6 +214,15 @@ name of the primary behind its length (2 bytes), all big-endian as the TPM
 writes them. It names its own primary, so it is read without kind 12. A reseal
 that keeps the key also keeps the primary and its bank, even when the firmware
 has turned on a better one since.
+
+Kind 15 holds the number of the layout (2 bytes, little-endian): 1 for the US
+one and 2 for the Spanish one (`libs/hid/src/layout.rs`). A number is never
+used again for another layout, and a release that does not know it starts in
+the US one. It is written with a header that a proved secret changes: at the
+setup, when the disk opens and the layout is another, when it is sealed again
+and when its password changes. A disk that opens without the secret its TPM
+keeps, or under a release older than one that opened it, keeps the number it
+has. It is not encrypted, so a copy of the disk tells it.
 
 ### The body of a slot
 
@@ -272,16 +286,20 @@ is refused.
 - **The cost.** Version 1 refuses a cost below 64 MiB, three passes and one
   lane, or above 1 GiB, 16 passes and four lanes: the cost is read before
   anything is authenticated, so a forged one must neither weaken the search
-  nor stop the machine. Setup raises it from the floor until it takes about a
-  second.
+  nor stop the machine. Whatever makes a password slot
+  times the floor and raises the passes until it takes about a second or they are 16; the
+  memory stays at the floor, so a disk opens on a machine with less of it.
 - **The rule.** `policy` 1: a password with the TPM, at least eight
-  characters, not only digits, and not in a list of common passwords.
-  `policy` 2: without the TPM, at least fourteen characters or a generated
-  five-word phrase, since the search then needs only the disk. `policy` 3: a
+  characters, not only digits, and not in a list of common passwords. `users` also asks
+  for a digit in one under fourteen characters, and for letters that do not
+  just repeat and are not all within two characters.
+  `policy` 2: without the TPM, the same and at least fourteen characters, which a
+  generated five-word phrase has, since the search then needs only the disk. `policy` 3: a
   password with a firmware TPM or one whose bus is not protected, stricter
   than 1 and fixed by the time Argon2id takes on the slowest reference
   machine. 0 is for slots without a password. A stricter rule later takes a
-  new number and asks for a new password; it does not change the format.
+  new number, which does not change the format; a slot made under an earlier
+  rule still opens and keeps its number until its password is changed.
 - **The hint.** The first two bytes of BLAKE2b-256 of the account's name,
   keyed with the volume id, or 0 for a slot of no account.
   It lets an unlock try only the matching slots. It reveals sixteen bits of the
@@ -413,9 +431,12 @@ slots of a header have the same bit; a header where they do is refused.
 - When the other handle is taken and the header's own is free, the new index
   goes to the header's own: that header is an older copy, or its index was
   deleted, and the index at the other handle may be the one the current header
-  needs. `files` refuses the older copy, and the current one still has its
-  index once it is back (see [Known debt](debt.md#known-debt) for what an older
-  copy still costs).
+  needs. A copy of the whole disk still gets that far, and costs what
+  [Known debt](debt.md#known-debt) says. One of the header alone does not:
+  `users` gives `files` the volume key and changes nothing in the TPM, but for
+  a boot counter that is missing, which it may define, until `files` mounted the volume and took the header (`reseal` of
+  `idl/volume.adl`), and `files` refuses one older than the superblock
+  records, so the current header still opens once it is back.
 - A TPM slot whose index is missing, never written, another one or not named by
   the header (number 0, as in disks made before the index was used) is locked,
   and the recovery code seals the disk again.
@@ -425,6 +446,13 @@ slots of a header have the same bit; a header where they do is refused.
   answer is a new volume key, not a bit.
 - A factor that works without the TPM (the recovery code, a moved disk's
   password, an escrow) is revoked only by a new volume key.
+- A new recovery code (`new disk recovery` in the shell, `new_disk_code` and
+  `confirm_disk_code` of `idl/account.adl`) replaces the recovery slot in the
+  same change of the header as a password's, once the disk's password or the
+  code before gave the volume key and the person typed the end of the new code
+  back; until then the disk does not change. It ends the code before on this
+  disk, not on a copy of the header from before, whose volume key is still
+  this disk's ([Known debt](debt.md#known-debt)).
 - The bit makes the TPM refuse `M`; it does not make a removed slot useless to
   someone who already knows `M`, who opens it from an old header with that
   slot's password. If `M` may be known, as when the phrase was, a new `M` goes
@@ -462,9 +490,8 @@ asks for the recovery code. With it the volume adopts the counter's value and
 goes on as it is, accounts included, so whoever restores a copy on purpose, or has a disk that failed,
 loses nothing but what the disk lost. Whoever only puts an older disk in the
 machine gets it in use only if the owner types the code after that warning.
-Until then no epoch or header is recorded and the boot counter does not move;
-the volume's own journal was carried out when it mounted. Without the code it
-does not open.
+Until then nothing is written in the volume or its header and the boot counter
+does not move. Without the code it does not open.
 
 - A copy from before the disk was last sealed again also needs what that
   asks for: the recovery code and a new password first, and each account's
@@ -472,6 +499,43 @@ does not open.
 - A header older than its file system is refused, whatever is typed: only the
   header was put back, and the current one opens ([known
   debt](debt.md#known-debt) when the disk lost that one).
+
+**A disk that takes no writes.** A worn-out disk may refuse every write, and a
+newer release may have changed the volume in a way that lets this one only read
+it. When such a volume cannot record the boot counter's next value, it does not
+open with its password alone either: the shell says why and asks for the recovery code, and
+`files` then serves it to be read only. So it does when the disk is sealed again,
+as for a new TPM or a forgotten password, and refuses only the header with the new
+seal.
+
+- The boot counter does not move, and from then on `files` writes nothing in the
+  volume or its header until the next boot, even if the disk takes writes again: a
+  copy made before would match the counter too, and putting it back would undo
+  them unseen. A header that `users` answered and the disk took before the
+  counter could not be recorded stays.
+- An older copy is out of step all the same: it asks for the code for that first,
+  after its own warning, and then for the code to be read.
+- Accounts open to be read. The count of wrong passwords goes on from the one the
+  volume has, in memory, so the waits are the same during the boot and start from
+  the volume's again on the next. That gives whoever has the recovery code no more
+  tries than putting an older copy back on every boot does, nor whoever has the
+  password without a TPM, where an older copy needs no code. After the disk was
+  sealed again with a new machine secret no password opens its account, and the
+  account's recovery key does, without a new password, since nothing can be
+  stored. An account never unlocked stays closed, as every account does after an
+  update that raises the release, since the raise waits for the disk ([known
+  debt](debt.md#known-debt)).
+- The TPM is capped as on any other boot, and its release index is not raised nor
+  its lockout auth set. What a reseal did in it before stays, and the seals it replaced are dropped if the disk took the
+  new header.
+- On the next boot the disk opens with its password alone if it takes writes and
+  is in step with the counter. One that refused a new seal has the seal from before,
+  so it needs the new one again, or the password it had, unless the header reached
+  the disk after all.
+- Without a TPM, or with the recovery code typed in place of the password, no
+  counter is checked, so a code would prove nothing more: `files` writes the
+  superblock on each boot all the same, and a volume that does not take it is only
+  read without asking for one.
 
 **What a rewritten TPM still gets.** Someone who can rewrite the flash chip a
 firmware TPM keeps its state in returns its count of wrong tries to zero, and
@@ -554,7 +618,8 @@ every user sees at login that it exists. Removing it needs a new volume key.
 ## Before the freeze
 
 - Tests cover a block torn at a 512-byte sector and a disk that lies about
-  flushes (`scenario survives_a_power_cut_at_every_flush`), a firmware update that changes the measured boot, a cleared TPM, a
+  flushes (`scenario survives_a_power_cut_at_every_flush`), a firmware update that changes the measured boot
+  (`scenario opens_the_disk_after_a_firmware_update`), a cleared TPM, a
   TPM whose state is put back, a power loss at
   each step of an A/B update, of a slot's removal and of a new revocation
   index

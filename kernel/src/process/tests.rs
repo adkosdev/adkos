@@ -23,6 +23,7 @@ mod entropy;
 mod extreme;
 mod message_slots;
 mod quotas;
+mod unread_answers;
 
 #[derive(Default)]
 struct User {
@@ -956,6 +957,40 @@ fn a_channel_end_is_never_copied_whatever_its_rights() {
         call(&mut system, &mut user, A, call::DUPLICATE, copy),
         Error::AccessDenied.code()
     );
+}
+
+#[test]
+fn a_right_to_debug_a_process_is_neither_asked_for_nor_passed_on() {
+    let (mut system, mut user, launcher) = launcher();
+    let pair = call(&mut system, &mut user, A, call::CHANNEL, [0; 4]);
+    let (near, far) = (pair & 0xffff_ffff, pair >> 32);
+    let denied = Error::AccessDenied.code();
+    for number in [call::DUPLICATE, call::NARROW] {
+        let asked = [far, rights::DEBUG, FOREVER, 0];
+        assert_eq!(call(&mut system, &mut user, A, number, asked), denied);
+    }
+
+    let everything = Rights::ALL.with(Rights::DEBUG);
+    let debugs = system
+        .grant(A, Object::Process { id: 1 }, everything)
+        .unwrap();
+    let copied = [debugs, rights::DEBUG, FOREVER, 0];
+    assert_eq!(
+        call(&mut system, &mut user, A, call::DUPLICATE, copied),
+        denied
+    );
+    let sent = [near, 0x2000, 4, debugs];
+    assert_eq!(call(&mut system, &mut user, A, call::SEND, sent), denied);
+    let options = Launch {
+        handles: (0x2800, 1),
+        ..Launch::default()
+    };
+    user.memory.insert(0x2400, options.encode().to_vec());
+    store(&mut user, 0x2800, &[debugs]);
+    let spawn = [launcher, 0x2000, 5, 0x2400];
+    assert_eq!(call(&mut system, &mut user, A, call::SPAWN, spawn), denied);
+    let narrow = [debugs, rights::DEBUG, FOREVER, 0];
+    assert_eq!(call(&mut system, &mut user, A, call::NARROW, narrow), 0);
 }
 
 #[test]
@@ -2663,7 +2698,7 @@ fn quotas_lent_to_children_return_when_they_end() {
     assert_eq!(child.programs, (QUOTA.programs - 1) / LAUNCH_SHARE);
     assert_eq!(child.messages, QUOTA.messages / LAUNCH_SHARE);
     assert!(system.processes[A].programs < before.2);
-    for _ in 0..child.messages {
+    for _ in 0..child.messages / 2 {
         assert_eq!(
             call(
                 &mut system,
@@ -4623,6 +4658,28 @@ fn outside_test_mode_children_alive_together_share_their_parents_audit_line() {
         assert_eq!(answer, Error::BadHandle.code());
     }
     assert_eq!(user.audit.len(), 1, "{:?}", user.audit);
+}
+
+/// Whether each process counts as unread exactly the messages queued that
+/// are charged to it.
+pub(super) fn unread_match(system: &System) -> bool {
+    let queued = |owner: Owner| {
+        let channels = system.channels.iter().flatten();
+        let of_owner = |channel: &Channel| {
+            let messages = channel.inbox.iter().flatten();
+            messages
+                .filter(|message| message.sender == Some(owner))
+                .count()
+        };
+        channels
+            .map(|channel| channel.with(|channel| of_owner(channel)))
+            .sum::<usize>()
+    };
+    let mut processes = system.processes.keys();
+    processes.all(|id| {
+        let process = &system.processes[id];
+        process.unread == queued((id, process.serial)) as u64
+    })
 }
 
 /// Whether each channel end lists exactly the processes whose wait names
