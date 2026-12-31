@@ -4,6 +4,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -14,10 +17,19 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 0xe000_0000;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 1;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 1;
 
 /// The name a `hello` on this protocol carries, which servers check
 /// before they serve anything.
 pub const NAME: &str = "dev.adkos.example.greeter";
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(Some(NAME))
+}
 
 /// Says hello back.
 pub const GREET: u32 = 1;
@@ -29,26 +41,12 @@ pub struct GreetRequest;
 
 wire::empty!(GreetRequest);
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for GreetRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
 /// The response to [`GREET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct GreetResponse;
 
 wire::empty!(GreetResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for GreetResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -99,13 +97,6 @@ impl Request {
         match self {
             Self::Greet(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Greet(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

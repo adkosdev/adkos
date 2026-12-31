@@ -25,13 +25,13 @@ const SHELL: u64 = 1;
 const FILES: u64 = 2;
 
 /// The TPM's register page, granted after the channels.
-const TPM: u64 = 3;
+const TPM: u64 = 4;
 /// The pages of a CRB TPM's command and response buffers, granted with the
 /// TPM after the staging partition.
 const TPM_HANDLES: tpm::Handles = tpm::Handles {
     registers: TPM,
-    command: 8,
-    response: 9,
+    command: 9,
+    response: 10,
 };
 
 fn main(argument: u64) -> u64 {

@@ -7,8 +7,12 @@ use alloc::vec::Vec;
 
 use adkos_crypto::Secret;
 
-/// The shortest disk password.
+use crate::common::is_common;
+
+/// The shortest password of the disk or of an account.
 pub const MIN_PIN: usize = 8;
+/// The shortest one that needs no digit.
+const LONG_PIN: usize = 14;
 /// The random bytes of a recovery code or of a server's disk secret.
 pub const CODE: usize = 32;
 const GROUPS: usize = 8;
@@ -17,13 +21,18 @@ const GROUP_DIGITS: usize = 2 * CODE / GROUPS;
 /// joined by `-`.
 pub const CODE_TEXT: usize = GROUPS * (GROUP_DIGITS + 1) + GROUPS - 1;
 
-/// A PIN of at least `MIN_PIN` characters with both letters and digits, so
+/// A PIN, in UTF-8, of at least `MIN_PIN` characters, with a digit when it has under
+/// `LONG_PIN`, that is not a common one (`common`), so
 /// Argon2id has more than a few thousand guesses to slow down.
 #[must_use]
 pub fn strong_pin(pin: &[u8]) -> bool {
-    pin.len() >= MIN_PIN
-        && pin.iter().any(u8::is_ascii_alphabetic)
-        && pin.iter().any(u8::is_ascii_digit)
+    let characters = pin
+        .iter()
+        .filter(|&&byte| !matches!(byte, 0x80..=0xBF))
+        .count();
+    characters >= MIN_PIN
+        && (characters >= LONG_PIN || pin.iter().any(u8::is_ascii_digit))
+        && !is_common(pin)
 }
 
 /// The check digit of a group's digits (Luhn mod 16), which catches any one

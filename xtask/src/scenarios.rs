@@ -3,17 +3,19 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{env, fmt, fs};
 
 use adkos_bytes::{Fields, le};
 
 use crate::Result;
+use crate::age;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::ek::Issuer;
+use crate::faults::{self, Fault};
 use crate::firmware_keys;
 use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
@@ -50,6 +52,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "boots_after_an_interrupted_variable_write",
         boots_after_an_interrupted_variable_write,
     ),
+    (
+        "boots_over_and_over_in_test_mode",
+        boots_over_and_over_in_test_mode,
+    ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("boots_the_install_image", boots_the_install_image),
     ("boots_the_kernel_on_aarch64", boots_the_kernel_on_aarch64),
@@ -69,6 +75,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             "cpus=4 online=4 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
+    (
+        "boots_with_an_empty_options_file",
+        boots_with_an_empty_options_file,
+    ),
     ("boots_with_memory_above_4_gib", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -228,6 +238,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "opens_a_disk_with_a_worn_header_copy",
         opens_a_disk_with_a_worn_header_copy,
     ),
+    (
+        "opens_the_disk_after_a_firmware_update",
+        crate::firmware_update::opens_the_disk_after_a_firmware_update,
+    ),
     ("opens_the_disk_with_the_least_memory", |esp| {
         opens_the_disk_with_the_least_memory(esp)
     }),
@@ -250,6 +264,18 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "raises_the_release_index_with_the_persistent_tpm_key",
         raises_the_release_index_with_the_persistent_tpm_key,
+    ),
+    (
+        "reads_a_disk_that_refuses_its_new_seal_with_a_tpm",
+        reads_a_disk_that_refuses_its_new_seal_with_a_tpm,
+    ),
+    (
+        "reads_a_disk_that_takes_no_writes_with_a_tpm",
+        reads_a_disk_that_takes_no_writes_with_a_tpm,
+    ),
+    (
+        "reads_a_disk_that_takes_no_writes_without_a_tpm",
+        reads_a_disk_that_takes_no_writes_without_a_tpm,
     ),
     ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
     (
@@ -319,6 +345,12 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("reports_an_nmi_in_an_entry", reports_an_nmi_in_an_entry),
     ("reports_missing_kernel", reports_missing_kernel),
+    ("restarts_a_loader_that_hangs", restarts_a_loader_that_hangs),
+    ("restarts_on_a_machine_check", restarts_on_a_machine_check),
+    (
+        "restarts_once_the_kernel_fails",
+        restarts_once_the_kernel_fails,
+    ),
     (
         "rotates_and_revokes_signing_keys",
         rotates_and_revokes_signing_keys,
@@ -346,6 +378,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         sends_no_stray_nvme_dma_without_an_iommu_in_test_mode,
     ),
     (
+        "sets_every_mode_of_a_cpu_itself",
+        sets_every_mode_of_a_cpu_itself,
+    ),
+    (
         "shows_every_check_in_selftest",
         shows_every_check_in_selftest,
     ),
@@ -362,12 +398,40 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("stays_idle_on_a_starved_host", stays_idle_on_a_starved_host),
     (
+        "stays_stopped_once_the_kernel_fails_in_test_mode",
+        stays_stopped_once_the_kernel_fails_in_test_mode,
+    ),
+    (
         "stops_a_device_the_firmware_left_active",
         stops_a_device_the_firmware_left_active,
     ),
     (
         "stops_on_a_pci_segment_other_than_0",
         stops_on_a_pci_segment_other_than_0,
+    ),
+    (
+        "survives_a_power_cut_at_every_flush",
+        crate::flush_cuts::survives_a_power_cut_at_every_flush,
+    ),
+    (
+        "survives_a_power_cut_changing_the_disk_password",
+        crate::setup_cuts::survives_a_power_cut_changing_the_disk_password,
+    ),
+    (
+        "survives_a_power_cut_in_the_first_setup_with_a_tpm",
+        crate::setup_cuts::survives_a_power_cut_in_the_first_setup_with_a_tpm,
+    ),
+    (
+        "survives_a_power_cut_sealing_to_a_new_tpm",
+        crate::setup_cuts::survives_a_power_cut_sealing_to_a_new_tpm,
+    ),
+    (
+        "survives_losing_the_tpm_after_the_first_setup",
+        survives_losing_the_tpm_after_the_first_setup,
+    ),
+    (
+        "survives_losing_the_tpm_in_the_first_setup",
+        survives_losing_the_tpm_in_the_first_setup,
     ),
     (
         "throttles_passwords_on_a_full_volume",
@@ -431,7 +495,7 @@ impl fmt::Display for Skipped {
 
 impl std::error::Error for Skipped {}
 
-fn skip(reason: &str) -> Result {
+pub fn skip(reason: &str) -> Result {
     let reason = reason.to_owned();
     Err(Box::new(Skipped { reason }))
 }
@@ -445,7 +509,7 @@ pub fn is_skipped(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bo
 /// Whether a skipped scenario fails the run: in CI, which sets `CI`, and
 /// wherever `ADKOS_REQUIRE_TOOLS` is set, since a check that does not run
 /// there would pass unseen.
-fn skips_fail() -> bool {
+pub fn skips_fail() -> bool {
     env::var_os("CI").is_some() || env::var_os("ADKOS_REQUIRE_TOOLS").is_some()
 }
 
@@ -903,6 +967,7 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
 /// never falls back to the legacy configuration ports, sees no PCI device
 /// and starts no driver, and the rest of the system still comes up.
 fn boots_without_acpi(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "stress\n")?;
     let mut session = Machine::new(esp.to_path_buf())
         .iommu(None)
         .option("-machine", "acpi=off")
@@ -1086,12 +1151,17 @@ fn uses_the_network_in_test_mode(esp: &Path) -> Result {
     session.reject("panic")
 }
 
-/// Boots the system in test mode with its echo on port 7, and returns once
-/// the echo listens.
-pub fn boots_with_echo(esp: &Path) -> Result<Session> {
-    fs::write(esp.join(COMMAND_LINE_PATH), "selftest echo\n")?;
-    let mut session = Machine::new(esp.to_path_buf()).modern_virtio().boot()?;
-    session.expect("says echo listening on tcp and udp port 7")?;
+/// Boots `machine` in test mode with a modern virtio network card and its
+/// echo on port 7, and returns once the echo listens and the self-test, which
+/// measures and kills a service on purpose, ended its report. The network
+/// driver and the echo lived through it.
+pub fn boots_with_echo(machine: Machine) -> Result<Session> {
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest echo\n")?;
+    let mut session = machine.modern_virtio().boot()?;
+    session.expect(adkos_report::END)?;
+    session.sees("says echo listening on tcp and udp port 7")?;
+    session.reject("adkos: process 15 killed")?;
+    session.reject("adkos: process 16 killed")?;
     Ok(session)
 }
 
@@ -1191,6 +1261,14 @@ fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
 
 pub fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
+}
+
+/// An options file emptied rather than removed is a boot without options, not a file the loader
+/// cannot read.
+fn boots_with_an_empty_options_file(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "")?;
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    session.expect("adkos-boot: starting kernel").map(drop)
 }
 
 /// As [`boots`], on a machine reset `after` that long into a first boot:
@@ -1380,6 +1458,45 @@ fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
     finds_no_registers(&session, true)
 }
 
+/// Every CPU has the modes that the kernel sets, no local descriptor table
+/// and no breakpoint, though the image left others on first, and a program
+/// that uses `syscall` or `sysenter` is killed.
+fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .cpus(2)
+        .option(
+            "-cpu",
+            "qemu64,vendor=GenuineIntel,+smep,+smap,+rdtscp,+spec-ctrl",
+        )
+        .boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.expect("says shell ready")?;
+    session.sees("adkos: check cpu-state ok")?;
+    let registers = session.registers()?;
+    if let Some(wrong) = registers.mode_not_set(2) {
+        return Err(format!("{wrong}:\n{registers}").into());
+    }
+    session.type_serial("run fault 12\rrun fault 13\r")?;
+    kills_the_fault(&mut session, 12)?;
+    kills_the_fault(&mut session, 13)?;
+    session.reject("adkos: exception")
+}
+
+/// The shell runs `fault number` and says that it was killed as it must.
+fn kills_the_fault(session: &mut Session, number: u64) -> Result {
+    session.expect(&format!("process 9 says > run fault {number}"))?;
+    let line = session.expect("process 9 says killed ")?;
+    ended_by(faults::run(number)?, &line)
+}
+
+fn ended_by(fault: &Fault, line: &str) -> Result {
+    if fault.killed(line) {
+        Ok(())
+    } else {
+        Err(format!("{}, not so: {line}", fault.ending()).into())
+    }
+}
+
 /// An NMI that arrives while a program runs, on the fault stack and with the
 /// page tables of user mode loaded, ends that program and nothing else.
 fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
@@ -1401,11 +1518,11 @@ fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
 }
 
 /// Leaves the machine stopped with the CPU in user mode. An NMI raised while it
-/// runs may land in the kernel instead, which then halts, as it should.
+/// runs may land in the kernel instead, which then fails, as it should.
 fn stops_in_user_mode(session: &Session) -> Result {
     for _ in 0..ENTRY_LOOKS {
         session.monitor("stop")?;
-        if session.monitor("info registers")?.contains("CPL=3") {
+        if session.registers_of_first_cpu()?.in_user_mode() {
             return Ok(());
         }
         session.monitor("cont")?;
@@ -1442,19 +1559,17 @@ const FRAME_WORDS: usize = 5;
 /// address where the task state starts it.
 fn entry_stack(session: &Session) -> Result<(bool, Vec<u64>)> {
     session.monitor("stop")?;
-    let registers = session.monitor("info registers")?;
+    let registers = session.registers_of_first_cpu()?;
     let task_state = registers
-        .split("TR =")
-        .nth(1)
-        .and_then(|rest| u64::from_str_radix(rest.split_whitespace().nth(1)?, 16).ok())
-        .ok_or("info registers shows no task state")?;
+        .task_state()
+        .ok_or("the monitor shows no task state")?;
     let top = *guest_words(session, task_state + 4, 1)?
         .first()
         .ok_or("the task state has no entry stack")?;
     let bottom = top & !4095;
     let words = guest_words(session, bottom, (top - bottom) / 8)?;
     session.monitor("cont")?;
-    Ok((registers.contains("CPL=3"), words))
+    Ok((registers.in_user_mode(), words))
 }
 
 /// The `count` words of the guest from the virtual `address`.
@@ -1512,16 +1627,19 @@ fn isolation_holds(session: &Session, root_port: bool) -> Result {
 /// Checks that each process of the kernel's `user-mode` check ended as it
 /// must: `hello`, `ping` and `pong` exit, and each `fault` run is killed.
 fn user_processes_ended_right(session: &mut Session) -> Result {
-    for (id, outcome) in [
-        (1, "exited code=0"),
-        (2, "killed page-fault code=0x5 address=0xffff800000000000"),
-        (3, "killed general-protection code=0x0"),
-        (4, "killed page-fault code=0x7 address="),
-        (5, "exited code=0"),
-        (6, "exited code=0"),
-        (7, "killed general-protection code=0x0"),
+    for (id, fault, outcome) in [
+        (1, None, "exited code=0"),
+        (2, Some(1), " code=0x5 address=0xffff800000000000"),
+        (3, Some(2), " code=0x0"),
+        (4, Some(3), " code=0x7 address="),
+        (5, None, "exited code=0"),
+        (6, None, "exited code=0"),
+        (7, Some(4), " code=0x0"),
     ] {
         let line = session.expect(&format!("adkos: process {id} code="))?;
+        if let Some(number) = fault {
+            ended_by(faults::run(number)?, &line)?;
+        }
         if !line.contains(outcome) {
             return Err(format!("process {id} did not end with {outcome:?}: {line}").into());
         }
@@ -1536,9 +1654,9 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
 /// How many files [`survives_a_power_cut`] and [`writes_through`] write.
 pub const CUT_FILES: usize = 24;
 /// The line with which the `files` service says it mounted the volume.
-const MOUNTED: &str = "adkos: process 14 says files ok disk=";
+pub const MOUNTED: &str = "adkos: process 14 says files ok disk=";
 /// What starts every line the shell writes.
-const SHELL_SAYS: &str = "adkos: process 9 says ";
+pub const SHELL_SAYS: &str = "adkos: process 9 says ";
 /// What the shell may take to read one file back on a slow emulated CPU.
 const READ_TIME: Duration = Duration::from_secs(4);
 
@@ -1677,7 +1795,7 @@ fn opens_a_disk_with_a_worn_header_copy(esp: &Path) -> Result {
         fs::write(&disk, image)?;
         let error = qemu::DiskError {
             write: true,
-            sector,
+            sector: Some(sector),
             once: false,
         };
         let machine = Machine::new(esp.to_path_buf()).kept_disk();
@@ -1714,7 +1832,7 @@ pub fn survives_a_disk_error(machine: Machine, write: bool, once: bool, pick: u6
     let sector = failing_sector(&fs::read(image)?, pick)?;
     let error = qemu::DiskError {
         write,
-        sector,
+        sector: Some(sector),
         once,
     };
     writes_and_reads_through(machine.clone().kept_disk().disk_error(error))
@@ -2005,38 +2123,28 @@ fn writes_through_a_stop_with_a_write_in_flight(esp: &Path) -> Result {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kept {
     Whole,
-    /// Created, with the start of its text or none of it.
-    Started,
     Missing,
 }
 
 /// What a file of `text` is, from the size the volume lists for it, if it
 /// lists it, and from what the shell printed of it, if anything; nothing if
-/// it holds anything but the start of its text.
+/// it holds anything but its text, a part of it too.
 fn kept(size: Option<usize>, printed: Option<&str>, text: &str) -> Option<Kept> {
     let Some(size) = size else {
         return Some(Kept::Missing);
     };
-    let printed = printed.unwrap_or_default();
-    if printed.len() != size || !text.starts_with(printed) {
-        None
-    } else if size == text.len() {
-        Some(Kept::Whole)
-    } else {
-        Some(Kept::Started)
-    }
+    let is_whole = size == text.len() && printed == Some(text);
+    is_whole.then_some(Kept::Whole)
 }
 
 /// The first file that breaks the order the volume keeps: whole files, then
-/// at most one started, then missing ones, with every file the shell had
-/// `finished` whole.
+/// missing ones, with every file the shell had `finished` whole.
 fn first_misplaced(kept: &[Kept], finished: usize) -> Option<usize> {
     (0..kept.len()).find(|&index| {
         let before = index
             .checked_sub(1)
             .map_or(Kept::Whole, |before| kept[before]);
-        let after_a_started = before == Kept::Started && kept[index] == Kept::Started;
-        kept[index] < before || after_a_started || (index < finished && kept[index] != Kept::Whole)
+        kept[index] < before || (index < finished && kept[index] != Kept::Whole)
     })
 }
 
@@ -2139,7 +2247,7 @@ fn boots_from(
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: check threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=21 hello=")?;
+    session.expect("adkos: initrd files=22 hello=")?;
     user_processes_ended_right(&mut session)?;
     session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
     session.sees("adkos: process 1 large-pages=2")?;
@@ -2171,6 +2279,7 @@ fn boots_from(
     uses_the_console(&mut session)?;
     stays_idle(&mut session)?;
     session.sees("adkos: idle")?;
+    session.sees("adkos: loader to drivers ms=")?;
     session.reject("panic")?;
     session.reject("exception")?;
     session.reject("user root differs")?;
@@ -2312,6 +2421,7 @@ fn starts_drivers(
 }
 
 fn uses_the_console(session: &mut Session) -> Result {
+    session.reject("nothing gets a date")?;
     let shown = session.sees("adkos: process 7 says display ok ")?;
     let field = |name: &str| {
         shown
@@ -2343,6 +2453,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "shell ready, type help",
         &format!("> {typed}"),
         "id",
+        "20",
         "18",
         "14",
         "10",
@@ -2363,7 +2474,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "> cd notes",
         "> get a.txt",
         "hola adkos",
-        "> ls",
+        "> ls | pick name kind size",
         "name   kind  size",
         "a.txt  file  10",
         "> cd ..",
@@ -2378,12 +2489,11 @@ fn uses_the_console(session: &mut Session) -> Result {
         "> ls | pick name",
         "name",
         "bin",
-        "users",
         "notes",
     ];
     session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
     session.press_keys(&format!("{typed}\n"))?;
-    for line in &lines[1..8] {
+    for line in &lines[1..9] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     session.type_serial("help dev\rget dev display width\rls net\rrm /\r")?;
@@ -2391,9 +2501,9 @@ fn uses_the_console(session: &mut Session) -> Result {
         "new notes kind=dir\rset notes/a.txt text=\"hola adkos\"\rcd notes\rget a.txt\r",
     )?;
     session.type_serial(
-        "ls\rcd ..\rrm notes --force\rrm notes/a.txt --force\rnew more kind=dir\rrm more --force\rls | pick name\r",
+        "ls | pick name kind size\rcd ..\rrm notes --force\rrm notes/a.txt --force\rnew more kind=dir\rrm more --force\rls | pick name\r",
     )?;
-    for line in &lines[8..] {
+    for line in &lines[9..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, &display, &lines)?;
@@ -2416,21 +2526,43 @@ fn stops_a_program(session: &mut Session) -> Result {
     session.expect("process 9 says stopped")?;
     session.press_keys("get sys mem free\n")?;
     session.expect("process 9 says > get sys mem free")?;
+    presses_the_keys_of_every_keyboard(session)?;
     session.reject("> get sys lost")
 }
 
+/// The keypad and the key that European keyboards add write, and Tab, which
+/// a line does not hold, is not lost with no word.
+fn presses_the_keys_of_every_keyboard(session: &mut Session) -> Result {
+    session.press_keys("get *+<\n")?;
+    session.expect("process 9 says > get *+<")?;
+    session.press_keys("rm lost\tname\n")?;
+    session.expect("process 9 says error: nothing was done: the line has")?;
+    session.press_keys("set dev input layout=es\n")?;
+    session.expect("process 9 says the keyboard layout is es")?;
+    session.press_keys("get ñ´e@\n")?;
+    session.expect("process 9 says > get \\u{f1}\\u{e9}@")?;
+    session.type_serial("set dev input layout=us\r")?;
+    session.expect("process 9 says the keyboard layout is us")?;
+    Ok(())
+}
+
 fn runs_programs(session: &mut Session) -> Result {
-    session.type_serial("run hello\rrun fault 1\rrun fault 7\rrun fault 8\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
+    session.type_serial("run hello\rrun fault 1\rrun fault 7\rrun fault 8\rrun fault 11\rrun fault 11\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
     for line in [
         "process 9 says > run hello",
         "process 100 says hello from user mode",
         "process 9 says exited code=0",
-        "process 9 says > run fault 1",
-        "process 9 says killed page-fault",
-        "process 9 says > run fault 7",
-        "process 9 says killed invalid-opcode",
-        "process 9 says > run fault 8",
-        "process 9 says killed device-not-available",
+    ] {
+        session.expect(line)?;
+    }
+    for number in [1, 7, 8] {
+        kills_the_fault(session, number)?;
+    }
+    for line in [
+        "process 9 says > run fault 11",
+        "process 9 says exited code=11",
+        "process 9 says > run fault 11",
+        "process 9 says exited code=11",
         "process 9 says > run net",
         "process 9 says error: no command or program has that name",
         "process 9 says > run fault x",
@@ -2457,9 +2589,10 @@ fn runs_programs(session: &mut Session) -> Result {
     session.type_serial(
         "set /shout.txt text=hola\rrun shout with /shout.txt\rget /shout.txt\rrun shout\r",
     )?;
+    let told = "says shout was told the date ";
+    let line = session.expect(told)?;
+    is_now(line.rsplit(' ').next().unwrap_or_default().parse()?)?;
     for line in [
-        "process 9 says > run shout with /shout.txt",
-        "says shout cannot reach other files",
         "says shout mapped a copy of its file",
         "says shout wrote its file",
         "process 9 says exited code=0",
@@ -2509,9 +2642,66 @@ fn copies_and_saves_files(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
+    dates_a_new_file(session)?;
+    dates_by_the_time_set(session)?;
     asks_before_destroying(session)?;
     acts_on_patterns(session)?;
     keeps_a_web_server(session)
+}
+
+/// The most seconds between the date of a file and the host's clock: the shell
+/// shows whole minutes, and the clock of the machine lags by its start.
+const DATE_LAG: u64 = 180;
+
+/// A file made now has the date of the host, whose clock the machine's is.
+fn dates_a_new_file(session: &mut Session) -> Result {
+    session.type_serial("new dated.txt text=x\rls dated.txt | pick modified\r")?;
+    session.expect("process 9 says ok")?;
+    session.expect("process 9 says modified")?;
+    let line = session.expect("process 9 says 20")?;
+    let shown = line.split_whitespace().last().unwrap_or_default();
+    let dated = age::seconds(&format!("{shown}:00")).ok_or("unreadable date")?;
+    is_now(dated)
+}
+
+/// The owner sets the time, and the files changed and the programs run from then
+/// on are told the new one.
+fn dates_by_the_time_set(session: &mut Session) -> Result {
+    const LATER: &str = "2031-02-03T04:0";
+    session.type_serial(&format!(
+        "set sys time now=2025-12-31T23:59\r{DISK_PASSWORD}\r"
+    ))?;
+    session.expect("process 9 says error: the time cannot be before 2026")?;
+    session.type_serial(&format!(
+        "set sys time now={LATER}5\rhunter2\rset sys time now={LATER}5\r{DISK_PASSWORD}\r"
+    ))?;
+    session.expect("process 9 says error: wrong password")?;
+    session.expect(&format!("process 9 says it was {LATER}5 in UTC"))?;
+    session
+        .type_serial("get sys time now\rnew later.txt text=x\rls later.txt | pick modified\r")?;
+    for line in [LATER, "ok", "modified", LATER] {
+        session.expect(&format!("process 9 says {line}"))?;
+    }
+    session.type_serial("run shout\r")?;
+    let told = session.expect("says shout was told the date ")?;
+    let told: u64 = told.rsplit(' ').next().unwrap_or_default().parse()?;
+    let set = age::seconds(&format!("{LATER}5:00")).ok_or("unreadable date")?;
+    if !(set..=set.saturating_add(DATE_LAG)).contains(&told) {
+        return Err(format!("a program is told {told} once {set} is set").into());
+    }
+    session.expect("process 9 says exited code=1")?;
+    Ok(())
+}
+
+/// Whether `dated`, in seconds since 1970, is the time of the host, or nearly.
+fn is_now(dated: u64) -> Result {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)?
+        .as_secs();
+    if now.abs_diff(dated) > DATE_LAG {
+        return Err(format!("the machine tells {dated} at {now}").into());
+    }
+    Ok(())
 }
 
 /// A destructive step shows what it touches and goes ahead only once the
@@ -2611,8 +2801,7 @@ fn acts_on_patterns(session: &mut Session) -> Result {
 
 /// What a person who keeps a web server types every day, as far as the
 /// shell can write it yet: move into its directory, keep a copy of its
-/// configuration before changing it, put that back though an earlier write
-/// was cut short, and see what takes the most room and find files by name,
+/// configuration before changing it, put that back, and see what takes the most room and find files by name,
 /// both in one directory until `--deep` is built.
 fn keeps_a_web_server(session: &mut Session) -> Result {
     session.type_serial(concat!(
@@ -2631,7 +2820,7 @@ fn keeps_a_web_server(session: &mut Session) -> Result {
         "cp web.conf web.conf.bak\rset web.conf text=listen-443 --force\r",
         "ls | where name like *.conf* | count\r",
         "ls | where name like *.conf* | sort name | pick name\r",
-        "get web.conf.bak\rnew .web.conf.0.adkos-new text=cut-short\r",
+        "get web.conf.bak\r",
         "cp web.conf.bak web.conf --force\rget web.conf\rcd /\r",
     ))?;
     for line in [
@@ -2691,9 +2880,7 @@ const SENT_DURING_THE_DROP: &[u8] = b"sent during the drop";
 /// [`LINK_BACK_TIME`], never hangs, and a new connection streams; no
 /// process is killed or restarted from the drop on, and nothing faults.
 pub fn reconnects_after_the_link_drops(machine: Machine, down: Duration) -> Result {
-    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest echo\n")?;
-    let mut session = machine.modern_virtio().boot()?;
-    session.expect("says echo listening on tcp and udp port 7")?;
+    let mut session = boots_with_echo(machine)?;
     echoes_udp(&session)?;
     let mut connection = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
     connection.set_read_timeout(Some(LINK_BACK_TIME))?;
@@ -2795,6 +2982,17 @@ fn no_echo(session: &Session) -> Result {
 /// machine, so that a draw loses it before, during or after them.
 pub const LATEST_TPM_LOSS: Duration = Duration::from_secs(8);
 
+/// The TPM fails as soon as the first user's passwords are typed.
+fn survives_losing_the_tpm_in_the_first_setup(esp: &Path) -> Result {
+    survives_losing_the_tpm(Machine::new(esp.to_path_buf()), Duration::ZERO)
+}
+
+/// The TPM fails [`LATEST_TPM_LOSS`] after the first user's passwords are
+/// typed, when the disk is set up unless the host is slow.
+fn survives_losing_the_tpm_after_the_first_setup(esp: &Path) -> Result {
+    survives_losing_the_tpm(Machine::new(esp.to_path_buf()), LATEST_TPM_LOSS)
+}
+
 /// Boots a new machine with a TPM, types the first user's name and
 /// passwords, and `after` that the TPM fails, as a chip that breaks: swtpm
 /// is killed and QEMU fails every later TPM command. The shell gets ready
@@ -2812,9 +3010,20 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
     session.expect(NEW_DISK_PROMPT)?;
     let ended_before = processes_ended(&session);
     session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
-    thread::sleep(after);
+    let lost_at = Instant::now() + after;
+    let shown = session.expect_within(after, RECOVERY_CODE)?;
+    if let Some(line) = &shown {
+        types_the_end_back(&mut session, line)?;
+        thread::sleep(lost_at.saturating_duration_since(Instant::now()));
+    }
     session.pull_the_tpm()?;
     session.allow(after);
+    if shown.is_none() {
+        let line = first_of(&mut session, &[RECOVERY_CODE, SHELL_READY])?;
+        if line.contains(RECOVERY_CODE) {
+            types_the_end_back(&mut session, &line)?;
+        }
+    }
     session.sees("adkos: process 9 says shell ready")?;
     answers_a_command(&mut session)?;
     session.settle()?;
@@ -2828,7 +3037,9 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
     opens_or_makes_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
-    answers_a_command(&mut session)?;
+    if answers_a_command(&mut session)?.is_none() {
+        return Err("the shell cannot list the disk though the TPM is back".into());
+    }
     session.settle()?;
     session.reject("panic")?;
     session.reject("exception")
@@ -2840,7 +3051,7 @@ fn opens_or_makes_the_disk(session: &mut Session) -> Result {
     let asked = first_of(session, &[NEW_DISK_PROMPT, LOCKED_PROMPT])?;
     let made = asked.contains(NEW_DISK_PROMPT);
     if made {
-        session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+        makes_the_disk(session)?;
     } else {
         session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
     }
@@ -2857,20 +3068,25 @@ fn opens_or_makes_the_disk(session: &mut Session) -> Result {
     }
 }
 
-/// The shell answers `ls /`, with the names it lists or with an error.
-fn answers_a_command(session: &mut Session) -> Result {
-    session.type_serial("ls / | pick name\r")?;
-    session.expect("adkos: process 9 says > ls / | pick name")?;
+/// The shell answers how many entries `ls /` lists, which on a new disk is
+/// none, or says an error, which is told as nothing.
+fn answers_a_command(session: &mut Session) -> Result<Option<usize>> {
+    session.type_serial("ls / | count\r")?;
+    session.expect("adkos: process 9 says > ls / | count")?;
     let answer = session.expect("adkos: process 9 says ")?;
-    if answer.trim_end().ends_with(" says name") || answer.contains(" says error: ") {
-        Ok(())
-    } else {
-        Err(format!("the shell answered ls with {answer:?}").into())
+    if answer.contains(" says error: ") {
+        return Ok(None);
     }
+    let listed = answer
+        .split_once(" says count=")
+        .and_then(|(_, count)| count.trim_end().parse().ok());
+    listed
+        .map(Some)
+        .ok_or_else(|| format!("the shell answered ls with {answer:?}").into())
 }
 
 /// Waits for the first line that holds one of `patterns`.
-fn first_of(session: &mut Session, patterns: &[&str]) -> Result<String> {
+pub fn first_of(session: &mut Session, patterns: &[&str]) -> Result<String> {
     loop {
         let line = session
             .expect("")
@@ -2897,20 +3113,34 @@ const KERNEL_STOPPED_FOR_MEMORY: &str = "adkos: stopped: not enough memory: ";
 /// its share of the memory ran out as it began.
 const USERS_UNREACHABLE: &str =
     "adkos: process 9 says error: the users service could not be reached";
-/// What `users` says when `files` found no disk to serve, as when the
-/// driver of the volume's disk ran out of memory.
+/// What `users` says when `files` serves no volume, as when it or the driver
+/// of the volume's disk ran out of memory.
 const USERS_WITHOUT_STORAGE: &str = "says users unavailable reason=no storage";
 /// How the driver of the volume's disk, without the memory it needs, says
 /// why it ends.
 const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
+/// What the kernel says when `files` asks for more than its share of the
+/// memory: without it `files` ends as it begins, before it serves the volume.
+const FILES_OUT_OF_MEMORY: &str = "adkos: audit process 14 exceeded its memory budget";
+/// How every line of `files` begins.
+const FILES_SAY: &str = "adkos: process 14 says files ";
+/// What `files` says when it had no memory to open the channel to a disk, instead
+/// of that the disk holds nothing.
+const FILES_LACK_MEMORY: &str = "adkos: process 14 says files failed at memory: NoMemory";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
-/// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
-/// (169, 137 and 179 MiB). `users` keeps up to three quarters of the memory
-/// the services share, and stretching a disk password takes 64 MiB of it.
-const LEAST_MEMORY_MIB: [u32; 3] = [170, 138, 180];
+/// OVMF: debug, release and KASAN. Each is [`LEAST_MEMORY_HEADROOM_MIB`]
+/// above what was measured (147, 138 and 180 MiB). `users` keeps up to
+/// three quarters of the memory the services share, and stretching a disk
+/// password takes 64 MiB of it.
+const LEAST_MEMORY_MIB: [u32; 3] = [151, 142, 184];
 /// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
-const LEAST_MEMORY_HEADROOM_MIB: u32 = 1;
+const LEAST_MEMORY_HEADROOM_MIB: u32 = 4;
+/// How much of that headroom must be left everywhere but in the merge
+/// queue. What a boot needs changes by about 1 MiB from one to the next and
+/// grows with the programs, so the change that uses the headroom up fails
+/// on its own, before the queue fails at random for the others.
+const LEAST_MEMORY_SPARE_MIB: u32 = 2;
 /// Sizes around the one, about 98 MiB, where the shares of a KASAN build,
 /// whose shadow takes about 11.5 MiB, begin to be enough to start every
 /// service, though not to open the disk.
@@ -2944,10 +3174,31 @@ fn below_the_least(profile: Profile) -> Vec<u32> {
     sizes
 }
 
-/// With the least memory its build needs, the disk opens on the first
-/// right password and the shell answers.
+/// Where a machine with the least memory of `profile` boots: at it in the
+/// merge queue, and [`LEAST_MEMORY_SPARE_MIB`] below it anywhere else.
+const fn least_memory_booted(profile: Profile, in_merge_queue: bool) -> u32 {
+    let least = least_memory_mib(profile);
+    if in_merge_queue {
+        least
+    } else {
+        least.saturating_sub(LEAST_MEMORY_SPARE_MIB)
+    }
+}
+
+/// With the least memory its build needs, less what must be spare of it,
+/// the disk opens on the first right password and the shell answers.
 fn opens_the_disk_with_the_least_memory(esp: &Path) -> Result {
-    let mib = least_memory_mib(profile());
+    let in_merge_queue = env::var_os("ADKOS_MERGE_QUEUE").is_some_and(|value| value == "true");
+    let mib = least_memory_booted(profile(), in_merge_queue);
+    opens_the_disk_with(esp, mib).map_err(|error| {
+        format!("{error}; if the programs grew, measure again what LEAST_MEMORY_MIB declares")
+            .into()
+    })
+}
+
+/// With `mib` of memory the disk opens on the first right password and the
+/// shell answers.
+fn opens_the_disk_with(esp: &Path, mib: u32) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).memory(mib).boot()?;
     let first = first_of(&mut session, LOW_MEMORY_OUTCOMES)?;
     if first.contains(USERS_WITHOUT_STORAGE) {
@@ -2956,10 +3207,18 @@ fn opens_the_disk_with_the_least_memory(esp: &Path) -> Result {
     if !first.contains(LOCKED_PROMPT) {
         return Err(format!("with {mib} MiB the machine went on to {first:?}").into());
     }
-    if opens_with_the_password(&mut session)? != Answer::Opened {
-        return Err(format!("with {mib} MiB the right password did not open the disk").into());
+    match opens_with_the_password(&mut session)? {
+        Answer::Opened => {}
+        Answer::NoMemory => {
+            return Err(format!("with {mib} MiB `users` lacks memory to open the disk").into());
+        }
+        Answer::UsersEnded => {
+            return Err(format!("with {mib} MiB `users` ended before it opened the disk").into());
+        }
     }
-    answers_a_command(&mut session)?;
+    if answers_a_command(&mut session)?.is_none_or(|listed| listed == 0) {
+        return Err(format!("with {mib} MiB the shell does not list what the disk holds").into());
+    }
     session.settle()?;
     session.reject("panic")?;
     session.reject("exception")
@@ -2988,8 +3247,8 @@ const LOW_MEMORY_OUTCOMES: &[&str] = &[
 /// Boots a machine with less memory than the system is built for. Either the loader stops with an error of its own, or, where
 /// [`may_fall_short`], the kernel stops and says which service the memory
 /// left cannot start, or the shell says `users` cannot be reached and the
-/// disk stays closed, or the disk's driver says it had no memory and
-/// `users` that it has no storage, or the shell asks for the disk's password: then,
+/// disk stays closed, or the disk's driver or `files` had no memory and
+/// `users` says that it has no storage, or the shell asks for the disk's password: then,
 /// typed right up to [`LOW_MEMORY_ATTEMPTS`] times, it either opens the
 /// disk and the shell answers a command, or `users` says each time that it
 /// had no memory, which counts as no attempt, and the shell says the disk
@@ -3024,7 +3283,9 @@ pub fn opens_or_lacks_memory(machine: Machine) -> Result {
     for _ in 0..LOW_MEMORY_ATTEMPTS {
         match opens_with_the_password(&mut session)? {
             Answer::Opened => {
-                answers_a_command(&mut session)?;
+                if answers_a_command(&mut session)? == Some(0) {
+                    return Err("the shell lists nothing of what the disk holds".into());
+                }
                 break;
             }
             Answer::NoMemory => {}
@@ -3050,19 +3311,27 @@ fn stays_closed(session: &mut Session, short_allowed: bool) -> Result {
 }
 
 /// After `users` said it has no storage, which only a machine short of
-/// memory may: the disk's driver said it had no memory, the shell still
-/// starts, and nothing panics or faults.
+/// memory may: the disk's driver said it had no memory, or `files` said so or
+/// went past its share and gave no other reason, the shell still starts, and
+/// nothing panics or faults.
 fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     let cause = session
         .saw(DISK_DRIVER_OUT_OF_MEMORY)
-        .ok_or("users has no storage, and the disk's driver did not say it ran out of memory")?;
+        .or_else(|| session.saw(FILES_OUT_OF_MEMORY))
+        .or_else(|| session.saw(FILES_LACK_MEMORY))
+        .ok_or("users has no storage, and neither the disk's driver nor files lacked memory")?;
     if !short_allowed {
-        return Err(
-            format!("the disk's driver lacked memory on a machine with enough: {cause:?}").into(),
-        );
+        return Err(format!(
+            "the volume was not served on a machine with enough memory: {cause:?}"
+        )
+        .into());
     }
     session.sees(&format!("{SHELL_SAYS}shell ready"))?;
     session.settle()?;
+    let mut said = session.saw_all(FILES_SAY);
+    if let Some(line) = said.find(|line| !line.contains(FILES_LACK_MEMORY)) {
+        return Err(format!("files lacked memory and went on to {line:?}").into());
+    }
     no_panic_or_exception(session)
 }
 
@@ -3291,8 +3560,8 @@ fn connects_out(session: &mut Session) -> Result {
     Ok(())
 }
 
-/// Answers one query, finding only `adkos.test`, with a one-hour lifetime, so that `net`
-/// still remembers the name at the end of a long run of programs.
+/// Answers one query, finding only `adkos.test` and the names `crowd` floods
+/// `net` with.
 fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
     let mut query = [0; 512];
     let (len, from) = socket.recv_from(&mut query)?;
@@ -3304,7 +3573,8 @@ fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
             .push(String::from_utf8_lossy(&query[at + 1..at + 1 + usize::from(size)]).into_owned());
         at += 1 + usize::from(size);
     }
-    let known = labels.join(".") == "adkos.test";
+    let name = labels.join(".");
+    let known = name == "adkos.test" || name.starts_with("flood");
     let mut reply = Vec::from(&query[..2]);
     reply.extend([
         0x81,
@@ -3327,12 +3597,14 @@ fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
 
 fn resolves_and_lends(session: &mut Session) -> Result {
     let dns = UdpSocket::bind("127.0.0.1:0")?;
-    dns.set_read_timeout(Some(Duration::from_secs(3)))?;
+    dns.set_read_timeout(Some(Duration::from_millis(200)))?;
     let dns_port = dns.local_addr()?.port();
+    let serving = Arc::new(());
+    let served = Arc::downgrade(&serving);
     let resolver = thread::spawn(move || {
         let mut answered = 0;
-        while answer_dns(&dns).is_ok() {
-            answered += 1;
+        while served.strong_count() > 0 {
+            answered += u32::from(answer_dns(&dns).is_ok());
         }
         answered
     });
@@ -3358,12 +3630,18 @@ fn resolves_and_lends(session: &mut Session) -> Result {
         "set net dns server=10.0.2.2:{dns_port}\rget net dns adkos.test\rget net dns nowhere.test\r"
     ))?;
     session.type_serial(&format!(
+        "set net dns server=10.0.2.2:9\rget net dns adkos.test\rset net dns server=10.0.2.2:{dns_port}\r"
+    ))?;
+    session.type_serial(&format!(
         "ping adkos.test:{port}\rrun fetch {port} with net\rrun fetch {port}\r"
     ))?;
     for line in [
         "process 9 says ok",
         "process 9 says adkos.test 10.0.2.2",
         "process 9 says error: the name has no address",
+        "process 9 says ok",
+        "process 9 says error: the name has no address",
+        "process 9 says ok",
         &format!("process 9 says port {port} answered in "),
         "says fetch resolved adkos.test to 10.0.2.2",
         "says fetch got hello fetch",
@@ -3375,6 +3653,7 @@ fn resolves_and_lends(session: &mut Session) -> Result {
     }
     serves_program_after_program(session, port)?;
     host.join().map_err(|_| "host server panicked")??;
+    drop(serving);
     let answered = resolver.join().map_err(|_| "dns server panicked")?;
     if answered < 2 {
         return Err(format!("the dns server answered {answered} queries").into());
@@ -3558,6 +3837,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.sees("adkos: process 9 says > run fault 5")?;
     session.press_keys("\x03")?;
     session.sees("adkos: process 9 says stopped")?;
+    presses_the_keys_of_every_keyboard(&mut session)?;
     session.reject("panic")
 }
 
@@ -3643,7 +3923,7 @@ fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
 /// and warned of by the kernel, and is set up and sealed in that mode, with
 /// a warning that its TPM, a chip with no EK certificate, is unproven; the
 /// firmware forgets its boot options first, which OVMF would otherwise try
-/// its own shell before.
+/// its own shell before. Last, the install image erases that disk.
 fn boots_the_install_image(esp: &Path) -> Result {
     let target = esp.with_extension("target.img");
     fs::File::create(&target)?.set_len(5 << 29)?;
@@ -3710,7 +3990,50 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos: process 18 says users sealed bank=")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     drop(session);
-    opens_and_refuses_another_mode(esp, &disk, &code)
+    opens_and_refuses_another_mode(esp, &disk, &code)?;
+    erases_the_installed_disk(esp, &disk, &target)
+}
+
+/// The install image erases the disk installed at `disk`, moved to `target`,
+/// once its end is typed: neither copy of its volume's header is left, and its
+/// table, primary and backup, holds no partition.
+fn erases_the_installed_disk(esp: &Path, disk: &Path, target: &Path) -> Result {
+    fs::rename(disk, target)?;
+    let headers = slots::volume_headers(target)?;
+    if !headers.iter().any(|&byte| byte != 0) {
+        return Err("the installed disk has no volume to erase".into());
+    }
+    let machine = Machine::new(esp.to_path_buf())
+        .tpm()
+        .certified_by(None)
+        .kept_disk()
+        .other_disk(target.to_path_buf())
+        .modern_virtio()
+        .virtio_disk()
+        .iommu(None);
+    fs::remove_file(machine.variables())?;
+    let at = slots::header_sector(target, 0)?;
+    slots::write_install_image(disk, esp)?;
+    let mut session = machine.boot()?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.type_serial("erase disk virtio1\rerase disk virtio0 --dry\r")?;
+    session.sees("adkos: process 9 says error: that is the install image's own disk")?;
+    session.expect("adkos: process 9 says virtio0 holds an adkos volume")?;
+    session.type_serial("erase disk virtio0\r")?;
+    session.expect("adkos: process 9 says this erases virtio0 (2684354560 bytes)")?;
+    session.type_serial("0000\r")?;
+    session.sees("adkos: process 9 says error: what was typed does not name that disk")?;
+    if slots::volume_headers(target)? != headers {
+        return Err("the disk changed before it was confirmed".into());
+    }
+    session.type_serial("erase disk virtio0\r")?;
+    session.expect("adkos: process 9 says this erases virtio0")?;
+    session.type_serial("et01\r")?;
+    session.sees("adkos: process 9 says erased virtio0")?;
+    session.type_serial("erase disk virtio0 --dry\r")?;
+    session.expect("adkos: process 9 says virtio0 holds no adkos volume")?;
+    drop(session);
+    slots::is_erased(target, at)
 }
 
 /// The disk installed in `no-iommu` mode at `disk` opens with its password
@@ -3755,21 +4078,119 @@ fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
     Ok(())
 }
 
-/// With `long=1` besides `selftest`, the boot repeats its checks of programs
-/// for a minute, which kill some, start one again and take all the memory
+/// With `long=1` besides `selftest`, the boot times for a minute how late a
+/// program wakes, then repeats its checks of programs for another, which kill some, start one again and take all the memory
 /// they may have, and loses no page; the boot log keeps none of their
 /// lines, and `selftest` shows the outcome with the other checks.
 fn repeats_the_checks_without_losing_memory_in_a_long_test(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest long=1\n")?;
     let mut session = Machine::new(esp.to_path_buf()).cpus(2).boot()?;
-    session.allow(Duration::from_secs(60));
+    session.allow(Duration::from_mins(2));
+    session.expect("adkos: check wakes ok processes=5 seconds=60")?;
     session.expect("adkos: long test minutes=1")?;
     session.expect("adkos: process 4 restarted 2 of 2")?;
     session.expect("adkos: check long ok minutes=1 rounds=")?;
     session.expect("adkos: time long ms=")?;
     session.expect("adkos: process 19 says ok   long")?;
-    session.expect("adkos: process 19 says selftest done checks=8 failed=0")?;
+    session.expect("adkos: process 19 says selftest done checks=10 failed=0")?;
     session.expect("says shell ready").map(drop)
+}
+
+/// How many boots the run of the scenario below asks for.
+const RUN: usize = 10;
+
+/// With `loop=10` besides `selftest`, the machine restarts by itself until it
+/// booted ten times, each boot's report on the stick tells the run so far, the
+/// TPM learns of every restart, and the last boot leaves the machine on with the shell ready.
+fn boots_over_and_over_in_test_mode(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    fs::write(
+        esp.join(COMMAND_LINE_PATH),
+        format!("selftest loop={RUN}\n"),
+    )?;
+    let [log, stick] = ["tpm.log", "stick.img"].map(|name| esp.with_extension(name));
+    fs::write(&stick, reports_stick()?)?;
+    let mut session = Machine::new(esp.to_path_buf())
+        .cpus(2)
+        .crb_tpm()
+        .tpm_log(log.clone())
+        .stick(stick.clone())
+        .restarts()
+        .boot()?;
+    session.allow(Duration::from_mins(3));
+    for boot in 1..=RUN {
+        session.expect("adkos-boot: kernel at")?;
+        session.expect(&format!("adkos: loop boots={RUN}"))?;
+        session.expect("adkos: process 9 says shell ready")?;
+        session.expect(&format!("adkos: process 19 says loop boot={boot}/{RUN}"))?;
+        session.expect("adkos: process 19 says report saved")?;
+        if boot < RUN {
+            session.expect("adkos: restarting the machine")?;
+        }
+    }
+    session.expect("adkos: loop ended")?;
+    session.press_keys("get sys mem free\n")?;
+    session.expect("adkos: process 9 says > get sys mem free")?;
+    if session.triple_faulted() {
+        return Err("the reset register does not restart the machine".into());
+    }
+    tells_the_tpm_of_each_restart(&fs::read_to_string(&log)?)?;
+    let image = fs::read(&stick)?;
+    let reports = saved_reports(&image[REPORTS_ZONE.start * adkos_gpt::BLOCK..])?;
+    if reports.len() != RUN {
+        return Err(format!("the stick holds {} reports, not {RUN}", reports.len()).into());
+    }
+    let last = reports.last().ok_or("no report")?;
+    if !tells_the_whole_run(last) {
+        return Err(format!("the last report does not tell the run:\n{last}").into());
+    }
+    let kept = build::target_directory().join("reports");
+    fs::create_dir_all(&kept)?;
+    fs::write(kept.join("loop.txt"), last.as_bytes())?;
+    Ok(())
+}
+
+/// Whether in `log`, the TPM's, the last command of each boot says that the
+/// machine restarts, so that no boot counts towards the TPM's lockout.
+fn tells_the_tpm_of_each_restart(log: &str) -> Result {
+    let commands = crate::firmware_update::commands(log);
+    let [startup, shutdown] = [adkos_tpm::startup(), adkos_tpm::shutdown()];
+    let told = commands.iter().filter(|command| **command == shutdown);
+    let last = commands
+        .windows(2)
+        .filter(|pair| pair[0] == shutdown)
+        .all(|pair| pair[1] == startup);
+    if told.count() != RUN || !last || commands.last() != Some(&shutdown) {
+        return Err("a boot of the run ends without a TPM shutdown as its last command".into());
+    }
+    Ok(())
+}
+
+/// Whether `report` tells a run of [`RUN`] boots that were all ready with no
+/// failed check, and how long the fastest, the mean and the slowest took.
+fn tells_the_whole_run(report: &str) -> bool {
+    let Some(parsed) = adkos_report::parse(report) else {
+        return false;
+    };
+    let fields: BTreeMap<&str, &str> = parsed
+        .sections
+        .iter()
+        .filter(|(name, _)| *name == "boots")
+        .flat_map(|(_, fields)| fields.iter().copied())
+        .collect();
+    let time = |key| fields.get(key)?.parse::<u64>().ok();
+    let times = ["fastest-ms", "mean-ms", "slowest-ms"].map(time);
+    adkos_report::BOOTS_KEYS
+        .iter()
+        .all(|key| fields.contains_key(key))
+        && fields.get("boot") == Some(&format!("{RUN}/{RUN}").as_str())
+        && fields.get("failed") == Some(&"0")
+        && fields.get("not-ready") == Some(&"0")
+        && times.is_sorted()
+        && times[0] > Some(0)
+        && parsed.log.is_empty()
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,
@@ -3802,18 +4223,20 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.expect("adkos: pci 00:00.0 8086:29c0 class=060000")?;
     let checks = [
         "page-tables",
+        "cpu-state",
         "memory",
         "heap",
         "threads",
         "user-mode",
         "stress",
+        "wakes",
     ];
     for check in checks {
         session.sees(&format!("adkos: process 19 says ok   {check}"))?;
     }
     session.sees("adkos: time drivers ms=")?;
     session.sees("adkos: process 19 says selftest time ms=")?;
-    session.sees("adkos: process 19 says selftest done checks=7 failed=0")?;
+    session.sees("adkos: process 19 says selftest done checks=9 failed=0")?;
     session.sees("adkos: process 19 says verdict strict=no no-iommu=no unproven-tpm=no")?;
     session.sees(&format!(
         "adkos: process 26 says xhci reports zone sectors={}",
@@ -3823,8 +4246,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: process 26 says xhci iommu blocked-dma=yes")?;
     session.reject("says block ")?;
     session.expect("adkos: process 19 says report saved")?;
-    session.expect("adkos: process 26 restarted 1 of 3")?;
-    session.expect("adkos: process 19 says restart attack: ")?;
+    session.expect("adkos: process 26 restarted 1 of 13")?;
+    session.expect("adkos: process 26 restarted 10 of 13")?;
+    session.expect("adkos: process 19 says restart attack: xhci crashed and came back 10 times")?;
     session.expect("adkos: process 19 says after the crash: report saved")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::BEGIN))?;
     session.expect("adkos: process 19 says arch=x86_64")?;
@@ -3885,7 +4309,7 @@ fn saved_reports(mut zone: &[u8]) -> Result<Vec<String>> {
 /// protections, how long the drivers took to start, its timings each split
 /// into ten repetitions, the kernel entries of a round trip, the heap
 /// allocations of a system call, the memory the base uses, the stick's
-/// driver back from a crash, no TPM and so a verdict that misses only it, and the display as
+/// driver back from a crash, the marks of the boot in their order, no TPM and so a verdict that misses only it, and the display as
 /// missing a driver, and ends with the boot log.
 fn summarizes_this_boot(report: &str) -> bool {
     let Some(parsed) = adkos_report::parse(report) else {
@@ -3910,7 +4334,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("header", "machine").is_some_and(|machine| machine.starts_with("QEMU "))
         && field("checks", "stress") == Some("ok")
         && field("checks", "locks") == Some("ok")
-        && field("totals", "checks") == Some("7")
+        && field("totals", "checks") == Some("9")
         && field("totals", "failed") == Some("0")
         && field("devices", "00:04.0")
             == Some("1b36:000d class=0c03 kind=usb driver=xhci isolated=yes")
@@ -3930,10 +4354,22 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("display", "scroll-16-ms").is_some()
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
+        && field("timing", "firmware-ms") == Some("none")
+        && [
+            "loader-to-kernel-ms",
+            "loader-to-hardware-ms",
+            "loader-to-drivers-ms",
+        ]
+        .map(|mark| field("timing", mark).and_then(|ms| ms.parse::<u32>().ok()))
+        .is_sorted_by(|before, after| before.is_some() && before <= after)
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
         && field("timing", "wait-256-ns").is_some_and(ten_repetitions)
         && field("timing", "collect-256-ns").is_some_and(ten_repetitions)
+        && field("timing", "disk-password-us").is_some_and(ten_repetitions)
+        && field("timing", "tpm-answer-ns") == Some("none")
+        && field("memory", "ecc") == Some("multi-bit")
+        && field("memory", "ecc-modules") == Some("0/1")
         && field("timing", "xts-4k-ns").is_some_and(ten_repetitions)
         && field("proofs", "crypto").is_some_and(|crypto| crypto.starts_with("computed:"))
         && field("proofs", "handles").is_some_and(|handles| handles.starts_with("attack:"))
@@ -3946,10 +4382,13 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "user-mode-wake-here").is_some_and(|wait| wait != "none")
         && field("timing", "verw-cycles").is_some_and(ten_repetitions)
         && field("timing", "memory-map-ns").is_some_and(ten_repetitions)
+        && field("timing", "service-restart-ns").is_some_and(ten_repetitions)
+        && field("timing", "xhci-restarts-ms").is_some_and(ten_repetitions)
         && field("timing", "cr3-cycles").is_some_and(ten_repetitions)
         && field("timing", "bhi-cycles").is_some_and(ten_repetitions)
         && field("timing", "user-mode-lock-hold").is_some_and(ten_repetitions)
         && field("timing", "stress-lock-wait").is_some_and(ten_repetitions)
+        && field("timing", "busy-wake-ns").is_some_and(waited_for_a_turn)
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
         && field("proofs", "cpu").is_some_and(cleared_at_every_switch)
@@ -3979,6 +4418,16 @@ fn cleared_at_every_switch(cpu: &str) -> bool {
 /// Whether an average count of kernel entries shows at least one entry.
 fn entered(entries: &str) -> bool {
     entries.contains('.') && entries != "0.00"
+}
+
+/// Whether a program that woke while every CPU was busy was late by a turn of
+/// another, 10 ms, on average, as it is without priorities; if not, nothing
+/// kept the CPUs busy.
+fn waited_for_a_turn(late: &str) -> bool {
+    let mean = late
+        .split_once("avg:")
+        .and_then(|(_, rest)| rest.split(',').next()?.parse::<u64>().ok());
+    ten_repetitions(late) && mean.is_some_and(|mean| mean >= 10_000_000)
 }
 
 /// Whether a timing shows the spread of ten repetitions.
@@ -4332,6 +4781,7 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 /// banks, says that its EK certificate chains to a CA `users` trusts, and
 /// replays its event log. On a stick, each report says whether the loader
 /// (PCR 4) and the Secure Boot state (PCR 7) are those of the one before.
+/// Reading the boot counter is timed once a normal boot has made it.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -4347,9 +4797,12 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     let mut session = machine().boot()?;
     session.expect("adkos: process 19 says verdict strict=yes no-iommu=no unproven-tpm=yes")?;
     session.expect("adkos: process 19 says report saved")?;
-    session.expect("adkos: process 19 says [tpm]")?;
     for line in [
+        "tpm-answer-ns=min:",
+        "tpm-counter-ns=none",
+        "[tpm]",
         "interface=crb",
+        "place=chip or processor",
         "started=yes",
         "vendor=",
         "lockout=",
@@ -4368,7 +4821,15 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     let loader = esp.join(build::LOADER_PATH);
     fs::write(&loader, with_another_timestamp(&fs::read(&loader)?)?)?;
     build::sign_images_with(esp, &build::signing_seed()?)?;
-    marks_the_report(machine(), "changed")
+    marks_the_report(machine(), "changed")?;
+    fs::write(esp.join(COMMAND_LINE_PATH), "")?;
+    let mut session = machine().boot()?;
+    sets_up_the_disk(&mut session)?;
+    drop(session);
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let mut session = machine().boot()?;
+    session.expect("adkos: process 19 says tpm-counter-ns=min:")?;
+    Ok(())
 }
 
 /// Boots `machine` in test mode with a stick that has a report of it, whose
@@ -4392,11 +4853,12 @@ fn reports_a_silent_tpm_in_test_mode(esp: &Path) -> Result {
     session.expect("adkos: tpm interface=fifo")?;
     session.silence_the_tpm()?;
     for line in [
-        "selftest done checks=7 failed=0",
+        "selftest done checks=9 failed=0",
         "verdict strict=no no-iommu=no unproven-tpm=no",
         "  tpm: the TPM did not answer",
         "[tpm]",
         "interface=fifo",
+        "place=chip",
         "unreachable=no answer",
         "event-log=yes",
         "replay=unchecked",
@@ -4424,9 +4886,10 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     session.type_serial("set ~/notes text=\"top secret\"\rset ~/token text=sync --keep\r")?;
     session.type_serial("lock user ana\rget ~/token\rget ~/notes\r")?;
     session.type_serial(&format!(
-        "unlock user ana recovery\r{code}\rswordfish\rswordfish\r"
+        "unlock user ana recovery\r{code}\rmarlin58reef\rmarlin58reef\r"
     ))?;
-    session.type_serial("get ~/notes\rget ~/token\rlock user ana\runlock user ana\rswordfish\r")?;
+    session
+        .type_serial("get ~/notes\rget ~/token\rlock user ana\runlock user ana\rmarlin58reef\r")?;
     for line in [
         "locked ana",
         "error: no user is unlocked",
@@ -4545,7 +5008,7 @@ fn raises_no_release_a_worn_header_copy_does_not_take(esp: &Path) -> Result {
     slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
     let worn = qemu::DiskError {
         write: true,
-        sector: slots::header_sector(&disk, 1)?,
+        sector: Some(slots::header_sector(&disk, 1)?),
         once: false,
     };
     let mut session = machine().kept_disk().disk_error(worn).boot()?;
@@ -4667,7 +5130,7 @@ fn hands_over_the_event_log(session: &mut Session) -> Result {
 /// Answers the first boot's questions on a new encrypted disk: no name and
 /// a password too weak for the disk are refused, then `ana` is created with
 /// [`DISK_PASSWORD`]. Returns her recovery key and the disk's recovery code.
-fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
+pub fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
     let asked = NEW_DISK_PROMPT;
     session.expect(asked)?;
     session.type_serial("\r")?;
@@ -4681,9 +5144,13 @@ fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
     session.expect("adkos: process 9 says error: passwords differ")?;
     session.expect(asked)?;
     session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+    let shown = shown_code(session, RECOVERY_CODE, 79)?;
+    session.type_serial(&format!("{}\r", &shown[..9]))?;
+    session.expect("adkos: process 9 says error: that is not the end of the code")?;
+    let disk = shown_code(session, RECOVERY_CODE, 79)?;
+    types_the_end_back(session, &disk)?;
     session.expect("adkos: process 9 says created ana")?;
     let recovery = shown_code(session, "adkos: process 9 says recovery key ", 49)?;
-    let disk = shown_code(session, "adkos: process 9 says disk recovery code: ", 79)?;
     let mounted = session.sees("adkos: process 14 says files ok disk=0 ")?;
     if !(mounted.contains(" lost=0 blocks=") && mounted.ends_with(" formatted=yes")) {
         return Err(format!("unexpected mount {mounted:?}").into());
@@ -4727,7 +5194,7 @@ fn unlocks_once_the_wait_ends(session: &mut Session) -> Result {
 
 /// Unlocks the first user, whom setting up the disk leaves locked, which
 /// gives the shell their session.
-fn unlocks_the_first_user(session: &mut Session) -> Result {
+pub fn unlocks_the_first_user(session: &mut Session) -> Result {
     session.type_serial(&format!("unlock user ana\r{DISK_PASSWORD}\r"))?;
     session.expect("adkos: process 9 says unlocked ana")?;
     Ok(())
@@ -4833,8 +5300,24 @@ fn refuses_a_tpm_chip_without_its_certificate(esp: &Path) -> Result {
     session.reject("users sealed")
 }
 
+/// Types the name and password of the first user of a new disk, `ana` with
+/// [`DISK_PASSWORD`], and then the end of the recovery code the shell shows,
+/// which it answers.
+pub fn makes_the_disk(session: &mut Session) -> Result<String> {
+    session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+    let code = shown_code(session, RECOVERY_CODE, 79)?;
+    types_the_end_back(session, &code)?;
+    Ok(code)
+}
+
+/// Types the end of the recovery code that `line` ends with.
+pub fn types_the_end_back(session: &mut Session, line: &str) -> Result {
+    let end = line.trim_end().rsplit('-').next().unwrap_or_default();
+    session.type_serial(&format!("{end}\r"))
+}
+
 /// The code a line that starts with `prefix` shows, of `len` characters.
-fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String> {
+pub fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String> {
     let line = session.expect(prefix)?;
     line.rsplit(' ')
         .next()
@@ -4879,7 +5362,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.type_serial(&format!(
         "unlock user ana\rwrong\runlock user ana\r{DISK_PASSWORD}\r"
     ))?;
-    session.type_serial("get ~/notes\rget /users/ana/key\rls / | pick name\r")?;
+    session.type_serial("get ~/notes\rget /users/ana/key\rls / | where name = users | count\r")?;
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for line in [
         "> set ~/notes",
@@ -4899,17 +5382,17 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "top secret",
         "> get /users/ana/key",
         "error: that place is kept by the users service; the shell cannot reach it",
-        "> ls / | pick name",
-        "users",
+        "> ls / | where name = users | count",
+        "count=0",
     ] {
         session.expect(&says(line))?;
     }
     session.reject("> set ~/notes text")?;
     waits_after_three_wrong_passwords(&mut session)?;
     session.type_serial(&format!(
-        "set user ana password\r{DISK_PASSWORD}\rswordfish\rswordfish\rlock user ana\runlock user ana\r{DISK_PASSWORD}\r"
+        "set user ana password\r{DISK_PASSWORD}\rmarlin58reef\rmarlin58reef\rlock user ana\runlock user ana\r{DISK_PASSWORD}\r"
     ))?;
-    session.type_serial("unlock user ana\rswordfish\rget ~/notes\r")?;
+    session.type_serial("unlock user ana\rmarlin58reef\rget ~/notes\r")?;
     for line in [
         "> set user ana password",
         "old password for ana:",
@@ -4931,7 +5414,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     for secret in [
         "hunter2",
         DISK_PASSWORD,
-        "swordfish",
+        "marlin58reef",
         "bobpass1",
         "bobpass2",
         "bobpass3",
@@ -4956,7 +5439,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
 }
 
 /// Files of an account that do not fit on one page of `files`, which holds
-/// 12, so that removing the account takes several.
+/// 8, so that removing the account takes several.
 const MORE_THAN_A_PAGE: usize = 13;
 
 /// `set` on an item that exists and `rm` ask first: only `yes` replaces or
@@ -5004,7 +5487,9 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.type_serial(&format!("set ~/plan{item} text=\"secret plans\"\r"))?;
     }
     session.type_serial("set ~/plans text=\"secret plans\"\r")?;
-    session.type_serial(&format!("new user bob\rswordfish\rnew user bob\r{code}\r"))?;
+    session.type_serial(&format!(
+        "new user bob\rmarlin58reef\rnew user bob\r{code}\r"
+    ))?;
     for line in [
         "stored plans sealed=",
         "to create bob, the disk password or recovery code:",
@@ -5014,6 +5499,11 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.expect(&says(line))?;
     }
     let first = shown_code(session, &says("first unlock code "), 49)?;
+    session.type_serial("ls user --json\r")?;
+    for (name, state) in [("ana", "unlocked"), ("bob", "first-unlock")] {
+        let record = format!("{{\"name\":\"{name}\",\"state\":\"{state}\"}}");
+        session.expect(&says(&record))?;
+    }
     let recovery = claims_a_new_account(session, &first)?;
     renews_the_recovery_key(session, &recovery)?;
     session.type_serial("get ~/plans\rrun shout with ~/plans\r")?;
@@ -5036,7 +5526,7 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         ("rm user bob", "bobpass2", "error: wrong password"),
         ("rm user bob", DISK_PASSWORD, "removed bob"),
         ("rm user ana", "bobpass1", "error: wrong password"),
-        ("rm user ana", "swordfish", "removed ana"),
+        ("rm user ana", "marlin58reef", "removed ana"),
     ] {
         let name = if line.contains("bob") { "bob" } else { "ana" };
         removes(session, line, name, name)?;
@@ -5044,7 +5534,7 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.type_serial(&format!("{secret}\r"))?;
         session.expect(&says(outcome))?;
     }
-    session.type_serial("unlock user ana\rswordfish\r")?;
+    session.type_serial("unlock user ana\rmarlin58reef\r")?;
     session.expect(&says("error: not found"))?;
     session.sees("adkos: process 18 says users remove bob refused reason=wrong password")?;
     session.sees("adkos: process 18 says users remove ana proof accepted")?;
@@ -5085,15 +5575,21 @@ const NO_IOMMU_WARNING: &str =
 const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM need not \
 prove it is genuine, so a device on its bus could read the disk's secret or block its writes";
 /// What the shell asks when the TPM changed and the disk can be sealed again.
-const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user may then need their recovery key";
+pub const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user may then need their recovery key";
 
 /// What the shell asks when the disk is locked.
-const LOCKED_PROMPT: &str = "adkos: process 9 says disk locked: type its password or recovery code";
+pub const LOCKED_PROMPT: &str =
+    "adkos: process 9 says disk locked: type its password or recovery code";
 /// What the shell asks on a machine whose disk holds no volume yet.
-const NEW_DISK_PROMPT: &str = "adkos: process 9 says new disk: type the first user's name";
+pub const NEW_DISK_PROMPT: &str = "adkos: process 9 says new disk: type the first user's name";
+
+/// What the shell writes before the recovery code of a new disk.
+pub const RECOVERY_CODE: &str = "adkos: process 9 says disk recovery code: ";
+/// What the shell writes once the disk is open or stays closed.
+pub const SHELL_READY: &str = "adkos: process 9 says shell ready";
 
 /// Types `secret` at the next boot prompt of a locked disk.
-fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
+pub fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
     session.expect(LOCKED_PROMPT)?;
     session.type_serial(&format!("{secret}\r"))?;
     Ok(())
@@ -5101,28 +5597,29 @@ fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
 
 /// Types [`DISK_PASSWORD`] at the boot prompt of the encrypted scratch disk
 /// `cargo xtask` writes, which may already have shown.
-fn opens_the_scratch_disk(session: &mut Session) -> Result {
+pub fn opens_the_scratch_disk(session: &mut Session) -> Result {
     session.sees(LOCKED_PROMPT)?;
     session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
     Ok(())
 }
 
 /// The disk opens again with its password and the same TPM, after a wrong
-/// password is refused, and dan's account is made; another loader or boot
+/// password is refused, and dan's account is made; a tab before the password
+/// makes the keyboard Spanish, which the next boot starts with; another loader or boot
 /// options on the same machine cannot release the machine secret; a copy of
 /// the disk from
-/// before that boot is then refused by the boot counter, and so is a disk
-/// without encryption put in its place. With a new TPM the password no
+/// before that boot then opens only with the recovery code, and a disk
+/// without encryption put in its place is refused. With a new TPM the password no
 /// longer opens it: the recovery code opens it and seals it to the new TPM
 /// with a new password, and dan's recovery key binds his account to it.
 fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Result {
     let first = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     let copy = first.disk().with_extension("copy");
-    fs::copy(first.disk(), &copy)?;
+    let disk = first.disk();
     let mut again = first.boot()?;
     opens_the_disk(&mut again, "hunter43")?;
     again.expect("adkos: process 9 says error: wrong password")?;
-    opens_the_disk(&mut again, DISK_PASSWORD)?;
+    opens_the_disk(&mut again, &format!("\t{DISK_PASSWORD}"))?;
     again.expect("adkos: process 9 says disk open")?;
     again.sees("adkos: process 14 says files ok disk=0 lost=0 blocks=1024 formatted=no")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
@@ -5136,27 +5633,190 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     again.type_serial(&format!("unlock user dan\r{once}\rdanpass11\rdanpass11\r"))?;
     again.expect("adkos: process 9 says unlocked dan")?;
     let dan = shown_code(&mut again, "adkos: process 9 says recovery key ", 49)?;
-    for secret in ["hunter43", DISK_PASSWORD, "danpass11"] {
+    let anchored = "adkos: process 18 says users anchored the disk epoch=";
+    let line = again.sees(anchored)?;
+    let epoch: u64 = line.rsplit('=').next().unwrap_or_default().trim().parse()?;
+    fs::copy(&disk, &copy)?;
+    again.type_serial("set user dan password\rdanpass11\rdanpass12\rdanpass12\r")?;
+    again.expect("adkos: process 9 says password changed for dan")?;
+    again.sees(&format!("{anchored}{}", epoch.saturating_add(1)))?;
+    for secret in ["hunter43", DISK_PASSWORD, "danpass11", "danpass12"] {
         again.reject(secret)?;
     }
     drop(again);
-    keeps_the_seal_from_another_loader_and_options(esp)?;
+    fs::rename(&copy, &disk)?;
     let put_back = Machine::new(esp.to_path_buf()).tpm().kept_disk();
-    let current = put_back.disk().with_extension("current");
-    fs::rename(put_back.disk(), &current)?;
-    fs::rename(&copy, put_back.disk())?;
-    let disk = put_back.disk();
     slots::change_volume_header(&disk, |_| Ok((1, vec![0; adkos_gpt::BLOCK])))?;
     let mut put_back = put_back.boot()?;
     opens_the_disk(&mut put_back, DISK_PASSWORD)?;
+    put_back.expect("adkos: process 9 says this disk is not as this machine left it")?;
     put_back
-        .sees("adkos: process 14 says files refused a volume out of step with the boot counter")?;
-    put_back.sees("adkos: process 9 says shell ready")?;
+        .sees("adkos: process 14 says files found a volume out of step with the boot counter")?;
     put_back.reject("files replaced the volume header")?;
+    put_back.reject("files ok")?;
+    put_back.type_serial(&format!("{code}\r"))?;
+    put_back.expect("adkos: process 9 says disk open")?;
+    put_back.sees("adkos: process 18 says users ok tpm=yes")?;
+    put_back.sees(SHELL_READY)?;
+    put_back.press_keys("get ñ\n")?;
+    put_back.expect("adkos: process 9 says > get \\u{f1}")?;
     drop(put_back);
-    fs::rename(&current, disk)?;
+    keeps_the_seal_from_another_loader_and_options(esp)?;
     refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;
     reseals_to_a_new_tpm(esp, code, &dan, key)
+}
+
+/// A disk that starts to refuse every write opens to be read, once the person
+/// types its recovery code: the files are there, an account's too, nothing
+/// changes them, nor a program that they are lent to, and the boot counter
+/// stays, so the disk opens with its password alone once it takes writes again.
+fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let new = Machine::new(esp.to_path_buf()).tpm();
+    let machine = new.clone().kept_disk();
+    let mut first = new.boot()?;
+    let (_, code) = sets_up_the_disk(&mut first)?;
+    first.expect(SHELL_READY)?;
+    first.type_serial("set /note text=kept\rget /note\r")?;
+    first.expect(&format!("{SHELL_SAYS}kept"))?;
+    unlocks_the_first_user(&mut first)?;
+    first.type_serial("set ~/note text=hers\rget ~/note\r")?;
+    first.expect(&format!("{SHELL_SAYS}hers"))?;
+    drop(first);
+    let error = qemu::DiskError {
+        write: true,
+        sector: None,
+        once: false,
+    };
+    let mut worn = machine.clone().disk_error(error).boot()?;
+    opens_the_disk(&mut worn, DISK_PASSWORD)?;
+    worn.expect("adkos: process 9 says this disk takes no writes")?;
+    worn.sees("adkos: process 14 says files cannot write in the volume")?;
+    worn.reject("files ok")?;
+    worn.type_serial(&format!("{code}\r"))?;
+    worn.expect("adkos: process 9 says disk open")?;
+    worn.sees("adkos: process 14 says files serves the volume to be read only")?;
+    worn.sees("adkos: process 18 says users ok tpm=yes")?;
+    worn.expect(SHELL_READY)?;
+    worn.type_serial("get /note\rset /new text=lost\r")?;
+    worn.expect(&format!("{SHELL_SAYS}kept"))?;
+    worn.expect("the volume takes no changes")?;
+    unlocks_the_first_user(&mut worn)?;
+    worn.type_serial("get ~/note\rset ~/new text=lost\r")?;
+    worn.expect(&format!("{SHELL_SAYS}hers"))?;
+    worn.expect("on this boot it can only be read")?;
+    for (place, kept) in [("/note", "kept"), ("~/note", "hers")] {
+        worn.type_serial(&format!("run shout with {place}\rget {place}\r"))?;
+        worn.expect("shout could not write")?;
+        worn.expect(&format!("{SHELL_SAYS}{kept}"))?;
+    }
+    drop(worn);
+    let mut again = machine.boot()?;
+    opens_the_disk(&mut again, DISK_PASSWORD)?;
+    again.expect("adkos: process 9 says disk open")?;
+    again.sees("adkos: process 18 says users ok tpm=yes")?;
+    again.expect(SHELL_READY)?;
+    again.type_serial("get /note\r")?;
+    again.expect(&format!("{SHELL_SAYS}kept"))?;
+    unlocks_the_first_user(&mut again)
+}
+
+/// Without a TPM no counter tells an older copy apart, so a disk that takes no
+/// writes opens with its password, says that it is only read, and so does an
+/// account of it.
+fn reads_a_disk_that_takes_no_writes_without_a_tpm(esp: &Path) -> Result {
+    let new = Machine::new(esp.to_path_buf());
+    let machine = new.clone().kept_disk();
+    let mut first = new.boot()?;
+    opens_the_scratch_disk(&mut first)?;
+    first.expect(SHELL_READY)?;
+    first.type_serial(&format!(
+        "set /note text=kept\rnew user dan\r{DISK_PASSWORD}\r"
+    ))?;
+    first.expect("adkos: process 9 says created dan")?;
+    let once = shown_code(&mut first, "adkos: process 9 says first unlock code ", 49)?;
+    first.type_serial(&format!("unlock user dan\r{once}\rdanpass11\rdanpass11\r"))?;
+    first.expect("adkos: process 9 says unlocked dan")?;
+    first.type_serial("set ~/note text=theirs\rget ~/note\r")?;
+    first.expect(&format!("{SHELL_SAYS}theirs"))?;
+    drop(first);
+    let error = qemu::DiskError {
+        write: true,
+        sector: None,
+        once: false,
+    };
+    let mut worn = machine.disk_error(error).boot()?;
+    opens_the_scratch_disk(&mut worn)?;
+    worn.expect("adkos: process 9 says disk open, only to be read on this boot")?;
+    worn.sees("adkos: process 14 says files cannot write in the volume")?;
+    worn.sees("adkos: process 14 says files serves the volume to be read only")?;
+    worn.sees("adkos: process 18 says users ok tpm=no")?;
+    worn.expect(SHELL_READY)?;
+    worn.type_serial("get /note\rset /new text=lost\r")?;
+    worn.expect(&format!("{SHELL_SAYS}kept"))?;
+    worn.expect("the volume takes no changes")?;
+    worn.type_serial("unlock user dan\rdanpass11\rget ~/note\rset ~/new text=lost\r")?;
+    worn.expect("adkos: process 9 says unlocked dan")?;
+    worn.expect(&format!("{SHELL_SAYS}theirs"))?;
+    worn.expect("on this boot it can only be read")?;
+    Ok(())
+}
+
+/// A new TPM needs the disk sealed again, and the disk refuses the header with
+/// the new seal, though it takes other writes: it opens to be read once the
+/// person types its recovery code again, an account's files with its recovery
+/// key, and takes the seal on a later boot.
+fn reads_a_disk_that_refuses_its_new_seal_with_a_tpm(esp: &Path) -> Result {
+    const NEW_PASSWORD: &str = "kestrel42x";
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let new = Machine::new(esp.to_path_buf()).tpm();
+    let machine = new.clone().kept_disk();
+    let mut first = new.boot()?;
+    let (key, code) = sets_up_the_disk(&mut first)?;
+    first.expect(SHELL_READY)?;
+    first.type_serial("set /note text=kept\rget /note\r")?;
+    first.expect(&format!("{SHELL_SAYS}kept"))?;
+    unlocks_the_first_user(&mut first)?;
+    first.type_serial("set ~/note text=hers\rget ~/note\r")?;
+    first.expect(&format!("{SHELL_SAYS}hers"))?;
+    drop(first);
+    fs::remove_dir_all(machine.tpm_state())?;
+    let reseal = format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r");
+    let error = qemu::DiskError {
+        write: true,
+        sector: Some(slots::header_sector(&machine.disk(), 1)?),
+        once: false,
+    };
+    let mut worn = machine.clone().disk_error(error).boot()?;
+    opens_the_disk(&mut worn, DISK_PASSWORD)?;
+    worn.expect(RESEAL_PROMPT)?;
+    worn.type_serial(&reseal)?;
+    worn.expect("adkos: process 9 says this disk takes no writes")?;
+    worn.sees(
+        "adkos: process 14 says files cannot seal the disk again: the disk refused its header",
+    )?;
+    worn.reject("files ok")?;
+    worn.type_serial(&format!("{code}\r"))?;
+    worn.expect("adkos: process 9 says disk open")?;
+    worn.expect(SHELL_READY)?;
+    worn.type_serial("get /note\rset /new text=lost\r")?;
+    worn.expect(&format!("{SHELL_SAYS}kept"))?;
+    worn.expect("the volume takes no changes")?;
+    worn.type_serial(&format!("unlock user ana recovery\r{key}\r"))?;
+    worn.expect("unlocked ana to read, password unchanged")?;
+    worn.type_serial("get ~/note\r")?;
+    worn.expect(&format!("{SHELL_SAYS}hers"))?;
+    drop(worn);
+    let mut again = machine.boot()?;
+    opens_the_disk(&mut again, DISK_PASSWORD)?;
+    again.expect(RESEAL_PROMPT)?;
+    again.type_serial(&reseal)?;
+    again.expect("adkos: process 9 says disk open and sealed again")?;
+    Ok(())
 }
 
 /// On OVMF's Secure Boot firmware in setup mode, the first boot stages the
@@ -5375,6 +6035,41 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result 
     next.sees("adkos: process 9 says shell ready")?;
     next.type_serial("unlock user dan\rdanpass22\r")?;
     next.expect(&says("unlocked dan"))?;
+    drop(next);
+    replaces_a_forgotten_password(esp, code, dan)
+}
+
+/// `forgot` at the disk prompt, once confirmed, takes the recovery code and a
+/// new password for the disk, on the TPM that still keeps what the forgotten
+/// one releases; dan's account then opens with its recovery key alone. The
+/// disk then gets a new recovery code, and the next boot takes no other.
+fn replaces_a_forgotten_password(esp: &Path, code: &str, dan: &str) -> Result {
+    const NEW_PASSWORD: &str = "heron73plum";
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    let mut boot = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    opens_the_disk(&mut boot, "forgot")?;
+    boot.expect(&says("set a new disk password? type yes"))?;
+    boot.type_serial("yes\r")?;
+    boot.expect(&says("type the disk recovery code:"))?;
+    boot.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
+    boot.expect(&says("disk open and sealed again"))?;
+    boot.expect(SHELL_READY)?;
+    boot.type_serial(&format!(
+        "unlock user dan\rdanpass22\runlock user dan recovery\r{dan}\rdanpass33\rdanpass33\r"
+    ))?;
+    boot.expect(&says("error: tpm changed, type the recovery code"))?;
+    boot.expect(&says("recovered dan"))?;
+    boot.reject(NEW_PASSWORD)?;
+    boot.type_serial(&format!("new disk recovery\r{NEW_PASSWORD}\r"))?;
+    let new = shown_code(&mut boot, &says("new disk recovery code: "), 79)?;
+    types_the_end_back(&mut boot, &new)?;
+    boot.expect(&says("disk recovery code changed"))?;
+    drop(boot);
+    let mut boot = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    opens_the_disk(&mut boot, code)?;
+    boot.expect(&says("error: wrong password"))?;
+    opens_the_disk(&mut boot, &new)?;
+    boot.expect(&says("disk open"))?;
     Ok(())
 }
 
@@ -5696,10 +6391,14 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     session.expect("adkos: drivers started").map(drop)
 }
 
+/// The error stays for its minute, with no restart meanwhile, and the loader
+/// returns to the firmware.
 fn reports_missing_kernel(esp: &Path) -> Result {
     fs::remove_file(esp.join(KERNEL_PATH))?;
     let mut session = boot(esp, 128)?;
     session.expect("adkos-boot: error: cannot read \\adkos\\kernel")?;
+    session.allow(Duration::from_secs(70));
+    session.expect("BdsDxe: failed to start")?;
     session.reject("adkos: hello")
 }
 
@@ -5736,6 +6435,12 @@ fn rejects_tampered_initrd(esp: &Path) -> Result {
     session.reject("adkos: hello")
 }
 
+/// The status of a machine check bank: valid, uncorrected, enabled and with
+/// the CPU's state lost.
+const UNCORRECTED_ERROR: u64 = 0b1011_0010 << 56;
+/// The interrupt flag of RFLAGS.
+const INTERRUPTS_ON: u64 = 1 << 9;
+
 fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), format!("fault={fault}\n"))?;
     let mut session = boot(esp, 128)?;
@@ -5745,6 +6450,92 @@ fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
         Some(missing) => Err(format!("exception report {report:?} lacks {missing:?}").into()),
         None => Ok(()),
     }
+}
+
+/// A kernel that fails stops every CPU, leaves its report for a while and
+/// restarts the machine, each time.
+fn restarts_once_the_kernel_fails(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "fault=null-deref\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).cpus(4).restarts().boot()?;
+    for _ in 0..2 {
+        session.expect("adkos-boot: kernel at")?;
+        session.expect("adkos: exception page-fault")?;
+        session.expect("adkos: restarting the machine")?;
+        every_cpu_stopped(&session)?;
+    }
+    if session.triple_faulted() {
+        return Err("the reset register does not restart the machine".into());
+    }
+    Ok(())
+}
+
+/// A failure of the hardware restarts the machine whatever CPU it hits, the
+/// boot CPU or one the kernel started, with a program running or not.
+fn restarts_on_a_machine_check(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).cpus(2).restarts().boot()?;
+    for cpu in [1, 0] {
+        session.expect("adkos: drivers started")?;
+        session.monitor(&format!("mce {cpu} 1 {UNCORRECTED_ERROR:#x} 5 0 0"))?;
+        session.expect("adkos: exception machine-check")?;
+        session.expect("adkos: restarting the machine")?;
+    }
+    if session.triple_faulted() {
+        return Err("a CPU shut down on a machine check".into());
+    }
+    session.expect("adkos-boot: kernel at").map(drop)
+}
+
+fn stays_stopped_once_the_kernel_fails_in_test_mode(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest fault=null-deref\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).cpus(4).restarts().boot()?;
+    session.expect("adkos: exception page-fault")?;
+    let restarted = session.expect_within(Duration::from_secs(2), "adkos: restarting")?;
+    if restarted.is_some() {
+        return Err("the machine restarts in test mode".into());
+    }
+    every_cpu_stopped(&session)
+}
+
+/// When a loader that hangs restarts: after 60 seconds, which a busy host may stretch, and well
+/// before the five minutes the firmware gives by itself.
+const LOADER_RESTARTS: Range<Duration> = Duration::from_secs(50)..Duration::from_secs(150);
+
+/// A loader whose disk stops answering has the firmware restart the machine
+/// within a minute, and boots once the disk answers.
+fn restarts_a_loader_that_hangs(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).restarts().boot()?;
+    session.expect("BdsDxe: starting")?;
+    session.monitor("block_set_io_throttle esp 1 0 0 0 0 0")?;
+    if !session.monitor("info block esp")?.contains("bps=1 ") {
+        return Err("the disk still answers".into());
+    }
+    let (hung, resets) = (Instant::now(), session.first_cpu_resets());
+    while session.first_cpu_resets() == resets {
+        if hung.elapsed() >= LOADER_RESTARTS.end {
+            return Err("nothing restarted the machine".into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let waited = hung.elapsed();
+    if waited < LOADER_RESTARTS.start {
+        return Err(format!("the machine restarted after {waited:?}").into());
+    }
+    session.allow(waited);
+    session.monitor("block_set_io_throttle esp 0 0 0 0 0 0")?;
+    session.expect("adkos: drivers started").map(drop)
+}
+
+/// Every CPU has its interrupts masked at each look, which a CPU that runs
+/// programs or idles has only for moments.
+fn every_cpu_stopped(session: &Session) -> Result {
+    for _ in 0..5 {
+        thread::sleep(Duration::from_millis(100));
+        let flags = session.registers()?.flags();
+        if flags.len() != 4 || flags.iter().any(|flags| flags & INTERRUPTS_ON != 0) {
+            return Err(format!("a CPU still runs: flags={flags:x?}").into());
+        }
+    }
+    Ok(())
 }
 
 /// An NMI on the first instruction of an entry finds the root and the stack
@@ -5790,9 +6581,7 @@ fn shared_by_all(boots: &[[String; 3]]) -> Option<&String> {
 /// The code and stack of process 1 as the kernel reports them, keeping
 /// their `code=` and `stack=` prefixes, and the kernel's physical window as
 /// the QEMU monitor shows it, after checking that each of the three runs of
-/// process 4, which the kernel restarts twice, had its own stack. The CPU
-/// must not need page table isolation, as the monitor reads the tables of
-/// whatever runs, and a user root then has no physical window.
+/// process 4, which the kernel restarts twice, had its own stack.
 fn layouts(esp: &Path) -> Result<[String; 3]> {
     let mut session = Machine::new(esp.to_path_buf())
         .memory(128)
@@ -5809,8 +6598,7 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
         return Err(format!("the three runs of process 4 had the stacks {stacks:?}").into());
     }
     let line = session.sees("adkos: process 1 code=")?;
-    let tlb = session.monitor("info tlb")?;
-    let window = physical_window(&tlb)?;
+    let window = physical_window(&kernel_tables(&session)?)?;
     let window = format!("window={window:#x}");
     Ok([field(&line, "code=")?, field(&line, "stack=")?, window])
 }
@@ -5825,6 +6613,18 @@ fn checks_kernel_page_tables(session: &mut Session) -> Result {
     session.expect("adkos: check image read-only ok")?;
     session.expect("adkos: check locks ok")?;
     Ok(())
+}
+
+/// What `info tlb` lists while the CPU runs on the kernel's page tables. With
+/// page table isolation, which an Intel host brings under KVM, a look while a
+/// program runs shows only the program's.
+fn kernel_tables(session: &Session) -> Result<String> {
+    (0..SCREEN_ATTEMPTS)
+        .find_map(|_| {
+            let tlb = session.monitor("info tlb").ok()?;
+            physical_window(&tlb).is_ok().then_some(tlb)
+        })
+        .ok_or_else(|| "info tlb never showed the kernel's page tables".into())
 }
 
 /// The kernel address that maps physical address 0, the start of the
@@ -5847,12 +6647,7 @@ fn leaves_the_framebuffer_to_display(session: &Session) -> Result {
         .ok_or("info pci lists no framebuffer")?;
     let (width, height) = session.screen()?.size();
     let picture = start..start + (width * height * 4) as u64;
-    let tlb = (0..SCREEN_ATTEMPTS)
-        .find_map(|_| {
-            let tlb = session.monitor("info tlb").ok()?;
-            physical_window(&tlb).is_ok().then_some(tlb)
-        })
-        .ok_or("info tlb never showed the kernel's page tables")?;
+    let tlb = kernel_tables(session)?;
     match kernel_mappings(&tlb).find(|(_, physical)| picture.contains(physical)) {
         Some((address, _)) => {
             Err(format!("the kernel maps the framebuffer at {address:#x}").into())
@@ -6086,7 +6881,24 @@ const A_DAY: &[(&str, &[&str])] = &[
     ("cd", &[]),
     ("rm /srv/web/site.conf --dry", &["/srv/web/site.conf"]),
     ("get /srv/web/site.conf", &["port 80"]),
+    ("new /srv/año.txt text=\"café, 5 €\"", &["ok"]),
+    ("get /srv/año.txt", &["café, 5 €"]),
+    ("ls /srv | where name like añ* | count", &["count=1"]),
+    ("rm /srv/año.txt --force", &["audit: --force", "ok"]),
 ];
+
+/// `text` as the shell logs it, with what is not ASCII as `\u{f1}`.
+fn logged(text: &str) -> String {
+    let mut line = String::new();
+    for letter in text.chars() {
+        if letter.is_ascii() {
+            line.push(letter);
+        } else {
+            line.extend(letter.escape_unicode());
+        }
+    }
+    line
+}
 
 /// The lines of [`A_DAY`], typed one by one, are answered as written there.
 fn answers_what_a_day_asks(esp: &Path) -> Result {
@@ -6096,13 +6908,25 @@ fn answers_what_a_day_asks(esp: &Path) -> Result {
     session.allow(READ_TIME * u32::try_from(A_DAY.len())?);
     for (line, answers) in A_DAY {
         session.type_serial(&format!("{line}\r"))?;
-        session.expect(&format!("{SHELL_SAYS}> {line}"))?;
+        session.expect(&format!("{SHELL_SAYS}> {}", logged(line)))?;
         for answer in *answers {
             session
-                .expect(&format!("{SHELL_SAYS}{answer}"))
+                .expect(&format!("{SHELL_SAYS}{}", logged(answer)))
                 .map_err(|error| format!("{line}: {error}"))?;
         }
     }
+    for lost in [
+        "unlock user ana日\rhunter2\r",
+        "rm /srv/web/site.confe\u{301} --force\r",
+    ] {
+        session.type_serial(lost)?;
+        session.expect(&format!(
+            "{SHELL_SAYS}error: nothing was done: the line has"
+        ))?;
+    }
+    session.reject("hunter2")?;
+    session.type_serial("get /srv/web/site.conf\r")?;
+    session.expect(&format!("{SHELL_SAYS}port 80"))?;
     session.reject("panic")
 }
 
@@ -6266,9 +7090,20 @@ mod tests {
                     .all(|&mib| may_fall_short(profile, mib))
             );
         }
-        assert_eq!(below_the_least(Profile::Kasan), [178, 97, 100]);
-        assert_eq!(below_the_least(Profile::Release), [136]);
-        assert_eq!(below_the_least(Profile::Debug), [168]);
+        assert_eq!(below_the_least(Profile::Kasan), [179, 97, 100]);
+        assert_eq!(below_the_least(Profile::Release), [137]);
+        assert_eq!(below_the_least(Profile::Debug), [146]);
+    }
+
+    #[test]
+    fn only_the_merge_queue_may_use_all_of_the_memory_headroom() {
+        for profile in [Profile::Debug, Profile::Release, Profile::Kasan] {
+            let least = least_memory_mib(profile);
+            assert_eq!(least_memory_booted(profile, true), least);
+            let booted = least_memory_booted(profile, false);
+            assert_eq!(booted, least - LEAST_MEMORY_SPARE_MIB);
+            assert!(booted > least - LEAST_MEMORY_HEADROOM_MIB);
+        }
     }
 
     #[test]
@@ -6385,10 +7220,10 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_file_is_whole_started_or_missing() {
+    fn a_cut_file_is_whole_or_missing() {
         assert_eq!(kept(Some(5), Some("whole"), "whole"), Some(Kept::Whole));
-        assert_eq!(kept(Some(3), Some("who"), "whole"), Some(Kept::Started));
-        assert_eq!(kept(Some(0), None, "whole"), Some(Kept::Started));
+        assert_eq!(kept(Some(3), Some("who"), "whole"), None);
+        assert_eq!(kept(Some(0), None, "whole"), None);
         assert_eq!(kept(None, None, "whole"), Some(Kept::Missing));
         assert_eq!(kept(Some(4), Some("hole"), "whole"), None);
         assert_eq!(kept(Some(5), None, "whole"), None);
@@ -6418,13 +7253,11 @@ mod tests {
 
     #[test]
     fn cut_files_keep_their_order() {
-        use Kept::{Missing, Started, Whole};
-        assert_eq!(first_misplaced(&[Whole, Whole, Started, Missing], 2), None);
+        use Kept::{Missing, Whole};
+        assert_eq!(first_misplaced(&[Whole, Whole, Missing, Missing], 2), None);
         assert_eq!(first_misplaced(&[Missing, Missing], 0), None);
-        assert_eq!(first_misplaced(&[Whole, Started, Started], 0), Some(2));
         assert_eq!(first_misplaced(&[Missing, Whole], 0), Some(1));
-        assert_eq!(first_misplaced(&[Started, Whole], 0), Some(1));
-        assert_eq!(first_misplaced(&[Whole, Started, Missing], 2), Some(1));
+        assert_eq!(first_misplaced(&[Whole, Missing], 2), Some(1));
     }
 
     #[test]

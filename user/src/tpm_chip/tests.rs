@@ -63,7 +63,8 @@ const GUESSES: Recorded = (
 
 const OWNER: u32 = 0x4000_0001;
 const CREATE: u32 = 0x153;
-const ACTIVATE: u32 = 0x147;
+const CERTIFY_CREATION: u32 = 0x14a;
+const IMPORT: u32 = 0x156;
 const UNSEAL: u32 = 0x15e;
 const READ_RELEASE: Command = (0x14e, OWNER);
 const TEST_PARMS: u32 = 0x18a;
@@ -102,6 +103,8 @@ const DISPENSABLE: [Command; 7] = [
 ];
 /// Refused by a TPM that makes no endorsement key, which is judged as such.
 const CREATE_ENDORSEMENT_KEY: Command = (0x131, 0x4000_000b);
+/// Under the endorsement key; only the handle of what it loaded is read.
+const LOAD_CERTIFIER: Command = (LOAD, FIRST_LOADED + 1);
 /// The session is not salted, so its nonce is not read.
 const START_ENDORSEMENT_SESSION: Command = (0x176, 0x4000_0007);
 /// Refused by a TPM with no certificate for that key, which is judged too.
@@ -238,7 +241,7 @@ impl Made {
 
 /// Seals the machine secret on `tpm` for the first time, as a setup does.
 fn set_up(tpm: &mut impl Chip) -> Result<Made, Failure> {
-    let boot = tpm.sealable()?;
+    let boot = tpm.sealable(None, false)?;
     let primary = tpm.proved_primary(boot.hash, boot.mode)?;
     let blob = tpm.create_signing_key(WRITER, &primary)?;
     let name = adkos_tpm::unpin(&blob).ok_or("corrupt")?.name;
@@ -283,7 +286,8 @@ fn a_disk_lives(world: &World) -> Outcome {
     signs(world, &mut tpm, &made)?;
     let held = tpm.writer_release(&made.sealed, &made.writer.name)?;
     same(&held, &FIRST)?;
-    let boot = tpm.sealable()?;
+    world.refused(tpm.sealable(None, true), "not capped")?;
+    let boot = tpm.sealable(None, false)?;
     let secret = (&Secret::new(MACHINE), &PASSWORD[..]);
     let either = tpm.seal(secret, &boot, made.at(FIRST), Some(RAISED), &made.primary)?;
     same(&either.branches.len(), &2)?;
@@ -293,7 +297,10 @@ fn a_disk_lives(world: &World) -> Outcome {
     same(&held, &RAISED)?;
     tpm.cap(&either.blob, PASSWORD)?;
     world.refused(tpm.release(&either.blob, PASSWORD), "locked")?;
-    world.refused(tpm.sealable(), "pcr 15 in use")?;
+    world.refused(tpm.sealable(None, false), "pcr 15 in use")?;
+    let bank = Some(Hash::Sha384);
+    world.refused(tpm.sealable(bank, false), "pcr 15 in use")?;
+    let renewed = seal_to_a_new_index(&mut tpm, &made, true)?;
     same(&tpm.define_counter()?, &false)?;
     same(&tpm.epoch(&made.primary)?, &counted)?;
     let next = counted.checked_add(1);
@@ -302,7 +309,29 @@ fn a_disk_lives(world: &World) -> Outcome {
     let mut tpm = world.boot(&BOOT, Some(RAISED))?;
     world.refused(tpm.release(&made.sealed, PASSWORD), "locked")?;
     released(tpm.release(&either.blob, PASSWORD))?;
+    released(tpm.release(&renewed, PASSWORD))?;
+    let boot = tpm.sealable(Some(Hash::Sha384), false)?;
+    same(&boot.record(), &tpm.boot_record(Hash::Sha384)?)?;
+    holds(boot.is_sealed_by(&either.branches, made.at(RAISED)))?;
+    holds(!boot.is_sealed_by(&either.branches[..1], made.at(RAISED)))?;
     a_new_index_revokes_the_old(world, &mut tpm, (&made, &either.blob))
+}
+
+/// The machine secret sealed at the raised release to the next revocation
+/// index, made anew, on a boot that extended PCR 15 when it `is_capped`.
+fn seal_to_a_new_index(
+    tpm: &mut impl Chip,
+    made: &Made,
+    is_capped: bool,
+) -> Result<Vec<u8>, Failure> {
+    let boot = tpm.sealable(None, is_capped)?;
+    let next = made.index(HANDLES[1]);
+    tpm.define_revocation(&made.writer, WRITER, &next)?;
+    let mut required = made.at(RAISED);
+    required.revocation = next;
+    let secret = (&Secret::new(MACHINE), &PASSWORD[..]);
+    let sealed = tpm.seal(secret, &boot, required, None, &made.primary)?;
+    Ok(sealed.blob)
 }
 
 /// A seal to the next revocation index opens beside the `old` one, which
@@ -312,13 +341,7 @@ fn a_new_index_revokes_the_old(
     tpm: &mut impl Chip,
     (made, old): (&Made, &[u8]),
 ) -> Outcome {
-    let secret = (&Secret::new(MACHINE), &PASSWORD[..]);
-    let boot = tpm.sealable()?;
-    let next = made.index(HANDLES[1]);
-    tpm.define_revocation(&made.writer, WRITER, &next)?;
-    let mut required = made.at(RAISED);
-    required.revocation = next;
-    let sealed = tpm.seal(secret, &boot, required, None, &made.primary)?;
+    let sealed = seal_to_a_new_index(tpm, made, false)?;
     released(tpm.release(old, PASSWORD))?;
     tpm.remove_revocation(HANDLES[0])?;
     tpm.remove_revocation(HANDLES[0])?;
@@ -328,7 +351,7 @@ fn a_new_index_revokes_the_old(
     world.refused(tpm.release(old, PASSWORD), "locked")?;
     a_planted_index_locks_the_seal(world, tpm, (made, old))?;
     world.refused(tpm.ready(&without_index(old)?), "locked")?;
-    released(tpm.release(&sealed.blob, PASSWORD))
+    released(tpm.release(&sealed, PASSWORD))
 }
 
 /// Another system's index at the handle of the one that `sealed` needs, which
@@ -403,14 +426,14 @@ fn another_boot_is_refused(world: &World) -> Outcome {
     world.refused(tpm.ready(&made.sealed), "boot options")?;
     world.refused(tpm.release(&made.sealed, PASSWORD), "boot options")?;
     world.refused(tpm.mode(), "boot options")?;
-    world.refused(tpm.sealable(), "boot options")?;
+    world.refused(tpm.sealable(None, false), "boot options")?;
 
     world.refused(
-        world.boot(&BOOT[1..], Some(FIRST))?.sealable(),
+        world.boot(&BOOT[1..], Some(FIRST))?.sealable(None, false),
         "boot not measured",
     )?;
     world.refused(
-        world.boot(&BOOT[..2], Some(FIRST))?.sealable(),
+        world.boot(&BOOT[..2], Some(FIRST))?.sealable(None, false),
         "boot not measured",
     )?;
     world.kernel.named.set(Some(Mode::NoIommu));
@@ -422,7 +445,7 @@ fn another_boot_is_refused(world: &World) -> Outcome {
 fn a_chip_shows_a_certificate(world: &World) -> Outcome {
     world.may_be_a_chip.set(true);
     let mut tpm = world.boot(&BOOT, None)?;
-    let boot = tpm.sealable()?;
+    let boot = tpm.sealable(None, false)?;
     let proved = tpm.proved_primary(boot.hash, boot.mode);
     world.refused(proved, "tpm unproven")?;
     world.told("users tpm refused chip=maybe reason=no certificate")?;
@@ -675,6 +698,7 @@ fn an_answer_cut_after_its_handle_ends_what_reads_the_rest() {
     let unread = [
         CREATE_ENDORSEMENT_KEY,
         (LOAD, FIRST_LOADED),
+        LOAD_CERTIFIER,
         START_ENDORSEMENT_SESSION,
     ];
     assert_eq!(outlived(&ends), unread.into());
@@ -702,9 +726,16 @@ fn a_session_with_an_empty_nonce_is_not_used() {
 
 #[test]
 #[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
-fn a_tpm_that_does_not_open_the_credential_is_not_genuine() {
-    for how in [Break::OtherCredential, Break::Failed] {
-        let ends = break_each(how, |command, _| told_apart(command).0 == ACTIVATE);
+fn a_tpm_that_does_not_certify_the_primary_is_not_genuine() {
+    let certifies: fn(&[u8], &[u8]) -> bool =
+        |command, _| told_apart(command).0 == CERTIFY_CREATION;
+    let imports: fn(&[u8], &[u8]) -> bool = |command, _| told_apart(command).0 == IMPORT;
+    for (how, picked) in [
+        (Break::OtherStatement, certifies),
+        (Break::Failed, certifies),
+        (Break::Failed, imports),
+    ] {
+        let ends = break_each(how, picked);
         assert!(!ends.is_empty());
         for end in ends {
             assert_eq!(end.outcome, Err("tpm not genuine"));

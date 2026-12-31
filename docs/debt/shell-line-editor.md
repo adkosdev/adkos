@@ -1,7 +1,7 @@
 # Shell line editor
 
-Shell line editor: lines of 160 bytes, longer input dropped; 32 past lines kept in memory only, lost on restart; a password typed by mistake on a line on a user shows on the screen as it is typed (the log and the history leave it out, and the line is refused); the text of a `set` below `~` is left out of the log and the history too.
+Shell line editor: lines of 160 bytes, with only ASCII, Latin-1 and the euro sign, so a file whose name has any other is reached only through a pattern, which only `ls`, `rm`, `cp`, `mv` and `grep` take; the keyboards have only the US and the Spanish layouts, with no caps lock; the log shows an accented letter as `\u{f1}`; a password is only ASCII; a line with more or with another is refused whole, and a password that was set with one before that, or with the keypad or the extra key of European keyboards before they sent anything, is the one without it; the keys that only Japanese and Brazilian keyboards have make a line be refused, `/` on the Brazilian one among them, and the `00`, `000` and parentheses of a few keypads are lost with no word; a line typed past the 640 keys kept while a program runs is lost with those after it, which the shell says in its place unless a line before it asks a question or is refused, which drops them too; 32 past lines kept in memory only, lost on restart; a password typed by mistake on a line on a user shows on the screen as it is typed (the log and the history leave it out, and the line is refused); the text of a `set` below `~` is left out of the log and the history too.
 
 - Class: Minor
-- Why: It refuses work; the password is shown only to the person typing it
-- Stage: 2 (the shell rebuilt before the rewrites)
+- Why: It refuses work, or does what the line on the screen says; the password is shown only to the person typing it
+- Stage: 2 (the shell rebuilt before the rewrites, and lines in UTF-8)

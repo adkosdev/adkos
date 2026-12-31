@@ -1,0 +1,174 @@
+/// The radio of a Wi-Fi card, which its driver serves to the Wi-Fi service
+/// alone, beside the `network` that carries its data to the network service.
+/// The Wi-Fi service, one for every card, chooses the network, proves the
+/// password and makes the keys: the driver gets keys that last as long as a
+/// connection, and never a password. Packets travel in the queues of
+/// `network`, as Ethernet frames that the card turns into Wi-Fi's, but those
+/// that set up the keys travel here.
+///
+/// The card uses the address given here, never that of the maker, and `up` of
+/// `network` takes no other. The driver sends nothing by itself that names a
+/// network or the card. It has one connection, on one link: the driver does
+/// not offer several links at once among what the card can do.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol wireless = 33 @since(0) {
+    const ADDRESS = 6;
+    /// Bytes of the name of a network, in no sure encoding.
+    const MAX_NAME = 32;
+    const MAX_CHANNELS = 128;
+    const MAX_RULES = 16;
+    const MAX_FRAME = 2304;
+    const MAX_KEY = 32;
+    const MAX_CIPHERS = 16;
+    /// Channels one `scan` names.
+    const MAX_SCANNED = 32;
+    const MAX_ABILITIES = 512;
+    const COUNT = 8;
+    const COUNTRY = 2;
+
+    enum Band : u8 { ghz2 = 0, ghz5 = 1, ghz6 = 2 }
+
+    bits Widths : u16 {
+        mhz20 = 0x1,
+        mhz40 = 0x2,
+        mhz80 = 0x4,
+        mhz160 = 0x8,
+        mhz320 = 0x10,
+    }
+
+    struct Channel {
+        /// The middle of its first 20 MHz, in megahertz.
+        megahertz: u16;
+        widths: Widths;
+        /// The most power, in hundredths of a decibel over a milliwatt.
+        power: i16;
+        /// Only listen, until a frame of a network is heard on it.
+        quiet: bool;
+        /// Radars use it: the card looks for them, and leaves if one comes.
+        radar: bool;
+    }
+
+    /// What the law of a country allows in a range of frequencies. A channel
+    /// must lie whole in one.
+    struct Rule {
+        /// In megahertz.
+        from: u16;
+        to: u16;
+        widths: Widths;
+        /// As in `Channel`.
+        power: i16;
+        quiet: bool;
+        radar: bool;
+    }
+
+    struct Description {
+        /// Whether a switch or key on the machine lets the radio work.
+        on: bool;
+        /// Whether the card joins by itself, with `join`. If not, the service
+        /// joins with the frames it sends.
+        joins: bool;
+        /// The channels the card can use. Without `allow` it uses none.
+        channels: vec<Channel, MAX_CHANNELS>;
+        /// Numbers of the ciphers of IEEE 802.11, under 00-0F-AC.
+        ciphers: vec<u8, MAX_CIPHERS>;
+    }
+
+    /// Where the card tunes to talk to a network.
+    struct Tuning {
+        megahertz: u16;
+        width: Widths;
+        /// The middle of the whole width.
+        middle: u16;
+    }
+
+    enum Failure : u32 {
+        /// Out of order, or a value out of range or not allowed.
+        refused = 1,
+        unsupported = 2,
+        /// It scans or joins already.
+        busy = 3,
+        failed = 4,
+        /// The other side did not confirm the frame, or did not answer.
+        unheard = 5,
+        /// The radio is turned off.
+        off = 6,
+        /// The access point refused.
+        rejected = 7,
+    }
+
+    @1 describe() -> (description: Description);
+    /// The description changed: the radio was turned on or off, or the card
+    /// chose other channels. It is sent once until the next `describe`.
+    @2 event changed();
+    /// What the card can do in a band, as elements of IEEE 802.11, for the
+    /// frames with which the service joins.
+    @3 abilities(band: Band) -> (elements: bytes<MAX_ABILITIES>) ! Failure;
+    /// The country, as two letters or `00` for anywhere, and what its law
+    /// allows. The card uses nothing that no rule names. It replaces the last,
+    /// and what no longer fits ends.
+    @4 allow(country: bytes<COUNTRY>, rules: vec<Rule, MAX_RULES>) -> () ! Failure;
+    /// Listens on some channels, or on all allowed if empty, for `dwell`
+    /// milliseconds each. With `ask`, it also asks what networks there are,
+    /// from an address that the card makes up for this scan alone, and with
+    /// the name `name` if that is not empty, which a hidden network needs and
+    /// tells who listens where else this machine has been. What it hears comes
+    /// as `heard`; answered at the end. A card with a connection keeps it,
+    /// and tells the access point when it is away.
+    @5 scan(channels: vec<u16, MAX_SCANNED>, dwell: u16, ask: bool, name: bytes<MAX_NAME> @name) -> () ! Failure;
+    @6 stop() -> () ! Failure;
+    /// Stays with one access point, whose address is `peer`, using `address`,
+    /// and leaves the one before. `beacon` is the whole beacon or answer the
+    /// service heard from it.
+    @7 tune(peer: bytes<ADDRESS>, address: bytes<ADDRESS>, tuning: Tuning, beacon: bytes<MAX_FRAME>) -> () ! Failure;
+    /// Goes to another channel with the access point, `after` microseconds
+    /// from now, keeping the connection and its keys.
+    @8 retune(tuning: Tuning, after: u32) -> () ! Failure;
+    /// The service joined with frames it sent: `answer` is the whole frame
+    /// with which the access point took it.
+    @9 associated(answer: bytes<MAX_FRAME>) -> () ! Failure;
+    /// Joins the access point of `tune`, for a card that does it by itself,
+    /// with the elements the service gives, and returns the whole answer.
+    @10 join(name: bytes<MAX_NAME> @name, elements: bytes<MAX_ABILITIES>) -> (answer: bytes<MAX_FRAME>) ! Failure;
+    /// Sends a packet that sets up the keys, of type 0x888E, without its
+    /// Ethernet header. It leaves before any `key` asked after it is used.
+    @11 prove(packet: bytes<MAX_FRAME>) -> () ! Failure;
+    /// Such a packet came from the access point, which `network` never tells.
+    /// `clear` says that no key protected it.
+    @12 event proof(packet: bytes<MAX_FRAME>, clear: bool);
+    /// Gives a key, which the card uses from the next frame on. Slots are the
+    /// key numbers of IEEE 802.11: 0 and 1 for the access point alone, and
+    /// with `group`, what is sent to all, 1 to 3 for data, 4 and 5 for
+    /// management and 6 and 7 for beacons. `count` is the last packet number
+    /// received with it, the lowest byte first.
+    ///
+    /// The card never sends two frames with one number, nor takes one that is
+    /// not above the last. So no key is given twice, not even after `leave`
+    /// or a sleep: the same one again is `refused`, and a card that lost its
+    /// numbers says `ended`. No data in clear passes once a key was given.
+    @13 key(slot: u8, group: bool, cipher: u8, key: bytes<MAX_KEY>, count: bytes<COUNT>) -> () ! Failure;
+    /// Lets packets through the queues, and brings the link of `network` up.
+    @14 open() -> () ! Failure;
+    /// Leaves the access point and forgets every key.
+    @15 leave() -> () ! Failure;
+    /// Sends a management frame, whole but for its checksum, protected if
+    /// there is a key and the kind asks for it. Answered once it was
+    /// confirmed, or sent if nobody confirms its kind.
+    @16 send(frame: bytes<MAX_FRAME>) -> () ! Failure;
+    /// A management frame came from the access point of `tune`, to this card
+    /// or to all: a beacon only if it says something new. With `clear`, no key
+    /// protected it, and anybody may have sent it.
+    @17 event frame(frame: bytes<MAX_FRAME>, clear: bool);
+    /// A beacon or an answer to `scan`, from anybody. A client that is behind
+    /// loses some of these, and never a `frame` or a `proof` because of them.
+    @18 event heard(frame: bytes<MAX_FRAME>, megahertz: u16, power: i16);
+    /// The access point is no longer heard, the radio was turned off or the
+    /// card lost its keys: as after `leave`.
+    @19 event ended(failure: Failure);
+    /// How it hears the access point, in hundredths of a decibel over a
+    /// milliwatt, and how fast it sends, in kilobits a second.
+    @20 quality() -> (power: i16, speed: u32) ! Failure;
+    /// Sleeps between what the access point tells it is waiting, which saves
+    /// energy and takes longer to answer.
+    @21 doze(on: bool) -> () ! Failure;
+}

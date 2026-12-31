@@ -10,9 +10,9 @@ use alloc::vec::Vec;
 use crate::lock::Locks;
 
 use super::{
-    Call, Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_MAPPINGS,
-    MAX_SHARED_PAGES, Mapping, Memory, NO_HANDLE, Object, PAGE_BYTES, RESERVE_PAGES, Rights,
-    System, UserAccess, audit, launch::read_options, pressure, pressure_level, store, tables_for,
+    Call, Error, FOREVER, MAX_ALLOCATION, MAX_MAPPINGS, MAX_SHARED, Mapping, Memory, NO_HANDLE,
+    Object, PAGE_BYTES, RESERVE_PAGES, Rights, System, UserAccess, audit, launch::read_options,
+    pages_in, pressure, pressure_level, store, tables_for,
 };
 
 impl<L: Locks> System<L> {
@@ -20,13 +20,21 @@ impl<L: Locks> System<L> {
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
-        pages: u64,
+        options: u64,
         physical: u64,
         kind: u64,
     ) -> Result<u64, Error> {
         let (object, rights) = self.check(call, handle, Rights::MAP, "map")?;
         if !is_kind(&object, kind) {
             return Err(Error::WrongObject);
+        }
+        let unread = match object {
+            Object::Display(_) => options | physical,
+            Object::Registers { .. } | Object::Memory { .. } => options,
+            _ => 0,
+        };
+        if unread != 0 {
+            return Err(Error::BadCall);
         }
         let until = self
             .processes
@@ -52,15 +60,11 @@ impl<L: Locks> System<L> {
                     Err(Error::BadAddress)
                 }
             }
-            Object::Dma if kind == map::DMA_WITHIN => {
-                let asked = DmaOptions::decode(&read_options(call, pages)?)?;
+            Object::Dma => {
+                let asked = DmaOptions::decode(&read_options(call, options)?)?;
                 let pages = asked.bytes.div_ceil(PAGE_BYTES);
                 self.map_dma(call, pages, asked.last_address(), physical)
             }
-            Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) || pages == LARGE_DMA_PAGES => {
-                self.map_dma(call, pages, u64::MAX, physical)
-            }
-            Object::Dma => Err(Error::BadAddress),
             Object::Memory { .. }
                 if kind == map::LENT && !(rights.contains(Rights::WRITE) && until == FOREVER) =>
             {
@@ -103,7 +107,7 @@ impl<L: Locks> System<L> {
         call: &mut Call<'_, impl UserAccess>,
         (id, until): (usize, u64),
         rights: Rights,
-        pages: u64,
+        size: u64,
     ) -> Result<u64, Error> {
         let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let mappings = process.mapped.len().saturating_add(process.revoked.len());
@@ -116,7 +120,8 @@ impl<L: Locks> System<L> {
             .and_then(Option::as_ref)
             .ok_or(Error::BadHandle)?;
         let count = memory.frames.len() as u64;
-        if !call.user.write(pages, &count.to_le_bytes()) {
+        let bytes = count.saturating_mul(PAGE_BYTES);
+        if !call.user.write(size, &bytes.to_le_bytes()) {
             return Err(Error::BadAddress);
         }
         self.charge(call, 0, tables_for(count))?;
@@ -221,11 +226,9 @@ impl<L: Locks> System<L> {
     pub(super) fn share(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
-        pages: u64,
+        bytes: u64,
     ) -> Result<u64, Error> {
-        if !(1..=MAX_SHARED_PAGES).contains(&pages) {
-            return Err(Error::BadAddress);
-        }
+        let pages = pages_in(bytes, MAX_SHARED)?;
         let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         if process.handles.with(|handles| handles.spare()) == 0 {
             return Err(Error::NoMemory);
@@ -250,17 +253,17 @@ impl<L: Locks> System<L> {
     pub(super) fn allocate(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
-        pages: u64,
+        bytes: u64,
         grown: u64,
     ) -> Result<u64, Error> {
+        let pages = pages_in(bytes, MAX_ALLOCATION)?;
         let place = (grown != 0).then_some(grown);
         let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let ends_there = |end| {
             let before = process.heap.range(..end).next_back();
             before.is_some_and(|(_, &stop)| stop == end)
         };
-        let misplaced = place.is_some_and(|end| !ends_there(end));
-        if misplaced || !(1..=MAX_ALLOCATION_PAGES).contains(&pages) {
+        if place.is_some_and(|end| !ends_there(end)) {
             return Err(Error::BadAddress);
         }
         self.charge(call, pages, tables_for(pages))?;
@@ -270,10 +273,7 @@ impl<L: Locks> System<L> {
         };
         self.own(call.id, pages);
         if let Some(process) = self.processes.get_mut(call.id) {
-            process.heap.insert(
-                address,
-                address.saturating_add(pages.saturating_mul(PAGE_BYTES)),
-            );
+            process.heap.insert(address, address.saturating_add(bytes));
         }
         Ok(address)
     }
@@ -282,12 +282,11 @@ impl<L: Locks> System<L> {
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         address: u64,
-        pages: u64,
+        bytes: u64,
     ) -> Result<u64, Error> {
-        let end = (1..=MAX_ALLOCATION_PAGES)
-            .contains(&pages)
-            .then(|| address.checked_add(pages.saturating_mul(PAGE_BYTES)))
-            .flatten()
+        let pages = pages_in(bytes, MAX_ALLOCATION)?;
+        let end = address
+            .checked_add(bytes)
             .filter(|_| address.is_multiple_of(PAGE_BYTES))
             .ok_or(Error::BadAddress)?;
         let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
@@ -445,7 +444,7 @@ fn is_kind(object: &Object, kind: u64) -> bool {
     match object {
         Object::Display(_) => matches!(kind, map::ANY | map::DISPLAY),
         Object::Registers { .. } => matches!(kind, map::ANY | map::REGISTERS),
-        Object::Dma => matches!(kind, map::ANY | map::DMA | map::DMA_WITHIN),
+        Object::Dma => kind == map::DMA_WITHIN,
         Object::Memory { .. } => matches!(kind, map::ANY | map::MEMORY | map::LENT),
         _ => true,
     }

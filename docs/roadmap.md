@@ -20,7 +20,7 @@ of the base is outside the stages.
 
 - **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models; on `aarch64`, the signed loader boots on QEMU `virt` and the kernel reaches its log there, reading its console and virtio-mmio devices from the Devicetree.
 - **Kernel core**: physical and virtual memory, frame allocator, 1 GiB pages for the physical window and 2 MiB pages for large heap allocations (with 2 MiB and 4 KiB pages as the fallback), exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
-- **Objects and user mode**: handles with audited rights that can be narrowed and given an expiry, revoked with their objects released and the mappings made through them closed when it passes, even while queued in a message, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of pages, handles, messages and programs lent by the parent, memory pressure handles that wake a process or its parent as memory tightens, file snapshots through `map` in `files`, written into memory the reader lends, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
+- **Objects and user mode**: handles with audited rights that can be narrowed and given an expiry, revoked with their objects released and the mappings made through them closed when it passes, even while queued in a message, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of memory, handles, messages and programs lent by the parent, memory pressure handles that wake a process or its parent as memory tightens, file snapshots through `map` in `files`, written into memory the reader lends, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes and requester IDs aliased by conventional PCI bridges, queued invalidation and interrupt remapping that checks each interrupt's source and turns off compatibility-format interrupts the firmware left on; AMD-Vi with one DMA domain per driver from the IVRS device ranges, the same bridge aliases and those the IVRS lists, and one interrupt table per device; PCI enumeration; display, PS/2 input and, in test mode, serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with USB 2 hubs (USB 3 hubs written, run by no scenario), a USB keyboard and bulk-only mass storage probing.
 - **Storage and network**: `adkfs` format 7 on blocks of 4 KiB (volumes up to 1 EiB), with every block encrypted and checked against a tree of keyed 256-bit tags, a journal that keeps each operation whole or absent and records small ones in one block, names up to 255 bytes in directories indexed by a keyed hash, atomic `rename` (`mv`) and replacing writes of any size; and the `files` service, which programs can also write at an offset; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings, parsers, handles and shared memory release, an exhaustive test of channel collection, fuzzing of system calls (with unreachable channels freed) and of the services guided by the IDL, property tests of `adkfs` with power loss, public API checks, Miri on the host tests of the kernel, the `adkos` library and the shared libraries including the cryptography at reduced sizes, a 96 % line coverage floor and mutation testing.
@@ -62,10 +62,10 @@ Critical debt is closed before anything else is built.
    (done: `flush` in `block`, `nvme` and `ahci`, and flushes around the
    `adkfs` journal, its replay and format; property tests whose disk loses any
    subset of the writes since the last flush; every `adkfs` volume with a tree
-   of keyed tags, and a TPM counter, moved once per boot and checked against
-   the superblock's epoch. A copy of the disk taken since the last boot still
-   mounts: the disk integrity row of [Known debt](debt.md#known-debt), closed
-   in stage 2 by item 8.)
+   of keyed tags, and a TPM counter, moved at every boot and checked against
+   the superblock's epoch; item 8 moves it during the boot too. What a power
+   loss still lets a copy of the disk take back is the disk integrity row of
+   [Known debt](debt.md#known-debt).)
 4. Complete isolation: transient execution mitigations chosen per CPU from
    `ARCH_CAPABILITIES` on Intel and from CPUID, family, model and microcode
    revision on AMD (eIBRS or IBRS, IBPB and VERW between domains of different
@@ -185,9 +185,9 @@ in part B is a new format version, never an edit of a frozen one.
 
 **The stable ABI.** The system calls freeze in part A with the IDL, and
 some of today's choices would otherwise be carried forever. Before the
-freeze: calls 10 and 11 (`PORT_IN`, `PORT_OUT`) are retired for good and port
-I/O becomes two `x86_64`-only operations on a ports handle, numbered from
-4096, the range kept for each architecture's own calls; call 4 (`VERSION`) is
+freeze: calls 10 and 11 are retired for good and port I/O is two calls only
+`x86_64` has, on a ports handle, each architecture having a range of numbers
+for its own (done: `call::own`); call 4 (`VERSION`) is
 retired too, instead of changing its meaning, and the ABI level is read
 through the final `hello`; calls 28 and 29 are reserved for the direct
 `call` and `reply_receive` of item 12, which enter the kernel directly, not
@@ -196,12 +196,14 @@ instruction (`syscall` on `x86_64`, `svc #0` on `aarch64`, `ecall` on
 `riscv64`), the number register, the six argument and result registers and
 the registers the hardware clobbers are fixed per architecture; quotas,
 `Launch`, `ALLOCATE`, `FREE`, `MAP` and `SHARE` count bytes in multiples of a
-page size the CPU query reports, since `aarch64` may use 16 or 64 KiB pages; the system call queue
+page size the CPU query reports, since `aarch64` may use 16 or 64 KiB pages
+(done, but for the report: `PAGE`); the system call queue
 gets its final header of eight words, each index written by one side only (done:
 `queue`);
 errors take the range −4095 to −1 (done: `MAX_ERROR_CODE`, with
 `NO_HANDLE` just below it); reserved fields must be zero (done for the
-argument words a call does not read: `call::arguments`) and every
+argument words a call does not read: `call::arguments`, and those `MAP` and
+`READ` do not read for the object they are given) and every
 structure passed by pointer carries its size and is little-endian, as the
 wire format is (done for `Launch`: its first word is its size, up to
 `MAX_OPTIONS`, missing fields read as zero and unknown ones must be zero);
@@ -248,12 +250,15 @@ time and the terminal) are designed so that Rust's `std`, `mio` and
   source come with threads (item 5), and the slack, the clock and the wake-up
   alarm of a deadline take the reserved half of `COLLECT`'s third argument.
 - Files and sockets with the operations and the errors that
-  `std::io::ErrorKind` names.
-- Time: a monotonic clock that never goes back, for `Instant`, and the wall
-  clock of the `clock` protocol, which may jump, for `SystemTime`.
+  `std::io::ErrorKind` names. They are defined and not served yet
+  ([files](files.md), [the network](network.md)).
+- Time: a monotonic clock that never goes back, for `Instant`, and the time of
+  day of the `time` protocol, which may jump, for `SystemTime`. The protocol is
+  served to `files` alone so far ([time](time.md)).
 - The terminal: today `screen` and `input` carry the text console one way,
   keys as bytes and output with the VT sequences that `libs/console` lists,
-  with no size and no resize. Item 6 gives it a versioned protocol: keys and
+  with no size and no resize. Item 6 gives it a versioned protocol,
+  [`terminal`](terminal.md), defined and not served yet: keys and
   resizes as events, the size on request, keys passed one by one (what
   `crossterm` calls raw mode) or as edited lines, and output with the cursor,
   colour and erase sequences `crossterm` writes. A program reaches only the
@@ -332,17 +337,18 @@ are fixed in part A, before any driver outside the project depends on them:
   the bus driver, with no registers or DMA of their own: the bus driver maps
   their buffers in its domain. (started: defined in `idl/` at level 0, served by
   no driver yet)
-- The device classes complete before they are frozen: `block` (atomic write
-  unit, placement hints, several queues), `network` (queues, RSS, flow rules,
+- The device classes complete before they are frozen: `block` with its
+  `block_queue` (atomic write unit, placement hints, several queues, discard,
+  zeroes, and a read of a chosen copy; defined, served by no driver yet), `network` (queues, RSS, flow rules,
   offloads, header split, registered regions, a MAC address the system sets, random per network by default),
   `wireless` (scan, join, keys, country and power, and 802.11 frames for chips
   that leave the MAC layer to the system), `display`
   (planes, atomic commit, timelines), `compute` (address spaces with explicit
   binding and timelines, beside the AI work above), `audio` (a ring with the
-  hardware's position and time stamp) and `sensor` (batched samples); `camera`
-  and `video` are reserved. The `wireless` protocol is in the base; the 802.11
+  hardware's position and time stamp), `sensor` (batched samples) and `video`
+  (pictures coded and decoded, one by one or as a stream); `camera` is reserved. The `wireless` protocol is in the base; the 802.11
   layer and the WPA supplicant are one capsule on top of it, shared
-  by every Wi-Fi driver and serving `network` to the stack. That capsule
+  by every Wi-Fi driver, while the driver serves `network` to the stack. That capsule
   applies a signed regulatory database, scans and joins with a random MAC
   address per network by default and sends no probes naming saved networks.
 
@@ -369,10 +375,11 @@ then:
   same quota (items 5 and 7).
 - The signed profile (item 10) can grant a capsule the right to create
   virtual machines, and route a device to such a capsule for its guest.
-- The `display` class and the surfaces of `screen` take buffers from another
+- The `display` class and the surfaces of a program take buffers from another
   capsule (a range of a memory object) with their pixel format and layout
   modifier, timelines (above) that say when a buffer is ready and when it is free again,
-  and child surfaces placed relative to their parent, such as menus.
+  and child surfaces placed relative to their parent, such as menus. Both are
+  defined and not served yet ([windows](surfaces.md)).
 - The vector state saved per process (item 12) is the state a virtual CPU
   saves too.
 - The test mode report lists what the CPU offers for virtualization (VMX with
@@ -382,9 +389,9 @@ then:
 Part A starts with a study of the boundary between a capsule and the system, followed by a security review that tries to break it: what a compromised capsule (an app, a driver, a desktop or a service) can do through its handles, IPC, the IDL and wire format, and the system calls; how the failures of similar boundaries elsewhere (Android's Binder, Mach messages and XPC on Apple's systems, D-Bus) apply to it; where post-quantum cryptography belongs on it (a channel inside one machine is guarded by the kernel, a channel that leaves it by items 9 and 18); and how to make it easier still for a developer to use correctly. Each finding, with a reproducer that fails, becomes a pull request that keeps it as a regression test, or a row of [Known debt](debt.md#known-debt), before work on items 5 to 14 goes on.
 
 5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the `adkos` library, a wait set for many handles (as the `std` section above describes), several requests in flight per client and multiple queues per device remain. DMA mappings stay strict, each one removed from the IOMMU when its request ends, with addresses reserved per request and the invalidations kept to the entries removed, so that strict mode costs little ([Fast & Safe IO Memory Protection](https://www.cs.cornell.edu/~ragarwal/pubs/fands.pdf)) and isolation is never loosened for speed; and the threshold between copying a message and sharing its pages in a lane is chosen by measurement. Threads in user space come with this item: several threads per process, each scheduled on any CPU, sharing the process's address space, handles and quotas, designed together with the wait set so that one thread can wait while another submits. Their design keeps isolation as it is: SMT siblings stay offline until the core scheduling of item 17; unmapping a page reaches every core that runs the process before its frame is reused, since the lazy TLB invalidation of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) assumes one thread per process; each thread's vector state is saved at each switch, never lazily; quotas stay charged per process, not per thread; and killing a process or revoking a handle reaches all of its threads. NVMe queues per CPU and multi-threaded drivers then follow.
-6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/protocols` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`, `block`, `lane` and `process` run on it, each channel keeps the level its `hello` chose (`screen` and `input` have no `hello` yet), and `device`, the unserved device classes, `health` and `firmware` are defined; the rest move to it one at a time.) The item is done with every device class of `idl/device.adl` (`block`, `network`, `wireless`, `display`, `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`, and the bus protocols `usb_device`, `i2c`, `spi` and `gpio`, with USB devices reaching them through HID, mass storage and CDC) as a versioned protocol in the IDL (`network` and `display` still have none beside `socket` and `screen`), and with a terminal protocol for the text console in place of the one-way `screen` and `input`, as the `std` section above describes, so any profile builds on them without touching the kernel, and with the classes that have a base driver in QEMU (`block`, `network`, `display`, `input` and `serial`) served by it. The other classes are served later: `clock` and `power_source` by the UEFI and AML services of item 19, `audio` and `sensor` by the standard drivers of item 20, `compute` by virtio-gpu (item 16) and drivers on top of the base, and `wireless` by Wi-Fi drivers on top of the base.
+6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/protocols` and is checked by `ci-fast`; `echo`, `directory`, `open_file`, `program`, `sealed`, `account`, `volume`, `install`, `screen`, `input`, `socket`, `block`, `lane` and `process` run on it, each channel keeps the level its `hello` chose (`screen` and `input` have no `hello` yet), and `device`, the unserved device classes, `health`, `firmware`, `terminal`, `launch`, `byte_stream`, `internet` with its sockets, `time`, `surfaces`, `surface`, `window_input`, `pointer`, `accessibility`, `transfer` and `offer` are defined; the rest move to it one at a time.) The item is done with every device class of `idl/device.adl` (`block`, `network`, `wireless`, `display`, `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`, and the bus protocols `usb_device`, `i2c`, `spi` and `gpio`, with USB devices reaching them through HID, mass storage and CDC) as a versioned protocol in the IDL, and with a terminal protocol for the text console in place of the one-way `screen` and `input`, as the `std` section above describes, so any profile builds on them without touching the kernel, and with the classes that have a base driver in QEMU (`block`, `network`, `display`, `input` and `serial`) served by it. The other classes are served later: `clock` and `power_source` by the UEFI and AML services of item 19, `audio` and `sensor` by the standard drivers of item 20, `compute` by virtio-gpu (item 16) and drivers on top of the base, and `wireless` by Wi-Fi drivers on top of the base.
 7. Memory: file mappings backed by the page cache itself rather than a copy, freed heap memory returned whatever its size, fewer fragments, zero-copy transfer of large messages, and handle expiry by a timer per deadline rather than a sweep inside the timer interrupt, with mappings closed at the deadline and the expiry visible to `Shared`; user stacks sized by the program instead of fixed; memory encryption (TME, SME) turned on where the firmware offers it.
-8. `adkfs` on top of the page cache, with read-ahead on sequential access, and its limits in [Known debt](debt.md#known-debt) closed: one final on-disk format, as [the final volume](volume.md) designs it, with 4 KiB blocks, 32-byte keyed tags, a cipher suite named in the header and key slots without a fixed count on sealed volumes and a hybrid logical journal, which records small changes such as an `fsync` of a few blocks as compact entries instead of whole blocks (as ext4's fast commits do), made before any volume holds real data, with each commit anchored in the TPM without wearing its NV memory and a first setup that a power loss leaves unmountable.
+8. `adkfs` on top of the page cache, with read-ahead on sequential access, and its limits in [Known debt](debt.md#known-debt) closed: one final on-disk format, as [the final volume](volume.md) designs it, with 4 KiB blocks, 32-byte keyed tags, a cipher suite named in the header and key slots without a fixed count on sealed volumes and a hybrid logical journal, which records small changes such as an `fsync` of a few blocks as compact entries instead of whole blocks (as ext4's fast commits do), made before any volume holds real data, anchored in the TPM as often as its NV memory bears (done) and a first setup that a power loss leaves unmountable.
 9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
 10. Signed, declarative configuration, the same on a headless server and a laptop (the profile of [capsules](capsules.md)); logs and metrics always on and kept on the machine, and a remote console as an optional app; [scripts](shell/scripts.md#scripts), lists of shell commands run by hand or scheduled under `svc`; the device phrase and owners of [authority](authority.md), a manufacturer's machine left for its first boot with no key ([authority](authority.md#machines-from-a-manufacturer)), with the phrase replacing the disk's recovery code; removing a user and resetting the machine destroy a key held in the TPM, as Apple and Android erase, so that neither the phrase nor any other secret opens what they erased; each user's recovery key printable and replaceable; disk slots for every user, rewritten when a password changes, and no fixed limit of unlocked users; a slot for an organization opens the volume and never an account, and every user sees that it exists; a network slot unlocks a machine only through its owner's own server. An installer first asks for a normal or an advanced installation. The normal one is short and needs no technical knowledge: it checks the machine and, when the IOMMU or the TPM is off, explains on the screen how to turn it on in the firmware setup; when either is missing, it says the machine is below the [hardware minimums](FOUNDATIONS.md#hardware-target) and stops; then it picks the disk, shows the device phrase and asks for three of its words at random, and offers to create the first user, who becomes the owner, or to go on without users, the phrase then acting as owner. The advanced one adds fine settings (slot and volume sizes, network, keyboard layout) for those who need them, but never goes below the security minimums: the disk is always encrypted (`files` never mounts a plain volume), and the installer refuses a machine without a TPM and an IOMMU, as item 11 then makes every boot do. A server installs from a profile signed by an administrator's key, with no screens: its phrase is encrypted to a key the profile names (X25519 with ML-KEM-768) and written where the profile says (the install medium or the output of an image build), never shown on the serial port, and its disk unlocks at boot through a network slot: a key from the owner's own server combined with the TPM secret.
 11. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md); firmware PCRs sealed through signed policies, encrypted TPM sessions and remote attestation; keys as kernel objects behind a key service; the loader signed for UEFI Secure Boot; the loader taking over the IOMMU before ExitBootServices, with the RMRR mappings the boot display and USB controllers need, and passing its randomness to the kernel in the boot information; a machine without a TPM 2.0, a [hardware minimum](FOUNDATIONS.md#hardware-target), refused, after AMD firmware TPMs are driven and with a message on the screen that says why a boot is refused or limited and how to turn the IOMMU or the TPM on. (started: images are signed with a base version and a security floor that the loader enforces, and the loader boots A/B slots with tries and a confirmation from the running system. The loader's signature, its IOMMU takeover, the TPM binding of the floor and the TPM bus are critical debt, done in stage 1, except what only closes on disks the installer makes, which opens part A of stage 2.)

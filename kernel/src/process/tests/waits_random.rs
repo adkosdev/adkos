@@ -38,7 +38,7 @@ struct Watched {
     /// pressure of `A` and its own, then those that change: another channel,
     /// and its child's process, channel and pressure.
     handles: [u64; 7],
-    /// What the child allocated.
+    /// How many bytes the child allocated.
     allocated: u64,
     asleep: bool,
 }
@@ -91,7 +91,7 @@ impl Watched {
             ..Quota::default()
         };
         let options = Launch {
-            quota,
+            quota: lending(quota),
             ..Launch::default()
         };
         let user = &mut self.waiting.user;
@@ -270,15 +270,17 @@ impl Watched {
         let Some(child) = self.child else {
             return;
         };
-        let pages = (self.below(100) as u64).saturating_add(1);
+        let bytes = (self.below(100) as u64)
+            .saturating_add(1)
+            .saturating_mul(PAGE_BYTES);
         let freed = core::mem::take(&mut self.allocated);
         if freed > 0 {
             let free = [0x9000_0000, freed, 0, 0];
             self.waiting.call(child, call::FREE, free);
         } else {
-            let allocate = [pages, 0, 0, 0];
+            let allocate = [bytes, 0, 0, 0];
             let result = self.waiting.call(child, call::ALLOCATE, allocate);
-            self.allocated = Error::decode(result).map_or(0, |_| pages);
+            self.allocated = Error::decode(result).map_or(0, |_| bytes);
         }
     }
 

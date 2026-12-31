@@ -1,0 +1,138 @@
+/// A socket for UDP, as `internet` opens it: messages that arrive whole or not
+/// at all, in any order, maybe twice, and from anybody who knows the port.
+///
+/// Many calls fit in a lane before one wake-up: a client that opened one sends
+/// every call the lane takes there and none on the channel. The calls of a
+/// channel are done in the order they were sent, and each is answered at once,
+/// but for a `send_from` with a time: later ones are answered before it.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol udp = 52 @since(0) {
+    const MAX_DATA = 3968;
+    const MAX_IP = 16;
+
+    /// As in `internet`.
+    struct Address {
+        ip: bytes<MAX_IP>;
+        network: u32;
+    }
+
+    /// As in `internet`.
+    struct Place {
+        address: Address;
+        port: u16;
+    }
+
+    /// Congestion on the way, as the IP header tells it (RFC 3168).
+    enum Congestion : u8 { untold = 0, sensitive_other = 1, sensitive = 2, met = 3 }
+
+    /// One message, or several of one peer in a row.
+    struct Burst {
+        peer: Place;
+        /// The address of this machine that it came to or, if not empty, that
+        /// it leaves from, among those that the socket is bound to.
+        here: Address;
+        /// If not 0, the data are messages of this many bytes, the last maybe of
+        /// fewer; else it is one.
+        each: u16;
+        congestion: Congestion;
+    }
+
+    enum Failure : u32 {
+        /// Not allowed, a value out of range, or memory not lent or past its
+        /// end.
+        refused = 1,
+        /// There is no way to that address.
+        unreachable = 2,
+        /// To send: too long for the way to the peer, unless `pieces` says
+        /// otherwise, or for a burst. To receive: too long for this call, and it
+        /// still waits, for `receive_into` or with more room.
+        too_long = 3,
+        /// No room to send now.
+        full = 4,
+        /// The peer does not take messages there. Told once, and only of the
+        /// peer of `connect`.
+        rejected = 5,
+        /// None is waiting.
+        none = 6,
+        /// Too much memory, too many groups or too many channels.
+        too_many = 7,
+    }
+
+    /// As in `tcp`.
+    enum Class : u8 { normal = 0, interactive = 1, background = 2 }
+
+    /// What to do with a message that is longer than `most`.
+    enum Pieces : u8 {
+        /// Send it in pieces, which all have to arrive, as at the start.
+        split = 0,
+        /// Tell `too_long`.
+        whole = 1,
+        /// Send it in one all the same if the card takes it, to find out how
+        /// much goes through.
+        probe = 2,
+    }
+
+    /// In `tune`, what is absent stays as it was.
+    struct Options {
+        class: Class?;
+        pieces: Pieces?;
+        /// The TTL or hop limit that a message leaves with, from 1 up.
+        hops: u8?;
+        /// The same for one to a group. 1 at the start, which stays in the
+        /// network.
+        group_hops: u8?;
+        /// Whether it may send to all of a network at once. False at the start.
+        broadcast: bool?;
+        /// Whether what it sends to a group comes back to this machine. True at
+        /// the start.
+        loops: bool?;
+    }
+
+    /// Takes messages only from this peer from now on, or again from any if
+    /// absent. What waits from others is dropped. In all the channels.
+    @1 connect(peer: Place?) -> () ! Failure;
+    /// Sends it, no sooner than the time `at` in nanoseconds of the `boot`
+    /// clock, if there is one, which is at most a second ahead. Those without a
+    /// time do not wait for those with one. It is answered once it is taken to
+    /// be sent, which says nothing of whether it arrives. A burst has at most 64
+    /// messages.
+    @2 send(burst: Burst, at: u64?, data: bytes<MAX_DATA>) -> () ! Failure;
+    /// The next message that waits, always one, and how many were dropped since
+    /// the last answer because nobody took them. With `keep` it stays.
+    @3 receive(keep: bool) -> (burst: Burst, dropped: u32, data: bytes<MAX_DATA>) ! Failure;
+    /// It is worth trying again. It is sent to each channel after its own calls
+    /// that told `none` or `full`, once for all those before it. A new channel
+    /// counts as one that made such calls. It may come before their answers, if
+    /// these travel on a lane, so a client remembers it.
+    @4 event ready();
+    @5 tune(options: Options) -> () ! Failure;
+    /// What holds now, with nothing absent.
+    @15 options() -> (options: Options);
+    /// Takes also what is sent to a group, in a network or, if it is 0, in the
+    /// usual one; and no more. A right of its own, as it lets others on the
+    /// network find this machine.
+    @6 join(group: Address) -> () ! Failure;
+    @7 leave(group: Address) -> () ! Failure;
+    /// The most bytes of a message that go in one piece to a peer, as far as is
+    /// known now.
+    @8 most(peer: Place) -> (bytes: u16) ! Failure;
+    /// Where it is bound.
+    @9 place() -> (here: Place);
+    /// As in `tcp`.
+    @10 lend_memory(memory: handle<memory>) -> (region: u32) ! Failure;
+    @11 take_back(region: u32) -> () ! Failure;
+    /// As `send`, from a region, and answered once the memory can be used again.
+    @12 send_from(burst: Burst, at: u64?, region: u32, offset: u64, length: u32) -> () ! Failure;
+    /// As `receive`, to at most `most` bytes from `offset` of a region: up to
+    /// `messages` that wait in a row from one peer to one address, if they fit
+    /// whole.
+    @13 receive_into(region: u32, offset: u64, most: u32, messages: u16) -> (burst: Burst, dropped: u32, length: u32) ! Failure;
+    /// Another channel to the same socket. Each message is taken by one of them.
+    /// If it is lent for one peer, it sends to no other and takes nothing from
+    /// any other, and `connect`, `tune`, `join`, `leave` and another peer in
+    /// `lend` are `refused` there. Without one it may do all that this one does.
+    @14 lend(peer: Place?) -> (socket: handle<udp>) ! Failure;
+
+    lane { send, receive, take_back, send_from, receive_into }
+}

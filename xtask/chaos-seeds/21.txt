@@ -1,0 +1,4 @@
+cpus=2 online=2 memory=256 cpu=max disk-error=write-always@74cc8f4e2f79868f
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine that draws a disk that fails every write of a
+sector.

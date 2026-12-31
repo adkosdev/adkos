@@ -1,7 +1,8 @@
 /// A clock that keeps the time of day: the one of the machine that runs on a
 /// battery, one a virtual machine is given, or one of a network card. It is
 /// for the time service of the base, which follows the best it has and tells
-/// programs the time without asking any of them.
+/// programs the time without asking any of them. That service serves it too, but
+/// only to `users`, which proves the owner of the machine who sets the time.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol clock = 14 @since(0) {
@@ -34,7 +35,7 @@ protocol clock = 14 @since(0) {
     struct Reading {
         /// In the scale of the clock.
         nanoseconds: u64;
-        /// When it was read, in nanoseconds of the monotonic clock.
+        /// When it was read, in nanoseconds of the `boot` clock.
         at: u64;
         /// How far apart the two may be, for the time the reading took and
         /// the resolution of the clock. A driver may wait for the next step

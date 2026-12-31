@@ -20,6 +20,8 @@ pub use tcp::{BUFFER, Closed, RETRANSMIT};
 pub const DATAGRAM: usize = FRAME - UDP_DATA;
 const NEIGHBORS: usize = 16;
 pub const BACKLOG: usize = 4;
+/// Connections of ended programs that may still be closing at once.
+const ORPHANS: usize = 16;
 pub const BROADCAST: Mac = [0xff; 6];
 
 pub type Mac = [u8; 6];
@@ -391,10 +393,22 @@ impl Stack {
         ETHERNET + ARP_BODY
     }
 
+    /// Remembers that `mac` answers for `address`, if frames are sent straight
+    /// to it: any other address is reached through the router, so its sender's
+    /// entry would never be read and would push a neighbor's out. The oldest
+    /// neighbor goes when there is no room, but never the router, which every
+    /// remote address needs.
     fn learn(&mut self, address: Address, mac: Mac) {
+        if self.next_hop(address) != Some(address) {
+            return;
+        }
         if let Some(entry) = self.neighbors.iter_mut().find(|entry| entry.0 == address) {
             entry.1 = mac;
         } else {
+            let router = self.lease().map(|lease| lease.router);
+            if router == Some(self.neighbors[0].0) {
+                self.neighbors.swap(0, 1);
+            }
             self.neighbors.rotate_left(1);
             self.neighbors[NEIGHBORS - 1] = (address, mac);
         }
@@ -422,6 +436,8 @@ impl Stack {
         given
     }
 
+    /// Returns what `owner`, which ended, was lent, and leaves its closing
+    /// connections to finish on their own.
     pub fn release(&mut self, owner: Owner) {
         let left = self.limit(owner);
         self.grant(owner, Limit::NONE);
@@ -434,6 +450,7 @@ impl Stack {
             }
             None => self.lenders.retain(|_, up| *up != owner),
         }
+        self.orphan(owner);
     }
 
     fn room(&self, owner: Owner) -> bool {
@@ -469,17 +486,24 @@ impl Stack {
         Some((slot.from.0, slot.from.1, len))
     }
 
-    fn route(&self, address: Address) -> Result<Mac, Address> {
-        let lease = self.lease().ok_or(ANY)?;
+    /// Where a frame for `address` goes: to the address itself inside the
+    /// subnet, otherwise to the router. `None` without a lease or a router.
+    fn next_hop(&self, address: Address) -> Option<Address> {
+        let lease = self.lease()?;
         let local = address
             .iter()
             .zip(lease.address)
             .zip(lease.mask)
             .all(|((a, b), mask)| a & mask == b & mask);
         let hop = if local { address } else { lease.router };
+        (hop != ANY).then_some(hop)
+    }
+
+    fn route(&self, address: Address) -> Result<Mac, Address> {
+        let hop = self.next_hop(address).ok_or(ANY)?;
         self.neighbors
             .iter()
-            .find(|entry| entry.0 == hop && hop != ANY)
+            .find(|entry| entry.0 == hop)
             .map(|entry| entry.1)
             .ok_or(hop)
     }

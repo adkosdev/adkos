@@ -14,9 +14,10 @@ use alloc::vec::Vec;
 use adkos_user::run_steps::Programs;
 use adkos_user::shell_loop::{self, Machine};
 use adkos_user::terminal::{Device, Terminal};
+use adkos_user::time::{self, Dates};
 use adkos_user::{
-    Child, Error, MAX_MESSAGE, Options, duplicate, file, input, load, query, release, rights,
-    screen, spawn, wait, write,
+    Child, Error, MAX_MESSAGE, Options, clock, duplicate, files, input, keys, load, query, release,
+    rights, screen, spawn, wait, write,
 };
 
 use programs::Started;
@@ -31,15 +32,16 @@ const LAUNCHER: u64 = 3;
 const FILES: u64 = 4;
 const NET: u64 = 5;
 const USERS: u64 = 6;
-const SELFTEST: u64 = 7;
-const SCREEN: u64 = 8;
+const TIME: u64 = 7;
+const SELFTEST: u64 = 8;
+const SCREEN: u64 = 9;
 
 /// What the kernel granted.
 struct Granted;
 
 impl Device for Granted {
-    fn key(&self) -> Result<u8, Error> {
-        input::receive(INPUT)
+    fn key(&self) -> Result<keys::Typed, Error> {
+        keys::typed(input::receive(INPUT)?).ok_or(Error::WrongObject)
     }
 
     fn drop_keys(&self) -> Result<(), Error> {
@@ -64,8 +66,12 @@ impl Programs for Granted {
         release(handle);
     }
 
-    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault> {
+    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, files::Fault> {
         services::read(path, suffix)
+    }
+
+    fn open(&self, path: &str) -> Result<u64, files::Fault> {
+        services::open(path).map(files::File::into_raw)
     }
 
     fn spawn(&self, name: &str, options: &Options<'_>) -> Result<Child, Error> {
@@ -105,6 +111,14 @@ impl Machine for Granted {
             reason = "checks that ended without a word are over too"
         )]
         let _ = wait(SELFTEST, &mut [0; 8]);
+    }
+
+    fn now(&self) -> Option<u64> {
+        time::read(TIME).ok().map(|reading| Dates(reading).now())
+    }
+
+    fn clock(&self) -> u64 {
+        clock().saturating_mul(1_000_000)
     }
 
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error> {

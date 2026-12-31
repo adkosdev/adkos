@@ -171,11 +171,10 @@ impl<L: Locks> System<L> {
     /// Copies up to `len` bytes of a boot record, or of the configuration
     /// space of the caller's own device, from `offset` to `address` and
     /// returns how many; 0 past its end. Through a DMA handle, copies
-    /// instead, ignoring `offset`, the address of the next DMA of the
-    /// caller's device that its IOMMU blocked, as 8 little-endian bytes, or
-    /// nothing when there is none (see `UserAccess::blocked_dma`); `len`
-    /// must be at least 8, and no IOMMU unit serving the device is
-    /// `NotFound`.
+    /// instead the address of the next DMA of the caller's device that its
+    /// IOMMU blocked, as 8 little-endian bytes, or nothing when there is
+    /// none (see `UserAccess::blocked_dma`); `offset` must be 0 and `len` at
+    /// least 8, and no IOMMU unit serving the device is `NotFound`.
     pub(super) fn read_record(
         &self,
         call: &mut Call<'_, impl UserAccess>,
@@ -202,6 +201,9 @@ impl<L: Locks> System<L> {
                 part(&config, offset, len)
             }
             Object::Dma => {
+                if offset != 0 {
+                    return Err(Error::BadCall);
+                }
                 let device = self.device(call.id).ok_or(Error::WrongObject)?;
                 if len < size_of::<u64>() {
                     return Err(Error::BadAddress);

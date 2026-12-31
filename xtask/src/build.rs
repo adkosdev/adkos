@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::{Result, run};
 
@@ -52,7 +52,7 @@ const USER_PACKAGE: &str = "adkos-user";
 const USER_PROGRAMS: &[&str] = &[
     "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
     "files", "net", "echo", "xhci", "users", "shout", "fetch", "crowd", "stress", "selftest",
-    "install",
+    "install", "time",
 ];
 /// The programs of the boot archive: all of them for the boot scenarios,
 /// otherwise those an image that ships holds.
@@ -83,6 +83,11 @@ pub const SOFTWARE_CIPHERS: &str =
     "--cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg aes_force_soft";
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
     --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg aes_force_soft";
+
+/// The profile of a run of the base, as `llvm-profdata merge` writes it, that
+/// `rustc` optimises the kernel and the programs of a release build with.
+/// Without the file they are optimised without.
+const STORED_PROFILE: &str = "pgo/base.bin";
 
 struct Artifact {
     package: &'static str,
@@ -414,6 +419,8 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
     if esp.exists() {
         fs::remove_dir_all(&esp)?;
     }
+    let stored = stored_profile().filter(|_| matches!(profile, Profile::Release));
+    let optimised = profile_use(stored.as_deref())?;
     for artifact in [LOADER, KERNEL] {
         if matches!(profile, Profile::Kasan) && artifact.package == KERNEL.package {
             let kernel = kasan_kernel(features)?;
@@ -431,11 +438,19 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
         } else {
             &[]
         };
+        if artifact.package == KERNEL.package {
+            command.args(rustflags_config(&artifact, &optimised));
+        }
         let built = compile(&mut command, &artifact, profile, &target, features)?;
         install(&built, &esp.join(artifact.destination))?;
     }
     let mut command = cargo();
-    command.env("RUSTFLAGS", USER_FLAGS);
+    let flags: Vec<String> = USER_FLAGS
+        .split_whitespace()
+        .map(str::to_owned)
+        .chain(optimised)
+        .collect();
+    command.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"));
     let programs = target_directory().join("user");
     fs::write(
         esp.join(INITRD_PATH),
@@ -487,14 +502,31 @@ pub fn use_aarch64_kernel(esp: &Path) -> Result {
 /// machine: Cargo runs with a clean environment and its own target
 /// directory, the paths of the checkout and of Cargo's home are rewritten to
 /// `/adkos` and `/cargo`, and the loader is linked with no time stamp and no
-/// debug file. It refuses to build from a checkout with changes, outside
+/// debug file. `rustc` optimises with the profile in the file `profile`, or
+/// with the stored one. It refuses to build from a checkout with changes or
+/// with a profile that git does not track, outside
 /// git, under a Cargo configuration git does not track, or with a
 /// compiler other than the pinned one. Returns the paths of the payload's
 /// files, relative to it.
-pub fn payload(root_public: &Path, payload: &Path) -> Result<Vec<&'static str>> {
+pub fn payload(
+    root_public: &Path,
+    profile: Option<&Path>,
+    payload: &Path,
+) -> Result<Vec<&'static str>> {
     if !matches!(commit(), Some((_, "clean"))) {
         return Err("a release builds from a git checkout with no changes to tracked files".into());
     }
+    let profile = profile.map(Path::to_owned).or_else(stored_profile);
+    if let Some(file) = &profile
+        && !tracked(file)?
+    {
+        return Err(format!(
+            "a release takes no profile git does not track: {}",
+            file.display()
+        )
+        .into());
+    }
+    let optimised = profile_use(profile.as_deref())?;
     let cargo_home = cargo_home()?;
     outside_configs_absent(&cargo_home)?;
     let target = target_directory().join("payload-build");
@@ -506,13 +538,11 @@ pub fn payload(root_public: &Path, payload: &Path) -> Result<Vec<&'static str>> 
         let mut flags = remap.clone();
         if artifact.target == LOADER.target {
             flags.extend(["-Clink-arg=/Brepro".into(), "-Clink-arg=/DEBUG:NONE".into()]);
+        } else {
+            flags.extend(optimised.clone());
         }
         let mut command = clean_cargo(root_public);
-        command.arg("--config").arg(format!(
-            "target.{}.rustflags={}",
-            artifact.target,
-            toml_list(&flags)
-        ));
+        command.args(rustflags_config(&artifact, &flags));
         let built = compile(&mut command, &artifact, Profile::Release, &target, &[])?;
         install(&built, &payload.join(artifact.destination))?;
     }
@@ -521,6 +551,7 @@ pub fn payload(root_public: &Path, payload: &Path) -> Result<Vec<&'static str>> 
         .split_whitespace()
         .map(str::to_owned)
         .chain(remap)
+        .chain(optimised)
         .collect();
     command.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"));
     fs::write(
@@ -529,6 +560,55 @@ pub fn payload(root_public: &Path, payload: &Path) -> Result<Vec<&'static str>> 
     )?;
     fs::write(payload.join(RELEASE_PATH), release_record(BASE_RELEASE))?;
     Ok(vec![LOADER_PATH, KERNEL_PATH, INITRD_PATH, RELEASE_PATH])
+}
+
+/// The file of the stored profile, if there is one.
+fn stored_profile() -> Option<PathBuf> {
+    Some(workspace().join(STORED_PROFILE)).filter(|file| file.exists())
+}
+
+/// The flag with which `rustc` optimises with the profile in `file`, none
+/// without one; fails if an empty crate shows that `rustc` cannot read it,
+/// which it only warns of.
+fn profile_use(file: Option<&Path>) -> Result<Option<String>> {
+    let Some(file) = file else {
+        return Ok(None);
+    };
+    let flag = format!("-Cprofile-use={}", file.display());
+    let tried = Command::new("rustc")
+        .current_dir(workspace())
+        .args(["-O", "--crate-type=lib", "--emit=obj=-", &flag, "-"])
+        .stdin(Stdio::null())
+        .output()?;
+    if !tried.status.success() || !tried.stderr.is_empty() {
+        let said = String::from_utf8_lossy(&tried.stderr);
+        return Err(format!("rustc cannot use the profile {}:\n{said}", file.display()).into());
+    }
+    Ok(Some(flag))
+}
+
+/// The options with which Cargo adds `flags` to those that
+/// `.cargo/config.toml` gives `rustc` for the target of `artifact`.
+fn rustflags_config<'a>(
+    artifact: &Artifact,
+    flags: impl IntoIterator<Item = &'a String>,
+) -> [String; 2] {
+    let flags: Vec<String> = flags.into_iter().cloned().collect();
+    let list = toml_list(&flags);
+    [
+        "--config".into(),
+        format!("target.{}.rustflags={list}", artifact.target),
+    ]
+}
+
+/// Whether git tracks `file`, a path in the workspace.
+fn tracked(file: &Path) -> Result<bool> {
+    let listed = Command::new("git")
+        .current_dir(workspace())
+        .arg("ls-files")
+        .arg(file)
+        .output()?;
+    Ok(listed.status.success() && !listed.stdout.is_empty())
 }
 
 /// The environment variables a payload build keeps: what finds the pinned
@@ -636,7 +716,7 @@ fn remapped_paths(cargo_home: &Path) -> Result<Vec<String>> {
 /// built from, as `rustc -vV` prints it; it changes with that file. A
 /// compiler with the same version number, such as a distribution's or one
 /// linked into rustup, can build other bytes.
-const RUSTC_COMMIT: &str = "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf";
+const RUSTC_COMMIT: &str = "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25";
 
 /// The pinned toolchain's sysroot and the commit its `rustc` was built from;
 /// fails if the `rustc` that Cargo would run is another one.
@@ -856,6 +936,18 @@ fn install(image: &[u8], destination: &Path) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_is_one_rustc_reads_and_git_tracks() {
+        let toy = workspace().join("pgo/toy.bin");
+        assert!(profile_use(Some(&toy)).unwrap().is_some());
+        assert!(tracked(&toy).unwrap());
+        let cut = std::env::temp_dir().join(format!("adkos-profile-{}", std::process::id()));
+        fs::write(&cut, &fs::read(&toy).unwrap()[..100]).unwrap();
+        assert!(profile_use(Some(&cut)).is_err());
+        assert!(!tracked(&cut).unwrap());
+        fs::remove_file(cut).unwrap();
+    }
 
     #[test]
     fn builds_into_one_directory_wait_for_each_other() {

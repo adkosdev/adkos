@@ -21,10 +21,13 @@ test_tool = "nextest"
 
 examine_globs = [
     "libs/abi/src/lib.rs",
+    "libs/acpi/src/fpdt.rs",
     "libs/acpi/src/lib.rs",
     "libs/acpi/src/registers.rs",
     "libs/acpi/src/resources.rs",
     "libs/acpi/src/spcr.rs",
+    "libs/adkos/src/files/steps.rs",
+    "libs/adkos/src/lane.rs",
     "libs/adkos/src/waiting.rs",
     "libs/console/src/ahead.rs",
     "libs/console/src/boot_log.rs",
@@ -37,12 +40,14 @@ examine_globs = [
     "libs/keys/src/lib.rs",
     "libs/keys/src/verdict.rs",
     "libs/net/src/dns.rs",
+    "libs/net/src/dns/names.rs",
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",
     "libs/pci/src/*.rs",
     "libs/secure-boot/src/*.rs",
     "libs/shell/src/steps.rs",
     "libs/shell/src/asked.rs",
+    "libs/tpm/src/endorsement.rs",
     "libs/tpm/src/revocation.rs",
     "libs/vault/src/*.rs",
     "libs/vault/src/account/manage.rs",
@@ -63,12 +68,14 @@ examine_globs = [
     "user/src/client.rs",
     "user/src/volume_mount.rs",
     "user/src/disk_parts.rs",
+    "user/src/disk_parts/erasing.rs",
     "user/src/own_key.rs",
     "user/src/chip.rs",
     "user/src/volume_desk/secure_boot.rs",
     "user/src/volume_desk/secret.rs",
     "user/src/volume_desk/serving.rs",
     "user/src/volume_desk/release.rs",
+    "user/src/volume_desk/renewing.rs",
     "user/src/volume_desk/revocation.rs",
     "user/src/volume_desk/lockout.rs",
     "user/src/tpm_chip.rs",
@@ -78,25 +85,39 @@ examine_globs = [
     "user/src/tpm_chip/sealing.rs",
     "user/src/tpm_chip/writer.rs",
     "user/src/volume_desk.rs",
+    "user/src/volume_desk/anchor.rs",
     "user/src/volume_desk/answers.rs",
+    "user/src/volume_desk/settling.rs",
+    "user/src/volume_desk/setup.rs",
     "user/src/boot_records.rs",
     "user/src/keyboard_controller.rs",
+    "user/src/keys.rs",
     "user/src/lending.rs",
+    "user/src/lent_item.rs",
+    "user/src/lent_time.rs",
     "user/src/net_steps.rs",
     "user/src/prompt.rs",
     "user/src/run_steps.rs",
     "user/src/shell_loop.rs",
     "user/src/storage.rs",
+    "user/src/storage/sealed_files.rs",
     "user/src/terminal.rs",
     "user/src/transmit.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
 ]
 
-# Test, fuzz and proof modules beside the examined code, and the library for
-# programs, whose system calls only the boot scenarios run.
+# Test, fuzz and proof modules beside the examined code, and the files of the
+# library for programs whose system calls only the boot scenarios run.
 exclude_globs = [
-    "libs/adkos/**",
+    "libs/adkos/src/arch/**",
+    "libs/adkos/src/app.rs",
+    "libs/adkos/src/files.rs",
+    "libs/adkos/src/input.rs",
+    "libs/adkos/src/lib.rs",
+    "libs/adkos/src/protocol.rs",
+    "libs/adkos/src/screen.rs",
+    "libs/adkos/src/socket.rs",
     "**/tests.rs",
     "**/fuzz.rs",
     "**/proofs.rs",
@@ -122,6 +143,9 @@ exclude_re = [
     "^libs/fs/src/v7/directory\\.rs:\\d+:\\d+: replace \\| with \\^ in Prefix::halves$",
     # fs: the bit of the flag is cleared just before it is set again.
     "^libs/fs/src/v7/inode\\.rs:\\d+:\\d+: replace \\| with \\^ in Inode::encode$",
+    # fs: a file made aside that is cut to the size it has is left the same by
+    # the cut and by the change of size.
+    "^libs/fs/src/v7/files/operations\\.rs:\\d+:47: replace < with <= in Files<D>::resize$",
     # fs: the last group of a volume has its bitmap inside, so no volume ends at
     # a bitmap.
     "^libs/fs/src/v7/volume\\.rs:\\d+:\\d+: replace < with <= in Volume<D>::check_place$",
@@ -158,8 +182,6 @@ exclude_re = [
     "^libs/secure-boot/src/variable\\.rs:\\d+:(34|41|48): replace \\| with \\^$",
     # tpm: the revocation index's ATTRIBUTES are single, distinct bits.
     "^libs/tpm/src/revocation\\.rs:\\d+:(38|48|61): replace \\| with \\^$",
-    # Wiping a key as it is freed: safe code cannot read the freed memory.
-    "^libs/vault/src/keyring\\.rs:\\d+:9: replace <impl Drop for Held>::drop with \\(\\)$",
     # keys: the second comparison of a verdict repeats the first on purpose,
     # against a glitch that skips one; only a fault can tell them apart.
     "^libs/keys/src/verdict\\.rs:\\d+:39: replace && with \\|\\| in Verdict::accepted$",
@@ -171,12 +193,9 @@ exclude_re = [
     # protocols: these have one request, whose ordinal is 1.
     "^libs/protocols/src/(device_health|firmware|health)\\.rs:\\d+:9: replace Request(<'a>)?::method -> u32 with 1$",
     # Harness written inline beside the code: Kani proofs (`mod proofs`) and
-    # what only fuzz targets build (the `arbitrary` feature: `Arbitrary`
-    # impls and the reply checks `reply_again` that the protocol fuzzing
-    # adds). No `cargo test` compiles them, so all their
+    # the reply checks `reply_again`, which only fuzz targets build. No `cargo test` compiles them, so all their
     # mutants would survive; Kani and the fuzzers are what check them.
     "(replace|in) (\\S+::)?proofs::",
-    "<impl wire::arbitrary::Arbitrary",
     "(replace|in) reply_again( |$)",
     # tcp: | and ^ agree on disjoint flag bits.
     "^libs/net/src/tcp\\.rs:\\d+:52: replace \\| with \\^ in Stack::write$",
@@ -214,6 +233,8 @@ exclude_re = [
     # mutants can only report as a timeout.
     "^libs/bootinfo/src/lib\\.rs:\\d+:24: replace <= with > in separate$",
     "^libs/bootinfo/src/lib\\.rs:\\d+:5: replace insert_sorted with \\(\\)$",
+    # adkos: only system calls, which the boot scenarios run.
+    "^libs/adkos/src/lane\\.rs:\\d+:\\d+: replace (<impl Bells for Channel>::ring|Lane::(offer|push|call)) ",
     # Loops that then never advance: the scopes never end, or a device entry
     # takes no bytes.
     "^libs/acpi/src/lib\\.rs:\\d+:9: replace <impl Iterator for Scopes<'a>>::next -> Option<Self::Item> with Some\\(Default::default\\(\\)\\)$",

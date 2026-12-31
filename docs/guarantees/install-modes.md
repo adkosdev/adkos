@@ -53,3 +53,18 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/lib.rs::an_install_image_warns_and_gives_dma_without_an_iommu_only_where_there_is_none`,
   `libs/shell/src/disk/tests.rs::the_machine_check_asks_for_a_tpm_and_an_iommu_that_remaps_or_none_for_no_iommu`,
   `scenario boots_the_install_image`.
+- A disk is erased only once the person types back what names it, never the
+  install image's own; no header of a volume that either copy of its table lists is left
+  on it,
+  one that could not be cleared leaves the table, to erase it again, and a
+  disk is not said to be erased when its table could not be read whole:
+  `user/src/disk_parts/erasing/tests.rs::erasing_a_disk_leaves_no_header_of_any_volume_and_an_empty_table`,
+  `user/src/disk_parts/erasing/tests.rs::power_lost_at_any_write_keeps_the_table_until_no_header_is_left`,
+  `user/src/disk_parts/erasing/tests.rs::no_header_waits_in_the_disks_cache_when_its_table_goes`,
+  `user/src/disk_parts/erasing/tests.rs::a_disk_whose_table_is_gone_is_said_to_hold_maybe_a_volume`,
+  `user/src/disk_parts/erasing/tests.rs::a_table_that_cannot_be_read_is_never_taken_for_no_table`,
+  `user/src/disk_parts/erasing/tests.rs::a_volume_that_only_one_copy_of_the_table_lists_is_erased`,
+  `user/src/disk_parts/erasing/tests.rs::a_disk_copied_onto_one_of_another_size_still_lists_its_volume`,
+  `user/src/install/tests.rs::a_disk_is_chosen_by_its_name_unless_it_is_the_images_own_or_like_another`,
+  `user/src/install_steps/tests.rs::a_disk_is_erased_only_once_the_person_reads_what_goes_and_types_its_end`,
+  `scenario boots_the_install_image`.

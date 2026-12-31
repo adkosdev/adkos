@@ -12,6 +12,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -22,6 +25,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 13;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_DATA: usize = 2048;
 
@@ -74,19 +86,6 @@ impl wire::Wire<'_> for Parity {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Parity {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Odd,
-            2 => Self::Even,
-            3 => Self::Mark,
-            4 => Self::Space,
-            _ => Self::None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Stop {
@@ -130,17 +129,6 @@ impl wire::Wire<'_> for Stop {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Stop {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::OneAndHalf,
-            2 => Self::Two,
-            _ => Self::One,
-        }
-    }
-}
-
 /// How each side tells the other to wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -180,16 +168,6 @@ impl wire::Wire<'_> for Flow {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Flow {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Lines,
-            _ => Self::None,
-        }
     }
 }
 
@@ -262,19 +240,6 @@ impl wire::Wire<'_> for Settings {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Settings {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            baud: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            data_bits: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            parity: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            stop: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            flow: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The control lines. The first two go out, the others come in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Lines(pub u8);
@@ -320,17 +285,6 @@ impl wire::Wire<'_> for Lines {
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Self(wire::Wire::decode(decoder)?).check(decoder.level())
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Lines {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self(
-            <u8 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
-                & Self::ALL.0
-                & !Self::later(level).0,
-        )
     }
 }
 
@@ -382,17 +336,6 @@ impl wire::Wire<'_> for Errors {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Errors {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self(
-            <u8 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
-                & Self::ALL.0
-                & !Self::later(level).0,
-        )
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -436,17 +379,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Gone,
-            2 => Self::Discarded,
-            _ => Self::Unsupported,
-        }
-    }
-}
-
 /// Takes effect once what was written before is sent. With `lines`, the
 /// driver raises RTS when it has room. A port without a wire, such as a
 /// virtio console, takes any settings.
@@ -483,28 +415,12 @@ impl wire::Wire<'_> for ConfigureRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ConfigureRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            settings: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`CONFIGURE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ConfigureResponse;
 
 wire::empty!(ConfigureResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ConfigureResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Takes what fits, in order, and returns how many bytes that was. If not
 /// all, `writable` tells when to go on.
@@ -541,15 +457,6 @@ impl<'a> wire::Wire<'a> for WriteRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -579,15 +486,6 @@ impl wire::Wire<'_> for WriteResponse {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            written: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 pub const WRITABLE: u32 = 6;
 
 /// The event of [`WRITABLE`].
@@ -596,13 +494,6 @@ pub const WRITABLE: u32 = 6;
 pub struct WritableEvent;
 
 wire::empty!(WritableEvent);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WritableEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Up to `max` bytes already received, possibly none. It ends early after
 /// a byte with an error, at a break or where bytes were lost, so `errors`
@@ -637,15 +528,6 @@ impl wire::Wire<'_> for ReadRequest {
         Ok(Self {
             max: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            max: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -688,16 +570,6 @@ impl<'a> wire::Wire<'a> for ReadResponse<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ReadResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            errors: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// There is something to read. It is sent once until the next `read`, and
 /// again if that one left something.
 pub const READABLE: u32 = 4;
@@ -708,13 +580,6 @@ pub const READABLE: u32 = 4;
 pub struct ReadableEvent;
 
 wire::empty!(ReadableEvent);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadableEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Answered once all that was written has left the port.
 ///
@@ -728,26 +593,12 @@ pub struct DrainRequest;
 
 wire::empty!(DrainRequest);
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DrainRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
 /// The response to [`DRAIN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct DrainResponse;
 
 wire::empty!(DrainResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DrainResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Sets the lines that go out, of those that `flow` does not move, or
 /// leaves them if absent, and returns all of them as they are.
@@ -784,15 +635,6 @@ impl wire::Wire<'_> for LinesRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LinesRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            out: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`LINES`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -819,15 +661,6 @@ impl wire::Wire<'_> for LinesResponse {
         Ok(Self {
             lines: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LinesResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            lines: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -875,16 +708,6 @@ impl wire::Wire<'_> for ChangedEvent {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            lines: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            which: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Holds the line low for `milliseconds`, at most 1000, after what was
 /// written before.
 ///
@@ -920,28 +743,12 @@ impl wire::Wire<'_> for SendBreakRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SendBreakRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            milliseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`SEND_BREAK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct SendBreakResponse;
 
 wire::empty!(SendBreakResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SendBreakResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Drops what was written and not sent yet, and ends what waited for it,
 /// with `discarded`.
@@ -956,26 +763,12 @@ pub struct DiscardRequest;
 
 wire::empty!(DiscardRequest);
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DiscardRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
 /// The response to [`DISCARD`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct DiscardResponse;
 
 wire::empty!(DiscardResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DiscardResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1049,21 +842,6 @@ impl<'a> Request<'a> {
             Self::Lines(body) => wire::message(header, body, level, bytes, handles),
             Self::SendBreak(body) => wire::message(header, body, level, bytes, handles),
             Self::Discard(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true]) {
-            1 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Drain(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Lines(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::SendBreak(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            6 => Self::Discard(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Configure(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -1162,17 +940,6 @@ impl Event {
             Self::Writable(body) => wire::message(header, body, level, bytes, handles),
             Self::Readable(body) => wire::message(header, body, level, bytes, handles),
             Self::Changed(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Readable(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Writable(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

@@ -74,7 +74,7 @@ protocol gpio = 23 @since(0) {
     /// still waits for `rearm`.
     @5 watch(pin: u8, trigger: Trigger) -> () ! Failure;
     /// Pins that triggered, and when the last did, in nanoseconds of the
-    /// monotonic clock. A pin reported is not reported again until `rearm`,
+    /// `boot` clock. A pin reported is not reported again until `rearm`,
     /// so a noisy one cannot fill the channel.
     @6 event triggered(pins: u32, time: u64);
     /// Reports the pins set in `pins` again: at once one that holds the level

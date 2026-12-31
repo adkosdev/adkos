@@ -14,9 +14,9 @@ use adkos_crypto::{Cost, Secret};
 
 use super::{
     Attempt, Failure, NOT_FOUND, OLDER, ROOT, Record, Store, TAMPERED, TPM_CHANGED, WAIT, WRONG,
-    bound_to, machine_tag, path, recovery_tie, rewrap,
+    bound_to, machine_tag, path, recovery_tie, rewrap, wrapped,
 };
-use crate::{KEY, Key, RECOVERY, WRAP_RANDOM, recovery_code};
+use crate::{KEY, Key, RECOVERY, WRAP_RANDOM, home, recovery_code};
 
 /// The account is there already.
 pub const EXISTS: Failure = "exists";
@@ -25,10 +25,11 @@ pub const EXISTS: Failure = "exists";
 pub trait Homes: Store {
     /// Makes the directory `path`, which may be there already.
     fn directory(&self, path: &str) -> Result<(), Failure>;
-    /// Removes the file or the empty directory at `path`, which may be gone
-    /// already.
+    /// Removes the file or the empty directory at `path`, with a key or without,
+    /// which may be gone already.
     fn remove(&self, path: &str) -> Result<(), Failure>;
-    /// Removes every file in the directory `path`, which may be gone already.
+    /// Removes every file in the directory with a key at `path`, which may be
+    /// gone already. It takes no key of the account.
     fn empty(&self, path: &str) -> Result<(), Failure>;
 }
 
@@ -38,6 +39,18 @@ pub trait Homes: Store {
 #[must_use]
 pub fn owner_may_remove(failure: Failure) -> bool {
     [WRONG, WAIT, TPM_CHANGED, NOT_FOUND, TAMPERED, OLDER].contains(&failure)
+}
+
+/// What the records of an account say of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// It waits for its first unlock.
+    Pending,
+    /// It has a key.
+    Ready,
+    /// No password opens it: its record is damaged or older, or it has none,
+    /// since its making or its removal was cut short.
+    Broken,
 }
 
 /// An account and what binds its key: its password and the machine secret.
@@ -76,6 +89,25 @@ impl<S: Homes, R: FnMut(&mut [u8]) -> Result<(), Failure>> Accounts<'_, S, R> {
     /// left beside a key, by a [`Self::claim`] cut short, no longer counts.
     pub fn is_pending(&self, name: &str) -> Result<bool, Failure> {
         Ok(!self.has_record(name, Record::Key)? && self.has_record(name, Record::Pending)?)
+    }
+
+    /// What the records of account `name` say of it. Storage or memory that
+    /// failed is not the account's doing, so it is a failure here.
+    pub fn standing(&self, name: &str) -> Result<Standing, Failure> {
+        let records = [
+            (Record::Key, Standing::Ready),
+            (Record::Pending, Standing::Pending),
+        ];
+        for (record, standing) in records {
+            let read = self.store.read(&path(name, record.file()));
+            match read.and_then(|bytes| wrapped(&bytes).map(drop)) {
+                Ok(()) => return Ok(standing),
+                Err(NOT_FOUND) => {}
+                Err(TAMPERED | OLDER) => return Ok(Standing::Broken),
+                Err(failure) => return Err(failure),
+            }
+        }
+        Ok(Standing::Broken)
     }
 
     fn has_record(&self, name: &str, record: Record) -> Result<bool, Failure> {
@@ -148,7 +180,6 @@ impl<S: Homes, R: FnMut(&mut [u8]) -> Result<(), Failure>> Accounts<'_, S, R> {
         }
         self.store.remove(&path(name, Record::Recovery.file()))?;
         self.store.directory(&format!("{ROOT}/{name}"))?;
-        self.store.directory(&path(name, "files"))?;
         self.store
             .write(&path(name, "failures"), &0u32.to_le_bytes())
     }
@@ -219,9 +250,9 @@ impl<S: Homes, R: FnMut(&mut [u8]) -> Result<(), Failure>> Accounts<'_, S, R> {
     /// before its key, so that a removal cut short is asked for again, or
     /// leaves nothing that opens a new account of the same name.
     pub fn remove(&self, name: &str) -> Result<(), Failure> {
-        let files = path(name, "files");
-        self.store.empty(&files)?;
-        self.store.remove(&files)?;
+        let home = path(name, home::DIRECTORY);
+        self.store.empty(&home)?;
+        self.store.remove(&home)?;
         for record in [Record::Recovery, Record::Pending, Record::Key] {
             self.store.remove(&path(name, record.file()))?;
         }

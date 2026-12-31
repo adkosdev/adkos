@@ -2,6 +2,7 @@ extern crate std;
 
 use std::vec::Vec;
 
+use super::keys::usage_of;
 use super::*;
 
 const QEMU_KEYBOARD: [u8; 34] = [
@@ -51,43 +52,132 @@ fn a_keyboard_endpoint_is_never_the_control_endpoint_or_empty() {
 }
 
 #[test]
-fn translates_usages_with_shift() {
-    assert_eq!(translate(0x04, false), Some(b'a'));
-    assert_eq!(translate(0x1d, true), Some(b'Z'));
-    assert_eq!(translate(0x27, false), Some(b'0'));
-    assert_eq!(translate(0x1e, true), Some(b'!'));
-    assert_eq!(translate(0x28, false), Some(b'\n'));
-    assert_eq!(translate(0x38, true), Some(b'?'));
-    assert_eq!(translate(0x3a, false), None);
+fn a_key_sends_its_sign_with_and_without_shift() {
+    for (usage, plain, shift) in [
+        (0x04, b"a", b"A"),
+        (0x1d, b"z", b"Z"),
+        (0x1e, b"1", b"!"),
+        (0x27, b"0", b")"),
+        (0x28, b"\n", b"\n"),
+        (0x2a, b"\x08", b"\x08"),
+        (0x2b, b"\t", b"\t"),
+        (0x2c, b" ", b" "),
+        (0x31, b"\\", b"|"),
+        (0x32, b"\\", b"|"),
+        (0x33, b";", b":"),
+        (0x38, b"/", b"?"),
+        (0x54, b"/", b"/"),
+        (0x58, b"\n", b"\n"),
+        (0x59, b"1", b"1"),
+        (0x62, b"0", b"0"),
+        (0x63, b".", b"."),
+        (0x64, b"<", b">"),
+        (0x67, b"=", b"="),
+        (0x86, b"=", b"="),
+    ] {
+        assert_eq!(sent(usage, false, false), plain, "{usage:#x}");
+        assert_eq!(sent(usage, true, false), shift, "{usage:#x}");
+    }
+}
+
+/// Escape, the function keys and the locks send nothing, since nothing is
+/// printed of them that a line could lose.
+#[test]
+fn every_key_that_writes_sends_something() {
+    let silent: Vec<u8> = (4..=0x89)
+        .filter(|&usage| sent(usage, false, false).is_empty())
+        .collect();
+    let not_text = [0x29]
+        .into_iter()
+        .chain(0x39..=0x49)
+        .chain([0x4b, 0x4e, 0x53]);
+    let beyond = [0x65, 0x66].into_iter().chain(0x68..=0x84).chain([0x88]);
+    assert_eq!(silent, not_text.chain(beyond).collect::<Vec<_>>());
+    for usage in [0x85, 0x87, 0x89] {
+        assert!(!sent(usage, true, false).is_ascii(), "{usage:#x}");
+    }
+}
+
+/// Both keyboards send the same: every usage that sends something has a
+/// scancode of its own but 0x32, which a PS/2 keyboard tells of as 0x31, and
+/// the 0x86 of a terminal's keypad.
+#[test]
+fn a_ps2_keyboard_has_the_same_keys() {
+    let codes = (0..=u8::MAX).flat_map(|code| [(code, false), (code, true)]);
+    let mut usages: Vec<u8> = codes
+        .filter_map(|(code, extended)| usage_of(code, extended))
+        .collect();
+    usages.sort_unstable();
+    let sending: Vec<u8> = (0..=u8::MAX)
+        .filter(|&usage| ![0x32, 0x86].contains(&usage) && !sent(usage, false, false).is_empty())
+        .collect();
+    assert_eq!(usages, sending);
+}
+
+#[test]
+fn a_ps2_keyboard_types_its_rows_in_order() {
+    let typed = |codes: core::ops::RangeInclusive<u8>, shifted| -> Vec<u8> {
+        codes
+            .filter_map(|code| usage_of(code, false))
+            .flat_map(|usage| sent(usage, shifted, false).iter().copied())
+            .collect()
+    };
+    assert_eq!(
+        typed(1..=0x39, false),
+        b"1234567890-=\x08\tqwertyuiop[]\nasdfghjkl;'`\\zxcvbnm,./* "
+    );
+    assert_eq!(
+        typed(1..=0x39, true),
+        b"!@#$%^&*()_+\x08\tQWERTYUIOP{}\nASDFGHJKL:\"~|ZXCVBNM<>?* "
+    );
+    assert_eq!(typed(0x3a..=0x7f, false), b"789-456+1230.<=\xff\xff\xff");
+    let extended = [0x1c, 0x35, 0x47, 0x48, 0x4b, 0x4d, 0x4f, 0x50, 0x53];
+    let sent: Vec<u8> = extended
+        .into_iter()
+        .filter_map(|code| usage_of(code, true))
+        .flat_map(|usage| sent(usage, false, false).iter().copied())
+        .collect();
+    assert_eq!(sent, b"\n/\x1b[H\x1b[A\x1b[D\x1b[C\x1b[F\x1b[B\x1b[3~");
 }
 
 #[test]
 fn reports_only_newly_pressed_keys() {
-    let mut keys = Vec::new();
+    let mut keys: Vec<u8> = Vec::new();
     let previous = [0, 0, 0x0b, 0, 0, 0, 0, 0];
-    pressed(&previous, &[0x02, 0, 0x0b, 0x0c, 1, 0, 0, 0], |key| {
-        keys.push(key);
+    pressed(&previous, &[0x02, 0, 0x0b, 0x0c, 1, 0, 0, 0], |press| {
+        keys.extend(press.sent(Layout::default()));
     });
     assert_eq!(keys, b"I");
+    for no_shift in [0, 0x40] {
+        keys.clear();
+        pressed(&[0; 8], &[no_shift, 0, 0x0c, 0, 0, 0, 0, 0], |press| {
+            keys.extend(press.sent(Layout::default()));
+        });
+        assert_eq!(keys, b"i");
+    }
 }
 
 #[test]
 fn with_either_ctrl_held_only_c_sends_a_byte() {
     for control in [0x01, 0x10] {
-        let mut keys = Vec::new();
+        let mut keys: Vec<u8> = Vec::new();
         let report = [control, 0, 0x04, 0x06, 0x28, 0x52, 0, 0];
-        pressed(&[0; 8], &report, |key| keys.push(key));
+        pressed(&[0; 8], &report, |press| {
+            keys.extend(press.sent(Layout::default()));
+        });
         assert_eq!(keys, b"\x03");
-        pressed(&report, &report, |key| keys.push(key));
+        pressed(&report, &report, |press| {
+            keys.extend(press.sent(Layout::default()));
+        });
         assert_eq!(keys, b"\x03");
     }
 }
 
 #[test]
 fn editing_keys_send_vt_sequences() {
-    let mut keys = Vec::new();
-    pressed(&[0; 8], &[0, 0, 0x52, 0x50, 0x4c, 0x68, 0, 0], |key| {
-        keys.push(key);
+    let mut keys: Vec<u8> = Vec::new();
+    pressed(&[0; 8], &[0, 0, 0x52, 0x50, 0x4c, 0x68, 0, 0], |press| {
+        keys.extend(press.sent(Layout::default()));
     });
     assert_eq!(keys, b"\x1b[A\x1b[D\x1b[3~");
 }
@@ -244,4 +334,68 @@ fn names_the_port_speeds() {
             "other"
         ]
     );
+}
+
+fn sent(usage: u8, shift: bool, control: bool) -> &'static [u8] {
+    let held = Held {
+        shift,
+        control,
+        right_alt: false,
+    };
+    Press { usage, held }.sent(Layout::default())
+}
+
+/// The right alt is told of, for a layout with a third sign on its keys, and
+/// a key that sends nothing is not.
+#[test]
+fn a_report_tells_what_is_held() {
+    let mut presses = Vec::new();
+    pressed(&[0; 8], &[0x40, 0, 0x1f, 0x3a, 0, 0, 0, 0], |press| {
+        presses.push(press);
+    });
+    let held = Held {
+        right_alt: true,
+        ..Held::default()
+    };
+    assert_eq!(presses, [Press { usage: 0x1f, held }]);
+    presses.clear();
+    pressed(&[0; 8], &[0x05, 0, 0x1f, 0, 0, 0, 0, 0], |press| {
+        presses.push(press);
+    });
+    let held = Held {
+        control: true,
+        ..Held::default()
+    };
+    assert_eq!(presses, [Press { usage: 0x1f, held }]);
+}
+
+/// Some keyboards wrap the arrows and the like in shifts with the prefix,
+/// which hold nothing.
+#[test]
+fn a_ps2_keyboard_tells_what_is_held() {
+    let mut keyboard = Scancodes::default();
+    let mut held = |codes: &[u8]| {
+        for &code in codes {
+            assert_eq!(keyboard.press(code), None, "{code:#x}");
+        }
+        let press = keyboard.press(0x03).unwrap();
+        assert_eq!(press.usage, 0x1f);
+        assert_eq!(keyboard.press(0x83), None);
+        let Held {
+            shift,
+            control,
+            right_alt,
+        } = press.held;
+        [shift, control, right_alt]
+    };
+    assert_eq!(held(&[0x38]), [false; 3]);
+    assert_eq!(held(&[0xe0, 0x38]), [false, false, true]);
+    assert_eq!(held(&[0xb8, 0xe0, 0x2a]), [false, false, true]);
+    assert_eq!(held(&[0xe0, 0xb8, 0x36]), [true, false, false]);
+    assert_eq!(held(&[0xe0, 0xaa]), [true, false, false]);
+    assert_eq!(held(&[0xb6, 0x2a]), [true, false, false]);
+    assert_eq!(held(&[0xaa, 0x1d, 0xe0, 0x1d]), [false, true, false]);
+    assert_eq!(held(&[0x9d]), [false, true, false]);
+    assert_eq!(held(&[0xe0, 0x9d]), [false; 3]);
+    assert_eq!(held(&[0x1d]), [false, true, false]);
 }

@@ -53,7 +53,7 @@ Pieces that make this safe and fast:
   profile may narrow. A component that keeps failing is disabled and reported
   instead of looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
   service is killed, it turns off its device's bus mastering, drops its DMA
-  mappings and restarts it up to three times with the same handles, with no
+  mappings and restarts it up to three times (thirteen for what test mode crashes) with the same handles, with no
   timeout, heartbeat or backoff ([boot](boot/drivers.md#pci-and-disks)); `users` is
   never restarted, since a restart would forget the wrong attempts it counts.
 - **State recovery** (planned: roadmap item 15): on restart the supervisor resets the device (PCIe function
@@ -73,10 +73,11 @@ Pieces that make this safe and fast:
   generation wakes with an error, and its channels, queues, timelines and
   device memory are revoked, those lent to others too; only a lease on the
   device lasts. A client then opens them again. Resetting one context leaves
-  the others, and the device's own generation, as they were. Still open, and
-  to be settled before `compute` and the display class are frozen: a program
-  that touches a mapping after it was revoked ends today, and one reset of a
-  GPU must not end every program that draws.
+  the others, and the device's own generation, as they were. Still to be
+  built, before `compute`, `audio_stream` and the display class are frozen: a
+  program that touches a mapping after it was revoked ends today, and one reset
+  of a GPU must not end every program that draws, so `compute_context` promises
+  that the mapping stays and reads as zeros or what its owner wrote.
 
 What still cannot be survived: a bug in the kernel itself, which is why it stays
 small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
@@ -108,7 +109,7 @@ system pauses the system until it restarts, instead of crashing it.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot/loader.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
 - `x86_64` first; then `aarch64`, on QEMU `virt` from stage 2 of the roadmap (today the signed loader boots there and the kernel reaches its log, in the scenarios `boots_the_signed_loader_on_aarch64` and `boots_the_kernel_on_aarch64`) and then, with roadmap item 26, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64` after the four stages (item 26).
-- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel, `boot/src/<arch>.rs` in the loader (`x86_64.rs` and `aarch64.rs`, reached as `crate::arch`, with how a page may be reached said once in `boot/src/paging.rs`) and `libs/adkos/src/arch/<arch>` in the `adkos` library (the system call instruction and what orders a driver's memory against its device's DMA when a buffer changes hands). On `x86_64`, the kernel's memory map (kernel half, KASAN shadow, heap, thread stacks and device registers) is in `core/src/arch/x86_64/layout.rs`, which the `aarch64` layer does not have yet; the window where the loader maps physical memory, and where a KASAN loader keeps it below the shadow, is chosen by the loader and handed over in `libs/bootinfo`, and `layout.rs` checks at build time that the two agree. The kernel logic takes the end of the user half from the layer through `UserAccess::USER_END`. The kernel's start is per architecture: `core/src/pc.rs` on `x86_64` PCs, and `core/src/board.rs` on machines a Devicetree describes, which so far on `aarch64` reads the console UART and the virtio devices (`kernel/src/devicetree.rs`), logs them and stops (scenario `boots_the_kernel_on_aarch64`). Today the PCI code in `core`, `libs/iommu` and `kernel/src/speculation.rs` are still `x86_64`-only, the loader boots on `aarch64` but takes over only `x86_64`'s IOMMUs, the `aarch64` layer of the kernel implements none of the traits below yet, part of the layer is still a set of `x86_64` functions rather than the traits below, and two system calls read and write `x86_64` ports ([Known debt](debt.md#known-debt)). `cargo xtask lint` builds the kernel for `aarch64`, and the kernel logic and the libraries for `aarch64` and `riscv64` too, so new code of that kind cannot assume `x86_64`.
+- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel, `boot/src/<arch>.rs` in the loader (`x86_64.rs` and `aarch64.rs`, reached as `crate::arch`, with how a page may be reached said once in `boot/src/paging.rs`) and `libs/adkos/src/arch/<arch>` in the `adkos` library (the system call instruction and what orders a driver's memory against its device's DMA when a buffer changes hands). On `x86_64`, the kernel's memory map (kernel half, KASAN shadow, heap, thread stacks and device registers) is in `core/src/arch/x86_64/layout.rs`, which the `aarch64` layer does not have yet; the window where the loader maps physical memory, and where a KASAN loader keeps it below the shadow, is chosen by the loader and handed over in `libs/bootinfo`, and `layout.rs` checks at build time that the two agree. The kernel logic takes the end of the user half and the numbers of the system calls only that architecture has from the layer, through `UserAccess::USER_END` and `own_calls`. The kernel's start is per architecture: `core/src/pc.rs` on `x86_64` PCs, and `core/src/board.rs` on machines a Devicetree describes, which so far on `aarch64` reads the console UART and the virtio devices (`kernel/src/devicetree.rs`), logs them and stops (scenario `boots_the_kernel_on_aarch64`). Today the PCI code in `core`, `libs/iommu` and `kernel/src/speculation.rs` are still `x86_64`-only, the loader boots on `aarch64` but takes over only `x86_64`'s IOMMUs, the `aarch64` layer of the kernel implements none of the traits below yet, and part of the layer is still a set of `x86_64` functions rather than the traits below ([Known debt](debt.md#known-debt)). `cargo xtask lint` builds the kernel for `aarch64`, and the kernel logic and the libraries for `aarch64` and `riscv64` too, so new code of that kind cannot assume `x86_64`.
 
 ## Real hardware first
 
@@ -195,12 +196,13 @@ on the one below:
    each driver's manifest (roadmap item 15).
 4. **Device classes**: versioned protocols, defined in the IDL (roadmap item 6),
    that state what a kind of device can do, independent of who made it:
-   - `BlockDevice`: read, write, flush, discard, queue depth.
+   - `BlockDevice`: read, write, flush, discard, zeroes, several queues and copies.
    - `NetworkDevice`: send and receive queues, offloads, link state.
    - `WirelessDevice`: scan, join, keys, country and power, and 802.11 frames.
    - `Display`: modes, planes, atomic commit and timelines; acceleration through `ComputeDevice`.
    - `InputDevice`: keys, pointers, touch, as normalized events.
    - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
+   - `VideoDevice`: pictures coded into video and back, with the stream read by the client where the device allows it.
    - `ComputeDevice`: buffers, address spaces, command queues and timelines for GPUs and accelerators.
 
 The base serves `Device` (`idl/device.adl`) for every device: what it is, which
@@ -212,12 +214,11 @@ To the base alone, a driver also serves the power states of its device
 diagnose the machine its wear (`device_health`). Drivers serve a class protocol. File systems, the network stack, the window
 system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base before any driver
-serves it, so later drivers fit without redesign (roadmap item 6: `block`,
-`input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`
-are defined in `idl/`; `network`, `wireless` and the display class are still
-to come, and `camera`, `video`, `usb_c`, `biometric` and `midi` only have
-their number in `idl/device.adl`). So are the buses that a class driver reaches its device through:
-`usb_device` with its `usb_endpoint`, `i2c`, `spi` and `gpio`.
+serves it, so later drivers fit without redesign (roadmap item 6: they are
+defined in `idl/`, but for `camera`, `biometric`, `midi`, `usb_function` and `bluetooth`, which only have
+their number in `idl/device.adl`). So are the buses that a class driver
+reaches its device through: `usb_device` with its `usb_endpoint`, `i2c`, `spi`
+and `gpio`.
 
 Every driver is a user-space process in safe Rust with its own resource handles
 (its MMIO ranges, interrupts and DMA buffers only), guarded by the IOMMU, so a
@@ -386,9 +387,9 @@ The system discovers what the machine has at boot and adapts to it:
   interrupts steered to the core that owns the queue, so I/O scales without
   shared locks.
 - **Compute class**: GPUs and accelerators (NPUs, DSPs, crypto engines) are
-  exposed through a generic `ComputeDevice` class: memory buffers, command queues,
-  and fences. Programs submit work without knowing the vendor; vendor drivers
-  serve the class.
+  exposed through a generic `ComputeDevice` class: a context for each program, with its memory, its own
+  space of addresses, command queues and timelines. The class carries the
+  commands of each vendor without reading them; vendor drivers serve it.
 
 - **Priorities**: the scheduler runs threads by priority classes (real time,
   interactive, normal, background, idle) with time slices per class, and the

@@ -28,6 +28,8 @@ pub struct Kernel {
     pub secure_boot: Cell<Option<u64>>,
     /// The mode it says the loader named.
     pub named: Cell<Option<Mode>>,
+    /// The milliseconds the clock moves each time it is read.
+    pub pace: Cell<u64>,
     /// The bytes of the staging partition.
     pub staging: RefCell<Vec<u8>>,
     /// The event log the firmware left.
@@ -35,6 +37,8 @@ pub struct Kernel {
     drawn: Cell<u64>,
     channels: Cell<u64>,
     pub said: RefCell<Vec<String>>,
+    /// The time it was told, and when its clock was at what.
+    pub time: Cell<Option<(u64, u64)>>,
 }
 
 impl Default for Kernel {
@@ -45,18 +49,21 @@ impl Default for Kernel {
             enforced: Cell::new(Some((3, 5))),
             secure_boot: Cell::new(Some(1)),
             named: Cell::new(Some(Mode::Strict)),
+            pace: Cell::new(0),
             staging: RefCell::new(vec![0; 1 << 20]),
             log: RefCell::new(firmware::log_of(&hash)),
             drawn: Cell::new(0),
             channels: Cell::new(10),
             said: RefCell::default(),
+            time: Cell::default(),
         }
     }
 }
 
 impl System for &Kernel {
     fn clock(&self) -> u64 {
-        self.now.get()
+        self.now
+            .replace(self.now.get().saturating_add(self.pace.get()))
     }
 
     fn channel(&self) -> Option<(u64, u64)> {
@@ -129,5 +136,11 @@ impl Machine for &Kernel {
 
     fn named_mode(&self) -> Option<u64> {
         self.named.get().map(|mode| mode.value().into())
+    }
+
+    fn set_time(&self, nanoseconds: u64, at: u64) -> Result<(), Failure> {
+        let told = (nanoseconds > 0).then_some((nanoseconds, at));
+        self.time.set(Some(told.ok_or("bad time")?));
+        Ok(())
     }
 }

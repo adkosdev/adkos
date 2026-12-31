@@ -13,7 +13,10 @@ use core::fmt::{self, Display, Write};
 use adkos_bytes::{Fields, le};
 use adkos_net::{
     Address, DATAGRAM, Event, FRAME, Limit, Mac, Owner, Stack,
-    dns::{self, Answer, LONGEST},
+    dns::{
+        self, LONGEST,
+        names::{Names, Resolution},
+    },
 };
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
@@ -48,11 +51,8 @@ const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
 const RESOLVING: Limit = Limit::new(0, 1);
-const NAMES: usize = 8;
-const ASK_AGAIN: u64 = 1000;
-const TRIES: u8 = 3;
-const REMEMBER_MISSING: u64 = 5000;
-const REMEMBER_FOUND: (u64, u64) = (5000, 3_600_000);
+/// The levels of `socket` this service answers.
+const LEVELS: protocol::Speaks = socket::speaks::<{ socket::SINCE }>();
 const EPHEMERAL: u32 = 49152;
 const EPHEMERAL_PORTS: u32 = u16::MAX as u32 + 1 - EPHEMERAL;
 const WAITING: usize = 264;
@@ -64,7 +64,11 @@ const MAC_FEATURE: u32 = 1 << 5;
 const HEADER: usize = 12;
 const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
-const RECEIVE_PAGES: u64 = 8;
+/// Frames taken in one turn, as many as the receive queue has slots: each
+/// turn may send a question for every client, and answers left behind would
+/// fill the queue and be lost.
+const FRAMES: u64 = 16;
+const RECEIVE_BYTES: u64 = FRAMES * SLOT as u64;
 const RETRY: u64 = 2000;
 const INTERRUPT: u64 = 6;
 const LIMIT: u64 = 2000;
@@ -137,8 +141,8 @@ impl Card {
         }
         let mut receive = Queue::open(device, MEMORY, 0, interrupts).step("queues")?;
         let transmit = Queue::open(device, MEMORY, 1, interrupts).step("queues")?;
-        let slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
-        let outgoing = Dma::allocate(MEMORY, 1).step("memory")?;
+        let slots = Dma::allocate(MEMORY, RECEIVE_BYTES).step("memory")?;
+        let outgoing = Dma::allocate(MEMORY, SLOT as u64).step("memory")?;
         let count = u16::try_from(slots.len() / SLOT)
             .map_err(|_| Error::BadAddress)
             .step("memory")?
@@ -314,6 +318,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             pending: None,
             lane: None,
             session: protocol::Session::default(),
+            names: Names::new(),
             heard: false,
         })
         .collect();
@@ -333,7 +338,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             card.send(filled(&outgoing, len))?;
         }
         report(event, mac, &stack, card, &mut outgoing)?;
-        resolver.poll(now, &mut stack, card, &mut outgoing);
+        resolver.retry(now, &mut clients, (&stack, card, &mut outgoing));
         let mut served = false;
         let mut net = Net {
             stack: &mut stack,
@@ -355,21 +360,26 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             }
         }
         settle(&mut clients, &mut net);
-        let Some(len) = card.receive(&mut incoming)? else {
-            if !served {
-                idle(card.line, now, &clients);
+        let mut heard = false;
+        for _ in 0..FRAMES {
+            let Some(len) = card.receive(&mut incoming)? else {
+                break;
+            };
+            heard = true;
+            if !wanted {
+                continue;
             }
-            continue;
-        };
-        if !wanted {
-            continue;
+            stack.seed(pool.next()?);
+            let (reply, event) = stack.receive(filled(&incoming, len), &mut outgoing);
+            if reply > 0 {
+                card.send(filled(&outgoing, reply))?;
+            }
+            report(event, mac, &stack, card, &mut outgoing)?;
+            resolver.hear(now, &mut clients, &mut stack);
         }
-        stack.seed(pool.next()?);
-        let (reply, event) = stack.receive(filled(&incoming, len), &mut outgoing);
-        if reply > 0 {
-            card.send(filled(&outgoing, reply))?;
+        if !served && !heard {
+            idle(card.line, now, &clients);
         }
-        report(event, mac, &stack, card, &mut outgoing)?;
     }
 }
 
@@ -415,12 +425,17 @@ impl Deferred {
 }
 
 /// Sends `answer` to `request`, on the lane when the request came on it.
-fn respond(client: &Client, request: &Header, carried: bool, answer: Result<Outcome<'_>, u32>) {
+fn respond(
+    client: &Client,
+    (request, level): (&Header, u32),
+    carried: bool,
+    answer: Result<Outcome<'_>, u32>,
+) {
     if request.transaction == 0 {
         return;
     }
     let mut bytes = [0; MAX_MESSAGE];
-    let Ok(len) = serve::encode(request, answer, &mut bytes) else {
+    let Ok(len) = serve::encode(request, answer, (level, &mut bytes)) else {
         return;
     };
     #[expect(
@@ -438,8 +453,7 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
         let Some(wait) = client.pending else {
             continue;
         };
-        let levels = protocol::Speaks::levels(socket::SINCE, socket::SINCE);
-        let Some(level) = client.session.speak(levels) else {
+        let Ok(level) = client.session.speak(LEVELS) else {
             client.pending = None;
             continue;
         };
@@ -448,12 +462,12 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
             continue;
         };
         let mut data = [0; socket::MAX_DATA];
-        let answer = net.answer(client.owner, &request, &mut data);
+        let answer = net.answer((client.owner, &mut client.names), &request, &mut data);
         if ready(&answer) || clock() >= wait.deadline {
             client.pending = None;
             respond(
                 client,
-                &wait.header,
+                (&wait.header, level),
                 wait.carried,
                 answer.map_err(Failure::value),
             );
@@ -467,6 +481,8 @@ struct Client {
     pending: Option<Deferred>,
     lane: Option<Lane>,
     session: protocol::Session,
+    /// The names it asked for, which go with it.
+    names: Names,
     /// Whether it sent anything `net` took, which may have left it answers
     /// to read.
     heard: bool,
@@ -539,6 +555,7 @@ fn open(
         pending: None,
         lane: None,
         session: protocol::Session::default(),
+        names: Names::new(),
         heard: false,
     });
     Ok(Outcome::Done)
@@ -597,37 +614,33 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         .and_then(|bytes| Header::decode(bytes).ok())
         .filter(|(header, _)| header.protocol == socket::PROTOCOL && header.kind == Kind::Request);
     let Some((header, body)) = decoded.filter(|_| !carried || moved.is_none()) else {
-        if let Some(moved) = moved {
-            release(moved);
-        }
+        moved.into_iter().for_each(release);
         return Served::Busy;
     };
     let session = &mut clients[index].session;
-    let levels = protocol::Speaks::levels(socket::SINCE, socket::SINCE);
     let level = if carried {
-        session.speak(levels)
+        session
+            .speak(LEVELS)
+            .inspect_err(|code| respond(&clients[index], (&header, 0), carried, Err(*code)))
+            .ok()
     } else {
-        protocol::accept(channel, session, &header, body, levels).unwrap_or(None)
+        protocol::accept(channel, session, &header, body, LEVELS).unwrap_or(None)
     };
     let Some(level) = level else {
-        if let Some(moved) = moved {
-            release(moved);
-        }
+        moved.into_iter().for_each(release);
         return Served::Busy;
     };
     let client = &clients[index];
     let request = match Request::decode(&header, body, moved.as_slice(), level) {
         Ok(request) if !carried || socket::on_lane(request.method()) => request,
         failed => {
-            if let Some(moved) = moved {
-                release(moved);
-            }
+            moved.into_iter().for_each(release);
             let code = match failed {
                 Err(adkos_wire::Error::Method) => status::UNKNOWN_METHOD,
                 Err(_) => status::BAD_MESSAGE,
                 Ok(_) => Failure::Refused.value(),
             };
-            respond(client, &header, carried, Err(code));
+            respond(client, (&header, level), carried, Err(code));
             return Served::Busy;
         }
     };
@@ -640,6 +653,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             Err(Failure::Refused)
         }
         Request::Network(_) => Err(Failure::Refused),
+        Request::Server(asked) if owner == SHELL => Ok(set_server(clients, net.resolver, asked)),
         request if patience(&request) > 0 => {
             match Deferred::new(header, body, carried, patience(&request)) {
                 Some(wait) => {
@@ -649,30 +663,41 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
                 None => Err(Failure::Refused),
             }
         }
-        request => net.answer(owner, &request, &mut data),
+        request => net.answer((owner, &mut clients[index].names), &request, &mut data),
     };
     respond(
         &clients[index],
-        &header,
+        (&header, level),
         carried,
         answer.map_err(Failure::value),
     );
     Served::Busy
 }
 
+/// Makes `resolver` ask the server `asked` names, and drops what the server
+/// before it answered.
+fn set_server(
+    clients: &mut [Client],
+    resolver: &mut Resolver,
+    asked: socket::ServerRequest,
+) -> Outcome<'static> {
+    let (address, port) = (asked.address.to_le_bytes(), asked.port);
+    resolver.server = (port != 0).then_some((address, port));
+    for client in clients {
+        client.names.clear();
+    }
+    Outcome::Done
+}
+
 impl Net<'_> {
     fn answer<'r>(
         &mut self,
-        owner: Owner,
+        (owner, names): (Owner, &mut Names),
         request: &Request<'_>,
         data: &'r mut [u8; socket::MAX_DATA],
     ) -> Answered<'r> {
         match request {
-            Request::Resolve(call) => self.resolve(call.name.0.as_bytes()),
-            Request::Server(call) if owner == SHELL => {
-                self.resolver.set(call.address.to_le_bytes(), call.port);
-                Ok(Outcome::Done)
-            }
+            Request::Resolve(call) => self.resolve(names, call.name.0.as_bytes()),
             Request::Server(_) => Err(Failure::Refused),
             _ => {
                 if matches!(request, Request::Connect(_))
@@ -691,53 +716,23 @@ impl Net<'_> {
     }
 
     /// Before the lease there is no way to ask, so the call waits for it.
-    fn resolve(&mut self, name: &[u8]) -> Answered<'static> {
+    fn resolve(&mut self, names: &mut Names, name: &[u8]) -> Answered<'static> {
         if self.stack.lease().is_none() {
             return Err(Failure::TimedOut);
         }
         let found = self
             .resolver
-            .ask(name, (self.stack, self.card, self.pool, self.out))
+            .ask(names, name, (self.stack, self.card, self.pool, self.out))
             .ok_or(Failure::NotFound)?;
         match found {
             Resolution::Known(address) => Ok(Outcome::Address(address)),
+            Resolution::Missing => Err(Failure::NotFound),
             Resolution::Waiting => Err(Failure::TimedOut),
         }
     }
 }
 
-enum Resolution {
-    Known(Address),
-    Waiting,
-}
-
-#[derive(Clone, Copy)]
-enum Lookup {
-    Pending { id: u16, at: u64, tries: u8 },
-    Found(Address, u64),
-    Missing(u64),
-}
-
-#[derive(Clone, Copy)]
-struct Name {
-    text: [u8; LONGEST],
-    len: usize,
-    lookup: Lookup,
-}
-
-impl Name {
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "ask stores only valid names, which are at most LONGEST bytes"
-    )]
-    fn text(&self) -> &[u8] {
-        &self.text[..self.len]
-    }
-}
-
 struct Resolver {
-    names: [Option<Name>; NAMES],
-    next: usize,
     port: u16,
     server: Option<(Address, u16)>,
 }
@@ -750,17 +745,7 @@ impl Resolver {
         if !stack.bind(RESOLVER, port) {
             return Err(Error::BadAddress);
         }
-        Ok(Self {
-            names: [None; NAMES],
-            next: 0,
-            port,
-            server: None,
-        })
-    }
-
-    fn set(&mut self, address: Address, port: u16) {
-        self.server = (port != 0).then_some((address, port));
-        self.names = [None; NAMES];
+        Ok(Self { port, server: None })
     }
 
     fn target(&self, stack: &Stack) -> Option<(Address, u16)> {
@@ -773,126 +758,75 @@ impl Resolver {
         })
     }
 
+    /// What the client that holds `names` knows of `name`, asking the server
+    /// when it has to, or `None` when the name cannot be asked for.
     fn ask(
-        &mut self,
+        &self,
+        names: &mut Names,
         name: &[u8],
         (stack, card, pool, out): (&Stack, &mut Card, &mut Pool, &mut [u8; FRAME]),
     ) -> Option<Resolution> {
         let now = clock();
-        let known = self.names.iter().enumerate().find_map(|(index, entry)| {
-            entry
-                .filter(|entry| entry.text() == name)
-                .map(|entry| (index, entry))
-        });
-        if let Some((_, entry)) = known {
-            match entry.lookup {
-                Lookup::Found(address, until) if now < until => {
-                    return Some(Resolution::Known(address));
-                }
-                Lookup::Missing(until) if now < until => return None,
-                Lookup::Pending { .. } => return Some(Resolution::Waiting),
-                _ => {}
-            }
+        if let Some(known) = names.known(name, now) {
+            return Some(known);
         }
-        if !dns::valid(name) {
-            return None;
-        }
-        self.target(stack)?;
-        let index = known
-            .map(|(index, _)| index)
-            .or_else(|| self.names.iter().position(Option::is_none))
-            .unwrap_or_else(|| {
-                self.next = self.next.saturating_add(1) % NAMES;
-                self.next
-            });
+        let target = self.target(stack).filter(|_| dns::valid(name))?;
         let [low, high, ..] = pool.next().ok()?.to_le_bytes();
         let id = le::u16([low, high]);
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "a valid name is at most LONGEST bytes, and the index comes from names or \
-                      is taken modulo NAMES"
-        )]
-        let (text, slot) = {
-            let mut text = [0; LONGEST];
-            text[..name.len()].copy_from_slice(name);
-            (text, &mut self.names[index])
-        };
-        *slot = Some(Name {
-            text,
-            len: name.len(),
-            lookup: Lookup::Pending {
-                id,
-                at: now,
-                tries: 1,
-            },
-        });
-        self.send(id, name, stack, card, out)?;
+        names.asked(name, id, now);
+        query((id, name), (self.port, target), stack, card, out)?;
         Some(Resolution::Waiting)
     }
 
-    fn send(
-        &self,
-        id: u16,
-        name: &[u8],
-        stack: &Stack,
-        card: &mut Card,
-        out: &mut [u8; FRAME],
-    ) -> Option<()> {
-        let target = self.target(stack)?;
-        let mut packet = [0; LONGEST + 18];
-        let len = dns::query(id, name, &mut packet)?;
-        let (_, frame) = stack.send_to(RESOLVER, self.port, target, filled(&packet, len), out);
-        if frame > 0 {
-            card.send(filled(out, frame)).ok()?;
-        }
-        Some(())
-    }
-
-    fn poll(&mut self, now: u64, stack: &mut Stack, card: &mut Card, out: &mut [u8; FRAME]) {
+    /// Gives every client the answers that arrived for its names.
+    fn hear(&self, now: u64, clients: &mut [Client], stack: &mut Stack) {
         let target = self.target(stack);
         let mut packet = [0; DATAGRAM];
         while let Some((address, port, len)) = stack.receive_from(RESOLVER, self.port, &mut packet)
         {
-            if Some((address, port)) != target {
-                continue;
-            }
-            for entry in self.names.iter_mut().flatten() {
-                let Lookup::Pending { id, .. } = entry.lookup else {
-                    continue;
-                };
-                entry.lookup = match dns::answer(id, entry.text(), filled(&packet, len)) {
-                    Some(Answer::Found(address, ttl)) => {
-                        let remembered = u64::from(ttl)
-                            .saturating_mul(1000)
-                            .clamp(REMEMBER_FOUND.0, REMEMBER_FOUND.1);
-                        Lookup::Found(address, now.saturating_add(remembered))
-                    }
-                    Some(Answer::Missing) => Lookup::Missing(now.saturating_add(REMEMBER_MISSING)),
-                    None => continue,
-                };
-            }
-        }
-        let mut names = self.names;
-        for entry in names.iter_mut().flatten() {
-            let Lookup::Pending { id, at, tries } = entry.lookup else {
-                continue;
-            };
-            if now.wrapping_sub(at) < ASK_AGAIN {
-                continue;
-            }
-            entry.lookup = if tries >= TRIES {
-                Lookup::Missing(now.saturating_add(REMEMBER_MISSING))
-            } else {
-                let _ = self.send(id, entry.text(), stack, card, out);
-                Lookup::Pending {
-                    id,
-                    at: now,
-                    tries: tries.saturating_add(1),
+            if Some((address, port)) == target {
+                for client in &mut *clients {
+                    client.names.answered(filled(&packet, len), now);
                 }
-            };
+            }
         }
-        self.names = names;
     }
+
+    /// Sends again the queries of every client that got no answer, up to the
+    /// first that does not leave: each may take the card's whole patience. The
+    /// rest count as sent.
+    fn retry(
+        &self,
+        now: u64,
+        clients: &mut [Client],
+        (stack, card, out): (&Stack, &mut Card, &mut [u8; FRAME]),
+    ) {
+        let mut target = self.target(stack);
+        for client in clients {
+            client.names.retry(now, |id, name| {
+                target = target.filter(|&target| {
+                    query((id, name), (self.port, target), stack, card, out).is_some()
+                });
+            });
+        }
+    }
+}
+
+/// Sends the query `id` for `name` from the port `own` to the server `target`.
+fn query(
+    (id, name): (u16, &[u8]),
+    (own, target): (u16, (Address, u16)),
+    stack: &Stack,
+    card: &mut Card,
+    out: &mut [u8; FRAME],
+) -> Option<()> {
+    let mut packet = [0; LONGEST + 18];
+    let len = dns::query(id, name, &mut packet)?;
+    let (_, frame) = stack.send_to(RESOLVER, own, target, filled(&packet, len), out);
+    if frame > 0 {
+        card.send(filled(out, frame)).ok()?;
+    }
+    Some(())
 }
 
 fn idle(line: Option<u64>, now: u64, clients: &[Client]) {

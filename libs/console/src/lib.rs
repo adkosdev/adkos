@@ -34,7 +34,7 @@ mod font;
 
 pub use ahead::{Ahead, MAX_AHEAD, STOP};
 pub use boot_log::BootLog;
-pub use editor::{Editor, HISTORY, MAX_LINE};
+pub use editor::{Editor, HISTORY, MAX_LINE, Missed};
 
 /// The width of a glyph in pixels.
 pub const WIDTH: usize = 10;
@@ -106,6 +106,16 @@ pub fn glyph(character: char) -> u8 {
     let fallback = || font::GLYPHS.binary_search_by_key(&'?', |&(drawn, _)| drawn);
     let index = found.or_else(|_| fallback()).unwrap_or_default();
     u8::try_from(index).unwrap_or_default()
+}
+
+/// Whether a line can have `character`: printable ASCII, the letters and
+/// signs of Latin-1 but the soft hyphen, which a terminal may not show, and
+/// the euro. The font draws them all, and none combines with another, so a
+/// line is always in Unicode normalization form C, as the names of new files
+/// are.
+#[must_use]
+pub const fn typable(character: char) -> bool {
+    matches!(character, ' '..='~' | '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{ff}' | '\u{20ac}')
 }
 
 /// How much pixel `x`, `y` of `glyph`, drawn `scale` times as large, is

@@ -126,26 +126,32 @@ impl Device for &mut Disk {
     }
 }
 
-pub(super) fn keys() -> Keys {
+/// Bytes that are all different, from `first` on, so that none takes the place
+/// of another unnoticed.
+fn counting<const N: usize>(first: u8) -> [u8; N] {
+    core::array::from_fn(|at| first + at as u8)
+}
+
+pub(in crate::v7) fn keys() -> Keys {
     Keys {
         data: Xts::new(&core::array::from_fn(|at| at as u8)),
-        tag: Secret::new([1; 32]),
-        superblock: Secret::new([2; 32]),
-        digest: Secret::new([3; 32]),
-        log: Secret::new([4; 32]),
+        tag: Secret::new(counting(1)),
+        superblock: Secret::new(counting(2)),
+        digest: Secret::new(counting(3)),
+        log: Secret::new(counting(4)),
     }
 }
 
-pub(super) fn identity(available: u64) -> Identity {
+pub(in crate::v7) fn identity(available: u64) -> Identity {
     Identity {
         suite: 1,
-        volume: [9; 32],
+        volume: counting(9),
         available,
     }
 }
 
 pub(super) const NEW: New = New {
-    name_key: [4; 16],
+    name_key: *b"0123456789abcdef",
     epoch: 5,
     header_generation: 6,
     created: 7,
@@ -186,7 +192,7 @@ fn opened(disk: &Disk, number: u64) -> Block {
 
 fn tag(key: u8, parts: &[&[u8]]) -> [u8; TAG] {
     let mut tag = [0; TAG];
-    blake2b_keyed(&mut tag, &[key; 32], parts);
+    blake2b_keyed(&mut tag, &counting::<32>(key), parts);
     tag
 }
 
@@ -214,14 +220,14 @@ fn a_new_volume_is_on_the_disk_as_the_document_says() {
     ];
     assert_eq!(disk.blocks.keys().copied().collect::<Vec<_>>(), written);
 
-    let superblock = Superblock::decode(&opened(&disk, 0), &[2; 32]).unwrap();
+    let superblock = Superblock::decode(&opened(&disk, 0), &counting(2)).unwrap();
     assert_eq!(superblock.space.blocks(), MIN_BLOCKS + 5);
     let expected = (
         superblock.epoch,
         superblock.header_generation,
         superblock.first_free,
     );
-    assert_eq!((expected, superblock.name_key), ((5, 6, 2), [4; 16]));
+    assert_eq!((expected, superblock.name_key), ((5, 6, 2), NEW.name_key));
 
     let tag_of = |number: u64| tag(1, &[&number.to_le_bytes(), &disk.blocks[&number]]);
     let (leaf, top) = (opened(&disk, 2), opened(&disk, 129));
@@ -242,7 +248,7 @@ fn the_digest_is_over_every_other_block_of_the_commit() {
     let mut disk = Disk::default();
     drop(create(&mut disk, MIN_BLOCKS));
     disk.lose_power();
-    let superblock = Superblock::decode(&opened(&disk, 0), &[2; 32]).unwrap();
+    let superblock = Superblock::decode(&opened(&disk, 0), &counting(2)).unwrap();
     let homes = [1_u64, 2, 3, 129, 135, FREE - 1];
     let homes: Vec<u64> = homes
         .into_iter()
@@ -517,7 +523,7 @@ fn extreme_a_commit_past_max_slots_is_refused_and_the_rest_goes_on() {
 /// Writes `superblock` on `disk` as whoever has the keys can.
 fn forge(disk: &mut Disk, superblock: &Superblock) {
     let mut raw = opened(disk, 0);
-    superblock.encode(&mut raw, &[2; 32]);
+    superblock.encode(&mut raw, &counting(2));
     keys().data.encrypt(0, &mut raw);
     disk.blocks.insert(0, raw);
 }
@@ -555,7 +561,7 @@ fn journaled(disk: &Disk) -> Forged {
     Forged {
         generation: descriptor.generation,
         numbers: descriptor.numbers,
-        superblock: Superblock::decode(&first, &[2; 32]).unwrap(),
+        superblock: Superblock::decode(&first, &counting(2)).unwrap(),
     }
 }
 
@@ -574,7 +580,7 @@ fn forge_journal(disk: &Disk, mut forged: Forged) -> Disk {
         .collect();
     forged.superblock.digest = tag(3, &parts);
     let mut first = [0; BLOCK];
-    forged.superblock.encode(&mut first, &[2; 32]);
+    forged.superblock.encode(&mut first, &counting(2));
     keys().data.encrypt(0, &mut first);
     let descriptor = Descriptor {
         generation: forged.generation,
@@ -622,7 +628,7 @@ fn a_volume_that_may_only_be_read_is_not_written() {
 fn a_feature_unknown_at_home_or_in_a_whole_commit_refuses_the_mount() {
     let unsupported = Some(Error::Refused(Refused::Unsupported));
     let (disk, before) = cut_before_the_homes();
-    let mut superblock = Superblock::decode(&opened(&before, 0), &[2; 32]).unwrap();
+    let mut superblock = Superblock::decode(&opened(&before, 0), &counting(2)).unwrap();
     superblock.flags.incompat = 1 << 40;
     let mut home = before;
     forge(&mut home, &superblock);
@@ -641,11 +647,11 @@ fn what_a_newer_release_put_in_reserved_bytes_stays() {
     let mut disk = Disk::default();
     drop(create(&mut disk, MIN_BLOCKS));
     disk.settle();
-    let mut superblock = Superblock::decode(&opened(&disk, 0), &[2; 32]).unwrap();
+    let mut superblock = Superblock::decode(&opened(&disk, 0), &counting(2)).unwrap();
     superblock.flags.compat = 1;
     let mut raw = opened(&disk, 0);
     raw[600] = 77;
-    superblock.encode(&mut raw, &[2; 32]);
+    superblock.encode(&mut raw, &counting(2));
     keys().data.encrypt(0, &mut raw);
     disk.blocks.insert(0, raw);
     let mut volume = mount(&mut disk).ok().unwrap();
@@ -778,7 +784,7 @@ fn a_transaction_that_breaks_a_rule_is_left_out() {
 #[test]
 fn a_transaction_is_replayed_once_its_time_has_come_or_block_0_is_lost() {
     let (disk, before) = cut_before_the_homes();
-    let mut superblock = Superblock::decode(&opened(&before, 0), &[2; 32]).unwrap();
+    let mut superblock = Superblock::decode(&opened(&before, 0), &counting(2)).unwrap();
     for (generation, replayed) in [(0, false), (1, true), (2, true), (3, false)] {
         superblock.generation = generation;
         let mut other = disk.clone();
