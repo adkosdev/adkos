@@ -68,6 +68,8 @@ mod tests {
     /// The sources that read what the machine writes.
     const READERS: &[&str] = &[include_str!("scenarios.rs"), include_str!("chaos.rs")];
     const EXCEPTIONS: &str = include_str!("../../core/src/arch/x86_64/interrupts.rs");
+    /// The exception whose name the sources also use for something else.
+    const ALSO_A_WORD: &str = "debug";
     /// Returns unless a segment register was left loaded.
     const RETURNS: &str = "Segments";
 
@@ -121,7 +123,11 @@ mod tests {
             let checks = source.split("#[cfg(test)]\nmod tests").next().unwrap();
             for exception in FAULTS.iter().flat_map(|row| row.exceptions) {
                 let checks = checks.replace(&format!("exception {exception}"), "");
-                assert!(!checks.contains(exception), "{exception}: ask faults::run");
+                let named = match *exception {
+                    ALSO_A_WORD => format!("killed {exception}"),
+                    _ => (*exception).to_owned(),
+                };
+                assert!(!checks.contains(&named), "{exception}: ask faults::run");
             }
         }
     }
