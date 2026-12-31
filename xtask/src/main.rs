@@ -26,6 +26,7 @@ mod doc_lines;
 mod ek;
 mod fail_open;
 mod fat;
+mod faults;
 mod firmware_keys;
 mod firmware_update;
 mod flush_cuts;
@@ -40,6 +41,8 @@ mod jump_tables;
 mod kani;
 mod limit_mutants;
 mod limits;
+#[cfg(test)]
+mod listed;
 mod markers;
 mod miri;
 mod mutant_exclusions;
@@ -53,6 +56,7 @@ mod qemu;
 mod qemu_aarch64;
 mod raw_bytes;
 mod recorded_disk;
+mod registers;
 #[cfg(test)]
 mod registries;
 mod release;
@@ -70,6 +74,8 @@ mod unsafe_api;
 mod unsafe_ledger;
 mod unsafe_ratchet;
 #[cfg(test)]
+mod waits;
+#[cfg(test)]
 mod workflows;
 
 use std::error::Error;
@@ -85,7 +91,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
        cargo xtask scenarios [<name>]
-       cargo xtask chaos [--seed <n>] [--boots <n> | --kept] [--release | --kasan]
+       cargo xtask chaos [--seed <n> [--shrink]] [--boots <n> | --kept] [--release | --kasan]
        cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
        cargo xtask verify-crates <rev>
@@ -99,17 +105,19 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask report <before> <after>
        cargo xtask nightly [<stage>...]
        cargo xtask vet [--update]
-       cargo xtask release --root-public <file>
+       cargo xtask release --root-public <file> [--profile <file>]
 
 commands:
   build      build the loader and the kernel into an EFI system partition
   release    build a release's payload (loader, kernel, initrd and release
              record, unsigned) into target/payload, the same bytes on any
-             machine, trusting the root public key in <file>; prints and
-             writes target/payload.sha512
+             machine, trusting the root public key in <file>; `--profile`
+             optimises it with that profile instead of the stored one; prints
+             and writes target/payload.sha512
   reproduce  build the payload here and in a second checkout of HEAD at
-             another path, and fail unless the bytes match; on a mismatch the
-             second payload stays in target/reproduce (nightly)
+             another path, with a toy profile and as a release is built, and
+             fail unless the bytes match; on a mismatch the second payload
+             stays in target/reproduce (nightly)
   run        build and boot adkos in QEMU: the screen in a window when there
              is a desktop, the serial console (kernel log) on stdio
   test       run host unit tests and boot scenarios in QEMU
@@ -125,8 +133,12 @@ commands:
              ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
              its machine again; `--kept` boots instead every seed kept in
-             xtask/chaos-seeds/, one file per seed that once failed, and
-             ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`
+             xtask/chaos-seeds/, one file per seed that once failed and
+             at least one per kind of machine, and
+             ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`;
+             `--shrink` looks for a plainer machine that fails as the
+             seed's does, booting each `--boots` times, and prints its line
+             for that folder
   bench      `bench net` measures the network from the host against the
              scenarios image's echo in test mode, or with `--peer` against any echo
              server on UDP and TCP at that address, 5 seconds a measure
@@ -230,6 +242,7 @@ commands:
              vet, which fail if their tool is missing: minutes, for every
              pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
+             the kept chaos seeds in release and under KASAN,
              coverage, miri, loom, secret-flow, a short fuzz, then verify: for
              every merge (the workflow adds timing at night)
   ci         same as ci-full
@@ -442,6 +455,9 @@ fn ci_full() -> Result {
     scenarios::run_all(Profile::from_flag(false))?;
     scenarios::run_all(Profile::from_flag(true))?;
     scenarios::run_all(Profile::Kasan)?;
+    for profile in [Profile::Release, Profile::Kasan] {
+        chaos::run(profile, &["--kept".to_owned()])?;
+    }
     coverage()?;
     miri::miri(&miri::Options::default())?;
     miri::big_endian(&[])?;

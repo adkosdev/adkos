@@ -32,6 +32,10 @@ fn each_line_reaches_its_own_step() {
         "install disk sda",
         |asked| matches!(asked, Asked::Disk(disk::Ask::Install(install)) if install.disk == "sda"),
     );
+    reaches(
+        "erase disk sda",
+        |asked| matches!(asked, Asked::Disk(disk::Ask::Erase(erase)) if erase.disk == "sda"),
+    );
     for line in ["run hello", "hello"] {
         reaches(
             line,
@@ -124,6 +128,9 @@ fn a_mistyped_line_on_a_user_is_refused_without_repeating_a_word_of_it() {
         "set usr ana hunter2",
         "unlock usr ana \"hunter2",
         "new user ana hunter2",
+        "ls user ana hunter2",
+        "ls user a/hunter2",
+        "get user hunter2",
     ] {
         let refused = ask(line).unwrap_err();
         assert!(matches!(refused, Refused::User(_)), "{line}: {refused:?}");

@@ -2,7 +2,8 @@
 //! A clock that keeps the time of day: the one of the machine that runs on a
 //! battery, one a virtual machine is given, or one of a network card. It is
 //! for the time service of the base, which follows the best it has and tells
-//! programs the time without asking any of them.
+//! programs the time without asking any of them. That service serves it too, but
+//! only to `users`, which proves the owner of the machine who sets the time.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -21,6 +22,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 14;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 /// What the clock counts, as far as the driver knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -1,0 +1,6 @@
+cpus=2 online=2 memory=512 cpu=max tpm-lost-after=2651ms
+After the TPM was lost the check asked the shell for `ls / | pick name`. On
+a new disk that had printed `users` alone, which the shell no longer shows
+(#1201), so it printed nothing and the check waited for a name in every such
+boot. No pull request booted one then. The check now asks for a count, which
+always prints, and two scenarios lose the TPM on every change (#1210).

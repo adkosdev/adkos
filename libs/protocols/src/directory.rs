@@ -31,6 +31,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 53;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_PATH: usize = 512;
 
@@ -393,6 +402,8 @@ pub const OPEN: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct OpenRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
     pub how: How,
     pub rights: Rights,
@@ -479,6 +490,8 @@ pub const ENTER: u32 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct EnterRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
     pub rights: Rights,
     pub most: Option<u32>,
@@ -639,6 +652,8 @@ pub const ABOUT: u32 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct AboutRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
 }
 
@@ -712,6 +727,8 @@ pub const MAKE: u32 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct MakeRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
 }
 
@@ -754,6 +771,8 @@ pub const REMOVE: u32 = 6;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RemoveRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
     pub kind: Kind,
 }
@@ -807,7 +826,11 @@ pub const MOVE_TO: u32 = 7;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct MoveToRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_PATH>,
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub to: wire::Text<'a, MAX_PATH>,
     pub replace: bool,
 }

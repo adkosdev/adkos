@@ -10,6 +10,9 @@ Part of the [guarantees](../guarantees.md).
 - The kernel never runs with the flags of the program it interrupted: the boot
   check kills a program that faults with the direction and alignment flags
   set, which would turn the kernel's copies around and SMAP off: `xtask/src/scenarios.rs::boots_with`.
+- A program finds nothing in the segment registers that another program loaded
+  there: a program that loads them all runs twice in
+  `xtask/src/scenarios.rs::runs_programs`, sure to meet its own on one CPU.
 - A program cannot read the CPU's performance counters on x86_64: the
   kernel clears `CR4.PCE` as it starts each CPU, and the boot check kills a
   program that runs `rdpmc`:
@@ -22,6 +25,8 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/process/proofs.rs::duplicate_never_widens_rights_or_passes_the_limit`,
   `kernel/src/process/proofs.rs::narrow_never_widens_rights_or_changes_the_object`,
   `kernel/src/process/proofs.rs::expire_removes_exactly_the_handles_past_their_deadline`,
+  `kernel/src/process/proofs.rs::a_handle_that_debugs_is_never_copied_or_moved`,
+  `kernel/src/process/tests.rs::a_right_to_debug_a_process_is_neither_asked_for_nor_passed_on`,
   `kernel/src/process/tests.rs::duplicates_only_narrow_rights_and_denials_are_audited`,
   `kernel/src/process/tests.rs::a_handle_without_the_duplicate_right_is_not_copied`,
   `kernel/src/process/tests.rs::a_channel_end_is_never_copied_whatever_its_rights`,
@@ -39,7 +44,11 @@ Part of the [guarantees](../guarantees.md).
 - A peer that reads slowly holds at most 16 of a sender's messages, so
   the sender's other channels and the quota it lends its programs keep
   working, and a sender that floods an end shared with others leaves them
-  their room; only a sender out of its whole quota is pushed back everywhere:
+  their room; a service that lends no messages, with at most half as many
+  channels as its quota (one it closed counts until it is read), has a message
+  for each, however many of them read nothing; only a sender out of its whole
+  quota is pushed back everywhere:
+  `kernel/src/process/tests/unread_answers.rs::clients_that_read_nothing_leave_a_service_a_message_for_each_channel`,
   `kernel/src/process/tests.rs::a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels`,
   `kernel/src/process/tests.rs::a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room`,
   `kernel/src/process/tests.rs::a_sender_out_of_quota_is_pushed_back_on_every_channel`.

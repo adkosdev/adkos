@@ -75,7 +75,9 @@ starts at the root with `/` and at the current directory otherwise, `.` and
 `..` are resolved by the shell, and `..` at the root stays there; `cd`
 alone goes to the root, and `cd` to a path that is no directory, or is
 missing, says so. `ls` takes every
-filter. A file's text is shown
+filter, and shows when each file or directory changed last (`modified`), by the
+[clock of the machine](../time.md) and to the minute: two
+changed in the same one sort by name. A file's text is shown
 with its control characters escaped. `cp <from> <to>` copies a file, and
 `mv` and `cp` put it inside `<to>` when that is a directory. `> file` after
 `ls`, `get` or `grep`, on files and on `proc`, `sys` and `dev`, writes what the
@@ -111,7 +113,7 @@ last line says how many. The names of a directory come in the order of their
 bytes; the tree of the users service is not among them. A directory is listed with size 0. `ls --json` writes the entries as JSON,
 as on `proc`. Not built yet: `cp` of a directory,
 `--all`,
-readable sizes and times in the table, `edit`, the levels of other
+readable sizes in the table, the `age` of a file, `edit`, the levels of other
 kinds and the current directory in the
 prompt.
 
@@ -121,8 +123,10 @@ scenarios build `shout`, `fetch` and `crowd`) in the foreground, only in test mo
 handle that only the shell holds, and reports `exited code=N` or `killed
 <fault>`. Ctrl+C, on a PS/2 or USB keyboard or over serial, kills the program,
 which reports `stopped`, and forgets the keys typed before it, unless the program ends first; other keys
-wait for the next line, up to 640 of them, and a line past that is dropped
-whole. `run <program> ... memory=<size>`, such as `memory=4M`, sets the page budget it lends the
+wait for the next line, up to 640 of them. A line past that is dropped
+whole with those after it, which the shell says once it has run the lines
+before, unless one of those asks a question or is refused, which drops all that
+was typed after it. `run <program> ... memory=<size>`, such as `memory=4M`, sets the memory budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
 from the file system and starts it only if the signature verifies (see
 [boot.md](../boot/loader.md#signed-programs)). `run <program> with net` lends the
@@ -135,7 +139,15 @@ peer, by address or by name, prints how long it took to answer and sends it
 nothing. `get net dns <name>`
 resolves a name through the DNS server the DHCP lease names, and `set net dns
 server=<address>:<port>` replaces that server. The rest of `net` is not built
-yet, and the shell says which lines are.
+yet, and the shell says which lines are. `set dev input layout=es` makes the
+keys write what a Spanish keyboard prints on them until the machine stops, and
+`layout=us` what a US one does. `set sys time now=2026-12-31T14:30` sets the time of
+day, in UTC, until then too, once the disk is open and it is told the disk password or
+the disk recovery code ([boot.md](../boot/services.md#time-of-day)). Where a password is asked for, which is never
+shown, the screen says which layout is in use, and Tab changes it until
+the machine stops and starts the password again. The disk keeps the layout in
+use when its password is typed, at the start or for `set disk password`, and
+the next boot starts with it.
 Before `shell ready`, the shell sets up or opens an encrypted disk: on a new
 one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code
@@ -154,6 +166,15 @@ new recovery code and replaces the old one once the person types its last
 group back; an empty line leaves the old one. A copy of the disk made before
 still opens with the old code. Neither line takes another word, and the shell
 never shows, logs or repeats one typed after them.
+`ls user` lists the accounts of an open disk as records `name state`, in the
+order of their names and with the filters, `--json` and `>` of any other: the
+state is `unlocked` while the shell has its session, `locked`, `first-unlock`
+until its user sets a password, `broken` when no password opens it, as after a
+power cut while it was made, or `unread` when the disk or the memory failed while
+its records were read. `rm user <name>` clears away a `broken` account. Like
+every other list, it shows at most 64 records, before any filter, and refuses
+more. It takes no proof, so whoever is at the shell learns the names of the
+accounts.
 Accounts follow the grammar: `new user <name>` creates an encrypted user,
 `unlock user <name>` and `lock user <name>` open and close it, `set user
 <name> password` changes its password, `unlock user <name> recovery` opens
@@ -164,8 +185,8 @@ which the old one no longer works, and `rm user <name>` removes it. `rm
 user` is irreversible: the shell asks the person to type the name back,
 `--force` does not skip that, and `--dry` only shows the account; the
 other lines on a user take neither. A name has 1 to 32 letters a to z,
-digits, `-` and `_`, and a line on a user takes only its name and those words: the
-shell never shows, logs or repeats another word, which may be a password
+digits, `-` and `_`, and a line on a user, other than `ls user`, takes only its name
+and those words: the shell never shows, logs or repeats another word, which may be a password
 typed by mistake. The shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
 command line, and for `new user` and `rm user` the proof `users` wants (the disk

@@ -10,11 +10,12 @@ use core::fmt;
 
 use adkos_console::MAX_LINE;
 use adkos_crypto::Secret;
+use adkos_hid::Layout;
 use adkos_shell::danger::{Care, Level};
 use adkos_shell::home::{self, Action};
 use adkos_shell::run::Grant;
 use adkos_shell::steps::{Asks, allowed};
-use adkos_shell::{Account, Request};
+use adkos_shell::{Account, MAX_RECORDS, Request, units};
 use adkos_wire::{Text, Wire};
 use zeroize::Zeroize;
 
@@ -37,6 +38,10 @@ const ONLY_READ: &str = "this disk takes no writes, or refused its new seal: it 
 damaged, or a newer release changed it. What it has can be read, but nothing can be changed until \
 it takes them again. Each user's own may be read too, with their recovery key if the disk was sealed \
 again. Copy what you need. To read it, type the disk recovery code";
+
+/// What the shell says of a disk that opened only to be read.
+const OPEN_TO_READ: &str = "disk open, only to be read on this boot: it may be worn out or \
+damaged, or a newer release changed it. Copy what you need";
 
 /// What the person types in place of a disk password nobody knows.
 const FORGOT: &str = "forgot";
@@ -219,6 +224,34 @@ impl<U: Users> Unlocked<U> {
             }
             Err(fault) => refused(fault, console),
         }
+    }
+
+    /// The records of `ls user`, one per account. A page that promises more and
+    /// goes no further is a fault, not the end of the list.
+    pub fn accounts(&self) -> Result<String, Fault> {
+        let mut records = String::new();
+        let mut after = String::new();
+        while records.lines().count() <= MAX_RECORDS {
+            let list = accounts::ListRequest::default().with_after(Text(&after));
+            let call = accounts::Request::List(list);
+            let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+            let page: accounts::ListResponse<'_> =
+                self.users.call(None, &call, &mut reply, &mut slot)?;
+            for account in page.accounts.as_slice() {
+                let (name, state) = (account.name.0, word_of(account.state));
+                records.extend(["name=", name, " state=", state, "\n"]);
+            }
+            if !page.more {
+                break;
+            }
+            let end = page.accounts.as_slice().last();
+            let end = end.map_or("", |account| account.name.0);
+            if end <= after.as_str() {
+                return Err(Fault::Channel(Error::Unknown));
+            }
+            after = String::from(end);
+        }
+        Ok(records)
     }
 
     /// Runs `request`, a line on a file of the user unlocked, as its `--dry`
@@ -407,15 +440,23 @@ impl<U: Users> Unlocked<U> {
     }
 
     /// Asks `users` what the encrypted disk needs, and has the person set it up
-    /// or open it, until it is open or cannot be.
+    /// or open it, until it is open or cannot be. The keys are read first in
+    /// the layout the disk records, and then as the person changes it.
     pub fn open_disk(&self, console: &mut impl Console) -> fmt::Result {
         let mut reply = [0; MAX_MESSAGE];
+        let mut is_first = true;
         let closed = loop {
             let mut slot = 0;
             let request = accounts::Request::Disk(accounts::DiskRequest::default());
             let state = self
                 .users
                 .call::<accounts::DiskResponse>(None, &request, &mut reply, &mut slot);
+            if let Ok(answer) = &state
+                && core::mem::take(&mut is_first)
+                && let Some(layout) = Layout::numbered(answer.keyboard)
+            {
+                console.set_layout(layout);
+            }
             match state.map(|answer| answer.state) {
                 Ok(accounts::Disk::New) => self.set_up_disk(console)?,
                 Ok(accounts::Disk::Locked) => self.start_disk(LOCKED, true, console)?,
@@ -445,7 +486,8 @@ impl<U: Users> Unlocked<U> {
         let request = accounts::Request::Setup(
             accounts::SetupRequest::default()
                 .with_name(Text(name))
-                .with_password(Text(password)),
+                .with_password(Text(password))
+                .with_keyboard(console.layout().number()),
         );
         let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
         let (reply, mut slot) = (buffer.expose_mut(), 0);
@@ -500,14 +542,18 @@ impl<U: Users> Unlocked<U> {
                 Ok(())
             };
         }
-        let request =
-            accounts::Request::Start(accounts::StartRequest::default().with_secret(Text(secret)));
+        let request = accounts::Request::Start(
+            accounts::StartRequest::default()
+                .with_secret(Text(secret))
+                .with_keyboard(console.layout().number()),
+        );
         let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
         let (reply, mut slot) = (buffer.expose_mut(), 0);
         match self
             .users
             .call::<accounts::StartResponse>(None, &request, reply, &mut slot)
         {
+            Ok(answer) if answer.only_read => writeln!(console, "{OPEN_TO_READ}"),
             Ok(_) => writeln!(console, "disk open"),
             Err(Fault::Failed(Failure::Reseal)) => self.reseal_disk(TPM_CHANGED, console),
             Err(fault) => refused(fault, console),
@@ -531,7 +577,8 @@ impl<U: Users> Unlocked<U> {
         let request = accounts::Request::Reseal(
             accounts::ResealRequest::default()
                 .with_code(Text(code))
-                .with_password(Text(password)),
+                .with_password(Text(password))
+                .with_keyboard(console.layout().number()),
         );
         let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
         let (reply, mut slot) = (buffer.expose_mut(), 0);
@@ -572,7 +619,8 @@ impl<U: Users> Unlocked<U> {
         let request = accounts::Request::RenewDisk(
             accounts::RenewDiskRequest::default()
                 .with_proof(Text(proof))
-                .with_password(Text(password)),
+                .with_password(Text(password))
+                .with_keyboard(console.layout().number()),
         );
         let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
         let (reply, mut slot) = (buffer.expose_mut(), 0);
@@ -586,6 +634,40 @@ impl<U: Users> Unlocked<U> {
             ),
             Err(fault) => not_changed(fault, console),
         }
+    }
+
+    /// Has it be `nanoseconds` since 1970 when the clock of the kernel was `at` its
+    /// own, for the owner of the machine, whom the disk's password or its recovery
+    /// code proves.
+    pub fn set_time(
+        &self,
+        (nanoseconds, at): (u64, u64),
+        console: &mut impl Console,
+    ) -> fmt::Result {
+        let mut proof = Secret::unfilled();
+        let proof = ask_secret(
+            console,
+            format_args!("to set the time, the disk password or the disk recovery code:"),
+            &mut proof,
+        )?;
+        let request = accounts::Request::SetTime(
+            accounts::SetTimeRequest::default()
+                .with_proof(Text(proof))
+                .with_nanoseconds(nanoseconds)
+                .with_at(at),
+        );
+        let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+        let set = self
+            .users
+            .call::<accounts::SetTimeResponse>(None, &request, &mut reply, &mut slot);
+        if let Err(fault) = set {
+            return refused(fault, console);
+        }
+        let now = units::dated(nanoseconds).unwrap_or_default();
+        writeln!(
+            console,
+            "it was {now} in UTC when you typed it; the machine forgets it when it stops"
+        )
     }
 
     /// Replaces the recovery code of the open disk with a new one, which is
@@ -648,6 +730,17 @@ impl<U: Users> Unlocked<U> {
     }
 }
 
+/// The word `ls user` shows for `state`.
+const fn word_of(state: accounts::State) -> &'static str {
+    match state {
+        accounts::State::FirstUnlock => "first-unlock",
+        accounts::State::Locked => "locked",
+        accounts::State::Unlocked => "unlocked",
+        accounts::State::Unread => "unread",
+        _ => "broken",
+    }
+}
+
 /// Says why the disk was not changed, or that it may have been.
 fn not_changed(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
     refused(fault, console)?;
@@ -679,7 +772,7 @@ const fn may_be_done(fault: Fault) -> bool {
 
 /// Prints why `users` refused a request. A field past its maximum does not
 /// encode, so `BadCall` from the channel means a value was too long.
-fn refused(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
+pub fn refused(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
     match fault {
         Fault::Failed(failure) => {
             writeln!(console, "error: {}", accounts::reason(failure))

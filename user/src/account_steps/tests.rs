@@ -537,9 +537,69 @@ fn a_disk_asks_until_it_is_open() {
         format!("{asked}error: wrong password\n{asked}disk open\n")
     );
     assert_eq!(person.shown, [false, false]);
-    let start =
-        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text("right")));
+    let start = accounts::Request::Start(
+        accounts::StartRequest::default()
+            .with_secret(Text("right"))
+            .with_keyboard(1),
+    );
     assert_eq!(users.calls.borrow()[3], (None, format!("{start:?}")));
+}
+
+#[test]
+fn a_disk_is_opened_with_the_keyboard_it_records() {
+    for (recorded, layout) in [
+        (2, Layout::Spanish),
+        (1, Layout::UnitedStates),
+        (0, Layout::UnitedStates),
+        (900, Layout::UnitedStates),
+    ] {
+        let says = |state| {
+            let disk = accounts::DiskResponse::default().with_state(state);
+            answer(disk.with_keyboard(recorded))
+        };
+        let users = scripted([
+            says(accounts::Disk::Locked),
+            answer(accounts::StartResponse::default()),
+            says(accounts::Disk::Open),
+        ]);
+        let person = open(&users, &["right"]);
+        assert_eq!(person.layout, layout, "{recorded}");
+        let start = accounts::StartRequest::default()
+            .with_secret(Text("right"))
+            .with_keyboard(layout.number());
+        let start = accounts::Request::Start(start);
+        assert_eq!(users.calls.borrow()[1], (None, format!("{start:?}")));
+    }
+}
+
+#[test]
+fn a_keyboard_changed_at_the_prompt_stays_changed() {
+    let spanish = |state| {
+        let disk = accounts::DiskResponse::default().with_state(state);
+        answer(disk.with_keyboard(2))
+    };
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::WrongPassword),
+        spanish(accounts::Disk::Locked),
+        answer(accounts::StartResponse::default()),
+        spanish(accounts::Disk::Open),
+    ]);
+    assert_eq!(
+        open(&users, &["guess", "right"]).layout,
+        Layout::UnitedStates
+    );
+}
+
+#[test]
+fn a_disk_open_only_to_be_read_is_told_from_any_other() {
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        answer(accounts::StartResponse::default().with_only_read(true)),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["right"]);
+    assert_eq!(person.seen, format!("{LOCKED}\n{OPEN_TO_READ}\n"));
 }
 
 #[test]
@@ -558,8 +618,11 @@ fn a_disk_that_takes_no_writes_says_so_before_it_asks_for_the_code() {
         person.seen,
         format!("{LOCKED}\nerror: {reason}\n{ONLY_READ}\ndisk open\n")
     );
-    let start =
-        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text("forgot")));
+    let start = accounts::Request::Start(
+        accounts::StartRequest::default()
+            .with_secret(Text("forgot"))
+            .with_keyboard(1),
+    );
     assert_eq!(users.calls.borrow()[3], (None, format!("{start:?}")));
 }
 
@@ -599,8 +662,11 @@ fn a_disk_out_of_step_says_what_going_on_with_it_means() {
         )
     );
     assert_eq!(person.shown, [false; 3]);
-    let start =
-        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text("code")));
+    let start = accounts::Request::Start(
+        accounts::StartRequest::default()
+            .with_secret(Text("code"))
+            .with_keyboard(1),
+    );
     assert_eq!(users.calls.borrow()[5], (None, format!("{start:?}")));
 }
 
@@ -660,7 +726,8 @@ fn a_new_disk_is_set_up_with_its_first_user() {
         let setup = accounts::Request::Setup(
             accounts::SetupRequest::default()
                 .with_name(Text("ana"))
-                .with_password(Text("pass")),
+                .with_password(Text("pass"))
+                .with_keyboard(1),
         );
         assert_eq!(users.calls.borrow()[3], (None, format!("{setup:?}")));
         let confirm =
@@ -699,7 +766,8 @@ fn a_changed_tpm_takes_the_recovery_code_and_a_new_password() {
     let seals = accounts::Request::Reseal(
         accounts::ResealRequest::default()
             .with_code(Text("code"))
-            .with_password(Text("new")),
+            .with_password(Text("new"))
+            .with_keyboard(1),
     );
     assert_eq!(users.calls.borrow()[6], (None, format!("{seals:?}")));
 }
@@ -739,7 +807,8 @@ fn the_disk_password_is_changed_with_the_old_one_or_the_code() {
         let change = accounts::Request::RenewDisk(
             accounts::RenewDiskRequest::default()
                 .with_proof(Text("old"))
-                .with_password(Text("fresh")),
+                .with_password(Text("fresh"))
+                .with_keyboard(1),
         );
         assert_eq!(*users.calls.borrow(), [(None, format!("{change:?}"))]);
     }
@@ -752,6 +821,36 @@ fn the_disk_password_is_changed_with_the_old_one_or_the_code() {
         Unlocked::new(&users).disk_password(&mut person).unwrap();
         assert_eq!(person.seen, format!("{asked}{seen}"));
         assert!(users.calls.borrow().is_empty());
+    }
+}
+
+#[test]
+fn the_time_is_set_with_the_disk_password_or_the_code() {
+    let asked = "to set the time, the disk password or the disk recovery code:\n";
+    let done = answer(accounts::SetTimeResponse::default());
+    let told =
+        "it was 1970-01-01T00:01 in UTC when you typed it; the machine forgets it when it stops\n";
+    for (given, seen) in [
+        (done, told),
+        (failed(Failure::WrongPassword), "error: wrong password\n"),
+        (
+            failed(Failure::BadTime),
+            "error: the time cannot be before 2026\n",
+        ),
+    ] {
+        let users = scripted([given]);
+        let mut person = Person::typing(&["old"]);
+        let time = (60_000_000_000, 7);
+        Unlocked::new(&users).set_time(time, &mut person).unwrap();
+        assert_eq!(person.seen, format!("{asked}{seen}"));
+        assert_eq!(person.shown, [false]);
+        let set = accounts::Request::SetTime(
+            accounts::SetTimeRequest::default()
+                .with_proof(Text("old"))
+                .with_nanoseconds(60_000_000_000)
+                .with_at(7),
+        );
+        assert_eq!(*users.calls.borrow(), [(None, format!("{set:?}"))]);
     }
 }
 
@@ -833,7 +932,8 @@ fn a_forgotten_disk_password_is_replaced_with_the_recovery_code() {
     let seals = accounts::Request::Reseal(
         accounts::ResealRequest::default()
             .with_code(Text("code"))
-            .with_password(Text("new")),
+            .with_password(Text("new"))
+            .with_keyboard(1),
     );
     assert_eq!(users.calls.borrow()[2], (None, format!("{seals:?}")));
     let users = scripted([
@@ -883,5 +983,68 @@ fn a_name_the_shell_takes_is_one_the_service_takes() {
     ] {
         let named = adkos_shell::users::is_plain(name);
         assert_eq!(named, adkos_vault::account::valid(name), "{name}");
+    }
+}
+
+/// A page of `list` with `count` accounts named after `first`.
+fn page(first: usize, count: usize, more: bool) -> Answer {
+    Box::new(move |bytes, handles| {
+        let names: Vec<_> = (first..)
+            .take(count)
+            .map(|at| format!("u{at:03}"))
+            .collect();
+        let accounts: Vec<_> = names
+            .iter()
+            .map(|name| accounts::Account::default().with_name(Text(name)))
+            .map(|account| account.with_state(accounts::State::Locked))
+            .collect();
+        let listed = adkos_wire::List::from_slice(&accounts).unwrap();
+        let page = accounts::ListResponse::default().with_accounts(listed);
+        encoded(&page.with_more(more), bytes, handles)
+    })
+}
+
+fn list_after(after: &str) -> (Option<u64>, String) {
+    let list = accounts::ListRequest::default().with_after(Text(after));
+    (None, format!("{:?}", accounts::Request::List(list)))
+}
+
+#[test]
+fn the_accounts_come_page_after_page_until_the_last() {
+    let users = scripted([page(0, 2, true), page(2, 1, false)]);
+    let unlocked = Unlocked::new(&users);
+    let records = "name=u000 state=locked\nname=u001 state=locked\nname=u002 state=locked\n";
+    assert_eq!(unlocked.accounts().as_deref(), Ok(records));
+    assert_eq!(*users.calls.borrow(), [list_after(""), list_after("u001")]);
+}
+
+#[test]
+fn a_service_that_always_lists_more_accounts_is_not_asked_for_ever() {
+    let users = scripted([page(0, 0, true)]);
+    let refused = Err(Fault::Channel(Error::Unknown));
+    assert_eq!(Unlocked::new(&users).accounts(), refused, "an empty page");
+    let users = scripted([page(1, 1, true), page(1, 1, true)]);
+    assert_eq!(Unlocked::new(&users).accounts(), refused, "the same page");
+    let most = accounts::MAX_LISTED;
+    let users = scripted((0..9).map(|at| page(at * most, most, true)));
+    let records = Unlocked::new(&users).accounts().unwrap();
+    assert!(records.lines().count() > MAX_RECORDS);
+    assert_eq!(users.calls.borrow().len(), MAX_RECORDS / most + 1);
+    let users = scripted([failed(Failure::NoStorage)]);
+    let refused = Unlocked::new(&users).accounts();
+    assert_eq!(refused, Err(Fault::Failed(Failure::NoStorage)));
+}
+
+#[test]
+fn each_state_has_a_word_of_its_own() {
+    use accounts::State;
+    for (state, word) in [
+        (State::FirstUnlock, "first-unlock"),
+        (State::Locked, "locked"),
+        (State::Unlocked, "unlocked"),
+        (State::Broken, "broken"),
+        (State::Unread, "unread"),
+    ] {
+        assert_eq!(word_of(state), word);
     }
 }

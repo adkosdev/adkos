@@ -341,7 +341,7 @@ protocol window_input = 58 @since(0) {
         /// and the other end of what is selected, in bytes; one that is outside
         /// is told as the end of it. Empty if the program does not tell or it is
         /// secret.
-        around: string<MAX_AROUND>;
+        around: string<MAX_AROUND> @text;
         cursor: u16;
         anchor: u16;
         /// Where the cursor is, in whole pixels, to put nothing over it.

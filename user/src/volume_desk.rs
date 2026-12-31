@@ -13,8 +13,8 @@ use adkos_protocols::account::Request;
 use adkos_vault::account::{self as records, DiskAttempts, WRONG};
 use adkos_vault::disk_secret::{CODE, as_shown, parse_code, strong_pin};
 use adkos_vault::header::{
-    Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password, SECRET,
-    SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
+    Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password, Proved,
+    SECRET, SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
 };
 use adkos_vault::{COST, KEY, Key, Refused};
 use adkos_wire as wire;
@@ -69,6 +69,9 @@ const NOT_RAISED: Failure = "release not raised";
 /// The files service is gone, or asked for something else.
 const NO_STORAGE: Failure = "no storage";
 
+/// The only level spoken with `files`, since it sends no `hello`.
+const LEVEL: u32 = volume::speaks::<{ volume::SINCE }>().max;
+
 type Failure = &'static str;
 
 /// The files service, which holds the disk and asks `users` for its key.
@@ -101,6 +104,9 @@ pub trait Machine: Boot + Clone {
     fn enforced_release(&self) -> Option<(u64, u64)>;
     /// The number of the mode the kernel says the loader named.
     fn named_mode(&self) -> Option<u64>;
+    /// Has the time service tell that it was so many `nanoseconds` since 1970
+    /// when the kernel's clock was `at` its own.
+    fn set_time(&self, nanoseconds: u64, at: u64) -> Result<(), Failure>;
 }
 
 /// What the encrypted disk waits for; `New` and `Locked` keep the request
@@ -299,6 +305,9 @@ pub struct VolumeDesk<F, S, T> {
     new_code: Option<Secret<String>>,
     /// None while no open volume is checked against the boot counter.
     anchor: Option<Anchor>,
+    /// The number of the keyboard layout that typed the secret of the request
+    /// being served, for the header to record; 0 when it told none.
+    keyboard: u16,
     /// Wrong disk secrets since the last right one, and when the last came.
     disk_attempts: DiskAttempts,
 }
@@ -325,6 +334,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             header_in_doubt: false,
             new_code: None,
             anchor: None,
+            keyboard: 0,
             disk_attempts: DiskAttempts::default(),
         }
     }
@@ -364,7 +374,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let files = &self.desk.files;
         let mut buffer = [0; MAX_MESSAGE];
         let (header, body, handle) = files.wait(&mut buffer)?;
-        let asked = match volume::Request::decode(&header, body, handle.as_slice(), volume::SINCE) {
+        let asked = match volume::Request::decode(&header, body, handle.as_slice(), LEVEL) {
             Ok(volume::Request::New(new)) => Some(Asked::New(header, new.partition)),
             Ok(volume::Request::Open(open)) => files
                 .take(open.copies.raw(), [open.first, open.second])
@@ -505,6 +515,37 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         }
     }
 
+    /// The keyboard layout the disk's header records, proved or not, or 0.
+    fn recorded_keyboard(&self) -> u16 {
+        match &self.disk {
+            Disk::Locked(locked) => locked
+                .stored
+                .read()
+                .map_or(0, |copies| copies.claims().keyboard()),
+            Disk::Open(header) => header.keyboard(),
+            Disk::New(_) | Disk::Waiting(_) | Disk::Failed => 0,
+        }
+    }
+
+    /// Records in `header`, and in the copy `stored` for the disk, the keyboard
+    /// layout that typed the disk's secret. A header with no room left keeps
+    /// the one it had.
+    fn record_keyboard(
+        &self,
+        header: &mut Header,
+        stored: &mut Option<(usize, Vec<u8>)>,
+        proved: &Proved<'_>,
+        key: &Key,
+    ) {
+        let mut taken = header.clone();
+        if taken.set_keyboard(self.keyboard)
+            && let Some(replaced) = proved.replace(&taken, key)
+        {
+            *stored = Some(replaced);
+            *header = taken;
+        }
+    }
+
     fn disk_state(&self) -> account::Disk {
         match self.disk {
             Disk::Open(_) => account::Disk::Open,
@@ -605,6 +646,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         secret: &NewSecret,
         seal: &Seal,
     ) -> Result<(), Failure> {
+        header.set_keyboard(self.keyboard);
         header.remove_password_slots();
         let lockout = header
             .record(RecordKind::LockoutAuth, 0)
@@ -775,7 +817,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         answers::answer_open(&self.desk.files, request, response, None)?;
         let mut buffer = [0; MAX_MESSAGE];
         let (header, body) = self.receive(&mut buffer)?;
-        let asked = volume::Request::decode(&header, body, &[], volume::SINCE);
+        let asked = volume::Request::decode(&header, body, &[], LEVEL);
         if matches!(asked, Ok(volume::Request::Reseal(_))) {
             return Ok(header);
         }
@@ -917,7 +959,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let mut locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
             Disk::Locked(locked) => locked,
             Disk::Waiting(held) if !held.shows_secret() => {
-                return self.go_on(held, typed).map(|_| Answer::Done);
+                return self.go_on(held, typed).map(|_| self.opened());
             }
             other => {
                 self.disk = other;
@@ -1077,6 +1119,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         if checked {
             self.record_running(&mut header, &mut stored, &proved, key);
         }
+        if checked && !older {
+            self.record_keyboard(&mut header, &mut stored, &proved, key);
+        }
         let lockout = match (&locked.machine, &epoch) {
             (Ok(machine), Ok(1..)) if !older => {
                 self.lockout_on_open(&mut header, &mut stored, &proved, key, machine)
@@ -1112,7 +1157,14 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             secret: None,
             adopted: false,
         })
-        .map(|_| Answer::Done)
+        .map(|_| self.opened())
+    }
+
+    /// What a disk that just opened answers.
+    fn opened(&self) -> Answer {
+        Answer::Opened {
+            only_read: self.desk.check_writable().is_err(),
+        }
     }
 
     /// The value of the boot counter, 0 without a TPM.
@@ -1149,8 +1201,18 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// Answers a request on the shell's channel: the disk, and creating,
     /// unlocking and managing accounts.
     pub fn handle(&mut self, request: &Request<'_>) -> Result<Answer, Failure> {
+        self.keyboard = match request {
+            Request::Setup(setup) => setup.keyboard,
+            Request::Start(start) => start.keyboard,
+            Request::Reseal(reseal) => reseal.keyboard,
+            Request::RenewDisk(renew) => renew.keyboard,
+            _ => 0,
+        };
         match request {
-            Request::Disk(_) => Ok(Answer::Disk(self.disk_state())),
+            Request::Disk(_) => Ok(Answer::Disk {
+                state: self.disk_state(),
+                keyboard: self.recorded_keyboard(),
+            }),
             Request::Setup(setup) => self.setup(setup.name.0, setup.password.0),
             Request::Confirm(confirm) => self.confirm(confirm.end.0),
             Request::Start(start) => self.start(start.secret.0),
@@ -1158,6 +1220,15 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             Request::RenewDisk(renew) => self.renew_disk(renew.proof.0, renew.password.0),
             Request::NewDiskCode(new) => self.new_disk_code(new.proof.0),
             Request::ConfirmDiskCode(typed) => self.confirm_disk_code(typed.proof.0, typed.end.0),
+            Request::SetTime(set) => {
+                self.prove_open(set.proof.0)?;
+                self.desk.system.set_time(set.nanoseconds, set.at)?;
+                Ok(Answer::Done)
+            }
+            Request::List(list) => match self.disk {
+                Disk::Open(_) => self.desk.list(list.after.0),
+                _ => Err(NO_STORAGE),
+            },
             _ => {
                 let machine = self.machine()?;
                 let system = self.desk.system.clone();

@@ -51,6 +51,8 @@ const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
 const RESOLVING: Limit = Limit::new(0, 1);
+/// The levels of `socket` this service answers.
+const LEVELS: protocol::Speaks = socket::speaks::<{ socket::SINCE }>();
 const EPHEMERAL: u32 = 49152;
 const EPHEMERAL_PORTS: u32 = u16::MAX as u32 + 1 - EPHEMERAL;
 const WAITING: usize = 264;
@@ -62,11 +64,11 @@ const MAC_FEATURE: u32 = 1 << 5;
 const HEADER: usize = 12;
 const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
-const RECEIVE_PAGES: u64 = 8;
 /// Frames taken in one turn, as many as the receive queue has slots: each
 /// turn may send a question for every client, and answers left behind would
 /// fill the queue and be lost.
-const FRAMES: u64 = RECEIVE_PAGES * 2;
+const FRAMES: u64 = 16;
+const RECEIVE_BYTES: u64 = FRAMES * SLOT as u64;
 const RETRY: u64 = 2000;
 const INTERRUPT: u64 = 6;
 const LIMIT: u64 = 2000;
@@ -139,8 +141,8 @@ impl Card {
         }
         let mut receive = Queue::open(device, MEMORY, 0, interrupts).step("queues")?;
         let transmit = Queue::open(device, MEMORY, 1, interrupts).step("queues")?;
-        let slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
-        let outgoing = Dma::allocate(MEMORY, 1).step("memory")?;
+        let slots = Dma::allocate(MEMORY, RECEIVE_BYTES).step("memory")?;
+        let outgoing = Dma::allocate(MEMORY, SLOT as u64).step("memory")?;
         let count = u16::try_from(slots.len() / SLOT)
             .map_err(|_| Error::BadAddress)
             .step("memory")?
@@ -423,12 +425,17 @@ impl Deferred {
 }
 
 /// Sends `answer` to `request`, on the lane when the request came on it.
-fn respond(client: &Client, request: &Header, carried: bool, answer: Result<Outcome<'_>, u32>) {
+fn respond(
+    client: &Client,
+    (request, level): (&Header, u32),
+    carried: bool,
+    answer: Result<Outcome<'_>, u32>,
+) {
     if request.transaction == 0 {
         return;
     }
     let mut bytes = [0; MAX_MESSAGE];
-    let Ok(len) = serve::encode(request, answer, &mut bytes) else {
+    let Ok(len) = serve::encode(request, answer, (level, &mut bytes)) else {
         return;
     };
     #[expect(
@@ -446,8 +453,7 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
         let Some(wait) = client.pending else {
             continue;
         };
-        let levels = protocol::Speaks::levels(socket::SINCE, socket::SINCE);
-        let Some(level) = client.session.speak(levels) else {
+        let Ok(level) = client.session.speak(LEVELS) else {
             client.pending = None;
             continue;
         };
@@ -461,7 +467,7 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
             client.pending = None;
             respond(
                 client,
-                &wait.header,
+                (&wait.header, level),
                 wait.carried,
                 answer.map_err(Failure::value),
             );
@@ -608,37 +614,33 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         .and_then(|bytes| Header::decode(bytes).ok())
         .filter(|(header, _)| header.protocol == socket::PROTOCOL && header.kind == Kind::Request);
     let Some((header, body)) = decoded.filter(|_| !carried || moved.is_none()) else {
-        if let Some(moved) = moved {
-            release(moved);
-        }
+        moved.into_iter().for_each(release);
         return Served::Busy;
     };
     let session = &mut clients[index].session;
-    let levels = protocol::Speaks::levels(socket::SINCE, socket::SINCE);
     let level = if carried {
-        session.speak(levels)
+        session
+            .speak(LEVELS)
+            .inspect_err(|code| respond(&clients[index], (&header, 0), carried, Err(*code)))
+            .ok()
     } else {
-        protocol::accept(channel, session, &header, body, levels).unwrap_or(None)
+        protocol::accept(channel, session, &header, body, LEVELS).unwrap_or(None)
     };
     let Some(level) = level else {
-        if let Some(moved) = moved {
-            release(moved);
-        }
+        moved.into_iter().for_each(release);
         return Served::Busy;
     };
     let client = &clients[index];
     let request = match Request::decode(&header, body, moved.as_slice(), level) {
         Ok(request) if !carried || socket::on_lane(request.method()) => request,
         failed => {
-            if let Some(moved) = moved {
-                release(moved);
-            }
+            moved.into_iter().for_each(release);
             let code = match failed {
                 Err(adkos_wire::Error::Method) => status::UNKNOWN_METHOD,
                 Err(_) => status::BAD_MESSAGE,
                 Ok(_) => Failure::Refused.value(),
             };
-            respond(client, &header, carried, Err(code));
+            respond(client, (&header, level), carried, Err(code));
             return Served::Busy;
         }
     };
@@ -665,7 +667,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     };
     respond(
         &clients[index],
-        &header,
+        (&header, level),
         carried,
         answer.map_err(Failure::value),
     );

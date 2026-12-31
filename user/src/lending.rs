@@ -1,19 +1,21 @@
 //! What the shell lends a program it runs: the one file, user's item or
-//! network share its line names after `with`, and nothing else.
+//! network share its line names after `with`, and the time of day.
 //!
-//! Attack: `mutants user/src/lending.rs`
+//! Attack: `mutants user/src/lending.rs`, `fuzz serve_program`
 
 use alloc::vec::Vec;
 
 use adkos_protocols::program;
+use adkos_protocols::time::Reading;
 use adkos_shell::run::Grant;
-use adkos_wire::control::{Accepted, Session, Speaks};
+use adkos_wire::control::{Accepted, Session};
 use adkos_wire::{self as wire, Handle, Header, Kind, Wire, status};
 
 use crate::account as accounts;
 use crate::app::LENT;
 use crate::client::{self, Client};
 use crate::lent_item::LentItem;
+use crate::lent_time::LentTime;
 use crate::{Error, MAX_MESSAGE, socket};
 
 /// The program's channel, and the services the shell reaches for it.
@@ -35,6 +37,8 @@ pub trait Lender: Client {
     fn answer_on(&self, channel: u64, message: &[u8], handle: Option<u64>) -> Result<(), Error>;
     /// A new channel to the network service, with a share of the shell's.
     fn network(&self) -> Option<u64>;
+    /// What the time service tells, if there is one.
+    fn time(&self) -> Option<Reading>;
 }
 
 /// What the line lends the program.
@@ -54,6 +58,8 @@ pub struct Lent<'g, L> {
     /// The program's channel to the shell, until it closes it.
     own: Option<u64>,
     loan: Option<Loan<'g>>,
+    /// The last channel to the time that it asked for, until it closes it.
+    time: Option<LentTime>,
     program: Session,
     sockets: Session,
 }
@@ -74,6 +80,7 @@ impl<'g, L: Lender> Lent<'g, L> {
             own: Some(lender.own()),
             lender,
             loan,
+            time: None,
             program: Session::default(),
             sockets: Session::default(),
         }
@@ -84,7 +91,8 @@ impl<'g, L: Lender> Lent<'g, L> {
         &self.lender
     }
 
-    /// The channels that the program asks on: its own, and those of an item.
+    /// The channels that the program asks on: its own, and those of an
+    /// item and of the time.
     pub fn channels(&self) -> Vec<u64> {
         let item = match &self.loan {
             Some(Loan::Item(item, _)) => Some(item.channels()),
@@ -93,6 +101,7 @@ impl<'g, L: Lender> Lent<'g, L> {
         self.own
             .into_iter()
             .chain(item.into_iter().flatten())
+            .chain(self.time.as_ref().map(LentTime::channel))
             .collect()
     }
 
@@ -103,12 +112,28 @@ impl<'g, L: Lender> Lent<'g, L> {
             Some(Loan::Item(item, _)) => item.channels().for_each(|end| self.lender.release(end)),
             _ => {}
         }
+        self.close_time();
+    }
+
+    fn close_time(&mut self) {
+        if let Some(time) = self.time.take() {
+            self.lender.release(time.channel());
+        }
+    }
+
+    /// Whether `channel` is the one to the time.
+    fn is_time(&self, channel: u64) -> bool {
+        self.time
+            .as_ref()
+            .is_some_and(|time| time.channel() == channel)
     }
 
     /// Forgets one of [`Self::channels`], which the program closed.
     pub fn closed(&mut self, channel: u64) {
         if self.own == Some(channel) {
             self.own = None;
+        } else if self.is_time(channel) {
+            self.close_time();
         } else if let Some(Loan::Item(item, _)) = &mut self.loan {
             item.close(&self.lender, channel);
         }
@@ -123,6 +148,8 @@ impl<'g, L: Lender> Lent<'g, L> {
         }
         if self.own == Some(channel) {
             self.serve_own(message);
+        } else if let Some(time) = self.time.as_mut().filter(|time| time.channel() == channel) {
+            time.serve(&self.lender, message);
         } else if let Some(Loan::Item(item, _)) = &mut self.loan {
             item.serve(&self.lender, channel, message);
         }
@@ -136,12 +163,12 @@ impl<'g, L: Lender> Lent<'g, L> {
         if header.kind != Kind::Request {
             return;
         }
-        let (session, since) = match header.protocol {
-            program::PROTOCOL => (&mut self.program, program::SINCE),
-            socket::PROTOCOL => (&mut self.sockets, socket::SINCE),
+        let (session, speaks) = match header.protocol {
+            program::PROTOCOL => (&mut self.program, program::speaks::<{ program::SINCE }>()),
+            socket::PROTOCOL => (&mut self.sockets, socket::speaks::<{ socket::SINCE }>()),
             _ => return,
         };
-        match session.accept(header.method, body, Speaks::levels(since, since)) {
+        match session.accept(header.method, body, speaks) {
             Accepted::Hello(agreed) => {
                 self.tell(&header, agreed.as_ref().map_err(|code| *code), 0);
             }
@@ -156,20 +183,34 @@ impl<'g, L: Lender> Lent<'g, L> {
     fn serve_program(&mut self, header: &Header, body: &[u8], level: u32) {
         let absent = Err(program::Failure::Absent.value());
         let lent = match program::Request::decode(header, body, &[], level) {
+            Ok(program::Request::Time(_)) => return self.serve_time((header, level)),
             Ok(program::Request::Lent(lent)) if lent.name.0 == LENT => {
                 self.take().map_err(program::Failure::value)
             }
             Ok(
                 program::Request::Lent(_)
                 | program::Request::Directory(_)
-                | program::Request::Stream(_)
-                | program::Request::Time(_),
+                | program::Request::Stream(_),
             ) => absent,
             Ok(_) => Err(status::UNKNOWN_METHOD),
             Err(error) => Err(undecoded(error)),
         };
-        self.hand(header, lent, |object| {
+        self.hand((header, level), lent, |object| {
             program::LentResponse::default().with_object(object)
+        });
+    }
+
+    /// Hands the program a channel to the time, in the place of the one before,
+    /// which stays if there is no other.
+    fn serve_time(&mut self, asked: (&Header, u32)) {
+        let opened = LentTime::open(&self.lender).map(|(time, given)| {
+            self.close_time();
+            self.time = Some(time);
+            given
+        });
+        let given = opened.ok_or(program::Failure::Absent.value());
+        self.hand(asked, given, |time| {
+            program::TimeResponse::default().with_time(time)
         });
     }
 
@@ -198,7 +239,7 @@ impl<'g, L: Lender> Lent<'g, L> {
             Ok(_) => Err(refused),
             Err(error) => Err(undecoded(error)),
         };
-        self.hand(header, lent, |channel| {
+        self.hand((header, level), lent, |channel| {
             socket::NetworkResponse::default().with_channel(channel)
         });
     }
@@ -207,25 +248,18 @@ impl<'g, L: Lender> Lent<'g, L> {
     /// closes the handle if it does not reach the program.
     fn hand<'a, T: Wire<'a>, H>(
         &self,
-        header: &Header,
+        (header, level): (&Header, u32),
         lent: Result<u64, u32>,
         response: impl FnOnce(Handle<H>) -> T,
     ) {
         match lent {
             Ok(handle) => {
                 let response = response(Handle::new(handle));
-                if header.transaction == 0 || self.answer(header, Ok(&response), 0).is_err() {
+                if self.answer(header, Ok(&response), level).is_err() {
                     self.lender.release(handle);
                 }
             }
-            Err(code) => self.refuse(header, code),
-        }
-    }
-
-    /// Answers with the error `code`, unless the request wants no answer.
-    fn refuse(&self, header: &Header, code: u32) {
-        if header.transaction != 0 {
-            self.tell::<u32>(header, Err(code), 0);
+            Err(code) => self.tell::<u32>(header, Err(code), 0),
         }
     }
 

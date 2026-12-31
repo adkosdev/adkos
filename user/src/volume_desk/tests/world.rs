@@ -61,6 +61,8 @@ pub(super) struct Disk {
     pub(super) copies: RefCell<Option<[Vec<u8>; 2]>>,
     /// The boot counter the volume recorded last.
     pub(super) epoch: Cell<u64>,
+    /// The boot counter's value that `users` is to answer.
+    expects: Cell<u64>,
     /// Whether it says that something was written since.
     pub(super) written: Cell<bool>,
     /// The epoch cannot be recorded.
@@ -223,10 +225,6 @@ impl Disk {
                 self.store(usize::from(place), stored);
             }
         }
-        if epoch == 0 {
-            self.serving.set(true);
-            return;
-        }
         if adopts && !self.unwritable.get() {
             self.epoch.set(epoch);
         }
@@ -235,7 +233,15 @@ impl Disk {
             self.ask(&volume::Request::OnlyRead(read));
             return;
         }
-        self.epoch.set(epoch.checked_add(1).unwrap());
+        let next = if epoch == 0 {
+            0
+        } else {
+            epoch.checked_add(1).unwrap()
+        };
+        if next != 0 {
+            self.epoch.set(next);
+        }
+        self.expects.set(next);
         self.lowest.set(self.header().generation());
         let advance = volume::AdvanceRequest::default().with_kept(kept);
         self.ask(&volume::Request::Advance(advance));
@@ -350,6 +356,14 @@ impl Files for &Disk {
     fn items(&self) -> &Shelf {
         &self.items
     }
+
+    fn homes(&self) -> Result<Vec<String>, Failure> {
+        assert!(self.serving.get(), "listed before the disk opened");
+        let entries = self.entries.borrow();
+        let keys = entries.keys().filter_map(|path| path.strip_suffix("/key"));
+        let names = keys.filter_map(|path| path.strip_prefix("/users/"));
+        Ok(names.map(String::from).collect())
+    }
 }
 
 impl Client for &Disk {
@@ -387,7 +401,7 @@ impl Client for &Disk {
             _ => {
                 let answer: volume::AdvanceResponse =
                     wire::decode(body, handles, volume::SINCE).unwrap();
-                self.serving.set(answer.epoch == self.epoch.get());
+                self.serving.set(answer.epoch == self.expects.get());
             }
         }
         Ok(())

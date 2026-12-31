@@ -99,7 +99,7 @@ fuzz_target!(|data: &[u8]| {
                 let mut bytes = [0; MAX_MESSAGE];
                 let answer = answer.map_err(socket::Failure::value);
                 assert!(
-                    encode(&header, answer, &mut bytes).is_ok(),
+                    encode(&header, answer, (socket::SINCE, &mut bytes)).is_ok(),
                     "{request:?} answered {answer:?}"
                 );
             }

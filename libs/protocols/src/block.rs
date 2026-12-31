@@ -25,6 +25,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 4;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const SECTOR: usize = 512;
 
@@ -351,7 +360,9 @@ pub struct WriteResponse;
 wire::empty!(WriteResponse);
 
 /// Returns once every write answered before this call is on stable
-/// storage, past any volatile write cache of the disk.
+/// storage, past any volatile write cache of the disk. A USB stick may
+/// refuse the order, with a cache or without one: the call succeeds, and
+/// the driver says `flush=refused` in the log.
 ///
 /// Fails with [`Failure`].
 pub const FLUSH: u32 = 4;

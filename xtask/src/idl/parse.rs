@@ -92,13 +92,34 @@ pub enum Type {
     Optional(Box<Type>),
 }
 
+/// What a level older than a field does with one that is not the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Older {
+    /// `@restricts`: the message is refused, as without the field it would
+    /// ask for more.
+    Refuses,
+    /// `@droppable`: the field is left out.
+    LeavesOut,
+}
+
+/// What a server does with a string that a client sends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    /// `@name`: looks something up by it.
+    Name,
+    /// `@text`: keeps, shows or compares it.
+    Text,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
     pub docs: Vec<String>,
     pub name: String,
     pub ty: Type,
+    pub said: Option<Said>,
     pub since: Option<u64>,
     pub deprecated: Option<Deprecation>,
+    pub older: Option<Older>,
     pub at: Position,
 }
 
@@ -118,6 +139,7 @@ pub struct Variant {
     pub ordinal: u64,
     pub name: String,
     pub ty: Type,
+    pub said: Option<Said>,
     pub since: Option<u64>,
     pub deprecated: Option<Deprecation>,
     pub at: Position,
@@ -194,6 +216,8 @@ pub struct Protocol {
     /// then `NAMED`.
     pub named: Option<String>,
     pub since: u64,
+    /// `@floor(N)`: the lowest level still safe to serve.
+    pub floor: Option<u64>,
     pub decls: Vec<Decl>,
     pub at: Position,
 }
@@ -462,6 +486,14 @@ impl Parser {
         let since = self
             .since()?
             .ok_or_else(|| self.unexpected("`@since(<level>)` on the protocol"))?;
+        let floor = if self.attribute("floor") {
+            self.expect("(")?;
+            let level = self.number()?;
+            self.expect(")")?;
+            Some(level)
+        } else {
+            None
+        };
         self.expect("{")?;
         let mut decls = Vec::new();
         while !self.eat("}") {
@@ -473,6 +505,7 @@ impl Parser {
             id,
             named,
             since,
+            floor,
             decls,
             at,
         })
@@ -549,6 +582,7 @@ impl Parser {
                 let name = self.word()?;
                 self.expect(":")?;
                 let ty = self.ty()?;
+                let said = self.said();
                 let (since, deprecated) = self.levels()?;
                 self.expect(";")?;
                 variants.push(Variant {
@@ -556,6 +590,7 @@ impl Parser {
                     ordinal,
                     name,
                     ty,
+                    said,
                     since,
                     deprecated,
                     at,
@@ -654,15 +689,33 @@ impl Parser {
         let name = self.word()?;
         self.expect(":")?;
         let ty = self.ty()?;
+        let said = self.said();
         let (since, deprecated) = self.levels()?;
+        let older = if self.attribute("restricts") {
+            Some(Older::Refuses)
+        } else if self.attribute("droppable") {
+            Some(Older::LeavesOut)
+        } else {
+            None
+        };
         Ok(Field {
             docs,
             name,
             ty,
+            said,
             since,
             deprecated,
+            older,
             at,
         })
+    }
+
+    fn said(&mut self) -> Option<Said> {
+        if self.attribute("name") {
+            Some(Said::Name)
+        } else {
+            self.attribute("text").then_some(Said::Text)
+        }
     }
 
     fn size(&mut self) -> Result<Size, Error> {

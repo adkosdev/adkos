@@ -291,7 +291,8 @@ such as one for a post-quantum TPM, needs no new format.
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`new` or `open`, then
 `reseal` when the person has the disk sealed again, and
-`advance` after an `open` checked against the boot counter, below). `users`
+`advance` once the volume recorded the boot, answered 0 when the boot counter
+is not checked, below). `users`
 makes and reads the header, and `files` stores it. A header can take almost
 1 MiB, more than a message, so it goes in shared memory lent for the call
 (`user/src/headers.rs`): the receiver copies it once into its own memory and
@@ -444,7 +445,9 @@ While `files` waits for its answer, `users` serves the shell, which asks
   writes](../volume.md#an-older-disk)), or it refused the header it was sealed
   again with. `files` asks `users` (`only_read` of
   `idl/volume.adl`) instead of asking it to move the counter, and the shell says
-  what that means and asks for the recovery code, as for `out_of_step`. With it
+  what that means and asks for the recovery code, as for `out_of_step`; when the counter is not
+  checked, as without a TPM, it asks for none and the state is `open`, which the
+  shell says is only to be read. Then
   the files can be read, every change answers `read_only`, and accounts
   whose password or recovery key opens them unlock to read their items: `users` then keeps the counts of wrong passwords in
   memory, going on from those on the disk.
@@ -623,8 +626,9 @@ user unlocked when the program started (at most 256 bytes in all), and `users`
 opens the sealed file and seals it again: in the same class when a part of it is
 written, and as readable only while the account is unlocked when it is replaced
 or cut. A child given no file, or
-that asks for anything else, is told that there is none. `shout`, a test program
-of the scenarios build, asks for another file and for a directory, then reads its
+that asks for anything else but the [time](services.md#time-of-day), is told that
+there is none. `shout`, a test program
+of the scenarios build, asks for another file and for a directory, then for the date, reads its
 file, puts it back in capitals and appends `!`; the boot scenarios run it on
 `/shout.txt`, and the TPM scenario on an encrypted note.
 
@@ -638,6 +642,10 @@ and `users` logs each proof it checks as `users create|remove <name> proof
 accepted` or `refused reason=...`. `rm user <name>` deletes the user's files, key
 and counter and frees their blocks, which stay encrypted, and `rm ~/<file>` erases one
 file of the user unlocked; it asks first, and so does `set` before replacing one.
+
+`users` lists the accounts to the shell without a proof (`ls user`): their
+names, and whether each is unlocked, locked, waits for its first unlock, is
+broken or could not be read. A session learns nothing of the other accounts.
 
 Not done yet: disk slots for users created after the first, a server's disk
 secret that can be changed for another, a recovery key that can be printed, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`

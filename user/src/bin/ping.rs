@@ -14,7 +14,7 @@ use alloc::format;
 
 use adkos_protocols::echo::{self, LendRequest, PingRequest, PingResponse, Request};
 use adkos_user::{
-    Error, Ring, Shared, duplicate, kernel_entries, measure, protocol, receive, rights, write,
+    Error, PAGE, Ring, Shared, duplicate, kernel_entries, measure, protocol, receive, rights, write,
 };
 use adkos_wire::control::{HELLO, Hello, Welcome};
 use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, message, reply};
@@ -193,7 +193,7 @@ fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> b
 }
 
 fn share(level: u32) -> u64 {
-    let Ok((memory, shared)) = Shared::create(1) else {
+    let Ok((memory, shared)) = Shared::create(PAGE) else {
         return 9;
     };
     let Some(ring) = Ring::new(shared.words()) else {

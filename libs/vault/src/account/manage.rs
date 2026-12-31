@@ -14,7 +14,7 @@ use adkos_crypto::{Cost, Secret};
 
 use super::{
     Attempt, Failure, NOT_FOUND, OLDER, ROOT, Record, Store, TAMPERED, TPM_CHANGED, WAIT, WRONG,
-    bound_to, machine_tag, path, recovery_tie, rewrap,
+    bound_to, machine_tag, path, recovery_tie, rewrap, wrapped,
 };
 use crate::{KEY, Key, RECOVERY, WRAP_RANDOM, home, recovery_code};
 
@@ -39,6 +39,18 @@ pub trait Homes: Store {
 #[must_use]
 pub fn owner_may_remove(failure: Failure) -> bool {
     [WRONG, WAIT, TPM_CHANGED, NOT_FOUND, TAMPERED, OLDER].contains(&failure)
+}
+
+/// What the records of an account say of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// It waits for its first unlock.
+    Pending,
+    /// It has a key.
+    Ready,
+    /// No password opens it: its record is damaged or older, or it has none,
+    /// since its making or its removal was cut short.
+    Broken,
 }
 
 /// An account and what binds its key: its password and the machine secret.
@@ -77,6 +89,25 @@ impl<S: Homes, R: FnMut(&mut [u8]) -> Result<(), Failure>> Accounts<'_, S, R> {
     /// left beside a key, by a [`Self::claim`] cut short, no longer counts.
     pub fn is_pending(&self, name: &str) -> Result<bool, Failure> {
         Ok(!self.has_record(name, Record::Key)? && self.has_record(name, Record::Pending)?)
+    }
+
+    /// What the records of account `name` say of it. Storage or memory that
+    /// failed is not the account's doing, so it is a failure here.
+    pub fn standing(&self, name: &str) -> Result<Standing, Failure> {
+        let records = [
+            (Record::Key, Standing::Ready),
+            (Record::Pending, Standing::Pending),
+        ];
+        for (record, standing) in records {
+            let read = self.store.read(&path(name, record.file()));
+            match read.and_then(|bytes| wrapped(&bytes).map(drop)) {
+                Ok(()) => return Ok(standing),
+                Err(NOT_FOUND) => {}
+                Err(TAMPERED | OLDER) => return Ok(Standing::Broken),
+                Err(failure) => return Err(failure),
+            }
+        }
+        Ok(Standing::Broken)
     }
 
     fn has_record(&self, name: &str, record: Record) -> Result<bool, Failure> {

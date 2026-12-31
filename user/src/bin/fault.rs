@@ -2,7 +2,8 @@
 //! mode until it is killed, or with [`FILL`] fills its memory with
 //! [`FILLED`] times that number, gives half back and ends, or with
 //! [`LATE_DMA`] dies while its device can still write to its memory, for the boot
-//! scenarios.
+//! scenarios, or with [`ANSWER`] is the service that `selftest` crashes over
+//! and over.
 //!
 //! Attack: pending LF-9, test programs leave the release image
 
@@ -14,8 +15,10 @@ extern crate alloc;
 
 use alloc::{format, vec, vec::Vec};
 
-use adkos_abi::LARGE_DMA_PAGES;
-use adkos_user::{Dma, Error, Fault, Registers, log, sleep};
+use adkos_abi::LARGE_DMA;
+use adkos_user::{
+    Dma, Error, FOREVER, Fault, MAX_MESSAGE, PAGE, Registers, driver, log, send, sleep, wait_any,
+};
 
 adkos_user::entry!(main);
 
@@ -40,13 +43,17 @@ const ACCEPT: usize = 0x44;
 const RESET: u8 = 1 << 4;
 const RECEIVE: u8 = 1 << 3;
 const BROADCASTS: u32 = 1 << 3;
+/// Has the program send back every message it gets on [`CHANNEL`], its only
+/// handle, but for [`driver::CRASH`], at which it reads the kernel's memory.
+const ANSWER: u64 = 10;
+const CHANNEL: u64 = 0;
 /// The pages the driver started again takes, to be given the dead one's if
 /// the kernel freed it.
 const PAGES: usize = 12;
 /// How many large buffers are refused before one is given: more than the
 /// memory of the scenario holds, so a refusal that kept one would show.
 const REFUSALS: usize = 300;
-/// Where in a buffer of [`LARGE_DMA_PAGES`] the new packet is to land: past
+/// Where in a buffer of [`LARGE_DMA`] the new packet is to land: past
 /// its middle, so in no page that one entry for 4 KiB would map.
 const NEW_AT: usize = 0x12_3000;
 
@@ -59,6 +66,9 @@ fn main(start: u64) -> u64 {
         4 => Fault::ReadCounter,
         7 => Fault::Vector,
         8 => Fault::FloatingPoint,
+        11 => Fault::Segments,
+        12 => Fault::Syscall,
+        13 => Fault::Sysenter,
         SPIN => loop {
             core::hint::spin_loop();
         },
@@ -74,10 +84,28 @@ fn main(start: u64) -> u64 {
             Ok(false) => return 0,
             Err(_) => return 1,
         },
+        ANSWER => match answer() {
+            Ok(()) => Fault::ReadKernel,
+            Err(_) => return 1,
+        },
         _ => return 1,
     };
     adkos_user::fault(kind);
     number
+}
+
+/// Answers until it is told to crash.
+fn answer() -> Result<(), Error> {
+    let mut buffer = [0; MAX_MESSAGE];
+    loop {
+        wait_any(&[CHANNEL], FOREVER)?;
+        let (len, _) = adkos_user::receive(CHANNEL, &mut buffer)?;
+        let message = buffer.get(..len).ok_or(Error::BadAddress)?;
+        if message == driver::CRASH {
+            return Ok(());
+        }
+        send(CHANNEL, message, None)?;
+    }
 }
 
 /// Has the card write packets to this program's memory and returns `true`,
@@ -93,17 +121,17 @@ fn late_dma() -> Result<bool, Error> {
     let mut card = Registers::map(REGISTERS)?;
     let old = u64::from(card.read(BUFFER));
     if old == 0 {
-        receive(&mut card, Dma::allocate(MEMORY, 1)?.address())?;
+        receive(&mut card, Dma::allocate(MEMORY, PAGE)?.address())?;
         return Ok(true);
     }
     log(CONSOLE, b"ready for an early packet");
     wait_for_a_packet(&card, 0);
     let filled = card.read_u16(FILLED_UP_TO);
-    let mut own = Dma::allocate(MEMORY, 1)?;
+    let mut own = Dma::allocate(MEMORY, PAGE)?;
     let mut pages = Vec::new();
     for _ in 0..PAGES {
         pages.push(own);
-        own = Dma::allocate(MEMORY, 1)?;
+        own = Dma::allocate(MEMORY, PAGE)?;
     }
     log(CONSOLE, b"ready for a late packet");
     wait_for_a_packet(&card, filled);
@@ -114,11 +142,11 @@ fn late_dma() -> Result<bool, Error> {
         .any(|page| page.address() == old || landed(page));
     card.write_byte(COMMAND, RESET);
     for _ in 0..REFUSALS {
-        if Dma::allocate_within(MEMORY, LARGE_DMA_PAGES, 20).err() != Some(Error::NoMemory) {
+        if Dma::allocate_within(MEMORY, LARGE_DMA, 20).err() != Some(Error::NoMemory) {
             return Err(Error::BadAddress);
         }
     }
-    let mut large = Dma::allocate_within(MEMORY, LARGE_DMA_PAGES, 32)?;
+    let mut large = Dma::allocate_within(MEMORY, LARGE_DMA, 32)?;
     receive(&mut card, large.bus(NEW_AT)?)?;
     log(CONSOLE, b"ready for a new packet");
     wait_for_a_packet(&card, 0);

@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+use adkos_console::MAX_AHEAD;
 use adkos_protocols::directory::Failure;
 use adkos_shell::steps::{Asks, Person};
 
@@ -34,8 +35,12 @@ fn take(text: &[u8], onto: &RefCell<String>, fails: &Cell<bool>) -> Result<(), E
 }
 
 impl Device for Desk {
-    fn key(&self) -> Result<u8, Error> {
-        self.keys.borrow_mut().pop_front().ok_or(Error::PeerClosed)
+    fn key(&self) -> Result<Typed, Error> {
+        self.keys
+            .borrow_mut()
+            .pop_front()
+            .map(Typed::Byte)
+            .ok_or(Error::PeerClosed)
     }
 
     fn drop_keys(&self) -> Result<(), Error> {
@@ -95,17 +100,17 @@ fn a_line_is_printed_once_it_ends_to_the_log_and_the_screen() {
 fn a_screen_that_refused_text_gets_no_more_and_the_log_goes_on() {
     for (at, logged) in ["two|", "one|two|", "two|"].into_iter().enumerate() {
         let mut terminal = typing(b"");
-        assert!(terminal.prompt());
+        terminal.prompt();
         terminal.device.screen_fails.set(true);
         match at {
-            0 => assert!(!terminal.prompt()),
+            0 => terminal.prompt(),
             1 => writeln!(terminal, "one").unwrap(),
             _ => terminal.echo(b"o"),
         }
         terminal.device.screen_fails.set(false);
         writeln!(terminal, "two").unwrap();
         terminal.echo(b"o");
-        assert!(!terminal.prompt());
+        terminal.prompt();
         assert_eq!(terminal.seen(), pair(logged, "\x1b[33m> \x1b[0m"));
     }
 }
@@ -129,6 +134,28 @@ fn what_the_screen_already_shows_goes_to_the_log_alone() {
     assert_eq!(terminal.log(format_args!("{widest}x")), Err(fmt::Error));
 }
 
+/// The log is ASCII, and tells `ñ` from `é`; the screen shows them.
+#[test]
+fn the_log_tells_one_letter_from_another() {
+    let mut terminal = typing(b"");
+    writeln!(terminal, "a\u{f1}o 5 \u{20ac}").unwrap();
+    terminal.log(format_args!("> rm /\u{e9}")).unwrap();
+    let log = "a\\u{f1}o 5 \\u{20ac}|> rm /\\u{e9}|";
+    assert_eq!(terminal.seen(), pair(log, "a\u{f1}o 5 \u{20ac}\n"));
+}
+
+#[test]
+fn a_secret_that_not_every_keyboard_has_is_asked_for_again() {
+    let mut terminal = typing("contraseña\r".as_bytes());
+    terminal.device.later.borrow_mut().extend(b"word\r");
+    let mut line = [0; MAX_LINE];
+    assert_eq!(terminal.ask(&mut line, false), Ok("word"));
+    let why = prompt::refusal(Missed::Secret);
+    assert_eq!(terminal.seen().0, format!("error: {why}|type it again:|"));
+    let mut terminal = typing("ña\r".as_bytes());
+    assert_eq!(terminal.ask(&mut line, true), Ok("ña"));
+}
+
 #[test]
 fn a_line_is_asked_for_trimmed_and_echoed_only_when_shown() {
     let mut line = [0; MAX_LINE];
@@ -137,13 +164,29 @@ fn a_line_is_asked_for_trimmed_and_echoed_only_when_shown() {
     assert!(terminal.seen().1.starts_with(" ana  "));
     let mut terminal = typing(b"word\r");
     assert_eq!(terminal.ask(&mut line, false), Ok("word"));
-    assert_eq!(terminal.seen(), pair("", "\n"));
+    assert_eq!(terminal.seen(), pair("", "keyboard us, Tab changes it: \n"));
     assert_eq!(terminal.ask(&mut line, true), Err(fmt::Error));
+}
+
+/// The keys typed before the tab were read in the other layout, so they are
+/// forgotten.
+#[test]
+fn a_tab_changes_the_layout_of_a_secret_and_starts_it_again() {
+    let mut line = [0; MAX_LINE];
+    let mut terminal = typing(b"wo\tword\r\t\tkey\ra\tb\r");
+    assert_eq!(terminal.ask(&mut line, false), Ok("word"));
+    let [us, es] = ["us", "es"].map(|name| format!("keyboard {name}, Tab changes it: "));
+    assert_eq!(terminal.seen().1, format!("{us}\n{es}\n"));
+    assert_eq!(terminal.ask(&mut line, false), Ok("key"));
+    assert!(terminal.seen().1.ends_with(&format!("{es}\n{us}\n{es}\n")));
+    assert_eq!(terminal.typing.expose().layout().name(), "es");
+    terminal.device.later.borrow_mut().extend(b"c\r");
+    assert_eq!(terminal.ask(&mut line, true), Ok("c"));
 }
 
 #[test]
 fn a_line_that_lost_something_is_asked_for_again_without_the_keys_after_it() {
-    let mut terminal = typing("secreto\tñ\ryes\r".as_bytes());
+    let mut terminal = typing("secreto\u{303}ñ\ryes\r".as_bytes());
     terminal.device.later.borrow_mut().extend(b"word\r");
     terminal.device.drop_fails.set(Some(Error::TimedOut));
     let mut line = [0; MAX_LINE];
@@ -151,7 +194,11 @@ fn a_line_that_lost_something_is_asked_for_again_without_the_keys_after_it() {
     let (log, screen) = terminal.seen();
     let why = prompt::refusal(Missed::Character);
     assert_eq!(log, format!("error: {why}|type it again:|"));
-    assert_eq!(screen, format!("\nerror: {why}\ntype it again:\n\n"));
+    let layout = "keyboard us, Tab changes it: ";
+    assert_eq!(
+        screen,
+        format!("{layout}\nerror: {why}\ntype it again:\n{layout}\n")
+    );
     assert!(line[4..].iter().all(|&byte| byte == 0));
 }
 
@@ -169,7 +216,7 @@ struct Busy(VecDeque<u8>);
 impl Running for Busy {
     fn next(&mut self) -> Result<Next, Error> {
         let key = self.0.pop_front();
-        Ok(key.map_or(Next::End, |key| Next::Key(Some(key))))
+        Ok(key.map_or(Next::End, |key| Next::Key(Some(Typed::Byte(key)))))
     }
 
     fn serve(&mut self, _: u64, _: &mut [u8; MAX_MESSAGE]) {
@@ -198,6 +245,59 @@ fn keys_typed_while_a_program_runs_come_before_the_others_or_are_dropped() {
     };
     assert_eq!(typed(false), [Some(b'a'), Some(b'b'), None]);
     assert_eq!(typed(true), [None; 3]);
+}
+
+/// A terminal where a program ran while `cd notes` and more than the keys
+/// kept were typed, and the person ended the last line once it had ended.
+fn overrun() -> Terminal<Desk> {
+    let mut terminal = typing(b"the rest of it\nword\n");
+    terminal.device.later.borrow_mut().extend(b"ls\n");
+    let mut lines = Vec::from(*b"cd notes\n");
+    lines.extend([b'x'; MAX_AHEAD]);
+    lines.extend(b"\nrm b\nrm ");
+    let mut busy = Busy(VecDeque::from(lines));
+    terminal.follow(&mut busy, &mut [0; MAX_MESSAGE]);
+    let mut line = [0; MAX_LINE];
+    assert_eq!(terminal.ask(&mut line, true), Ok("cd notes"));
+    terminal
+}
+
+/// The lines kept are typed first. In place of those lost comes an error on
+/// a row of its own, and no part of them makes another line.
+#[test]
+fn lines_lost_while_a_program_ran_are_told_in_their_place() {
+    let mut terminal = overrun();
+    let mut editor = Editor::new();
+    let lost = prompt::type_line(&mut terminal, &mut editor, true);
+    assert_eq!(lost, Some(Err(Missed::Ahead)));
+    assert_eq!(editor.line(), b"");
+    assert!(terminal.seen().1.ends_with("cd notes\n\n"));
+    let left = terminal
+        .device
+        .keys
+        .borrow()
+        .iter()
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(left, b"word\n");
+}
+
+/// A password that was lost is asked for again, not taken from what comes
+/// after it.
+#[test]
+fn a_secret_lost_while_a_program_ran_is_asked_for_again() {
+    let mut terminal = overrun();
+    let mut line = [0; MAX_LINE];
+    assert_eq!(terminal.ask(&mut line, false), Ok("ls"));
+    let (log, screen) = terminal.seen();
+    assert!(
+        log.contains("were lost") && log.ends_with("type it again:|"),
+        "{log}"
+    );
+    assert!(
+        screen.contains("changes it: \nerror") && !screen.contains("ls"),
+        "{screen}"
+    );
 }
 
 #[test]

@@ -2,9 +2,9 @@
 
 use std::fmt::Write as _;
 
-use super::check::Context;
+use super::check::{Context, latest};
 use super::parse::{
-    Decl, Deprecation, Field, Method, Position, Protocol, Scalar, Size, Type, Variant,
+    Decl, Deprecation, Field, Method, Older, Position, Protocol, Said, Scalar, Size, Type, Variant,
 };
 
 /// A number as Rust source: decimal when short, else hex in groups of four.
@@ -48,6 +48,16 @@ const SETTERS_PER_TEST: usize = 8;
 /// a test of their own, and those of the types several, to stay under clippy's
 /// hundred lines.
 const ROUND_TRIPS_PER_TEST: usize = 90;
+
+/// The docs of a field or a variant, with what serving a name asks for.
+fn said_docs(out: &mut String, own: &[String], said: Option<Said>) {
+    docs(out, own, "    /// ");
+    if said == Some(Said::Name) {
+        out.push_str(NAME_DOC);
+    }
+}
+
+const NAME_DOC: &str = "    /// A name, looked up with only the reach this channel gives: what is\n    /// outside it is refused alike, whether it is there or not.\n";
 
 fn docs(out: &mut String, docs: &[String], prefix: &str) {
     for doc in docs {
@@ -200,6 +210,33 @@ impl Writer<'_> {
         since.filter(|since| *since > self.protocol.since)
     }
 
+    /// Whether the floor is above the protocol's first level.
+    fn has_floor(&self) -> bool {
+        self.protocol
+            .floor
+            .is_some_and(|floor| floor > self.protocol.since)
+    }
+
+    /// The name a third-party protocol has, and what its servers speak.
+    fn speaks(&mut self) {
+        let protocol = self.protocol;
+        if let Some(named) = &protocol.named {
+            let _ = writeln!(
+                self.out,
+                "/// The name a `hello` on this protocol carries, which servers check\n/// before they serve anything.\npub const NAME: &str = {named:?};\n"
+            );
+        }
+        let name = if protocol.named.is_some() {
+            "Some(NAME)"
+        } else {
+            "None"
+        };
+        let _ = writeln!(
+            self.out,
+            "/// What a server of this protocol speaks that knows its levels up to `MAX`,\n/// which does not compile below the floor.\n#[must_use]\npub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {{\n    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>({name})\n}}\n"
+        );
+    }
+
     fn module(&mut self, source: &str) {
         let protocol = self.protocol;
         self.out.push_str(&mark(source));
@@ -209,16 +246,12 @@ impl Writer<'_> {
         );
         let _ = writeln!(
             self.out,
-            "\n#[cfg(feature = \"arbitrary\")]\nmod arbitrary;\n\nuse adkos_wire as wire;\n\n/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.\n#[derive(Debug)]\npub enum Endpoint {{}}\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};\n/// The first API level with this protocol.\npub const SINCE: u32 = {};\n",
+            "\n#[cfg(feature = \"arbitrary\")]\nmod arbitrary;\n\nuse adkos_wire as wire;\n\n/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.\n#[derive(Debug)]\npub enum Endpoint {{}}\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};\n/// The first API level with this protocol.\npub const SINCE: u32 = {};\n/// The lowest API level still safe to serve.\npub const FLOOR: u32 = {};\n",
             literal(protocol.id),
-            protocol.since
+            protocol.since,
+            protocol.floor.unwrap_or(protocol.since)
         );
-        if let Some(named) = &protocol.named {
-            let _ = writeln!(
-                self.out,
-                "/// The name a `hello` on this protocol carries, which servers check\n/// before they serve anything.\npub const NAME: &str = {named:?};\n"
-            );
-        }
+        self.speaks();
         for (name, _) in TYPES.iter().zip(&self.types) {
             let _ = writeln!(self.out, "mod {name};\n\npub use {name}::*;\n");
         }
@@ -356,7 +389,7 @@ impl Writer<'_> {
         } else {
             self.out.push_str(" {\n");
             for field in fields {
-                docs(&mut self.out, &field.docs, "    /// ");
+                said_docs(&mut self.out, &field.docs, field.said);
                 self.out.push_str(&deprecated(
                     field.deprecated.as_ref(),
                     "    ",
@@ -406,9 +439,15 @@ impl Writer<'_> {
             let call = format!("wire::Wire::encode(&self.{}, encoder)?;", field.name);
             match self.later(field.since) {
                 Some(level) => {
+                    let refused = match field.older {
+                        Some(Older::Refuses) => {
+                            format!(" else {{ encoder.leave_out(&self.{})?; }}", field.name)
+                        }
+                        _ => String::new(),
+                    };
                     let _ = writeln!(
                         self.out,
-                        "        if encoder.level() >= {level} {{ {call} }}"
+                        "        if encoder.level() >= {level} {{ {call} }}{refused}"
                     );
                 }
                 None => {
@@ -677,7 +716,7 @@ impl Writer<'_> {
             "#[derive(Debug, Clone, Copy, PartialEq)]\n#[non_exhaustive]\npub enum {name}{params} {{"
         );
         for variant in variants {
-            docs(&mut self.out, &variant.docs, "    /// ");
+            said_docs(&mut self.out, &variant.docs, variant.said);
             self.out
                 .push_str(&deprecated(variant.deprecated.as_ref(), "    ", camel));
             let _ = writeln!(
@@ -844,9 +883,14 @@ impl Writer<'_> {
                 method.name.to_uppercase()
             );
         }
+        let floor = if name != "Event" && self.has_floor() {
+            "\n        if level < FLOOR {\n            return Err(wire::Error::Level);\n        }"
+        } else {
+            ""
+        };
         let _ = writeln!(
             self.out,
-            "        }}\n    }}\n\n    /// Decodes a message of this protocol at the negotiated `level`.\n    pub fn decode(header: &wire::Header, body: {slice} [u8], handles: {slice} [u64], level: u32) -> Result<Self, wire::Error> {{\n        if header.protocol != PROTOCOL || header.kind != wire::Kind::{kind} {{\n            return Err(wire::Error::Header);\n        }}\n        match header.method {{"
+            "        }}\n    }}\n\n    /// Decodes a message of this protocol at the negotiated `level`.\n    pub fn decode(header: &wire::Header, body: {slice} [u8], handles: {slice} [u64], level: u32) -> Result<Self, wire::Error> {{\n        if header.protocol != PROTOCOL || header.kind != wire::Kind::{kind} {{\n            return Err(wire::Error::Header);\n        }}{floor}\n        match header.method {{"
         );
         for method in methods {
             let guard = self
@@ -939,34 +983,6 @@ fn per_test<'a>(decls: &[&'a Decl]) -> Vec<Vec<&'a Decl>> {
 /// round-trips at the first and the latest level, and what a level lacks is
 /// refused there.
 impl Writer<'_> {
-    /// The highest `@since` anywhere in the protocol.
-    fn latest(&self) -> u64 {
-        let mut levels = Vec::new();
-        for decl in &self.protocol.decls {
-            match decl {
-                Decl::Enum { members, .. } => {
-                    levels.extend(members.iter().map(|member| member.since));
-                }
-                Decl::Struct { fields, .. } => {
-                    levels.extend(fields.iter().map(|field| field.since));
-                }
-                Decl::Union { variants, .. } => {
-                    levels.extend(variants.iter().map(|variant| variant.since));
-                }
-                Decl::Method(method) => {
-                    levels.push(method.since);
-                    let fields = method.params.iter().chain(method.reply.iter().flatten());
-                    levels.extend(fields.map(|field| field.since));
-                }
-                Decl::Const { .. } | Decl::Lane { .. } => {}
-            }
-        }
-        levels
-            .into_iter()
-            .flatten()
-            .fold(self.protocol.since, u64::max)
-    }
-
     /// A default value of a struct with these fields.
     fn default(name: &str, fields: &[Field]) -> String {
         if fields.is_empty() {
@@ -985,7 +1001,7 @@ impl Writer<'_> {
     }
 
     fn tests(&mut self) {
-        let latest = self.latest();
+        let latest = latest(self.protocol);
         let _ = writeln!(
             self.out,
             "#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    const LATEST: u32 = {latest};\n\n{ROUND_TRIP}"
@@ -1226,10 +1242,15 @@ impl Writer<'_> {
             .filter(|method| self.later(method.since).is_some())
             .map(|method| value(method))
             .collect();
+        let refused = if !event && self.has_floor() {
+            "Level"
+        } else {
+            "Method"
+        };
         for message in later {
             let _ = writeln!(
                 self.out,
-                "        {{\n        let message = {message};\n        let mut bytes = [0; wire::MAX_MESSAGE];\n        let mut handles = [0; wire::MAX_HANDLES];\n        assert_eq!(message.encode({transaction}SINCE, &mut bytes, &mut handles), Err(wire::Error::Level));\n        let (len, count) = message.encode({transaction}LATEST, &mut bytes, &mut handles).unwrap();\n        let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();\n        assert_eq!({name}::decode(&header, body, &handles[..count], SINCE), Err(wire::Error::Method));\n        }}"
+                "        {{\n        let message = {message};\n        let mut bytes = [0; wire::MAX_MESSAGE];\n        let mut handles = [0; wire::MAX_HANDLES];\n        assert_eq!(message.encode({transaction}SINCE, &mut bytes, &mut handles), Err(wire::Error::Level));\n        let (len, count) = message.encode({transaction}LATEST, &mut bytes, &mut handles).unwrap();\n        let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();\n        assert_eq!({name}::decode(&header, body, &handles[..count], SINCE), Err(wire::Error::{refused}));\n        }}"
             );
         }
         self.out.push_str("    }\n");

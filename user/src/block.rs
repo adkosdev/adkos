@@ -10,14 +10,14 @@ pub use adkos_protocols::block::*;
 use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, status};
 
 use super::{
-    Error, Shared, Text,
+    Error, PAGE, Shared, Text,
     lane::{Bell, Lane, MESSAGE},
     protocol::{self, patience},
     release, send, wait,
 };
 
-use adkos_serve::block::{Answer, Page};
-pub use adkos_serve::block::{Disk, Identity, MAX_BYTES};
+use adkos_serve::block::{Answer, Page, cache_name};
+pub use adkos_serve::block::{Disk, Identity, MAX_BYTES, flush_name};
 
 /// Why a call did not succeed.
 pub type Fault = protocol::Fault<Failure>;
@@ -85,7 +85,7 @@ impl Client {
     /// The buffer the driver took, or `None` when it takes none. A driver that
     /// does not answer may still take it, so that is an error.
     fn lend(channel: u64) -> Result<Option<Shared>, Error> {
-        let Ok((memory, buffer)) = Shared::create(1) else {
+        let Ok((memory, buffer)) = Shared::create(PAGE) else {
             return Ok(None);
         };
         let request = Request::Buffer(BufferRequest::default().with_memory(Handle::new(memory)));
@@ -320,12 +320,17 @@ impl Peer {
     /// Sends `value`, or the error `code`, as the answer to `request`, on
     /// the lane when the request came on it. A client that stops draining
     /// its lane or channel only loses its own answers.
-    fn reply<'v, T: Wire<'v>>(&self, request: &Header, carried: bool, value: Result<&T, u32>) {
+    fn reply<'v, T: Wire<'v>>(
+        &self,
+        (request, level): (&Header, u32),
+        carried: bool,
+        value: Result<&T, u32>,
+    ) {
         if request.transaction == 0 {
             return;
         }
         let mut bytes = [0; MAX_MESSAGE];
-        let Ok((len, _)) = adkos_wire::answer(request, value, SINCE, &mut bytes, &mut []) else {
+        let Ok((len, _)) = adkos_wire::answer(request, value, level, &mut bytes, &mut []) else {
             return;
         };
         #[expect(
@@ -357,7 +362,7 @@ impl Peer {
     fn answer(
         &mut self,
         disk: &mut impl Disk,
-        header: &Header,
+        header: (&Header, u32),
         carried: bool,
         request: Request<'_>,
     ) {
@@ -429,7 +434,8 @@ fn announce(disk: &mut impl Disk, name: &str, console: u64) -> Option<()> {
     if let Some(identity) = disk.identity() {
         let model = core::str::from_utf8(identity.model()).unwrap_or_default();
         let serial = core::str::from_utf8(identity.serial_end()).unwrap_or_default();
-        write!(line, " serial={serial} model={model}").ok()?;
+        let cache = cache_name(disk.cached());
+        write!(line, " serial={serial} cache={cache} model={model}").ok()?;
     }
     super::write(console, line.as_bytes()).ok().map(drop)
 }
@@ -528,22 +534,19 @@ impl Server {
         };
         let channel = self.peer.channel;
         let level = if carried {
-            self.session.speak(protocol::Speaks::levels(SINCE, SINCE))
+            self.session
+                .speak(speaks::<SINCE>())
+                .inspect_err(|code| self.peer.reply::<u32>((&header, 0), carried, Err(*code)))
+                .ok()
         } else {
-            protocol::accept(
-                channel,
-                &mut self.session,
-                &header,
-                body,
-                protocol::Speaks::levels(SINCE, SINCE),
-            )
-            .unwrap_or(None)
+            protocol::accept(channel, &mut self.session, &header, body, speaks::<SINCE>())
+                .unwrap_or(None)
         };
         let Some(level) = level else {
             return drop_moved();
         };
         match Request::decode(&header, body, moved.as_slice(), level) {
-            Ok(request) => self.peer.answer(disk, &header, carried, request),
+            Ok(request) => self.peer.answer(disk, (&header, level), carried, request),
             Err(failed) => {
                 drop_moved();
                 let code = if failed == adkos_wire::Error::Method {
@@ -551,7 +554,7 @@ impl Server {
                 } else {
                     status::BAD_MESSAGE
                 };
-                self.peer.reply::<u32>(&header, carried, Err(code));
+                self.peer.reply::<u32>((&header, level), carried, Err(code));
             }
         }
     }

@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::parse::{
-    Decl, Deprecation, Field, Member, Method, Position, Protocol, Scalar, Size, Type, Variant,
+    Decl, Deprecation, Field, Member, Method, Older, Position, Protocol, Said, Scalar, Size, Type,
+    Variant,
 };
 use super::rust::camel;
 use super::{Error, MAX_BODY, MAX_HANDLES, MAX_PROTOCOL_NAME, NAMED, TEST_IDS};
@@ -247,6 +248,7 @@ fn naming(protocol: &Protocol) -> Result<(), Error> {
 pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<Context, Error> {
     naming(protocol)?;
     identity(protocol, testing)?;
+    floor(protocol)?;
     let mut context = Context {
         protocols: protocols.iter().map(|&name| name.to_owned()).collect(),
         ..Context::default()
@@ -307,7 +309,7 @@ pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<C
             } => {
                 type_name(*at, n)?;
                 unique(*at, n)?;
-                self::fields(protocol, &context, fields)?;
+                self::fields(protocol, &context, protocol.since, fields)?;
                 let shape = context.fields(fields);
                 context.types.insert(n.clone(), shape);
             }
@@ -414,7 +416,7 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
 const KINDS: &[&str] = &["memory", "channel", "timeline"];
 
 /// Names every generated module already declares.
-const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "Endpoint"];
+const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "FLOOR", "Endpoint"];
 
 /// The names the generated code takes for itself, which no item may reuse.
 fn generated_names() -> BTreeSet<String> {
@@ -435,6 +437,43 @@ fn type_name(at: Position, n: &str) -> Result<(), Error> {
         return Err(Error::at(
             at,
             format!("{n} would clash with a generated type"),
+        ));
+    }
+    Ok(())
+}
+
+/// The highest `@since` anywhere in the protocol.
+pub fn latest(protocol: &Protocol) -> u64 {
+    let mut levels = Vec::new();
+    for decl in &protocol.decls {
+        match decl {
+            Decl::Enum { members, .. } => {
+                levels.extend(members.iter().map(|member| member.since));
+            }
+            Decl::Struct { fields, .. } => {
+                levels.extend(fields.iter().map(|field| field.since));
+            }
+            Decl::Union { variants, .. } => {
+                levels.extend(variants.iter().map(|variant| variant.since));
+            }
+            Decl::Method(method) => {
+                levels.push(method.since);
+                let fields = method.params.iter().chain(method.reply.iter().flatten());
+                levels.extend(fields.map(|field| field.since));
+            }
+            Decl::Const { .. } | Decl::Lane { .. } => {}
+        }
+    }
+    levels.into_iter().flatten().fold(protocol.since, u64::max)
+}
+
+/// A floor is a level the protocol has, or no client could reach a server.
+fn floor(protocol: &Protocol) -> Result<(), Error> {
+    since(protocol, protocol.at, protocol.floor)?;
+    if protocol.floor.is_some_and(|floor| floor > latest(protocol)) {
+        return Err(Error::at(
+            protocol.at,
+            "the floor is past the last level".into(),
         ));
     }
     Ok(())
@@ -566,8 +605,142 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
     }
 }
 
-/// Field names, types and levels: a field added later goes after the others.
-fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<(), Error> {
+/// A field newer than what holds it, which is there from level `start`, says
+/// what an older level does with it, and no other does. The older level reads
+/// its default, so that must not stand for a handle nobody sent.
+fn older(protocol: &Protocol, start: u64, field: &Field) -> Result<(), Error> {
+    let newer = field.since.is_some_and(|level| level > start);
+    let problem = match (newer, field.older) {
+        (false, Some(_)) => "is in every level, so nothing leaves it out",
+        (true, None) => "needs `@restricts` or `@droppable`, as older levels lack it",
+        (true, Some(Older::Refuses)) if !matches!(field.ty, Type::Optional(_)) => {
+            "restricts, so it must be optional, for a sender that does not say"
+        }
+        (true, Some(_)) if defaults_to_handle(protocol, &field.ty) => {
+            "has a handle older levels lack, so it must be optional"
+        }
+        (true, Some(Older::LeavesOut)) if restricts(protocol, &field.ty) => {
+            "holds a field that restricts, so it needs `@restricts` too"
+        }
+        (false, None) | (true, Some(_)) => return Ok(()),
+    };
+    Err(Error::at(field.at, format!("{} {problem}", field.name)))
+}
+
+/// Whether the default of `ty` holds a handle.
+fn defaults_to_handle(protocol: &Protocol, ty: &Type) -> bool {
+    match ty {
+        Type::Handle(_) => true,
+        Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
+            Decl::Struct { name, fields, .. } if name == n => fields
+                .iter()
+                .any(|field| defaults_to_handle(protocol, &field.ty)),
+            Decl::Union { name, variants, .. } if name == n => variants
+                .first()
+                .is_some_and(|variant| defaults_to_handle(protocol, &variant.ty)),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// Whether `field` is, or holds, one that an older level refuses.
+fn restricts_in(protocol: &Protocol, field: &Field) -> bool {
+    field.older == Some(Older::Refuses) || restricts(protocol, &field.ty)
+}
+
+/// Whether a value of `ty` can hold a field that restricts.
+fn restricts(protocol: &Protocol, ty: &Type) -> bool {
+    match ty {
+        Type::Handle(_) | Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) => false,
+        Type::List(item, _) | Type::Optional(item) => restricts(protocol, item),
+        Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
+            Decl::Struct { name, fields, .. } if name == n => {
+                fields.iter().any(|field| restricts_in(protocol, field))
+            }
+            Decl::Union { name, variants, .. } if name == n => variants
+                .iter()
+                .any(|variant| restricts(protocol, &variant.ty)),
+            _ => false,
+        }),
+    }
+}
+
+/// A field of a request, or a variant of a union in one.
+struct Asked<'p> {
+    at: Position,
+    name: &'p str,
+    said: Option<Said>,
+    ty: &'p Type,
+}
+
+/// Every string that a client sends in `asked` says what the server does with
+/// it, so that nobody serves a name without seeing that it is one.
+fn said<'p>(
+    protocol: &'p Protocol,
+    asked: impl IntoIterator<Item = Asked<'p>>,
+) -> Result<(), Error> {
+    for Asked { at, name, said, ty } in asked {
+        let refuse = |why| Err(Error::at(at, format!("{name} {why}")));
+        match (innermost(ty), said) {
+            (Type::Text(_), None) => {
+                return refuse(
+                    "is a string of a client: say `@name` if the server looks it up, or `@text`",
+                );
+            }
+            (Type::Text(_), Some(_)) | (Type::Bytes(_), Some(Said::Name)) => {}
+            (_, Some(_)) => return refuse("is no string"),
+            (Type::Named(name), None) => said_in(protocol, name)?,
+            (_, None) => {}
+        }
+    }
+    Ok(())
+}
+
+/// [`said`] for the struct or union `named`.
+fn said_in(protocol: &Protocol, named: &str) -> Result<(), Error> {
+    protocol.decls.iter().try_for_each(|decl| match decl {
+        Decl::Struct { name, fields, .. } if name == named => {
+            said(protocol, fields.iter().map(asked))
+        }
+        Decl::Union { name, variants, .. } if name == named => said(
+            protocol,
+            variants.iter().map(|variant| Asked {
+                at: variant.at,
+                name: &variant.name,
+                said: variant.said,
+                ty: &variant.ty,
+            }),
+        ),
+        _ => Ok(()),
+    })
+}
+
+fn asked(field: &Field) -> Asked<'_> {
+    Asked {
+        at: field.at,
+        name: &field.name,
+        said: field.said,
+        ty: &field.ty,
+    }
+}
+
+/// What a list or an optional value holds, or `ty` itself.
+fn innermost(ty: &Type) -> &Type {
+    match ty {
+        Type::List(item, _) | Type::Optional(item) => innermost(item),
+        _ => ty,
+    }
+}
+
+/// Field names, types and levels of what is there from level `start`: a field
+/// added later goes after the others.
+fn fields(
+    protocol: &Protocol,
+    context: &Context,
+    start: u64,
+    fields: &[Field],
+) -> Result<(), Error> {
     let mut seen = BTreeSet::new();
     let mut level = protocol.since;
     for field in fields {
@@ -595,6 +768,7 @@ fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<()
                 ),
             ));
         }
+        older(protocol, start, field)?;
         level = field_level;
     }
     let shape = context.fields(fields);
@@ -636,9 +810,28 @@ fn method(protocol: &Protocol, context: &Context, method: &Method) -> Result<(),
             ),
         ));
     }
-    fields(protocol, context, &method.params)?;
+    let start = method.since.unwrap_or(protocol.since);
+    fields(protocol, context, start, &method.params)?;
+    if !method.event {
+        said(protocol, method.params.iter().map(asked))?;
+    }
+    let told = if method.event {
+        Some(&method.params)
+    } else {
+        method.reply.as_ref()
+    };
+    for field in told.into_iter().flatten() {
+        let why = if restricts_in(protocol, field) {
+            "restricts, which only a request can"
+        } else if field.said.is_some() {
+            "goes to the client: only what a request brings says `@name` or `@text`"
+        } else {
+            continue;
+        };
+        return Err(Error::at(field.at, format!("{} {why}", field.name)));
+    }
     if let Some(reply) = &method.reply {
-        fields(protocol, context, reply)?;
+        fields(protocol, context, start, reply)?;
     }
     if let Some(error) = &method.error {
         let fits = protocol.decls.iter().any(|decl| {

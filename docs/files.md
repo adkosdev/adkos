@@ -42,7 +42,7 @@ These are the least that a program may count on. They become
 
 | What | How much | Past it |
 | --- | --- | --- |
-| Channels open at once that come from one to a directory, unless `enter` said another number | [half of those that `files` lends](limits.md), as long as others leave them | `full` |
+| Channels open at once that come from one to a directory, unless `enter` said another number | [6](limits.md), as long as others leave them | `full` |
 | Regions of memory lent by one channel of a file | 8 | `full` |
 | Bytes that `read_into` or `write_from` moves in a call | 1 MiB | Fewer are read; `bad_value` to write |
 | Names that changed and nobody took yet, in a directory that is watched | 64 | `lost`: list it again |
@@ -81,9 +81,8 @@ file nobody else sees asks for one with `aside` and never places it.
 ## Left open
 
 Until they are frozen these protocols may still change. The code that
-answers them does not know `stream` yet. It is not given the time, so that a file
-that is written or placed has the date 0 until `date` sets another, and it lends
-[few channels](limits.md), since the answers that clients do not read count as
+answers them does not know `stream` yet, and lends [so many
+channels](limits.md), since the answers that clients do not read count as
 messages of `files` and not of who leaves them unread ([known
 debt](debt.md#known-debt)). What comes later adds calls: copies that share their blocks, older versions of a
 file, room set apart before it is written, holes, reading past the cache, and

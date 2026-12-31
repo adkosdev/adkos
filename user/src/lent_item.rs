@@ -1,18 +1,18 @@
 //! An item of a person's account that a program was lent, which the shell
 //! serves to it as the `open_file` protocol serves a file.
 //!
-//! Attack: `mutants user/src/lent_item.rs`
+//! Attack: `mutants user/src/lent_item.rs`, `fuzz serve_program`
 
 use alloc::vec::Vec;
 use core::fmt;
 
 use adkos_crypto::Secret;
 use adkos_protocols::open_file::{self as file, Failure, Request, Rights};
-use adkos_wire::control::{Accepted, Session, Speaks};
+use adkos_wire::control::{Accepted, Session};
 use adkos_wire::{Bytes, Handle, Header, Kind, Text, Wire};
 
 use crate::account::{self as accounts, GetRequest, MAX_ITEM, SetRequest, WriteRequest};
-use crate::client::{self, Client};
+use crate::client::{self, Asked, Client};
 use crate::lending::{Lender, undecoded};
 use crate::{Error, MAX_MESSAGE};
 
@@ -57,18 +57,14 @@ pub struct LentItem<'g> {
     ends: Vec<End>,
 }
 
-/// Answers on a channel to the item, if the request wants one.
-struct Reply<'l, L> {
-    lender: &'l L,
-    channel: u64,
-    is_wanted: bool,
+/// Answers on another channel that the program holds.
+pub(crate) struct Reply<'l, L> {
+    pub lender: &'l L,
+    pub channel: u64,
 }
 
 impl<L: Lender> Client for Reply<'_, L> {
     fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
-        if !self.is_wanted {
-            return Err(Error::BadCall);
-        }
         self.lender.answer_on(self.channel, message, handle)
     }
 
@@ -118,12 +114,8 @@ impl<'g> LentItem<'g> {
         if (header.kind, header.protocol) != (Kind::Request, file::PROTOCOL) {
             return;
         }
-        let reply = Reply {
-            lender,
-            channel,
-            is_wanted: header.transaction != 0,
-        };
-        let speaks = Speaks::levels(file::SINCE, file::SINCE);
+        let reply = Reply { lender, channel };
+        let speaks = file::speaks::<{ file::SINCE }>();
         let accepted = self
             .ends
             .get_mut(at)
@@ -137,7 +129,7 @@ impl<'g> LentItem<'g> {
                 client::answer(&reply, &header, agreed.as_ref().map_err(|code| *code), 0)
             }
             Some(Accepted::Serve(level)) => match Request::decode(&header, body, &[], level) {
-                Ok(request) => self.answer(&reply, at, &header, &request),
+                Ok(request) => self.answer(&reply, at, (&header, level), &request),
                 Err(error) => client::answer::<u32>(&reply, &header, Err(undecoded(error)), level),
             },
             None => Ok(()),
@@ -148,7 +140,7 @@ impl<'g> LentItem<'g> {
         &mut self,
         reply: &Reply<'_, L>,
         at: usize,
-        header: &Header,
+        header: Asked<'_>,
         request: &Request<'_>,
     ) -> Result<(), Error> {
         let lender = reply.lender;
@@ -187,7 +179,7 @@ impl<'g> LentItem<'g> {
             }
             _ => {
                 let unknown = Err(adkos_wire::status::UNKNOWN_METHOD);
-                client::answer::<u32>(reply, header, unknown, file::SINCE)
+                client::answer::<u32>(reply, header.0, unknown, header.1)
             }
         }
     }
@@ -205,7 +197,7 @@ impl<'g> LentItem<'g> {
         &mut self,
         reply: &Reply<'_, L>,
         at: usize,
-        header: &Header,
+        header: Asked<'_>,
     ) -> Result<(), Error> {
         let lent = match self.ends.get(at).map(|end| &end.is_for) {
             Some(For::Item) => self.lend(reply.lender, For::Aside(copied(b""))),
@@ -349,11 +341,11 @@ fn text(bytes: &[u8]) -> Result<&str, Failure> {
 
 fn tell<'a, T: Wire<'a>>(
     reply: &impl Client,
-    header: &Header,
+    (header, level): Asked<'_>,
     result: &Result<T, Failure>,
 ) -> Result<(), Error> {
     let result = result.as_ref().map_err(|failure| failure.value());
-    client::answer(reply, header, result, file::SINCE)
+    client::answer(reply, header, result, level)
 }
 
 /// At most `most` of `bytes` from `offset`, and none past their end.

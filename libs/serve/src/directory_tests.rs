@@ -195,7 +195,7 @@ impl<'d> Served<'d> {
             pairs: &mut self.ends,
             now: NOW,
         };
-        let answer = (&mut self.bytes[..], &mut self.handles[..]);
+        let answer = (directory::SINCE, &mut self.bytes[..], &mut self.handles[..]);
         let (len, count) = service.answer((on, &header), request, answer).unwrap();
         let (head, body) = Header::decode(&self.bytes[..len]).unwrap();
         assert_eq!((head.method, head.transaction), (request.method(), 9));
@@ -433,6 +433,35 @@ fn nobody_reaches_the_tree_of_the_users_service() {
     made.unwrap();
     assert_eq!(served.about(HOME, "locked").map(drop), no);
     assert_eq!(served.open(HOME, "locked", NONE, READ).map(drop), no);
+}
+
+#[test]
+fn a_name_outside_the_channel_answers_alike_whether_it_is_there_or_not() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    served.lend(2, ROOT, 256);
+    served
+        .files
+        .create("/users/ana", Made::Directory, 0)
+        .unwrap();
+    for (on, there, none) in [
+        (HOME, "../beside", "../nothing"),
+        (HOME, "/beside", "/nothing"),
+        (2, "users/ana", "users/eva"),
+        (2, "users/ana/key", "users/eva/key"),
+    ] {
+        let answers = [there, none].map(|path| {
+            (
+                served.about(on, path).map(drop),
+                served.open(on, path, NONE, READ).map(drop),
+                served.enter(on, path, READ, None).map(drop),
+                served.remove(on, path, Kind::File),
+                served.make(on, path),
+            )
+        });
+        assert_eq!(answers[0], answers[1], "{there}");
+        assert!(answers[0].0.is_err(), "{there}");
+    }
 }
 
 #[test]
@@ -677,7 +706,7 @@ fn removed_while(at: u32, is_damage: bool) -> (bool, bool) {
         now: NOW,
     };
     let mut bytes = [0; MAX_MESSAGE];
-    let answer = (&mut bytes[..], &mut [0; MAX_HANDLES][..]);
+    let answer = (directory::SINCE, &mut bytes[..], &mut [0; MAX_HANDLES][..]);
     service.answer((HOME, &header), &request, answer).unwrap();
     let is_reached = left.replace(None).is_none();
     (is_reached, files.lookup("/d").is_err())
@@ -951,8 +980,10 @@ fn one_that_was_entered_never_takes_every_channel() {
     opened.push(served.enter(one, "", READ, Some(0)).unwrap());
     assert_eq!(served.open(one, "a", How::MAKE, READ), full);
 
-    let other = served.enter(all, "", READ, None).unwrap();
-    for _ in 0..MAX_CHANNELS - MAX_FROM_ONE - 2 {
+    let rest = MAX_CHANNELS - MAX_FROM_ONE - 2;
+    let most = u32::try_from(rest).unwrap();
+    let other = served.enter(all, "", READ, Some(most)).unwrap();
+    for _ in 0..rest {
         opened.push(served.open(other, "a", How::MAKE, READ).unwrap());
     }
     assert_eq!(served.open(other, "a", How::MAKE, READ), full);

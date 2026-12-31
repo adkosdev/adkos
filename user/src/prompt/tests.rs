@@ -20,6 +20,8 @@ pub struct Person {
     /// How many times the keys typed ahead were dropped.
     dropped: Vec<()>,
     drop_fails: bool,
+    /// The layout of the keyboard they type with.
+    pub layout: Layout,
 }
 
 impl Person {
@@ -81,6 +83,14 @@ impl Console for Person {
         let held = line.get_mut(..typed.len()).unwrap();
         held.copy_from_slice(typed.as_bytes());
         Ok(core::str::from_utf8(held).unwrap())
+    }
+
+    fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
     }
 }
 
@@ -161,8 +171,16 @@ impl Keys for Desk<'_> {
         self.keys.next().copied()
     }
 
+    fn lost(&mut self) -> bool {
+        false
+    }
+
     fn echo(&mut self, bytes: &[u8]) {
         self.screen.extend_from_slice(bytes);
+    }
+
+    fn change_layout(&mut self) {
+        self.screen.push(b'\t');
     }
 }
 
@@ -213,16 +231,23 @@ fn a_line_fills_at_most_its_buffer() {
 }
 
 #[test]
+fn a_tab_starts_a_hidden_line_again() {
+    let mut desk = desk(b"wo\x1b\tword\n");
+    assert_eq!(read(&mut desk, false).unwrap(), b"word");
+    assert_eq!(desk.screen, b"\t\n");
+}
+
+#[test]
 fn a_line_that_lost_something_is_told_and_forgotten() {
     let long = "a".repeat(MAX_LINE + 1);
-    for (typed, missed) in [
-        ("contraseña", Missed::Character),
-        ("pass\tword", Missed::Character),
-        (&long, Missed::End),
+    for (typed, shown, missed) in [
+        ("contrasen\u{303}a", false, Missed::Character),
+        ("pass\tword", true, Missed::Character),
+        (&long, false, Missed::End),
     ] {
         let typed = format!("{typed}\n");
         let mut editor = Editor::new();
-        let read = type_line(&mut desk(typed.as_bytes()), &mut editor, false);
+        let read = type_line(&mut desk(typed.as_bytes()), &mut editor, shown);
         assert_eq!(read, Some(Err(missed)));
         assert!(editor.line().is_empty());
     }
