@@ -2,8 +2,9 @@
 
 Three clocks, each for one thing. The kernel has one today, `CLOCK`, in
 milliseconds since it started, and no machine sleeps yet, so it is both of the
-first two. The third is a protocol, [`time`](../idl/time.adl), defined and not
-served yet.
+first two. The third is a protocol, [`time`](../idl/time.adl), which the time
+service answers to `files` alone so far
+([boot](boot/services.md#time-of-day)).
 
 | Clock | While the machine sleeps | For |
 | --- | --- | --- |
@@ -53,7 +54,7 @@ the CPU ([known debt](debt.md#known-debt)).
 
 ## Left open
 
-Until these are served they may still change. They lack:
+Until programs are served these they may still change. They lack:
 
 - How the kernel tells `monotonic` and `boot`, both together and in nanoseconds,
   their step, and how a wait names its clock.

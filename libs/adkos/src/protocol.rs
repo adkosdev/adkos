@@ -45,6 +45,8 @@ pub mod patience {
     pub const LINE: u64 = 2 * INSTALL;
     /// The network service, which waits up to 30 seconds for a peer.
     pub const NET: u64 = MINUTE;
+    /// The time service, which answers at once.
+    pub const TIME: u64 = 10_000;
     /// The display, for room for one more text.
     pub const SCREEN: u64 = 10_000;
     /// The reader of the keys, for room for one more key, from a driver

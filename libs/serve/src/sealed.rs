@@ -18,7 +18,6 @@ use adkos_protocols::sealed::{
 };
 use adkos_wire::{self as wire, Bytes, Header, List, Wire, status};
 
-use crate::NO_DATE;
 use crate::names::{PRIVATE, check_new};
 
 /// Shared memory that the users service lends for whole blocks.
@@ -31,8 +30,8 @@ pub trait SealedMemory {
     fn read(&mut self, from: u64, blocks: &mut [Block]) -> bool;
 }
 
-/// Answers `request`, which came with `header`, into `bytes`, and returns the
-/// length of the answer.
+/// Answers `request`, which came with `header` at the date `now`, into `bytes`,
+/// and returns the length of the answer.
 ///
 /// # Errors
 ///
@@ -40,7 +39,7 @@ pub trait SealedMemory {
 pub fn answer<D: Device>(
     files: &mut Files<D>,
     lent: &mut impl SealedMemory,
-    (header, request): (&Header, &Request<'_>),
+    (header, request, now): (&Header, &Request<'_>, u64),
     answer: (u32, &mut [u8]),
 ) -> Result<usize, wire::Error> {
     let mut listed = vec![];
@@ -59,7 +58,7 @@ pub fn answer<D: Device>(
             )
         }
         Request::Make(make) => {
-            let done = made(files, make).map(|()| MakeResponse::default());
+            let done = made(files, make, now).map(|()| MakeResponse::default());
             reply(header, done.as_ref(), answer)
         }
         Request::Next(_) => {
@@ -84,20 +83,20 @@ pub fn answer<D: Device>(
         }
         Request::List(list) => reply(header, entries(files, list, &mut listed).as_ref(), answer),
         Request::Create(create) => {
-            let done = created(files, create).map(|()| CreateResponse::default());
+            let done = created(files, create, now).map(|()| CreateResponse::default());
             reply(header, done.as_ref(), answer)
         }
         Request::Read(read) => reply(header, copied(files, lent, read).as_ref(), answer),
         Request::Write(write) => {
-            let done = written(files, lent, write).map(|()| WriteResponse::default());
+            let done = written(files, lent, write, now).map(|()| WriteResponse::default());
             reply(header, done.as_ref(), answer)
         }
         Request::Remove(remove) => {
-            let done = removed(files, remove).map(|()| RemoveResponse::default());
+            let done = removed(files, remove, now).map(|()| RemoveResponse::default());
             reply(header, done.as_ref(), answer)
         }
         Request::Rename(rename) => {
-            let done = renamed(files, rename).map(|()| RenameResponse::default());
+            let done = renamed(files, rename, now).map(|()| RenameResponse::default());
             reply(header, done.as_ref(), answer)
         }
         Request::Written(_) => {
@@ -207,7 +206,11 @@ fn opened<D: Device>(
     }
 }
 
-fn made<D: Device>(files: &mut Files<D>, request: &MakeRequest<'_>) -> Result<(), Failure> {
+fn made<D: Device>(
+    files: &mut Files<D>,
+    request: &MakeRequest<'_>,
+    now: u64,
+) -> Result<(), Failure> {
     let path = request.path.0.trim_end_matches('/');
     let name = path.rsplit('/').next().unwrap_or(path);
     let parent = path.strip_suffix(name).unwrap_or_default();
@@ -221,7 +224,7 @@ fn made<D: Device>(files: &mut Files<D>, request: &MakeRequest<'_>) -> Result<()
     }
     let promised = (asked(request.file), key(request.key)?);
     let place = (parent, name.as_bytes());
-    let made = files.create_with_key(place, Kind::Directory, promised, NO_DATE);
+    let made = files.create_with_key(place, Kind::Directory, promised, now);
     made.map_err(failure_for(Failure::BadKey))
 }
 
@@ -258,7 +261,11 @@ fn entries<'l, D: Device>(
         .with_more(listed.len() > MAX_ENTRIES))
 }
 
-fn created<D: Device>(files: &mut Files<D>, request: &CreateRequest<'_>) -> Result<(), Failure> {
+fn created<D: Device>(
+    files: &mut Files<D>,
+    request: &CreateRequest<'_>,
+    now: u64,
+) -> Result<(), Failure> {
     let place = (with_key(files, request.directory)?, request.name.0);
     let kind = match request.kind {
         sealed::Kind::File => Kind::File,
@@ -266,7 +273,7 @@ fn created<D: Device>(files: &mut Files<D>, request: &CreateRequest<'_>) -> Resu
         _ => return Err(Failure::BadName),
     };
     let promised = (asked(request.file), key(request.key)?);
-    let created = files.create_with_key(place, kind, promised, NO_DATE);
+    let created = files.create_with_key(place, kind, promised, now);
     created.map_err(failure_for(Failure::BadKey))
 }
 
@@ -299,6 +306,7 @@ fn written<D: Device>(
     files: &mut Files<D>,
     lent: &mut impl SealedMemory,
     request: &WriteRequest,
+    now: u64,
 ) -> Result<(), Failure> {
     let file = with_key(files, request.file)?;
     let count = usize::try_from(request.blocks)
@@ -312,20 +320,28 @@ fn written<D: Device>(
             return Err(Failure::BadMemory);
         }
     }
-    let written = files.write_encrypted(file, request.first, &blocks, request.size, NO_DATE);
+    let written = files.write_encrypted(file, request.first, &blocks, request.size, now);
     written.map_err(failure_for(Failure::BadRange))
 }
 
-fn removed<D: Device>(files: &mut Files<D>, request: &RemoveRequest<'_>) -> Result<(), Failure> {
+fn removed<D: Device>(
+    files: &mut Files<D>,
+    request: &RemoveRequest<'_>,
+    now: u64,
+) -> Result<(), Failure> {
     let directory = with_key(files, request.directory)?;
-    let removed = files.remove_in(directory, request.name.0, NO_DATE);
+    let removed = files.remove_in(directory, request.name.0, now);
     removed.map_err(failure)
 }
 
-fn renamed<D: Device>(files: &mut Files<D>, request: &RenameRequest<'_>) -> Result<(), Failure> {
+fn renamed<D: Device>(
+    files: &mut Files<D>,
+    request: &RenameRequest<'_>,
+    now: u64,
+) -> Result<(), Failure> {
     let from = (with_key(files, request.directory)?, request.name.0);
     let to = (with_key(files, request.to)?, request.new.0);
-    let renamed = files.rename_in(from, to, NO_DATE);
+    let renamed = files.rename_in(from, to, now);
     renamed.map_err(failure)
 }
 

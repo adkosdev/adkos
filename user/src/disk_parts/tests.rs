@@ -79,6 +79,10 @@ impl System for Console {
         false
     }
 
+    fn date(&self) -> u64 {
+        0
+    }
+
     fn say(&self, line: &[u8]) {
         self.0.borrow_mut().push(line.into());
     }
