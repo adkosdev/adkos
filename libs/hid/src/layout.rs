@@ -103,6 +103,23 @@ impl Layout {
         }
     }
 
+    /// Its number in the header of a disk and in the `account` protocol, which
+    /// never changes; 0 is no layout.
+    #[must_use]
+    pub const fn number(self) -> u16 {
+        match self {
+            Self::UnitedStates => 1,
+            Self::Spanish => 2,
+        }
+    }
+
+    #[must_use]
+    pub fn numbered(number: u16) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|layout| layout.number() == number)
+    }
+
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|layout| layout.name() == name)
@@ -219,6 +236,17 @@ mod tests {
             .flat_map(|&(usage, held)| writer.write(Press { usage, held }).concat())
             .collect();
         String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn each_layout_has_a_number_for_good() {
+        assert_eq!(Layout::ALL.map(Layout::number), [1, 2]);
+        for layout in Layout::ALL {
+            assert_eq!(Layout::numbered(layout.number()), Some(layout));
+        }
+        for unknown in [0, 3, u16::MAX] {
+            assert_eq!(Layout::numbered(unknown), None);
+        }
     }
 
     /// A password is ASCII, so each layout can type any of them.

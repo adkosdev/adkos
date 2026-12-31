@@ -256,6 +256,7 @@ impl wire::arbitrary::Arbitrary<'_> for DiskResponse {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             state: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            keyboard: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -265,6 +266,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for SetupRequest<'a> {
         Self {
             name: wire::arbitrary::Arbitrary::arbitrary(source, level),
             password: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            keyboard: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -282,6 +284,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for StartRequest<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             secret: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            keyboard: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -299,6 +302,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ResealRequest<'a> {
         Self {
             code: wire::arbitrary::Arbitrary::arbitrary(source, level),
             password: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            keyboard: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -368,6 +372,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for RenewDiskRequest<'a> {
         Self {
             proof: wire::arbitrary::Arbitrary::arbitrary(source, level),
             password: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            keyboard: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }

@@ -132,7 +132,10 @@ which replaced `adkos-crypt4` and `adkos-slots-1`.
 - **Bounds.** A reader refuses a header whose copy length, file system start,
   block size or length differ from the values above or do not fit the
   partition, before it uses them. What it reads before the MAC checks is used
-  only to choose what to ask for.
+  only to choose what to ask for, and in which keyboard layout: whoever
+  writes the disk can change the layout the shell starts in, which the screen
+  names wherever it asks for a secret and which stays until the person changes
+  it.
 - **Being made.** A disk that waits for its first setup starts with
   `adkos-scratch`, whatever follows. The installer, and each setup before it
   begins, writes that over the start of copy A, flushes, and then overwrites
@@ -199,6 +202,7 @@ the header must protect. Both start with the same 16 bytes:
 | 12 | record: the TPM profile and the revocation index | |
 | 13 | record: the highest release this volume was opened by | |
 | 14 | slot: the device phrase, with the same body as kind 3 | machine secret |
+| 15 | record: the keyboard layout that typed the disk's secret | |
 
 Kind 6 holds the hash of the PCR bank (a TPM algorithm id, big-endian as the
 TPM writes it) and the values of PCRs 4 and 7 in it; kind 7 the TPM's name of
@@ -210,6 +214,15 @@ name of the primary behind its length (2 bytes), all big-endian as the TPM
 writes them. It names its own primary, so it is read without kind 12. A reseal
 that keeps the key also keeps the primary and its bank, even when the firmware
 has turned on a better one since.
+
+Kind 15 holds the number of the layout (2 bytes, little-endian): 1 for the US
+one and 2 for the Spanish one (`libs/hid/src/layout.rs`). A number is never
+used again for another layout, and a release that does not know it starts in
+the US one. It is written with a header that a proved secret changes: at the
+setup, when the disk opens and the layout is another, when it is sealed again
+and when its password changes. A disk that opens without the secret its TPM
+keeps, or under a release older than one that opened it, keeps the number it
+has. It is not encrypted, so a copy of the disk tells it.
 
 ### The body of a slot
 

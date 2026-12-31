@@ -1472,8 +1472,8 @@ fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     opens_the_scratch_disk(&mut session)?;
     session.expect("says shell ready")?;
     session.sees("adkos: check cpu-state ok")?;
-    let registers = session.monitor("info registers -a")?;
-    if let Some(wrong) = mode_not_set(&registers, 2) {
+    let registers = session.registers()?;
+    if let Some(wrong) = registers.mode_not_set(2) {
         return Err(format!("{wrong}:\n{registers}").into());
     }
     session.type_serial("run fault 12\rrun fault 13\r")?;
@@ -1482,41 +1482,6 @@ fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     session.expect("process 9 says > run fault 13")?;
     session.expect("process 9 says killed ")?;
     session.reject("adkos: exception")
-}
-
-/// The first mode that `registers`, as QEMU's monitor prints them, do not show
-/// on all of `cpus` CPUs as the kernel sets it.
-fn mode_not_set(registers: &str, cpus: usize) -> Option<String> {
-    let modes = [
-        "EFER=0000000000000d00",
-        "CR0=80010035 ",
-        "CR4=00300060",
-        "DR7=0000000000000400",
-    ];
-    let without_table = registers
-        .lines()
-        .filter(|line| has_no_local_table(line))
-        .count();
-    modes
-        .map(|mode| (mode, registers.matches(mode).count()))
-        .into_iter()
-        .chain([("no local descriptor table", without_table)])
-        .find(|(_, found)| *found != cpus)
-        .map(|(mode, found)| format!("{found} of {cpus} CPUs have {mode}"))
-}
-
-/// Whether `line` is that of a local descriptor table that no selector can
-/// reach. What a CPU keeps of one that was cleared depends on its maker, under
-/// KVM the host's: Intel marks it not present, AMD and QEMU empty it.
-fn has_no_local_table(line: &str) -> bool {
-    const PRESENT: u32 = 1 << 15;
-    let fields: Vec<_> = line.split_whitespace().collect();
-    let ["LDT=0000", _, limit, attributes, ..] = fields[..] else {
-        return false;
-    };
-    let not_present =
-        u32::from_str_radix(attributes, 16).is_ok_and(|attributes| attributes & PRESENT == 0);
-    limit == "00000000" || not_present
 }
 
 /// An NMI that arrives while a program runs, on the fault stack and with the
@@ -1544,7 +1509,7 @@ fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
 fn stops_in_user_mode(session: &Session) -> Result {
     for _ in 0..ENTRY_LOOKS {
         session.monitor("stop")?;
-        if session.monitor("info registers")?.contains("CPL=3") {
+        if session.registers_of_first_cpu()?.in_user_mode() {
             return Ok(());
         }
         session.monitor("cont")?;
@@ -1581,19 +1546,17 @@ const FRAME_WORDS: usize = 5;
 /// address where the task state starts it.
 fn entry_stack(session: &Session) -> Result<(bool, Vec<u64>)> {
     session.monitor("stop")?;
-    let registers = session.monitor("info registers")?;
+    let registers = session.registers_of_first_cpu()?;
     let task_state = registers
-        .split("TR =")
-        .nth(1)
-        .and_then(|rest| u64::from_str_radix(rest.split_whitespace().nth(1)?, 16).ok())
-        .ok_or("info registers shows no task state")?;
+        .task_state()
+        .ok_or("the monitor shows no task state")?;
     let top = *guest_words(session, task_state + 4, 1)?
         .first()
         .ok_or("the task state has no entry stack")?;
     let bottom = top & !4095;
     let words = guest_words(session, bottom, (top - bottom) / 8)?;
     session.monitor("cont")?;
-    Ok((registers.contains("CPL=3"), words))
+    Ok((registers.in_user_mode(), words))
 }
 
 /// The `count` words of the guest from the virtual `address`.
@@ -5562,7 +5525,8 @@ pub fn opens_the_scratch_disk(session: &mut Session) -> Result {
 }
 
 /// The disk opens again with its password and the same TPM, after a wrong
-/// password is refused, and dan's account is made; another loader or boot
+/// password is refused, and dan's account is made; a tab before the password
+/// makes the keyboard Spanish, which the next boot starts with; another loader or boot
 /// options on the same machine cannot release the machine secret; a copy of
 /// the disk from
 /// before that boot then opens only with the recovery code, and a disk
@@ -5576,7 +5540,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     let mut again = first.boot()?;
     opens_the_disk(&mut again, "hunter43")?;
     again.expect("adkos: process 9 says error: wrong password")?;
-    opens_the_disk(&mut again, DISK_PASSWORD)?;
+    opens_the_disk(&mut again, &format!("\t{DISK_PASSWORD}"))?;
     again.expect("adkos: process 9 says disk open")?;
     again.sees("adkos: process 14 says files ok disk=0 lost=0 blocks=1024 formatted=no")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
@@ -5614,6 +5578,9 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     put_back.type_serial(&format!("{code}\r"))?;
     put_back.expect("adkos: process 9 says disk open")?;
     put_back.sees("adkos: process 18 says users ok tpm=yes")?;
+    put_back.sees(SHELL_READY)?;
+    put_back.press_keys("get ñ\n")?;
+    put_back.expect("adkos: process 9 says > get \\u{f1}")?;
     drop(put_back);
     keeps_the_seal_from_another_loader_and_options(esp)?;
     refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;
@@ -6484,12 +6451,7 @@ fn restarts_a_loader_that_hangs(esp: &Path) -> Result {
 fn every_cpu_stopped(session: &Session) -> Result {
     for _ in 0..5 {
         thread::sleep(Duration::from_millis(100));
-        let registers = session.monitor("info registers -a")?;
-        let flags: Vec<_> = registers
-            .split_whitespace()
-            .filter_map(|field| field.strip_prefix("RFL="))
-            .map(|flags| u64::from_str_radix(flags, 16))
-            .collect::<std::result::Result<_, _>>()?;
+        let flags = session.registers()?.flags();
         if flags.len() != 4 || flags.iter().any(|flags| flags & INTERRUPTS_ON != 0) {
             return Err(format!("a CPU still runs: flags={flags:x?}").into());
         }
@@ -6540,9 +6502,7 @@ fn shared_by_all(boots: &[[String; 3]]) -> Option<&String> {
 /// The code and stack of process 1 as the kernel reports them, keeping
 /// their `code=` and `stack=` prefixes, and the kernel's physical window as
 /// the QEMU monitor shows it, after checking that each of the three runs of
-/// process 4, which the kernel restarts twice, had its own stack. The CPU
-/// must not need page table isolation, as the monitor reads the tables of
-/// whatever runs, and a user root then has no physical window.
+/// process 4, which the kernel restarts twice, had its own stack.
 fn layouts(esp: &Path) -> Result<[String; 3]> {
     let mut session = Machine::new(esp.to_path_buf())
         .memory(128)
@@ -6559,8 +6519,7 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
         return Err(format!("the three runs of process 4 had the stacks {stacks:?}").into());
     }
     let line = session.sees("adkos: process 1 code=")?;
-    let tlb = session.monitor("info tlb")?;
-    let window = physical_window(&tlb)?;
+    let window = physical_window(&kernel_tables(&session)?)?;
     let window = format!("window={window:#x}");
     Ok([field(&line, "code=")?, field(&line, "stack=")?, window])
 }
@@ -6575,6 +6534,18 @@ fn checks_kernel_page_tables(session: &mut Session) -> Result {
     session.expect("adkos: check image read-only ok")?;
     session.expect("adkos: check locks ok")?;
     Ok(())
+}
+
+/// What `info tlb` lists while the CPU runs on the kernel's page tables. With
+/// page table isolation, which an Intel host brings under KVM, a look while a
+/// program runs shows only the program's.
+fn kernel_tables(session: &Session) -> Result<String> {
+    (0..SCREEN_ATTEMPTS)
+        .find_map(|_| {
+            let tlb = session.monitor("info tlb").ok()?;
+            physical_window(&tlb).is_ok().then_some(tlb)
+        })
+        .ok_or_else(|| "info tlb never showed the kernel's page tables".into())
 }
 
 /// The kernel address that maps physical address 0, the start of the
@@ -6597,12 +6568,7 @@ fn leaves_the_framebuffer_to_display(session: &Session) -> Result {
         .ok_or("info pci lists no framebuffer")?;
     let (width, height) = session.screen()?.size();
     let picture = start..start + (width * height * 4) as u64;
-    let tlb = (0..SCREEN_ATTEMPTS)
-        .find_map(|_| {
-            let tlb = session.monitor("info tlb").ok()?;
-            physical_window(&tlb).is_ok().then_some(tlb)
-        })
-        .ok_or("info tlb never showed the kernel's page tables")?;
+    let tlb = kernel_tables(session)?;
     match kernel_mappings(&tlb).find(|(_, physical)| picture.contains(physical)) {
         Some((address, _)) => {
             Err(format!("the kernel maps the framebuffer at {address:#x}").into())
@@ -7006,45 +6972,6 @@ mod tests {
         ] {
             let version = format!("QEMU emulator version {number} (Debian)");
             assert_eq!(repeats_large_amd_pages(&version), repeats, "{number}");
-        }
-    }
-
-    /// The modes of a CPU whose local descriptor table QEMU prints as `table`.
-    fn modes_with(table: &str) -> String {
-        format!(
-            "LDT=0000 0000000000000000 {table}\r\n\
-             CR0=80010035 CR2=0000349c03c8d064 CR3=000000000eb05000 CR4=00300060\r\n\
-             DR6=00000000ffff0ff0 DR7=0000000000000400\r\nEFER=0000000000000d00\r\n"
-        )
-    }
-
-    #[test]
-    fn a_cleared_local_table_counts_on_every_maker_of_cpus() {
-        let on_intel = modes_with("ffffffff 00c00000");
-        let emptied = modes_with("00000000 00008200 DPL=0 LDT");
-        assert_eq!(mode_not_set(&on_intel, 1), None);
-        assert_eq!(mode_not_set(&emptied, 1), None);
-        assert_eq!(mode_not_set(&(on_intel + &emptied), 2), None);
-    }
-
-    #[test]
-    fn a_mode_the_firmware_left_is_found() {
-        let set = modes_with("00000000 00008200 DPL=0 LDT");
-        let after_reset = modes_with("0000ffff 00008200 DPL=0 LDT");
-        assert!(mode_not_set(&(set.clone() + &after_reset), 2).is_some());
-        assert!(mode_not_set(&set, 2).is_some());
-        let in_use = set.replace("LDT=0000", "LDT=0028");
-        assert!(mode_not_set(&in_use, 1).is_some());
-        for (kept, left) in [
-            ("EFER=0000000000000d00", "EFER=0000000000000d01"),
-            ("CR0=80010035", "CR0=80050035"),
-            ("CR4=00300060", "CR4=00300068"),
-            ("DR7=0000000000000400", "DR7=0000000000000700"),
-        ] {
-            assert!(
-                mode_not_set(&set.replace(kept, left), 1).is_some(),
-                "{left}"
-            );
         }
     }
 

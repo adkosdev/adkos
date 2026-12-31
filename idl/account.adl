@@ -6,8 +6,7 @@
 /// alone. Closing it locks the account; those methods are refused on the
 /// shell's channel, and the others on a session.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol account = 8 @since(0) {
     const MAX_NAME = 32;
     const MAX_SECRET = 128;
@@ -142,22 +141,30 @@ protocol account = 8 @since(0) {
     /// Writes `text` at `offset`, at most the item's size, sealed in its class.
     @12 write(item: string<MAX_NAME> @name, offset: u64, text: string<MAX_ITEM> @text)
         -> (sealed: u32) ! Failure;
-    /// The state of the encrypted disk.
-    @13 disk() -> (state: Disk) ! Failure;
+    /// The state of the encrypted disk, and the `keyboard` its header records:
+    /// the number of the layout that typed the disk's secret, or 0 when it
+    /// records none or the disk is not `locked` or `open`. While it is `locked`
+    /// nothing has proved the header, so this only chooses the layout to start
+    /// with.
+    @13 disk() -> (state: Disk, keyboard: u16) ! Failure;
     /// Makes the volume of a new disk. With a name, a personal machine:
     /// `password` opens the disk and the first account. With an empty name, a
     /// server: `users` makes the disk secret. Answers the disk's recovery code
     /// and the server's secret (empty with a name), each shown once. The disk
     /// is not written until `confirm`, so a power loss before that leaves it
-    /// `new`.
-    @14 setup(name: string<MAX_NAME> @name, password: string<MAX_SECRET> @text)
+    /// `new`. The header records `keyboard`, the layout that typed the
+    /// password, for the next boot to start with; 0 leaves what it records, as
+    /// in the other methods that take one.
+    @14 setup(name: string<MAX_NAME> @name, password: string<MAX_SECRET> @text, keyboard: u16)
         -> (recovery: string<DISK_CODE>, secret: string<DISK_CODE>)
         ! Failure;
     /// Opens a locked disk with its password, a server's secret or the
     /// recovery code. One `out_of_step` or `only_read` takes only the recovery
     /// code. Answers whether the disk takes no writes on this boot, so that it is
-    /// `only_read`.
-    @15 start(secret: string<MAX_SECRET> @text) -> (only_read: bool) ! Failure;
+    /// `only_read`. The header of a `locked` disk records `keyboard` when that
+    /// changes it, unless a TPM did not release the disk's secret or a later
+    /// release opened the disk.
+    @15 start(secret: string<MAX_SECRET> @text, keyboard: u16) -> (only_read: bool) ! Failure;
     /// Opens a locked disk that `start` answered `reseal`, after a new
     /// loader, firmware or TPM, or a boot counter the TPM lost, with its
     /// recovery `code`; seals a new machine secret, or the same one when only
@@ -165,8 +172,8 @@ protocol account = 8 @since(0) {
     /// personal machine: it becomes the disk password. With an empty one, a
     /// server: `users` makes a new disk secret and answers it, shown once. A
     /// locked disk whose password was forgotten takes it too, on the boot its
-    /// header records.
-    @16 reseal(code: string<DISK_CODE> @text, password: string<MAX_SECRET> @text)
+    /// header records. The header records `keyboard`.
+    @16 reseal(code: string<DISK_CODE> @text, password: string<MAX_SECRET> @text, keyboard: u16)
         -> (secret: string<DISK_CODE>) ! Failure;
     /// The first unlock of an account `create` made: with the `code` it
     /// answered, sets the user's own `password` and a new key, which the
@@ -191,7 +198,9 @@ protocol account = 8 @since(0) {
     /// nor an older copy of it, with the one before; if it fails to forget it,
     /// the console says so and the next boot tries again. No account's password
     /// changes. After a failure to store it, `unavailable` until the next boot.
-    @20 renew_disk(proof: string<MAX_SECRET> @text, password: string<MAX_SECRET> @text) -> () ! Failure;
+    /// The header records `keyboard`.
+    @20 renew_disk(proof: string<MAX_SECRET> @text, password: string<MAX_SECRET> @text, keyboard: u16)
+        -> () ! Failure;
     /// Makes a new recovery code for the open disk and answers it. `proof` is
     /// the disk's password or the code it has, which goes on opening it until
     /// `confirm_disk_code`. Asked again before that, it makes another.
