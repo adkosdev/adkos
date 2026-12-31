@@ -13,6 +13,7 @@ mod files;
 mod internet;
 mod launches;
 mod limits;
+mod logs;
 mod networks;
 mod sealed;
 mod surfaces;

@@ -1,0 +1,78 @@
+/// Where a program tells of its work, for whoever looks after the machine or for
+/// the person that it runs for. The log service of the base serves it, and keeps
+/// what it takes on this machine alone. A program gets it from `program`.
+/// `docs/log.md` says what does not belong here.
+///
+/// The service adds who wrote it and when, so a program neither says that nor can
+/// feign it. It never waits for this: while there is no room in the channel it drops
+/// what it would write, and tells how many in the next.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol log = 63 @since(0) {
+    const MAX_TOPIC = 64;
+    const MAX_TEXT = 1024;
+    const MAX_NAME = 48;
+    const MAX_VALUE = 160;
+    const MAX_FIELDS = 8;
+    const MAX_TRACE = 16;
+
+    /// How much it matters, as `log` and `tracing` have it. A higher number matters
+    /// less.
+    enum Level : u8 {
+        /// Something that was asked for did not work.
+        error = 0,
+        /// It went on, but somebody should look.
+        warning = 1,
+        /// What it does, now and then.
+        info = 2,
+        /// For whoever builds the program.
+        debug = 3,
+        trace = 4,
+    }
+
+    union Value {
+        @1 text: string<MAX_VALUE> @text;
+        @2 signed: i64;
+        @3 unsigned: u64;
+        @4 real: f64;
+        @5 truth: bool;
+    }
+
+    struct Field {
+        name: string<MAX_NAME> @text;
+        value: Value;
+    }
+
+    /// The work that this is a part of, also of several programs, with the ids of W3C
+    /// Trace Context. Whoever starts the work draws both at random.
+    struct Trace {
+        /// Of 16 bytes, not all 0.
+        trace: bytes<MAX_TRACE>;
+        /// The part of it, not 0.
+        span: u64;
+    }
+
+    struct Record {
+        /// When it was, in nanoseconds of the `boot` clock.
+        at: u64;
+        level: Level;
+        /// The part of the program that tells it, such as `net::dns`.
+        topic: string<MAX_TOPIC> @text;
+        text: string<MAX_TEXT> @text;
+        /// What the text speaks of, to look for. Of several with one name only the
+        /// last counts.
+        fields: vec<Field, MAX_FIELDS>;
+        trace: Trace?;
+    }
+
+    /// `dropped` is how many the program could not write since the last that it did.
+    /// It is answered at once, also if the record is more than the share of the
+    /// program and is only counted, so one that writes without end pushes out no
+    /// record of another.
+    @1 write(record: Record, dropped: u32) -> ();
+    /// Nobody asks for what matters less than `least`, so to write it is in vain. It
+    /// is told at the start and when it changes. Until it is, `info`.
+    @2 event wanted(least: Level);
+
+    lane { write }
+}

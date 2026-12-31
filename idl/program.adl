@@ -121,4 +121,7 @@ protocol program = 45 @since(0) {
     /// from the base and never from the client of `launch`, who could tell a
     /// false one. It may be asked again, as when that channel closed.
     @9 time() -> (time: handle<time>) ! Failure;
+    /// Where it tells of its work. What it wrote to a log before it closed the
+    /// channel stays there.
+    @10 log() -> (log: handle<log>) ! Failure;
 }
