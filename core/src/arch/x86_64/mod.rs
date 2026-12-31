@@ -24,6 +24,7 @@ mod processor;
 mod serial;
 mod smp;
 mod speculation;
+mod state;
 mod steal;
 mod timer;
 mod trampoline;
@@ -51,6 +52,7 @@ pub use smp::start_processors;
 pub use speculation::{
     barrier_costs, left_open as speculation_left_open, report_line as speculation, switches,
 };
+pub use state::state_left;
 pub use steal::start as start_stolen_time;
 pub use tsc::rate as counter_rate;
 pub use user::{LARGE, PAGE};
@@ -92,26 +94,12 @@ const HYGON_VENDOR: u32 = 0x6f67_7948;
 /// CPUID leaf 1, ECX: set when running under a hypervisor.
 const HYPERVISOR: u32 = 1 << 31;
 const NO_EXECUTE_ENABLE: u64 = 1 << 11;
-/// EFER.LME and EFER.LMA, which 64-bit code needs.
-const LONG_MODE_ACTIVE: u64 = 1 << 8 | 1 << 10;
-/// The code segment `sysenter` loads; 0 makes it fault.
-const SYSENTER_SEGMENT: u32 = 0x174;
 const INTERRUPT_FLAG: u64 = 1 << 9;
 const DIRECTION_FLAG: u64 = 1 << 10;
 const ALIGNMENT_FLAG: u64 = 1 << 18;
 
 const CPU_INDEX: u32 = 0xc000_0102;
 
-/// CR0.EM: x87, MMX and SSE instructions fault, since no register state
-/// of them is saved or cleared between processes.
-const EMULATE_FLOATING_POINT: u64 = 1 << 2;
-/// All of CR0: paging, its write protection and protected mode, CR0.NE (x87
-/// errors as exceptions), CR0.ET, which is always set, and no FPU.
-const CR0_KERNEL: u64 = 1 << 31 | WRITE_PROTECT | 1 << 5 | 1 << 4 | EMULATE_FLOATING_POINT | 1;
-/// DR7 with every breakpoint off.
-const NO_BREAKPOINTS: u64 = 1 << 10;
-/// CPUID leaf 1 EDX: the CPU has CR4.MCE.
-const MACHINE_CHECK: u32 = 1 << 7;
 /// CR4.PAE, which 64-bit code needs.
 const CR4_PAE: u64 = 1 << 5;
 /// CR4.MCE: a machine check raises an exception instead of shutting the CPU down.
@@ -131,7 +119,6 @@ fn init(physical_offset: u64) {
     PHYSICAL_OFFSET.store(physical_offset, Ordering::Relaxed);
     gdt::load(0);
     write_msr(CPU_INDEX, 0);
-    set_page_attributes();
     interrupts::load();
     unmap_lower_half(physical_offset);
     KERNEL_ROOT.store(root_table(), Ordering::Relaxed);
@@ -148,82 +135,16 @@ fn init(physical_offset: u64) {
     let _ = protect();
 }
 
-/// Turns `syscall` and `sysenter` off, as the kernel takes calls only through
-/// the interrupts it installs, and keeps the bits of EFER that it needs.
-fn close_fast_entries() {
-    let kept = read_msr(EFER) & (LONG_MODE_ACTIVE | NO_EXECUTE_ENABLE);
-    write_msr(EFER, kept);
-    write_msr(SYSENTER_SEGMENT, 0);
-}
-
-/// Turns on, in the images of the boot scenarios, a bit of each register that
-/// [`protect`] then clears, so that they show it does.
-fn leave_modes_on() {
-    const SYSCALL_ENABLE: u64 = 1;
-    const ALIGNMENT_MASK: u64 = 1 << 18;
-    const DEBUGGING_EXTENSIONS: u64 = 1 << 3;
-    const EXACT_BREAKPOINTS: u64 = 0b11 << 8;
-    write_msr(EFER, read_msr(EFER) | SYSCALL_ENABLE);
-    write_msr(SYSENTER_SEGMENT, u64::from(gdt::KERNEL_CODE));
-    set_modes(
-        control_register_0() | ALIGNMENT_MASK,
-        control_register_4() | DEBUGGING_EXTENSIONS,
-        NO_BREAKPOINTS | EXACT_BREAKPOINTS,
-    );
-}
-
-/// Sets CR0, CR4 and DR7.
-fn set_modes(cr0: u64, cr4: u64, dr7: u64) {
-    // SAFETY: both callers keep paging, its write protection and 64-bit mode on, ask only for features that the CPU reports or always has, and arm no breakpoint; the kernel never touches user pages through user addresses, the loader refuses 5-level paging, which could not be turned off here, no firmware hands over a CPU that still runs virtual machines, and the kernel is built without x87, MMX or SSE code and uses no global page, no PCID and none of the other features of CR4.
-    unsafe {
-        asm!("mov cr4, {}", "mov cr0, {}", "mov dr7, {}", in(reg) cr4, in(reg) cr0, in(reg) dr7, options(nomem, nostack, preserves_flags));
-    }
-}
-
-/// Sets this CPU's modes to what the kernel needs, whatever the firmware left.
+/// Sets this CPU's state to what the kernel needs, whatever the firmware left.
 /// False if this CPU cannot apply the boot processor's mitigations.
 #[must_use]
 fn protect() -> bool {
-    if cfg!(feature = "scenarios") {
-        leave_modes_on();
-    }
-    close_fast_entries();
-    let features = (__cpuid(0).eax >= 7).then(|| __cpuid_count(7, 0));
-    let wanted = features.map_or(0, |leaf| {
-        [
-            (leaf.ebx, 1 << 7, CR4_SMEP),
-            (leaf.ebx, 1 << 20, CR4_SMAP),
-            (leaf.ecx, 1 << 2, CR4_UMIP),
-        ]
-        .iter()
-        .filter(|(register, bit, _)| register & bit != 0)
-        .fold(0, |flags, (_, _, flag)| flags | flag)
-    });
-    let machine_check = if __cpuid(1).edx & MACHINE_CHECK == 0 {
-        0
-    } else {
-        CR4_MCE
-    };
-    set_modes(CR0_KERNEL, CR4_PAE | wanted | machine_check, NO_BREAKPOINTS);
+    state::set();
     speculation::apply()
 }
 
-fn control_register_0() -> u64 {
-    let cr0: u64;
-    // SAFETY: reading CR0 has no side effects.
-    unsafe { asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags)) };
-    cr0
-}
-
-fn control_register_4() -> u64 {
-    let cr4: u64;
-    // SAFETY: reading CR4 has no side effects.
-    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
-    cr4
-}
-
 pub fn protections() -> [(&'static str, bool); 4] {
-    let cr4 = control_register_4();
+    let cr4 = state::Register::Cr4.read();
     [
         ("nx", read_msr(EFER) & NO_EXECUTE_ENABLE != 0),
         ("smep", cr4 & CR4_SMEP != 0),
@@ -237,7 +158,7 @@ pub fn protections() -> [(&'static str, bool); 4] {
 /// physical window. It only reads the tables.
 fn read_only(start: u64, end: u64) -> bool {
     let first = start & !(PAGE - 1);
-    control_register_0() & WRITE_PROTECT != 0
+    state::Register::Cr0.read() & WRITE_PROTECT != 0
         && start < end
         && (first..end).step_by(PAGE as usize).all(|page| {
             read_only_frame(page)
@@ -534,12 +455,6 @@ fn map_registers(
     allocate: impl FnMut() -> Option<u64>,
 ) -> bool {
     map_device_page(virtual_address, physical, UNCACHED, allocate)
-}
-
-/// Loads [`PAGE_ATTRIBUTES`]; every CPU must, before it touches a
-/// write-combining page, so that they agree.
-pub(super) fn set_page_attributes() {
-    write_msr(PAGE_ATTRIBUTE_TABLE, PAGE_ATTRIBUTES);
 }
 
 /// Maps a page of the firmware's framebuffer write-combining, as `display`
