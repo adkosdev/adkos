@@ -68,6 +68,14 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/soak.rs::only_a_heap_that_grows_in_every_part_after_the_first_leaks`,
   `kernel/src/lib.rs::a_long_test_that_fails_says_in_which_round_and_keeps_the_log_again`,
   `scenario repeats_the_checks_without_losing_memory_in_a_long_test`.
+- A run of boots restarts the machine by itself only in test mode, only with
+  the `loop=` option and at most 5,000 times on a stick that keeps what it is
+  given, ends when a report cannot be saved and read again, and tells the TPM of
+  each restart, so that none counts towards its lockout, or ends when it cannot:
+  `kernel/src/lib.rs::a_boot_of_a_run_restarts_the_machine_only_when_selftest_asks`,
+  `kernel/src/tpm.rs::only_a_machine_without_a_table_lists_no_tpm`,
+  `libs/report/src/boots.rs::a_report_with_absurd_numbers_or_cut_short_never_adds_boots`,
+  `scenario boots_over_and_over_in_test_mode`.
 - Apart from the `no-iommu` install mode ([Install modes](install-modes.md)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its

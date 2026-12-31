@@ -387,7 +387,8 @@ hands the TPM and the event log to `selftest` instead of `users`, and
 `selftest` sends it only `GetCapability`, `PCR_Read`, `NV_ReadPublic`
 of those three indices and of the boot counter, and `NV_Read` of the ECC
 P-256 certificate and of that counter with their empty passwords, the
-commands that change nothing in it: any other command is refused before it reaches the TPM
-(`adkos_user::tpm::ReadOnly`), so a test boot never seals, unseals,
+commands that change nothing in it: any other command is refused before it
+reaches the TPM (`adkos_user::tpm::ReadOnly`), but for a last `TPM2_Shutdown`
+in a [run of boots](boot/self-test.md#a-run-of-boots), so a test boot never seals, unseals,
 extends nor clears anything, and the report never carries a PCR value or
 a key.

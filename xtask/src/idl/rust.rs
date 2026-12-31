@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use super::check::{Context, latest};
 use super::parse::{
-    Decl, Deprecation, Field, Method, Older, Position, Protocol, Scalar, Size, Type, Variant,
+    Decl, Deprecation, Field, Method, Older, Position, Protocol, Said, Scalar, Size, Type, Variant,
 };
 
 /// A number as Rust source: decimal when short, else hex in groups of four.
@@ -48,6 +48,16 @@ const SETTERS_PER_TEST: usize = 8;
 /// a test of their own, and those of the types several, to stay under clippy's
 /// hundred lines.
 const ROUND_TRIPS_PER_TEST: usize = 90;
+
+/// The docs of a field or a variant, with what serving a name asks for.
+fn said_docs(out: &mut String, own: &[String], said: Option<Said>) {
+    docs(out, own, "    /// ");
+    if said == Some(Said::Name) {
+        out.push_str(NAME_DOC);
+    }
+}
+
+const NAME_DOC: &str = "    /// A name, looked up with only the reach this channel gives: what is\n    /// outside it is refused alike, whether it is there or not.\n";
 
 fn docs(out: &mut String, docs: &[String], prefix: &str) {
     for doc in docs {
@@ -379,7 +389,7 @@ impl Writer<'_> {
         } else {
             self.out.push_str(" {\n");
             for field in fields {
-                docs(&mut self.out, &field.docs, "    /// ");
+                said_docs(&mut self.out, &field.docs, field.said);
                 self.out.push_str(&deprecated(
                     field.deprecated.as_ref(),
                     "    ",
@@ -706,7 +716,7 @@ impl Writer<'_> {
             "#[derive(Debug, Clone, Copy, PartialEq)]\n#[non_exhaustive]\npub enum {name}{params} {{"
         );
         for variant in variants {
-            docs(&mut self.out, &variant.docs, "    /// ");
+            said_docs(&mut self.out, &variant.docs, variant.said);
             self.out
                 .push_str(&deprecated(variant.deprecated.as_ref(), "    ", camel));
             let _ = writeln!(

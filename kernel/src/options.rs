@@ -18,7 +18,7 @@ pub(crate) fn take_the_rest(
         .split_whitespace()
         .filter(|option| !known.contains(option))
     {
-        if soak::minutes(option).is_some() {
+        if needs_selftest(option) {
             if mode != Mode::SelfTest {
                 writeln!(platform, "adkos: {option} needs test mode")?;
             }
@@ -34,4 +34,11 @@ pub(crate) fn take_the_rest(
         }
     }
     Ok(())
+}
+
+/// Whether `option` is one that only a `selftest` boot takes.
+fn needs_selftest(option: &str) -> bool {
+    soak::minutes(option)
+        .or_else(|| adkos_report::boots(option))
+        .is_some()
 }

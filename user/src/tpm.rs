@@ -366,8 +366,8 @@ impl Device for Tpm {
 }
 
 /// A TPM that only reads: it sends only the commands
-/// `adkos_tpm::probe::reads_only` allows, so its holder cannot change the
-/// TPM, as test mode requires.
+/// `adkos_tpm::probe::reads_only` allows and, last, the one that announces a
+/// restart, so its holder cannot change the TPM, as test mode requires.
 #[derive(Debug)]
 pub struct ReadOnly(Tpm);
 
@@ -383,6 +383,13 @@ impl ReadOnly {
             return Err("not read-only");
         }
         self.0.call(command)
+    }
+
+    /// Tells the TPM that the machine restarts, so that it does not count a
+    /// wrong guess towards its lockout.
+    pub fn shut_down(mut self) -> Result<(), Failure> {
+        let answer = self.0.call(&adkos_tpm::shutdown())?;
+        adkos_tpm::done(&answer).map_err(|_| "refused")
     }
 }
 

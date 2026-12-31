@@ -36,7 +36,7 @@ protocol sample = 0xF000_0000 @since(1) @floor(2) {
 
     union Target {
         @1 point: Point;
-        @2 name: string<MAX_NAME> @deprecated(2, raw);
+        @2 name: string<MAX_NAME> @name @deprecated(2, raw);
         @5 raw: bytes<4> @since(2);
     }
 
@@ -44,7 +44,7 @@ protocol sample = 0xF000_0000 @since(1) @floor(2) {
         @0 dot: u8;
     }
 
-    @1 list(path: string<MAX_NAME>, limit: u8) -> (entries: vec<Entry, MAX_ITEMS>) ! Failure;
+    @1 list(path: string<MAX_NAME> @name, limit: u8) -> (entries: vec<Entry, MAX_ITEMS>) ! Failure;
     @2 lend(memory: handle<memory>, spare: handle<sample>?, other: handle<echo>);
     @3 close() @deprecated(3);
     @4 aim(target: Target, shape: Shape, scale: f64, ok: bool, small: i8, mid: i16, big: i64, tiny: u16 @deprecated(3), only: bool? @since(3) @restricts) -> () @since(2) @deprecated(3, list);

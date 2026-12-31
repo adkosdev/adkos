@@ -324,6 +324,10 @@ impl Platform for Machine {
         Arch::halt()
     }
 
+    fn restart(&mut self) {
+        stop::restart()
+    }
+
     fn interrupt(
         &mut self,
         table: u64,

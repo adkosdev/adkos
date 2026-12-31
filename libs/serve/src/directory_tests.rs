@@ -436,6 +436,35 @@ fn nobody_reaches_the_tree_of_the_users_service() {
 }
 
 #[test]
+fn a_name_outside_the_channel_answers_alike_whether_it_is_there_or_not() {
+    let mut disk = Memory::new(2048);
+    let mut served = Served::new(&mut disk);
+    served.lend(2, ROOT, 256);
+    served
+        .files
+        .create("/users/ana", Made::Directory, 0)
+        .unwrap();
+    for (on, there, none) in [
+        (HOME, "../beside", "../nothing"),
+        (HOME, "/beside", "/nothing"),
+        (2, "users/ana", "users/eva"),
+        (2, "users/ana/key", "users/eva/key"),
+    ] {
+        let answers = [there, none].map(|path| {
+            (
+                served.about(on, path).map(drop),
+                served.open(on, path, NONE, READ).map(drop),
+                served.enter(on, path, READ, None).map(drop),
+                served.remove(on, path, Kind::File),
+                served.make(on, path),
+            )
+        });
+        assert_eq!(answers[0], answers[1], "{there}");
+        assert!(answers[0].0.is_err(), "{there}");
+    }
+}
+
+#[test]
 fn the_users_service_reaches_its_tree_and_nothing_beside_it() {
     let mut disk = Memory::new(2048);
     let mut served = Served::new(&mut disk);

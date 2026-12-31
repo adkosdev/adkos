@@ -663,6 +663,8 @@ pub struct ScanRequest<'a> {
     pub channels: wire::List<u16, MAX_SCANNED>,
     pub dwell: u16,
     pub ask: bool,
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Bytes<'a, MAX_NAME>,
 }
 
@@ -917,6 +919,8 @@ pub const JOIN: u32 = 10;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct JoinRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Bytes<'a, MAX_NAME>,
     pub elements: wire::Bytes<'a, MAX_ABILITIES>,
 }

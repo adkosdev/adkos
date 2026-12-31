@@ -57,3 +57,13 @@ pub fn tpm_interface(log: &str) -> Option<String> {
     let tpm = records::last::<Tpm>(log)?;
     Some(String::from(tpm.interface.name()))
 }
+
+/// Whether the kernel says in `log` that the firmware lists no TPM, rather than
+/// one that it does not hand out.
+#[must_use]
+pub fn lists_no_tpm(log: &str) -> bool {
+    let last = log
+        .lines()
+        .rfind(|line| line.starts_with("adkos: tpm interface="));
+    last == Some("adkos: tpm interface=none table=no")
+}

@@ -56,7 +56,7 @@ the machine (`core/src/stop.rs`): through the reset register of the ACPI FADT, o
 there is none or it does nothing, by a triple fault. A failure while it does
 so restarts the machine at once. The disk is left as by a power cut.
 
-In test mode the machine stays stopped and the screen shows the addresses too.
+In test mode, a [run of boots](self-test.md#a-run-of-boots) included, the machine stays stopped and the screen shows the addresses too.
 A non-maskable interrupt from outside, such as a button of some servers, that
 finds a CPU in the kernel counts as a failure. A
 machine the kernel refuses, such as one whose CPU leaves the kernel readable,
