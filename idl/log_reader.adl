@@ -14,6 +14,9 @@ protocol log_reader = 64 @since(0) {
     const MAX_FAULT = 32;
     const MAX_FRAMES = 32;
     const MAX_FILE = 128;
+    const MAX_DETAIL = 120;
+    const MAX_KEY = 64;
+    const MAX_LABEL = 128;
     const MAX_TOPIC = 64;
     const MAX_TEXT = 1024;
     const MAX_NAME = 48;
@@ -30,7 +33,7 @@ protocol log_reader = 64 @since(0) {
     }
 
     /// As in `log`.
-    enum Level : u8 { error = 0, warning = 1, info = 2, debug = 3, trace = 4 }
+    enum Level : u8 { critical = 0, error = 1, warning = 2, info = 3, debug = 4, trace = 5 }
 
     /// As in `log`.
     union Value {
@@ -53,8 +56,10 @@ protocol log_reader = 64 @since(0) {
         span: u64;
     }
 
-    /// As in `log`, but its time is that of the entry.
+    /// As in `log`.
     struct Record {
+        /// When it was, in the word of the program.
+        at: u64;
         level: Level;
         topic: string<MAX_TOPIC>;
         text: string<MAX_TEXT>;
@@ -73,19 +78,16 @@ protocol log_reader = 64 @since(0) {
         control_flow = 6,
     }
 
-    struct Nothing {}
-
-    /// Where the memory lies that a program touched and could not. Its address
-    /// itself would tell how the memory of the program is laid out.
-    union Touched {
-        /// This many bytes from address 0, less than 64 KiB: it followed a null
-        /// pointer.
-        @1 null: u32;
-        /// This many from the start of its image.
-        @2 image: u64;
-        /// This many from the top of the stack in use, less than 1 MiB either way.
-        @3 stack: i32;
-        @4 elsewhere: Nothing;
+    /// Where the memory lies that a program touched and could not. How far in would
+    /// tell what it was looking for, and its address how its memory is laid out.
+    enum Touched : u8 {
+        elsewhere = 0,
+        /// Less than 64 KiB from address 0: it followed a null pointer.
+        null = 1,
+        /// In its own image, where it may not write or run, say.
+        image = 2,
+        /// Less than 1 MiB from the end of its stack.
+        stack = 3,
     }
 
     /// How the kernel ended a program. It holds nothing of its memory nor of the
@@ -100,14 +102,17 @@ protocol log_reader = 64 @since(0) {
         image: bytes<MAX_IMAGE>;
         /// Where it was, and then who called it, the last call first, each in bytes
         /// from the start of its image. It ends where one is not in the image, and is
-        /// empty if the first is not.
+        /// empty if the first is not. The callers are read from the memory of the
+        /// program, which may have put any there.
         frames: vec<u64, MAX_FRAMES>;
         touched: Touched?;
     }
 
     /// How the kernel itself ended, which the machine tells once it starts again if
-    /// it could keep it. The entry has the `boot` and the time in which it was. It
-    /// holds no text that was made while it ran, as that could have data in it.
+    /// it could keep it. The entry has the `boot` in which it was, its `at`, and no
+    /// `time`. It holds no text that was made while it ran, as that could have data
+    /// in it. It was kept where another system started on this machine can write too,
+    /// so its texts are shown as those of a program.
     struct Panic {
         /// The `build` of the release of the base.
         release: u64;
@@ -121,6 +126,25 @@ protocol log_reader = 64 @since(0) {
         /// As in `Crash`.
         frames: vec<u64, MAX_FRAMES>;
     }
+
+    /// The program found something that its own code says can never be, in its word,
+    /// and ended.
+    struct GaveUp {
+        file: string<MAX_FILE>;
+        line: u32;
+    }
+
+    /// As in `health`.
+    enum State : u8 { starting = 0, ready = 1, degraded = 2, failing = 3 }
+
+    /// What the program told its supervisor when its state changed.
+    struct Health {
+        state: State;
+        /// In the word of the program.
+        detail: string<MAX_DETAIL>;
+    }
+
+    struct Nothing {}
 
     /// How a run ended by itself.
     struct Exit {
@@ -136,8 +160,7 @@ protocol log_reader = 64 @since(0) {
     }
 
     /// Something of a program, whose `Source` the entry has, but `panic`. A reader of an
-    /// older level is not sent what it does not know, and sees that a number is
-    /// missing.
+    /// older level is not sent the kinds that it does not know.
     union What {
         @1 said: Record;
         @2 started: Nothing;
@@ -145,6 +168,17 @@ protocol log_reader = 64 @since(0) {
         @4 crashed: Crash;
         @5 lost: Lost;
         @6 panic: Panic;
+        @7 gave_up: GaveUp;
+        @8 health: Health;
+    }
+
+    /// A program that a capsule started from a file, or a script. What it says is
+    /// not the word of that capsule.
+    struct FromFile {
+        /// The SHA-512 of the file.
+        image: bytes<MAX_IMAGE>;
+        /// As whoever started it calls it.
+        name: string<MAX_LABEL>;
     }
 
     /// Who it is of, in the word of the base.
@@ -152,26 +186,31 @@ protocol log_reader = 64 @since(0) {
         /// The capsule, or a program of the base with an `id` that starts with
         /// `adkos.`. Empty for the kernel.
         id: string<MAX_ID>;
+        /// The identifier of the key of its publisher, without which an `id` names
+        /// nobody. Absent for the base.
+        publisher: bytes<MAX_KEY>?;
         /// Its `build`, or that of the release for one of the base.
         build: u64;
         /// Another each time that a program starts, never one of before in the same
         /// `boot`.
         run: u64;
+        /// Absent for a program of the capsule itself.
+        file: FromFile?;
     }
 
     struct Entry {
-        /// One more than that of the entry before in this log. The oldest go first
-        /// when there is no more room, and none is changed.
+        /// Higher than that of the entry before in this log, and never given twice,
+        /// even if the one that had it was lost. The oldest go first when there is no
+        /// more room, and none is changed.
         number: u64;
         scope: Scope;
         /// Of 16 bytes, drawn at random each time that the machine starts.
         boot: bytes<MAX_BOOT>;
-        /// In nanoseconds of the `boot` clock, as the program says if that is not after
-        /// it was taken nor before the program started.
+        /// When the base learned of it, in nanoseconds of the `boot` clock.
         at: u64;
         /// The same in nanoseconds since 1970-01-01 in UTC, as the machine reckoned
-        /// when it wrote the entry, or absent if it had no time. Entries may go back
-        /// in it, but not in `number`.
+        /// then, or absent if it had no time. It may go back from one entry to the
+        /// next.
         time: u64?;
         source: Source;
         what: What;
@@ -179,7 +218,7 @@ protocol log_reader = 64 @since(0) {
 
     /// Which entries to tell. What is absent leaves none out.
     struct Filter {
-        /// Only of this one.
+        /// Only of this one, of whatever publisher.
         id: string<MAX_ID>? @text;
         /// Of those of `said`, only what matters as much as this or more.
         least: Level?;
@@ -190,20 +229,25 @@ protocol log_reader = 64 @since(0) {
     enum Failure : u32 {
         /// A value out of range.
         refused = 1,
-        /// There is none that way.
-        none = 2,
         /// The person's files are locked.
-        locked = 3,
+        locked = 2,
     }
 
     /// The first entry after that `number` which `filter` lets through; after 0 it is
-    /// the oldest.
-    @1 after(number: u64, filter: Filter) -> (entry: Entry) ! Failure;
-    /// The last before it. Before the highest number there is, it is the newest.
-    @2 before(number: u64, filter: Filter) -> (entry: Entry) ! Failure;
-    /// There is a new entry, whatever the filter. It is sent once after an `after` that
-    /// told `none`, until the next that does.
+    /// the oldest. The service looks at some and answers, so without an entry there may
+    /// still be one: `reached` is the last number that it looked at, from which to go
+    /// on, and there is no more if it is `newest`. What was before `oldest` is gone.
+    @1 after(number: u64, filter: Filter) -> (entry: Entry?, reached: u64, oldest: u64, newest: u64) ! Failure;
+    /// The same the other way: the last before that `number`, which is the newest for
+    /// the highest `u64`. There is no more if `reached` is `oldest`.
+    @2 before(number: u64, filter: Filter) -> (entry: Entry?, reached: u64, oldest: u64, newest: u64) ! Failure;
+    /// There is an entry after `newest`, whatever the filter. It is sent once after an
+    /// `after` that reached it without an entry, until the next that does.
     @3 event more();
+    /// Asks the programs of that `id`, or all, for what matters as little as `least`, in
+    /// place of what this channel asked before. It ends with the channel. What they
+    /// write meanwhile is kept for all who read this log.
+    @4 ask(id: string<MAX_ID>? @text, least: Level) -> () ! Failure;
 
     lane { after, before }
 }

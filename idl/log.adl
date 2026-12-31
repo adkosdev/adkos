@@ -3,8 +3,7 @@
 /// what it takes on this machine alone. A program gets it from `program`.
 /// `docs/log.md` says what does not belong here.
 ///
-/// The service adds who wrote it and when, so a program neither says that nor can
-/// feign it. It never waits for this: while there is no room in the channel it drops
+/// The service adds who wrote it and when it came, which a program cannot feign. It never waits for this: while there is no room in the channel it drops
 /// what it would write, and tells how many in the next.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
@@ -15,19 +14,22 @@ protocol log = 63 @since(0) {
     const MAX_VALUE = 160;
     const MAX_FIELDS = 8;
     const MAX_TRACE = 16;
+    const MAX_FILE = 128;
 
     /// How much it matters, as `log` and `tracing` have it. A higher number matters
     /// less.
     enum Level : u8 {
+        /// The program, or something that it is there for, cannot go on.
+        critical = 0,
         /// Something that was asked for did not work.
-        error = 0,
+        error = 1,
         /// It went on, but somebody should look.
-        warning = 1,
+        warning = 2,
         /// What it does, now and then.
-        info = 2,
+        info = 3,
         /// For whoever builds the program.
-        debug = 3,
-        trace = 4,
+        debug = 4,
+        trace = 5,
     }
 
     union Value {
@@ -44,11 +46,12 @@ protocol log = 63 @since(0) {
     }
 
     /// The work that this is a part of, also of several programs, with the ids of W3C
-    /// Trace Context. Whoever starts the work draws both at random.
+    /// Trace Context. Whoever starts the work draws both at random. One that is not as
+    /// this says is left out, and the rest of its record is kept.
     struct Trace {
         /// Of 16 bytes, not all 0.
         trace: bytes<MAX_TRACE>;
-        /// The part of it, not 0.
+        /// The part of it, not 0. The first of its 8 bytes there is the highest here.
         span: u64;
     }
 
@@ -70,9 +73,13 @@ protocol log = 63 @since(0) {
     /// program and is only counted, so one that writes without end pushes out no
     /// record of another.
     @1 write(record: Record, dropped: u32) -> ();
-    /// Nobody asks for what matters less than `least`, so to write it is in vain. It
-    /// is told at the start and when it changes. Until it is, `info`.
+    /// What matters less than `least` is not kept, so to write it is in vain. It is
+    /// `info`, or less while a reader asks for it, and is told when it changes.
     @2 event wanted(least: Level);
+    /// The program ends now, as it found something that its own code says can never
+    /// be: a `panic`. It was at that line of that source file. What it says of why, in
+    /// which there may be data, it writes as any other record or not at all.
+    @3 gave_up(file: string<MAX_FILE> @text, line: u32) -> ();
 
     lane { write }
 }

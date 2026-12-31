@@ -4,8 +4,7 @@
 //! what it takes on this machine alone. A program gets it from `program`.
 //! `docs/log.md` says what does not belong here.
 //!
-//! The service adds who wrote it and when, so a program neither says that nor can
-//! feign it. It never waits for this: while there is no room in the channel it drops
+//! The service adds who wrote it and when it came, which a program cannot feign. It never waits for this: while there is no room in the channel it drops
 //! what it would write, and tells how many in the next.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
@@ -47,13 +46,17 @@ pub const MAX_FIELDS: usize = 8;
 
 pub const MAX_TRACE: usize = 16;
 
+pub const MAX_FILE: usize = 128;
+
 /// How much it matters, as `log` and `tracing` have it. A higher number matters
 /// less.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Level {
-    /// Something that was asked for did not work.
+    /// The program, or something that it is there for, cannot go on.
     #[default]
+    Critical,
+    /// Something that was asked for did not work.
     Error,
     /// It went on, but somebody should look.
     Warning,
@@ -69,11 +72,12 @@ impl Level {
     #[must_use]
     pub const fn value(self) -> u8 {
         match self {
-            Self::Error => 0,
-            Self::Warning => 1,
-            Self::Info => 2,
-            Self::Debug => 3,
-            Self::Trace => 4,
+            Self::Critical => 0,
+            Self::Error => 1,
+            Self::Warning => 2,
+            Self::Info => 3,
+            Self::Debug => 4,
+            Self::Trace => 5,
         }
     }
 
@@ -81,11 +85,12 @@ impl Level {
     #[must_use]
     pub const fn from_value(value: u8) -> Option<Self> {
         match value {
-            0 => Some(Self::Error),
-            1 => Some(Self::Warning),
-            2 => Some(Self::Info),
-            3 => Some(Self::Debug),
-            4 => Some(Self::Trace),
+            0 => Some(Self::Critical),
+            1 => Some(Self::Error),
+            2 => Some(Self::Warning),
+            3 => Some(Self::Info),
+            4 => Some(Self::Debug),
+            5 => Some(Self::Trace),
             _ => None,
         }
     }
@@ -195,13 +200,14 @@ impl<'a> wire::Wire<'a> for Field<'a> {
 }
 
 /// The work that this is a part of, also of several programs, with the ids of W3C
-/// Trace Context. Whoever starts the work draws both at random.
+/// Trace Context. Whoever starts the work draws both at random. One that is not as
+/// this says is left out, and the rest of its record is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Trace<'a> {
     /// Of 16 bytes, not all 0.
     pub trace: wire::Bytes<'a, MAX_TRACE>,
-    /// The part of it, not 0.
+    /// The part of it, not 0. The first of its 8 bytes there is the highest here.
     pub span: u64,
 }
 
@@ -370,8 +376,8 @@ pub struct WriteResponse;
 
 wire::empty!(WriteResponse);
 
-/// Nobody asks for what matters less than `least`, so to write it is in vain. It
-/// is told at the start and when it changes. Until it is, `info`.
+/// What matters less than `least` is not kept, so to write it is in vain. It is
+/// `info`, or less while a reader asks for it, and is told when it changes.
 pub const WANTED: u32 = 2;
 
 /// The event of [`WANTED`].
@@ -403,6 +409,57 @@ impl wire::Wire<'_> for WantedEvent {
     }
 }
 
+/// The program ends now, as it found something that its own code says can never
+/// be: a `panic`. It was at that line of that source file. What it says of why, in
+/// which there may be data, it writes as any other record or not at all.
+pub const GAVE_UP: u32 = 3;
+
+/// The request of [`GAVE_UP`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct GaveUpRequest<'a> {
+    pub file: wire::Text<'a, MAX_FILE>,
+    pub line: u32,
+}
+
+impl<'a> GaveUpRequest<'a> {
+    /// Sets `file`.
+    #[must_use]
+    pub const fn with_file(mut self, file: wire::Text<'a, MAX_FILE>) -> Self {
+        self.file = file;
+        self
+    }
+
+    /// Sets `line`.
+    #[must_use]
+    pub const fn with_line(mut self, line: u32) -> Self {
+        self.line = line;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for GaveUpRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.file, encoder)?;
+        wire::Wire::encode(&self.line, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            file: wire::Wire::decode(decoder)?,
+            line: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`GAVE_UP`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct GaveUpResponse;
+
+wire::empty!(GaveUpResponse);
+
 pub const LANE: [u32; 1] = [WRITE];
 
 /// Whether calls with this ordinal may travel on the lane.
@@ -416,6 +473,7 @@ pub const fn on_lane(method: u32) -> bool {
 #[non_exhaustive]
 pub enum Request<'a> {
     Write(WriteRequest<'a>),
+    GaveUp(GaveUpRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -424,6 +482,7 @@ impl<'a> Request<'a> {
     pub const fn method(&self) -> u32 {
         match self {
             Self::Write(_) => WRITE,
+            Self::GaveUp(_) => GAVE_UP,
         }
     }
 
@@ -439,6 +498,7 @@ impl<'a> Request<'a> {
         }
         match header.method {
             WRITE => wire::decode(body, handles, level).map(Self::Write),
+            GAVE_UP => wire::decode(body, handles, level).map(Self::GaveUp),
             _ => Err(wire::Error::Method),
         }
     }
@@ -459,6 +519,7 @@ impl<'a> Request<'a> {
         };
         match self {
             Self::Write(body) => wire::message(header, body, level, bytes, handles),
+            Self::GaveUp(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -480,6 +541,9 @@ pub fn reply_again(
         WRITE => {
             wire::arbitrary::reply_again::<WriteResponse>(header, body, handles, level, bytes, sent)
         }
+        GAVE_UP => wire::arbitrary::reply_again::<GaveUpResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -557,6 +621,7 @@ mod tests {
     #[test]
     fn every_value_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
+            round_trip!(Level::Critical, level);
             round_trip!(Level::Error, level);
             round_trip!(Level::Warning, level);
             round_trip!(Level::Info, level);
@@ -573,14 +638,16 @@ mod tests {
             round_trip!(WriteRequest::default(), level);
             round_trip!(WriteResponse, level);
             round_trip!(WantedEvent::default(), level);
+            round_trip!(GaveUpRequest::default(), level);
+            round_trip!(GaveUpResponse, level);
         }
     }
 
     #[test]
     fn what_a_level_lacks_is_refused_there() {
-        assert_eq!(Level::from_value(5), None);
+        assert_eq!(Level::from_value(6), None);
         assert_eq!(
-            wire::decode::<Level>(&5_u8.to_le_bytes(), &[], LATEST),
+            wire::decode::<Level>(&6_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
         assert_eq!(
@@ -591,7 +658,10 @@ mod tests {
 
     #[test]
     fn every_request_decodes_by_its_ordinal() {
-        let messages = [Request::Write(WriteRequest::default())];
+        let messages = [
+            Request::Write(WriteRequest::default()),
+            Request::GaveUp(GaveUpRequest::default()),
+        ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
             let mut handles = [0; wire::MAX_HANDLES];
@@ -689,6 +759,12 @@ mod tests {
             WantedEvent::default().with_least(<Level>::default()),
             WantedEvent::default()
         );
+        assert_eq!(
+            GaveUpRequest::default()
+                .with_file(<wire::Text<'_, MAX_FILE>>::default())
+                .with_line(<u32>::default()),
+            GaveUpRequest::default()
+        );
     }
 }
 
@@ -706,5 +782,11 @@ mod proofs {
     #[kani::unwind(34)]
     fn wanted_event() {
         wire::decodes_back!(WantedEvent, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn gave_up_response() {
+        wire::decodes_back!(GaveUpResponse, 32);
     }
 }

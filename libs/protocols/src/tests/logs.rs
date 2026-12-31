@@ -60,12 +60,14 @@ fn what_a_program_writes_is_bounded() {
         |body| within::<log::Field<'_>>(&[], body, &[5, 0, 0, 0, 1], &mut Vec::new());
     let value: Decode = |body| within::<log::Value<'_>>(&[1, 0, 0, 0], body, &[], &mut Vec::new());
     let trace: Decode = |body| decode_as::<log::Trace<'_>>(body);
+    let gave_up: Decode = |body| decode_as::<log::GaveUpRequest<'_>>(body);
     check_all(&[
         (record, log::MAX_TOPIC, 64, field(9, 1, 9)),
         (record, log::MAX_TEXT, 1024, field(13, 1, 5)),
         (name, log::MAX_NAME, 48, field(0, 1, 0)),
         (value, log::MAX_VALUE, 160, field(0, 1, 0)),
         (trace, log::MAX_TRACE, 16, field(0, 1, 8)),
+        (gave_up, log::MAX_FILE, 128, field(0, 1, 4)),
     ]);
     check_fields(log::MAX_FIELDS, 17, record);
 }
@@ -79,18 +81,20 @@ fn what_is_read_of_a_program_is_bounded() {
         |body| within::<log_reader::Value<'_>>(&[1, 0, 0, 0], body, &[], &mut Vec::new());
     let trace: Decode = |body| decode_as::<log_reader::Trace<'_>>(body);
     check_all(&[
-        (record, log_reader::MAX_TOPIC, 64, field(1, 1, 9)),
-        (record, log_reader::MAX_TEXT, 1024, field(5, 1, 5)),
+        (record, log_reader::MAX_TOPIC, 64, field(9, 1, 9)),
+        (record, log_reader::MAX_TEXT, 1024, field(13, 1, 5)),
         (name, log_reader::MAX_NAME, 48, field(0, 1, 0)),
         (value, log_reader::MAX_VALUE, 160, field(0, 1, 0)),
         (trace, log_reader::MAX_TRACE, 16, field(0, 1, 8)),
     ]);
-    check_fields(log_reader::MAX_FIELDS, 9, record);
+    check_fields(log_reader::MAX_FIELDS, 17, record);
 }
 
 #[test]
 fn what_is_read_of_a_failure_is_bounded() {
     let crash: Decode = |body| decode_as::<log_reader::Crash<'_>>(body);
+    let gave_up: Decode = |body| decode_as::<log_reader::GaveUp<'_>>(body);
+    let health: Decode = |body| decode_as::<log_reader::Health<'_>>(body);
     let panic: Decode = |body| decode_as::<log_reader::Panic<'_>>(body);
     check_all(&[
         (crash, log_reader::MAX_FAULT, 32, field(4, 1, 17)),
@@ -100,20 +104,30 @@ fn what_is_read_of_a_failure_is_bounded() {
         (panic, log_reader::MAX_FILE, 128, field(12, 1, 12)),
         (panic, log_reader::MAX_FAULT, 32, field(20, 1, 4)),
         (panic, log_reader::MAX_FRAMES, 32, field(24, 8, 0)),
+        (gave_up, log_reader::MAX_FILE, 128, field(0, 1, 4)),
+        (health, log_reader::MAX_DETAIL, 120, field(1, 1, 0)),
     ]);
 }
 
 #[test]
 fn who_wrote_an_entry_and_when_is_bounded() {
     let source: Decode = |body| decode_as::<log_reader::Source<'_>>(body);
+    let publisher: Decode = |body| {
+        let before = [0, 0, 0, 0, 1];
+        within::<log_reader::Source<'_>>(&before, body, &[], &mut Vec::new())
+    };
+    let file: Decode = |body| decode_as::<log_reader::FromFile<'_>>(body);
     let entry: Decode =
         |body| within::<log_reader::Entry<'_>>(&[], body, &[2, 0, 0, 0], &mut Vec::new());
     let id: Decode = |body| within::<log_reader::Filter<'_>>(&[1], body, &[], &mut Vec::new());
     let boot: Decode =
         |body| within::<log_reader::Filter<'_>>(&[0, 0, 1], body, &[], &mut Vec::new());
     check_all(&[
-        (source, log_reader::MAX_ID, 96, field(0, 1, 16)),
-        (entry, log_reader::MAX_BOOT, 16, field(9, 1, 29)),
+        (source, log_reader::MAX_ID, 96, field(0, 1, 18)),
+        (publisher, log_reader::MAX_KEY, 64, field(0, 1, 17)),
+        (file, log_reader::MAX_IMAGE, 64, field(0, 1, 4)),
+        (file, log_reader::MAX_LABEL, 128, field(4, 1, 0)),
+        (entry, log_reader::MAX_BOOT, 16, field(9, 1, 31)),
         (id, log_reader::MAX_ID, 96, field(0, 1, 2)),
         (boot, log_reader::MAX_BOOT, 16, field(0, 1, 0)),
     ]);

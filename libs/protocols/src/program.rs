@@ -900,7 +900,7 @@ impl wire::Wire<'_> for TimeResponse {
 }
 
 /// Where it tells of its work. What it wrote to a log before it closed the
-/// channel stays there.
+/// channel stays there. It may be asked again, as when that channel closed.
 ///
 /// Fails with [`Failure`].
 pub const LOG: u32 = 10;

@@ -46,6 +46,12 @@ pub const MAX_FRAMES: usize = 32;
 
 pub const MAX_FILE: usize = 128;
 
+pub const MAX_DETAIL: usize = 120;
+
+pub const MAX_KEY: usize = 64;
+
+pub const MAX_LABEL: usize = 128;
+
 pub const MAX_TOPIC: usize = 64;
 
 pub const MAX_TEXT: usize = 1024;
@@ -106,6 +112,7 @@ impl wire::Wire<'_> for Scope {
 #[non_exhaustive]
 pub enum Level {
     #[default]
+    Critical,
     Error,
     Warning,
     Info,
@@ -118,11 +125,12 @@ impl Level {
     #[must_use]
     pub const fn value(self) -> u8 {
         match self {
-            Self::Error => 0,
-            Self::Warning => 1,
-            Self::Info => 2,
-            Self::Debug => 3,
-            Self::Trace => 4,
+            Self::Critical => 0,
+            Self::Error => 1,
+            Self::Warning => 2,
+            Self::Info => 3,
+            Self::Debug => 4,
+            Self::Trace => 5,
         }
     }
 
@@ -130,11 +138,12 @@ impl Level {
     #[must_use]
     pub const fn from_value(value: u8) -> Option<Self> {
         match value {
-            0 => Some(Self::Error),
-            1 => Some(Self::Warning),
-            2 => Some(Self::Info),
-            3 => Some(Self::Debug),
-            4 => Some(Self::Trace),
+            0 => Some(Self::Critical),
+            1 => Some(Self::Error),
+            2 => Some(Self::Warning),
+            3 => Some(Self::Info),
+            4 => Some(Self::Debug),
+            5 => Some(Self::Trace),
             _ => None,
         }
     }
@@ -284,10 +293,12 @@ impl<'a> wire::Wire<'a> for Trace<'a> {
     }
 }
 
-/// As in `log`, but its time is that of the entry.
+/// As in `log`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Record<'a> {
+    /// When it was, in the word of the program.
+    pub at: u64,
     pub level: Level,
     pub topic: wire::Text<'a, MAX_TOPIC>,
     pub text: wire::Text<'a, MAX_TEXT>,
@@ -296,6 +307,13 @@ pub struct Record<'a> {
 }
 
 impl<'a> Record<'a> {
+    /// Sets `at`.
+    #[must_use]
+    pub const fn with_at(mut self, at: u64) -> Self {
+        self.at = at;
+        self
+    }
+
     /// Sets `level`.
     #[must_use]
     pub const fn with_level(mut self, level: Level) -> Self {
@@ -334,6 +352,7 @@ impl<'a> Record<'a> {
 
 impl<'a> wire::Wire<'a> for Record<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.at, encoder)?;
         wire::Wire::encode(&self.level, encoder)?;
         wire::Wire::encode(&self.topic, encoder)?;
         wire::Wire::encode(&self.text, encoder)?;
@@ -344,6 +363,7 @@ impl<'a> wire::Wire<'a> for Record<'a> {
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
+            at: wire::Wire::decode(decoder)?,
             level: wire::Wire::decode(decoder)?,
             topic: wire::Wire::decode(decoder)?,
             text: wire::Wire::decode(decoder)?,
@@ -409,63 +429,54 @@ impl wire::Wire<'_> for Cause {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct Nothing;
-
-wire::empty!(Nothing);
-
-/// Where the memory lies that a program touched and could not. Its address
-/// itself would tell how the memory of the program is laid out.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Where the memory lies that a program touched and could not. How far in would
+/// tell what it was looking for, and its address how its memory is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Touched {
-    /// This many bytes from address 0, less than 64 KiB: it followed a null
-    /// pointer.
-    Null(u32),
-    /// This many from the start of its image.
-    Image(u64),
-    /// This many from the top of the stack in use, less than 1 MiB either way.
-    Stack(i32),
-    Elsewhere(Nothing),
+    #[default]
+    Elsewhere,
+    /// Less than 64 KiB from address 0: it followed a null pointer.
+    Null,
+    /// In its own image, where it may not write or run, say.
+    Image,
+    /// Less than 1 MiB from the end of its stack.
+    Stack,
 }
 
-impl Default for Touched {
-    fn default() -> Self {
-        Self::Null(<u32>::default())
+impl Touched {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::Elsewhere => 0,
+            Self::Null => 1,
+            Self::Image => 2,
+            Self::Stack => 3,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Elsewhere),
+            1 => Some(Self::Null),
+            2 => Some(Self::Image),
+            3 => Some(Self::Stack),
+            _ => None,
+        }
     }
 }
 
 impl wire::Wire<'_> for Touched {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        match self {
-            Self::Null(value) => {
-                encoder.u32(1)?;
-                wire::Wire::encode(value, encoder)
-            }
-            Self::Image(value) => {
-                encoder.u32(2)?;
-                wire::Wire::encode(value, encoder)
-            }
-            Self::Stack(value) => {
-                encoder.u32(3)?;
-                wire::Wire::encode(value, encoder)
-            }
-            Self::Elsewhere(value) => {
-                encoder.u32(4)?;
-                wire::Wire::encode(value, encoder)
-            }
-        }
+        wire::Wire::encode(&self.value(), encoder)
     }
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        match decoder.u32()? {
-            1 => wire::Wire::decode(decoder).map(Self::Null),
-            2 => wire::Wire::decode(decoder).map(Self::Image),
-            3 => wire::Wire::decode(decoder).map(Self::Stack),
-            4 => wire::Wire::decode(decoder).map(Self::Elsewhere),
-            _ => Err(wire::Error::Tag),
-        }
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
     }
 }
 
@@ -483,7 +494,8 @@ pub struct Crash<'a> {
     pub image: wire::Bytes<'a, MAX_IMAGE>,
     /// Where it was, and then who called it, the last call first, each in bytes
     /// from the start of its image. It ends where one is not in the image, and is
-    /// empty if the first is not.
+    /// empty if the first is not. The callers are read from the memory of the
+    /// program, which may have put any there.
     pub frames: wire::List<u64, MAX_FRAMES>,
     pub touched: Option<Touched>,
 }
@@ -556,8 +568,10 @@ impl<'a> wire::Wire<'a> for Crash<'a> {
 }
 
 /// How the kernel itself ended, which the machine tells once it starts again if
-/// it could keep it. The entry has the `boot` and the time in which it was. It
-/// holds no text that was made while it ran, as that could have data in it.
+/// it could keep it. The entry has the `boot` in which it was, its `at`, and no
+/// `time`. It holds no text that was made while it ran, as that could have data
+/// in it. It was kept where another system started on this machine can write too,
+/// so its texts are shown as those of a program.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Panic<'a> {
@@ -641,6 +655,139 @@ impl<'a> wire::Wire<'a> for Panic<'a> {
     }
 }
 
+/// The program found something that its own code says can never be, in its word,
+/// and ended.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct GaveUp<'a> {
+    pub file: wire::Text<'a, MAX_FILE>,
+    pub line: u32,
+}
+
+impl<'a> GaveUp<'a> {
+    /// Sets `file`.
+    #[must_use]
+    pub const fn with_file(mut self, file: wire::Text<'a, MAX_FILE>) -> Self {
+        self.file = file;
+        self
+    }
+
+    /// Sets `line`.
+    #[must_use]
+    pub const fn with_line(mut self, line: u32) -> Self {
+        self.line = line;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for GaveUp<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.file, encoder)?;
+        wire::Wire::encode(&self.line, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            file: wire::Wire::decode(decoder)?,
+            line: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// As in `health`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum State {
+    #[default]
+    Starting,
+    Ready,
+    Degraded,
+    Failing,
+}
+
+impl State {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::Starting => 0,
+            Self::Ready => 1,
+            Self::Degraded => 2,
+            Self::Failing => 3,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Starting),
+            1 => Some(Self::Ready),
+            2 => Some(Self::Degraded),
+            3 => Some(Self::Failing),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for State {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+/// What the program told its supervisor when its state changed.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Health<'a> {
+    pub state: State,
+    /// In the word of the program.
+    pub detail: wire::Text<'a, MAX_DETAIL>,
+}
+
+impl<'a> Health<'a> {
+    /// Sets `state`.
+    #[must_use]
+    pub const fn with_state(mut self, state: State) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// Sets `detail`.
+    #[must_use]
+    pub const fn with_detail(mut self, detail: wire::Text<'a, MAX_DETAIL>) -> Self {
+        self.detail = detail;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Health<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.state, encoder)?;
+        wire::Wire::encode(&self.detail, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            state: wire::Wire::decode(decoder)?,
+            detail: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Nothing;
+
+wire::empty!(Nothing);
+
 /// How a run ended by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -712,8 +859,7 @@ impl wire::Wire<'_> for Lost {
 }
 
 /// Something of a program, whose `Source` the entry has, but `panic`. A reader of an
-/// older level is not sent what it does not know, and sees that a number is
-/// missing.
+/// older level is not sent the kinds that it does not know.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum What<'a> {
@@ -723,6 +869,8 @@ pub enum What<'a> {
     Crashed(Crash<'a>),
     Lost(Lost),
     Panic(Panic<'a>),
+    GaveUp(GaveUp<'a>),
+    Health(Health<'a>),
 }
 
 impl<'a> Default for What<'a> {
@@ -758,6 +906,14 @@ impl<'a> wire::Wire<'a> for What<'a> {
                 encoder.u32(6)?;
                 wire::Wire::encode(value, encoder)
             }
+            Self::GaveUp(value) => {
+                encoder.u32(7)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::Health(value) => {
+                encoder.u32(8)?;
+                wire::Wire::encode(value, encoder)
+            }
         }
     }
 
@@ -769,8 +925,52 @@ impl<'a> wire::Wire<'a> for What<'a> {
             4 => wire::Wire::decode(decoder).map(Self::Crashed),
             5 => wire::Wire::decode(decoder).map(Self::Lost),
             6 => wire::Wire::decode(decoder).map(Self::Panic),
+            7 => wire::Wire::decode(decoder).map(Self::GaveUp),
+            8 => wire::Wire::decode(decoder).map(Self::Health),
             _ => Err(wire::Error::Tag),
         }
+    }
+}
+
+/// A program that a capsule started from a file, or a script. What it says is
+/// not the word of that capsule.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct FromFile<'a> {
+    /// The SHA-512 of the file.
+    pub image: wire::Bytes<'a, MAX_IMAGE>,
+    /// As whoever started it calls it.
+    pub name: wire::Text<'a, MAX_LABEL>,
+}
+
+impl<'a> FromFile<'a> {
+    /// Sets `image`.
+    #[must_use]
+    pub const fn with_image(mut self, image: wire::Bytes<'a, MAX_IMAGE>) -> Self {
+        self.image = image;
+        self
+    }
+
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_LABEL>) -> Self {
+        self.name = name;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for FromFile<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.image, encoder)?;
+        wire::Wire::encode(&self.name, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            image: wire::Wire::decode(decoder)?,
+            name: wire::Wire::decode(decoder)?,
+        })
     }
 }
 
@@ -781,11 +981,16 @@ pub struct Source<'a> {
     /// The capsule, or a program of the base with an `id` that starts with
     /// `adkos.`. Empty for the kernel.
     pub id: wire::Text<'a, MAX_ID>,
+    /// The identifier of the key of its publisher, without which an `id` names
+    /// nobody. Absent for the base.
+    pub publisher: Option<wire::Bytes<'a, MAX_KEY>>,
     /// Its `build`, or that of the release for one of the base.
     pub build: u64,
     /// Another each time that a program starts, never one of before in the same
     /// `boot`.
     pub run: u64,
+    /// Absent for a program of the capsule itself.
+    pub file: Option<FromFile<'a>>,
 }
 
 impl<'a> Source<'a> {
@@ -793,6 +998,13 @@ impl<'a> Source<'a> {
     #[must_use]
     pub const fn with_id(mut self, id: wire::Text<'a, MAX_ID>) -> Self {
         self.id = id;
+        self
+    }
+
+    /// Sets `publisher`.
+    #[must_use]
+    pub const fn with_publisher(mut self, publisher: Option<wire::Bytes<'a, MAX_KEY>>) -> Self {
+        self.publisher = publisher;
         self
     }
 
@@ -809,21 +1021,32 @@ impl<'a> Source<'a> {
         self.run = run;
         self
     }
+
+    /// Sets `file`.
+    #[must_use]
+    pub const fn with_file(mut self, file: Option<FromFile<'a>>) -> Self {
+        self.file = file;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Source<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.id, encoder)?;
+        wire::Wire::encode(&self.publisher, encoder)?;
         wire::Wire::encode(&self.build, encoder)?;
         wire::Wire::encode(&self.run, encoder)?;
+        wire::Wire::encode(&self.file, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             id: wire::Wire::decode(decoder)?,
+            publisher: wire::Wire::decode(decoder)?,
             build: wire::Wire::decode(decoder)?,
             run: wire::Wire::decode(decoder)?,
+            file: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -831,18 +1054,18 @@ impl<'a> wire::Wire<'a> for Source<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Entry<'a> {
-    /// One more than that of the entry before in this log. The oldest go first
-    /// when there is no more room, and none is changed.
+    /// Higher than that of the entry before in this log, and never given twice,
+    /// even if the one that had it was lost. The oldest go first when there is no
+    /// more room, and none is changed.
     pub number: u64,
     pub scope: Scope,
     /// Of 16 bytes, drawn at random each time that the machine starts.
     pub boot: wire::Bytes<'a, MAX_BOOT>,
-    /// In nanoseconds of the `boot` clock, as the program says if that is not after
-    /// it was taken nor before the program started.
+    /// When the base learned of it, in nanoseconds of the `boot` clock.
     pub at: u64,
     /// The same in nanoseconds since 1970-01-01 in UTC, as the machine reckoned
-    /// when it wrote the entry, or absent if it had no time. Entries may go back
-    /// in it, but not in `number`.
+    /// then, or absent if it had no time. It may go back from one entry to the
+    /// next.
     pub time: Option<u64>,
     pub source: Source<'a>,
     pub what: What<'a>,
@@ -928,7 +1151,7 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Filter<'a> {
-    /// Only of this one.
+    /// Only of this one, of whatever publisher.
     pub id: Option<wire::Text<'a, MAX_ID>>,
     /// Of those of `said`, only what matters as much as this or more.
     pub least: Option<Level>,
@@ -982,8 +1205,6 @@ pub enum Failure {
     /// A value out of range.
     #[default]
     Refused,
-    /// There is none that way.
-    None,
     /// The person's files are locked.
     Locked,
 }
@@ -994,8 +1215,7 @@ impl Failure {
     pub const fn value(self) -> u32 {
         match self {
             Self::Refused => 1,
-            Self::None => 2,
-            Self::Locked => 3,
+            Self::Locked => 2,
         }
     }
 
@@ -1004,8 +1224,7 @@ impl Failure {
     pub const fn from_value(value: u32) -> Option<Self> {
         match value {
             1 => Some(Self::Refused),
-            2 => Some(Self::None),
-            3 => Some(Self::Locked),
+            2 => Some(Self::Locked),
             _ => None,
         }
     }
@@ -1023,7 +1242,9 @@ impl wire::Wire<'_> for Failure {
 }
 
 /// The first entry after that `number` which `filter` lets through; after 0 it is
-/// the oldest.
+/// the oldest. The service looks at some and answers, so without an entry there may
+/// still be one: `reached` is the last number that it looked at, from which to go
+/// on, and there is no more if it is `newest`. What was before `oldest` is gone.
 ///
 /// Fails with [`Failure`].
 pub const AFTER: u32 = 1;
@@ -1071,14 +1292,38 @@ impl<'a> wire::Wire<'a> for AfterRequest<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct AfterResponse<'a> {
-    pub entry: Entry<'a>,
+    pub entry: Option<Entry<'a>>,
+    pub reached: u64,
+    pub oldest: u64,
+    pub newest: u64,
 }
 
 impl<'a> AfterResponse<'a> {
     /// Sets `entry`.
     #[must_use]
-    pub const fn with_entry(mut self, entry: Entry<'a>) -> Self {
+    pub const fn with_entry(mut self, entry: Option<Entry<'a>>) -> Self {
         self.entry = entry;
+        self
+    }
+
+    /// Sets `reached`.
+    #[must_use]
+    pub const fn with_reached(mut self, reached: u64) -> Self {
+        self.reached = reached;
+        self
+    }
+
+    /// Sets `oldest`.
+    #[must_use]
+    pub const fn with_oldest(mut self, oldest: u64) -> Self {
+        self.oldest = oldest;
+        self
+    }
+
+    /// Sets `newest`.
+    #[must_use]
+    pub const fn with_newest(mut self, newest: u64) -> Self {
+        self.newest = newest;
         self
     }
 }
@@ -1086,17 +1331,24 @@ impl<'a> AfterResponse<'a> {
 impl<'a> wire::Wire<'a> for AfterResponse<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.entry, encoder)?;
+        wire::Wire::encode(&self.reached, encoder)?;
+        wire::Wire::encode(&self.oldest, encoder)?;
+        wire::Wire::encode(&self.newest, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             entry: wire::Wire::decode(decoder)?,
+            reached: wire::Wire::decode(decoder)?,
+            oldest: wire::Wire::decode(decoder)?,
+            newest: wire::Wire::decode(decoder)?,
         })
     }
 }
 
-/// The last before it. Before the highest number there is, it is the newest.
+/// The same the other way: the last before that `number`, which is the newest for
+/// the highest `u64`. There is no more if `reached` is `oldest`.
 ///
 /// Fails with [`Failure`].
 pub const BEFORE: u32 = 2;
@@ -1144,14 +1396,38 @@ impl<'a> wire::Wire<'a> for BeforeRequest<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct BeforeResponse<'a> {
-    pub entry: Entry<'a>,
+    pub entry: Option<Entry<'a>>,
+    pub reached: u64,
+    pub oldest: u64,
+    pub newest: u64,
 }
 
 impl<'a> BeforeResponse<'a> {
     /// Sets `entry`.
     #[must_use]
-    pub const fn with_entry(mut self, entry: Entry<'a>) -> Self {
+    pub const fn with_entry(mut self, entry: Option<Entry<'a>>) -> Self {
         self.entry = entry;
+        self
+    }
+
+    /// Sets `reached`.
+    #[must_use]
+    pub const fn with_reached(mut self, reached: u64) -> Self {
+        self.reached = reached;
+        self
+    }
+
+    /// Sets `oldest`.
+    #[must_use]
+    pub const fn with_oldest(mut self, oldest: u64) -> Self {
+        self.oldest = oldest;
+        self
+    }
+
+    /// Sets `newest`.
+    #[must_use]
+    pub const fn with_newest(mut self, newest: u64) -> Self {
+        self.newest = newest;
         self
     }
 }
@@ -1159,18 +1435,24 @@ impl<'a> BeforeResponse<'a> {
 impl<'a> wire::Wire<'a> for BeforeResponse<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.entry, encoder)?;
+        wire::Wire::encode(&self.reached, encoder)?;
+        wire::Wire::encode(&self.oldest, encoder)?;
+        wire::Wire::encode(&self.newest, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             entry: wire::Wire::decode(decoder)?,
+            reached: wire::Wire::decode(decoder)?,
+            oldest: wire::Wire::decode(decoder)?,
+            newest: wire::Wire::decode(decoder)?,
         })
     }
 }
 
-/// There is a new entry, whatever the filter. It is sent once after an `after` that
-/// told `none`, until the next that does.
+/// There is an entry after `newest`, whatever the filter. It is sent once after an
+/// `after` that reached it without an entry, until the next that does.
 pub const MORE: u32 = 3;
 
 /// The event of [`MORE`].
@@ -1179,6 +1461,59 @@ pub const MORE: u32 = 3;
 pub struct MoreEvent;
 
 wire::empty!(MoreEvent);
+
+/// Asks the programs of that `id`, or all, for what matters as little as `least`, in
+/// place of what this channel asked before. It ends with the channel. What they
+/// write meanwhile is kept for all who read this log.
+///
+/// Fails with [`Failure`].
+pub const ASK: u32 = 4;
+
+/// The request of [`ASK`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AskRequest<'a> {
+    pub id: Option<wire::Text<'a, MAX_ID>>,
+    pub least: Level,
+}
+
+impl<'a> AskRequest<'a> {
+    /// Sets `id`.
+    #[must_use]
+    pub const fn with_id(mut self, id: Option<wire::Text<'a, MAX_ID>>) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets `least`.
+    #[must_use]
+    pub const fn with_least(mut self, least: Level) -> Self {
+        self.least = least;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for AskRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.id, encoder)?;
+        wire::Wire::encode(&self.least, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            id: wire::Wire::decode(decoder)?,
+            least: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`ASK`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AskResponse;
+
+wire::empty!(AskResponse);
 
 pub const LANE: [u32; 2] = [AFTER, BEFORE];
 
@@ -1194,6 +1529,7 @@ pub const fn on_lane(method: u32) -> bool {
 pub enum Request<'a> {
     After(AfterRequest<'a>),
     Before(BeforeRequest<'a>),
+    Ask(AskRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -1203,6 +1539,7 @@ impl<'a> Request<'a> {
         match self {
             Self::After(_) => AFTER,
             Self::Before(_) => BEFORE,
+            Self::Ask(_) => ASK,
         }
     }
 
@@ -1219,6 +1556,7 @@ impl<'a> Request<'a> {
         match header.method {
             AFTER => wire::decode(body, handles, level).map(Self::After),
             BEFORE => wire::decode(body, handles, level).map(Self::Before),
+            ASK => wire::decode(body, handles, level).map(Self::Ask),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1240,6 +1578,7 @@ impl<'a> Request<'a> {
         match self {
             Self::After(body) => wire::message(header, body, level, bytes, handles),
             Self::Before(body) => wire::message(header, body, level, bytes, handles),
+            Self::Ask(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1264,6 +1603,9 @@ pub fn reply_again(
         BEFORE => wire::arbitrary::reply_again::<BeforeResponse>(
             header, body, handles, level, bytes, sent,
         ),
+        ASK => {
+            wire::arbitrary::reply_again::<AskResponse>(header, body, handles, level, bytes, sent)
+        }
         _ => None,
     }
 }
@@ -1343,6 +1685,7 @@ mod tests {
         for level in [SINCE, LATEST] {
             round_trip!(Scope::Machine, level);
             round_trip!(Scope::Person, level);
+            round_trip!(Level::Critical, level);
             round_trip!(Level::Error, level);
             round_trip!(Level::Warning, level);
             round_trip!(Level::Info, level);
@@ -1363,13 +1706,19 @@ mod tests {
             round_trip!(Cause::Instruction, level);
             round_trip!(Cause::Arithmetic, level);
             round_trip!(Cause::ControlFlow, level);
-            round_trip!(Nothing, level);
-            round_trip!(Touched::Null(<u32>::default()), level);
-            round_trip!(Touched::Image(<u64>::default()), level);
-            round_trip!(Touched::Stack(<i32>::default()), level);
-            round_trip!(Touched::Elsewhere(<Nothing>::default()), level);
+            round_trip!(Touched::Elsewhere, level);
+            round_trip!(Touched::Null, level);
+            round_trip!(Touched::Image, level);
+            round_trip!(Touched::Stack, level);
             round_trip!(Crash::default(), level);
             round_trip!(Panic::default(), level);
+            round_trip!(GaveUp::default(), level);
+            round_trip!(State::Starting, level);
+            round_trip!(State::Ready, level);
+            round_trip!(State::Degraded, level);
+            round_trip!(State::Failing, level);
+            round_trip!(Health::default(), level);
+            round_trip!(Nothing, level);
             round_trip!(Exit::default(), level);
             round_trip!(Lost::default(), level);
             round_trip!(What::Said(<Record<'_>>::default()), level);
@@ -1378,17 +1727,21 @@ mod tests {
             round_trip!(What::Crashed(<Crash<'_>>::default()), level);
             round_trip!(What::Lost(<Lost>::default()), level);
             round_trip!(What::Panic(<Panic<'_>>::default()), level);
+            round_trip!(What::GaveUp(<GaveUp<'_>>::default()), level);
+            round_trip!(What::Health(<Health<'_>>::default()), level);
+            round_trip!(FromFile::default(), level);
             round_trip!(Source::default(), level);
             round_trip!(Entry::default(), level);
             round_trip!(Filter::default(), level);
             round_trip!(Failure::Refused, level);
-            round_trip!(Failure::None, level);
             round_trip!(Failure::Locked, level);
             round_trip!(AfterRequest::default(), level);
             round_trip!(AfterResponse::default(), level);
             round_trip!(BeforeRequest::default(), level);
             round_trip!(BeforeResponse::default(), level);
             round_trip!(MoreEvent, level);
+            round_trip!(AskRequest::default(), level);
+            round_trip!(AskResponse, level);
         }
     }
 
@@ -1399,9 +1752,9 @@ mod tests {
             wire::decode::<Scope>(&2_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
-        assert_eq!(Level::from_value(5), None);
+        assert_eq!(Level::from_value(6), None);
         assert_eq!(
-            wire::decode::<Level>(&5_u8.to_le_bytes(), &[], LATEST),
+            wire::decode::<Level>(&6_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
         assert_eq!(
@@ -1413,9 +1766,15 @@ mod tests {
             wire::decode::<Cause>(&7_u32.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
+        assert_eq!(Touched::from_value(4), None);
         assert_eq!(
-            wire::decode::<Touched>(&u32::MAX.to_le_bytes(), &[], LATEST),
-            Err(wire::Error::Tag)
+            wire::decode::<Touched>(&4_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        assert_eq!(State::from_value(4), None);
+        assert_eq!(
+            wire::decode::<State>(&4_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
         );
         assert_eq!(
             wire::decode::<What>(&u32::MAX.to_le_bytes(), &[], LATEST),
@@ -1433,6 +1792,7 @@ mod tests {
         let messages = [
             Request::After(AfterRequest::default()),
             Request::Before(BeforeRequest::default()),
+            Request::Ask(AskRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1513,6 +1873,7 @@ mod tests {
         );
         assert_eq!(
             Record::default()
+                .with_at(<u64>::default())
                 .with_level(<Level>::default())
                 .with_topic(<wire::Text<'_, MAX_TOPIC>>::default())
                 .with_text(<wire::Text<'_, MAX_TEXT>>::default())
@@ -1540,7 +1901,23 @@ mod tests {
                 .with_frames(<wire::List<u64, MAX_FRAMES>>::default()),
             Panic::default()
         );
+        assert_eq!(
+            GaveUp::default()
+                .with_file(<wire::Text<'_, MAX_FILE>>::default())
+                .with_line(<u32>::default()),
+            GaveUp::default()
+        );
+        assert_eq!(
+            Health::default()
+                .with_state(<State>::default())
+                .with_detail(<wire::Text<'_, MAX_DETAIL>>::default()),
+            Health::default()
+        );
         assert_eq!(Exit::default().with_code(<u64>::default()), Exit::default());
+    }
+
+    #[test]
+    fn setters_build_values_1() {
         assert_eq!(
             Lost::default()
                 .with_dropped(<u64>::default())
@@ -1548,16 +1925,20 @@ mod tests {
             Lost::default()
         );
         assert_eq!(
+            FromFile::default()
+                .with_image(<wire::Bytes<'_, MAX_IMAGE>>::default())
+                .with_name(<wire::Text<'_, MAX_LABEL>>::default()),
+            FromFile::default()
+        );
+        assert_eq!(
             Source::default()
                 .with_id(<wire::Text<'_, MAX_ID>>::default())
+                .with_publisher(<Option<wire::Bytes<'_, MAX_KEY>>>::default())
                 .with_build(<u64>::default())
-                .with_run(<u64>::default()),
+                .with_run(<u64>::default())
+                .with_file(<Option<FromFile<'_>>>::default()),
             Source::default()
         );
-    }
-
-    #[test]
-    fn setters_build_values_1() {
         assert_eq!(
             Entry::default()
                 .with_number(<u64>::default())
@@ -1583,7 +1964,11 @@ mod tests {
             AfterRequest::default()
         );
         assert_eq!(
-            AfterResponse::default().with_entry(<Entry<'_>>::default()),
+            AfterResponse::default()
+                .with_entry(<Option<Entry<'_>>>::default())
+                .with_reached(<u64>::default())
+                .with_oldest(<u64>::default())
+                .with_newest(<u64>::default()),
             AfterResponse::default()
         );
         assert_eq!(
@@ -1592,9 +1977,23 @@ mod tests {
                 .with_filter(<Filter<'_>>::default()),
             BeforeRequest::default()
         );
+    }
+
+    #[test]
+    fn setters_build_values_2() {
         assert_eq!(
-            BeforeResponse::default().with_entry(<Entry<'_>>::default()),
             BeforeResponse::default()
+                .with_entry(<Option<Entry<'_>>>::default())
+                .with_reached(<u64>::default())
+                .with_oldest(<u64>::default())
+                .with_newest(<u64>::default()),
+            BeforeResponse::default()
+        );
+        assert_eq!(
+            AskRequest::default()
+                .with_id(<Option<wire::Text<'_, MAX_ID>>>::default())
+                .with_least(<Level>::default()),
+            AskRequest::default()
         );
     }
 }
@@ -1607,5 +2006,11 @@ mod proofs {
     #[kani::unwind(34)]
     fn more_event() {
         wire::decodes_back!(MoreEvent, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn ask_response() {
+        wire::decodes_back!(AskResponse, 32);
     }
 }

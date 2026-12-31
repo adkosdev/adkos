@@ -12,12 +12,13 @@ use super::*;
 
 impl wire::arbitrary::Arbitrary<'_> for Level {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Warning,
-            2 => Self::Info,
-            3 => Self::Debug,
-            4 => Self::Trace,
-            _ => Self::Error,
+        match source.pick(&[true, true, true, true, true, true]) {
+            1 => Self::Error,
+            2 => Self::Warning,
+            3 => Self::Info,
+            4 => Self::Debug,
+            5 => Self::Trace,
+            _ => Self::Critical,
         }
     }
 }
@@ -88,9 +89,27 @@ impl wire::arbitrary::Arbitrary<'_> for WantedEvent {
     }
 }
 
+impl<'a> wire::arbitrary::Arbitrary<'a> for GaveUpRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            file: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            line: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for GaveUpResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level))
+        match source.pick(&[true, true]) {
+            1 => Self::GaveUp(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
     }
 }
 

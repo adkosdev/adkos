@@ -383,6 +383,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of a text in a field that a program logs | `libs/protocols/src/log.rs::MAX_VALUE` | `libs/protocols/src/tests/logs.rs::what_a_program_writes_is_bounded` |
 | Fields of one record that a program logs | `libs/protocols/src/log.rs::MAX_FIELDS` | `libs/protocols/src/tests/logs.rs::what_a_program_writes_is_bounded` |
 | Bytes of the id of the work that a record is of | `libs/protocols/src/log.rs::MAX_TRACE` | `libs/protocols/src/tests/logs.rs::what_a_program_writes_is_bounded` |
+| Bytes of the source file where a program gave up | `libs/protocols/src/log.rs::MAX_FILE` | `libs/protocols/src/tests/logs.rs::what_a_program_writes_is_bounded` |
 | Bytes of the topic of a record of a log | `libs/protocols/src/log_reader.rs::MAX_TOPIC` | `libs/protocols/src/tests/logs.rs::what_is_read_of_a_program_is_bounded` |
 | Bytes of the text of a record of a log | `libs/protocols/src/log_reader.rs::MAX_TEXT` | `libs/protocols/src/tests/logs.rs::what_is_read_of_a_program_is_bounded` |
 | Bytes of the name of a field of a log | `libs/protocols/src/log_reader.rs::MAX_NAME` | `libs/protocols/src/tests/logs.rs::what_is_read_of_a_program_is_bounded` |
@@ -392,8 +393,11 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of the name of a fault in a log | `libs/protocols/src/log_reader.rs::MAX_FAULT` | `libs/protocols/src/tests/logs.rs::what_is_read_of_a_failure_is_bounded` |
 | Bytes of the digest of a program that failed | `libs/protocols/src/log_reader.rs::MAX_IMAGE` | `libs/protocols/src/tests/logs.rs::what_is_read_of_a_failure_is_bounded` |
 | Calls that a log tells of a failure | `libs/protocols/src/log_reader.rs::MAX_FRAMES` | `libs/protocols/src/tests/logs.rs::what_is_read_of_a_failure_is_bounded` |
-| Bytes of the source file where the kernel gave up | `libs/protocols/src/log_reader.rs::MAX_FILE` | `libs/protocols/src/tests/logs.rs::what_is_read_of_a_failure_is_bounded` |
+| Bytes of the source file where the kernel or a program gave up, in a log | `libs/protocols/src/log_reader.rs::MAX_FILE` | `libs/protocols/src/tests/logs.rs::what_is_read_of_a_failure_is_bounded` |
 | Bytes of the `id` of who wrote an entry of a log | `libs/protocols/src/log_reader.rs::MAX_ID` | `libs/protocols/src/tests/logs.rs::who_wrote_an_entry_and_when_is_bounded` |
+| Bytes of what a program tells of its health, in a log | `libs/protocols/src/log_reader.rs::MAX_DETAIL` | `libs/protocols/src/tests/logs.rs::what_is_read_of_a_failure_is_bounded` |
+| Bytes of the identifier of a publisher in a log | `libs/protocols/src/log_reader.rs::MAX_KEY` | `libs/protocols/src/tests/logs.rs::who_wrote_an_entry_and_when_is_bounded` |
+| Bytes of the name of a program from a file in a log | `libs/protocols/src/log_reader.rs::MAX_LABEL` | `libs/protocols/src/tests/logs.rs::who_wrote_an_entry_and_when_is_bounded` |
 | Bytes that name a start of the machine in a log | `libs/protocols/src/log_reader.rs::MAX_BOOT` | `libs/protocols/src/tests/logs.rs::who_wrote_an_entry_and_when_is_bounded` |
 
 ## Not limits
