@@ -469,7 +469,8 @@ fn outcome<T, F>(
 }
 
 /// Answers a `hello` through `session`, the level of `channel`, or
-/// returns the level to serve `request` at.
+/// returns the level to serve `request` at. A request that wants no answer
+/// gets none, not even when it is refused.
 pub fn accept(
     channel: u64,
     session: &mut Session,
@@ -479,6 +480,7 @@ pub fn accept(
 ) -> Result<Option<u32>, Error> {
     match session.accept(request.method, body, speaks) {
         Accepted::Serve(level) => Ok(Some(level)),
+        Accepted::Hello(_) if request.transaction == 0 => Ok(None),
         Accepted::Hello(agreed) => {
             answer::<Welcome>(channel, request, agreed.as_ref().map_err(|code| *code), 0)
                 .map(|_| None)

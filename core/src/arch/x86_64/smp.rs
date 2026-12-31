@@ -42,7 +42,9 @@ const STACK_SIZE: usize = 16 * 1024 * crate::STACK_SCALE;
 const INIT_TICKS: u64 = 2;
 const STARTUP_TICKS: u64 = 2;
 const ARRIVAL_TICKS: u64 = 50;
-const READY_TICKS: u64 = 10;
+/// The ticks of its own timer that a processor takes before it counts as ready: a second one
+/// shows that the timer keeps ticking.
+const READY_TICKS: u64 = 2;
 const ALL_READY_TICKS: u64 = 100;
 
 global_asm!(
