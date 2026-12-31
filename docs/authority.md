@@ -89,15 +89,15 @@ without a limit, or open an account with its recovery key.
   [capsules](capsules.md#profiles) and [scripts](shell/scripts.md#scripts). Each owner
   has a signing key (ML-DSA-65 + Ed25519) held by `users` under that owner's
   account key and used only after the owner types their password on the trusted
-  path, since the PIN opens no account key; once the
-  volume is open, `users` checks a profile or script signature (a script's
+  path, since the PIN opens no account key; once the volume is open, `users`
+  checks a profile or script signature (a script's
   covers its hash and the machines it may run on) against the
   list before the profile is applied and measured. The device key stands above
   them all.
 - Authority is a handle, not an identity. An owner confirms on the trusted
   path with their PIN, and their session gets from `users` a handle narrowed to
-  the action (accounts, profile or reset), which expires
-  within minutes or when the session is locked, and is written to the audit log. No app ever gets one.
+  the action (accounts, profile or reset), which expires within minutes or when
+  the session is locked, and is written to the audit log. No app ever gets one.
 - An owner may add another owner but not remove one, nor remove an owner's
   account, so one owner cannot take the machine from another; both need the
   phrase.
