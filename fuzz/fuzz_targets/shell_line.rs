@@ -1,6 +1,6 @@
 //! Any text as a shell line: parsing never panics, and a line that parses
 //! reads back the same from its canonical form. The unit parsers get the
-//! same text. A line on `proc`, `sys`, `dev`, `disk` or `user` asks only
+//! same text, and any date of a file is shown as they read it. A line on `proc`, `sys`, `dev`, `disk` or `user` asks only
 //! for a path inside its kind's branch, at most one name deep. A line on a file names
 //! whole paths from the root, without `.`, `..` or empty parts, from any
 //! current directory, and a pattern acts only on entries of its own
@@ -24,6 +24,11 @@ fuzz_target!(
         }
     },
     |data: &[u8]| {
+        if let Some(date) = data.first_chunk().copied().map(u64::from_le_bytes) {
+            let shown = units::dated(date);
+            assert_eq!(shown.is_none(), date == 0);
+            assert!(shown.is_none_or(|shown| units::date(&shown).is_some()));
+        }
         if let Ok(text) = core::str::from_utf8(data) {
             check(text);
         }

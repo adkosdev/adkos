@@ -135,12 +135,14 @@ impl Files for Services {
             name: "apps",
             kind: Kind::Directory,
             size: 0,
+            modified: 0,
         });
         for (name, data) in &*self.files.borrow() {
             each(Entry {
                 name: name.trim_start_matches('/'),
                 kind: Kind::File,
                 size: data.len() as u64,
+                modified: 0,
             });
         }
         Ok(())
@@ -743,16 +745,20 @@ fn a_file_or_a_disk_that_is_not_there_says_why() {
 }
 
 #[test]
-fn an_entry_keeps_its_name_its_kind_and_its_size() {
+fn an_entry_keeps_its_name_and_what_is_told_of_it() {
     for (kind, taken) in [
         (files::Kind::File, Kind::File),
         (files::Kind::Directory, Kind::Directory),
     ] {
-        let about = files::About::default().with_kind(kind).with_size(9);
+        let about = files::About::default()
+            .with_kind(kind)
+            .with_size(9)
+            .with_modified(7);
         let expected = Entry {
             name: "notes",
             kind: taken,
             size: 9,
+            modified: 7,
         };
         assert_eq!(entry("notes", &about), expected);
     }
