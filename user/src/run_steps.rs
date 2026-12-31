@@ -14,10 +14,9 @@ use zeroize::Zeroize;
 
 use crate::keys::{Typed, Typing};
 use crate::lending::{Lender, Lent};
-use crate::{Cause, Child, Ended, Error, MAX_MESSAGE, Options, Quota, Text, files, unstarted};
-
-/// The bytes of one page of memory.
-const PAGE: u64 = 4096;
+use crate::{
+    Cause, Child, Ended, Error, MAX_MESSAGE, Options, PAGE, Quota, Text, files, unstarted,
+};
 
 /// Where programs come from, and what they are given.
 pub trait Programs {
@@ -66,7 +65,7 @@ pub fn start(programs: &impl Programs, launch: &Launch<'_>) -> Result<Child, &'s
         arguments: core::str::from_utf8(argument.as_bytes()).unwrap_or_default(),
         handles: &[output],
         quota: Quota {
-            pages: launch.memory.div_ceil(PAGE),
+            memory: launch.memory.div_ceil(PAGE).saturating_mul(PAGE),
             ..Quota::default()
         },
     };

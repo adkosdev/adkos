@@ -12,9 +12,8 @@ use core::fmt;
 
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
-    Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS,
-    MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, options_size,
-    pressure, queue,
+    Error, FOREVER, MAX_ALLOCATION, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED, NO_HANDLE,
+    PROGRAM_DOMAIN, VERSION, call, options_size, pressure, queue,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};
@@ -106,7 +105,24 @@ pub const RESERVE_TABLES: u64 = 64;
 /// one and its first allocation can take, wherever they are placed.
 const LEAST_TABLES: u64 = start_tables(1) + tables_for(1);
 const LAUNCH_SHARE: u64 = 4;
-const PAGE_BYTES: u64 = 4096;
+const PAGE_BYTES: u64 = adkos_abi::PAGE;
+
+/// The pages that `bytes` of memory are, up to `most` bytes: the sizes of
+/// the ABI are whole pages, so that none is rounded without a word.
+fn pages_in(bytes: u64, most: u64) -> Result<u64, Error> {
+    ((1..=most).contains(&bytes) && bytes.is_multiple_of(PAGE_BYTES))
+        .then_some(bytes / PAGE_BYTES)
+        .ok_or(Error::BadAddress)
+}
+
+/// What a process may use, with its memory in pages.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Quota {
+    pub pages: u64,
+    pub handles: u64,
+    pub messages: u64,
+    pub programs: u64,
+}
 /// One past the highest call number.
 const CALLS: u64 = call::NARROW + 1;
 pub const UNBOUNDED: u64 = u64::MAX;

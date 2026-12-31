@@ -884,7 +884,7 @@ fn answered() -> bool {
 /// Times mapping a page of shared memory and unmapping it, [`MAPS`] times;
 /// nothing when the kernel refuses one.
 fn map_cost() -> Option<measure::Spread> {
-    let (page, shared) = adkos_user::Shared::create(1).ok()?;
+    let (page, shared) = adkos_user::Shared::create(adkos_user::PAGE).ok()?;
     let mut mapped = true;
     let spread = measure::cycles_of(MAPS, || mapped &= adkos_user::Shared::map(page).is_ok());
     drop(shared);

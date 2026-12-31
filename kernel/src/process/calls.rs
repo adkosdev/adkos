@@ -54,8 +54,8 @@ impl CallQueue {
 
     /// Whether the call would free the page the queue is on, which stays the
     /// program's until it ends.
-    fn freed_by(self, number: u64, [address, pages, ..]: [u64; 4]) -> bool {
-        let end = address.saturating_add(pages.saturating_mul(PAGE_BYTES));
+    fn freed_by(self, number: u64, [address, bytes, ..]: [u64; 4]) -> bool {
+        let end = address.saturating_add(bytes);
         number == call::FREE
             && self
                 .address

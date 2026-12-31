@@ -10,7 +10,7 @@ the shell lends it something, and the person lends that by naming it in
 Launching is one call, `spawn` (a test program from the boot archive, only
 in test mode) or `load` (a signed
 image), with `Options`: text arguments, handles moved into the child and a
-`Quota` of memory pages, handles, queued messages and programs lent out of the
+`Quota` of memory in bytes, handles, queued messages and programs lent out of the
 caller's own (`0` lends a quarter of what is left, and never more than a
 quarter of the free memory). `Options` reach the
 kernel as `process::Launch`, little-endian words led by their own size, so a

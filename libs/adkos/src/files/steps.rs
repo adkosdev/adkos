@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use adkos_protocols::{directory, open_file};
 
 use super::{Fault, Kind, Refusal};
-use crate::Error;
+use crate::{Error, PAGE};
 
 /// How many names a page of a directory told, the last of them, and whether
 /// more follow.
@@ -79,9 +79,6 @@ pub(crate) fn whole(
     let busy = Refusal::Directory(directory::Failure::Busy);
     Err(Fault::Failed(busy))
 }
-
-/// The bytes of a page of memory.
-pub(crate) const PAGE: u64 = 4096;
 
 /// The most pages of a file that one call copies.
 pub(crate) const MAX_COPIED: u64 = 256;

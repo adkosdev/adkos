@@ -34,8 +34,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use adkos_user::app::{Network, PARENT};
 use adkos_user::lane::Lane;
 use adkos_user::{
-    CHANNEL_DEPTH, Error, FOREVER, MAX_MESSAGE, clock, close, duplicate_until, protocol, receive,
-    release, rights, say, share, sleep, socket, wait,
+    CHANNEL_DEPTH, Error, FOREVER, MAX_MESSAGE, PAGE, clock, close, duplicate_until, protocol,
+    receive, release, rights, say, share, sleep, socket, wait,
 };
 
 adkos_user::entry!(main);
@@ -46,8 +46,8 @@ const PROMPT_MS: u64 = 1000;
 /// Time for `net` to take the questions still queued on closed channels, so
 /// that it lets go of them before the next asks are counted.
 const SETTLE_MS: u64 = 2000;
-/// Pages enough for a lane.
-const LANE_PAGES: u64 = 5;
+/// Memory enough for a lane.
+const LANE_BYTES: u64 = 5 * PAGE;
 /// How long memory lent for a time lasts: longer than `net` takes to map it.
 const LENT_MS: u64 = 60_000;
 /// How long `net` may take over a question whose answer is never read.
@@ -109,14 +109,14 @@ fn main(start: u64) -> u64 {
 /// it cannot write to, and which would go away while `net` uses it.
 fn bad_lanes() -> [Result<u64, Error>; 3] {
     let lend = |rights, until| {
-        let memory = share(LANE_PAGES)?;
+        let memory = share(LANE_BYTES)?;
         let lent = duplicate_until(memory, rights, until);
         release(memory);
         lent
     };
     let read_only = rights::MAP | rights::READ | rights::TRANSFER;
     [
-        share(1),
+        share(PAGE),
         lend(read_only, FOREVER),
         lend(rights::ALL, clock().saturating_add(LENT_MS)),
     ]
@@ -204,7 +204,7 @@ fn asks_and_never_reads() -> bool {
                 return false;
             }
         }
-        if !offers_lane(channel, share(1)) {
+        if !offers_lane(channel, share(PAGE)) {
             return false;
         }
     }
