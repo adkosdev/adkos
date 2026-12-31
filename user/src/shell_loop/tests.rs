@@ -8,7 +8,7 @@ use adkos_console::{MAX_LINE, STOP};
 use adkos_hid::{Held, Press};
 use adkos_protocols::directory::Failure;
 use adkos_protocols::time::Reading;
-use adkos_protocols::{account, clock, install, program, socket};
+use adkos_protocols::{account, install, program, socket};
 use adkos_shell::help::Help;
 use adkos_wire::{Handle, Text, Wire};
 
@@ -35,7 +35,7 @@ struct Services {
     lines: Rc<RefCell<Vec<String>>>,
     room: Rc<Cell<Option<usize>>>,
     screen: Rc<RefCell<Vec<u8>>>,
-    /// The time of day, before which it cannot be set, if there is a service.
+    /// The time of day, if there is a service.
     now: Rc<Cell<Option<u64>>>,
     /// Whether there is no screen.
     dark: Rc<Cell<bool>>,
@@ -67,6 +67,9 @@ impl Users for Services {
             Some(session) => format!("users on {session}"),
             None => String::from("users"),
         });
+        if let account::Request::SetTime(set) = request {
+            self.note(format!("time {} at {}", set.nanoseconds, set.at));
+        }
         if !matches!(request, account::Request::Unlock(_)) {
             return Err(crate::account::Fault::Channel(GONE));
         }
@@ -396,13 +399,8 @@ impl Machine for Services {
         self.now.get()
     }
 
-    fn set_time(&self, nanoseconds: u64) -> Result<(), NotSet> {
-        let now = self.now.get().ok_or(Fault::Channel(GONE))?;
-        if nanoseconds < now {
-            return Err(Fault::Failed(clock::Failure::Refused));
-        }
-        self.now.set(Some(nanoseconds));
-        Ok(())
+    fn clock(&self) -> u64 {
+        7
     }
 
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error> {
@@ -492,22 +490,23 @@ fn a_list_of_accounts_that_cannot_be_read_is_refused_not_empty() {
 }
 
 #[test]
-fn the_time_is_set_and_shown() {
-    let set = "set sys time now=2026-12-31T14:30";
-    let shown = |now, lines: &[&str]| {
-        let desk = desk(lines);
-        desk.now.set(now);
-        desk.typed()
-    };
-    assert_eq!(
-        shown(Some(1), &[set, "get sys time now"]),
-        "it is 2026-12-31T14:30 in UTC; the machine forgets it when it stops\n2026-12-31T14:30\n"
-    );
-    let refused = "error: the time was not set: it cannot be before 2026\n";
-    assert_eq!(shown(Some(u64::MAX), &[set]), refused);
-    let gone = "error: the time service could not be reached\n";
-    assert_eq!(shown(None, &[set]), gone);
-    assert_eq!(shown(None, &["get sys time ticks"]), "7\n");
+fn the_time_is_shown_and_only_users_sets_it() {
+    let desk = desk(&[
+        "set sys time now=2026-12-31T14:30",
+        "abc",
+        "get sys time now",
+    ]);
+    desk.now.set(Some(60_000_000_000));
+    let seen = desk.typed();
+    assert!(seen.starts_with("to set the time,"), "{seen}");
+    assert!(seen.ends_with("error: the users service could not be reached\n1970-01-01T00:01\n"));
+    let sent = String::from("time 1798727400000000000 at 7");
+    assert!(desk.asked.borrow().contains(&sent));
+}
+
+#[test]
+fn without_a_time_service_only_the_ticks_are_shown() {
+    assert_eq!(desk(&["get sys time ticks"]).typed(), "7\n");
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! battery, one a virtual machine is given, or one of a network card. It is
 //! for the time service of the base, which follows the best it has and tells
 //! programs the time without asking any of them. That service serves it too, but
-//! only to the shell, where the owner of the machine sets the time.
+//! only to `users`, which proves the owner of the machine who sets the time.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 

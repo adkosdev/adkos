@@ -220,6 +220,8 @@ pub enum Failure {
     /// Without a TPM a disk password needs fourteen characters, since a copy
     /// of the disk is all that a search for it takes.
     ShortWithoutTpm,
+    /// `set_time` got a date before 2026.
+    BadTime,
 }
 
 impl Failure {
@@ -254,6 +256,7 @@ impl Failure {
             Self::OpenedByCode => 26,
             Self::OnlyRead => 27,
             Self::ShortWithoutTpm => 28,
+            Self::BadTime => 29,
         }
     }
 
@@ -288,6 +291,7 @@ impl Failure {
             26 => Some(Self::OpenedByCode),
             27 => Some(Self::OnlyRead),
             28 => Some(Self::ShortWithoutTpm),
+            29 => Some(Self::BadTime),
             _ => None,
         }
     }

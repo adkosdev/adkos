@@ -12,22 +12,24 @@ use adkos_user::own_key::Boot;
 use adkos_user::volume_desk::{Channels, Machine};
 use adkos_user::{
     Error, MAX_MESSAGE, Text, block, boot_records, channel, clock, entropy, log, protocol, query,
-    read_record, release, send, wait_any,
+    read_record, refusal, release, send, time, wait_any,
 };
 
 type Failure = &'static str;
 
 const CONSOLE: u64 = 0;
+/// The time service, which lets only `users` set the time.
+const TIME: u64 = 3;
 /// The kernel's records, granted with the TPM, for the release values the
 /// loader enforced.
-const NAMESPACE: u64 = 4;
+const NAMESPACE: u64 = 5;
 /// The loader's copy of the TPM event log, granted with the TPM.
-const EVENT_LOG: u64 = 5;
+const EVENT_LOG: u64 = 6;
 /// The loader the release signature covers, granted with the TPM.
-const LOADER: u64 = 6;
+const LOADER: u64 = 7;
 /// The staging partition, served by `files` as a disk of its own; granted
 /// with the TPM.
-const STAGING: u64 = 7;
+const STAGING: u64 = 8;
 const STAGING_DISK: block::Client = block::Client::inline(STAGING);
 
 #[derive(Clone)]
@@ -103,6 +105,10 @@ impl Machine for Kernel {
 
     fn named_mode(&self) -> Option<u64> {
         sys_field("sys/machine", "mode")
+    }
+
+    fn set_time(&self, nanoseconds: u64, at: u64) -> Result<(), Failure> {
+        time::set(TIME, nanoseconds, at).map_err(refusal::unset)
     }
 }
 

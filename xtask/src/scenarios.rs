@@ -2669,10 +2669,14 @@ fn dates_a_new_file(session: &mut Session) -> Result {
 fn dates_by_the_time_set(session: &mut Session) -> Result {
     const LATER: &str = "2031-02-03T04:0";
     session.type_serial(&format!(
-        "set sys time now=2025-12-31T23:59\rset sys time now={LATER}5\r"
+        "set sys time now=2025-12-31T23:59\r{DISK_PASSWORD}\r"
     ))?;
-    session.expect("process 9 says error: the time was not set: it cannot be before 2026")?;
-    session.expect(&format!("process 9 says it is {LATER}5 in UTC"))?;
+    session.expect("process 9 says error: the time cannot be before 2026")?;
+    session.type_serial(&format!(
+        "set sys time now={LATER}5\rhunter2\rset sys time now={LATER}5\r{DISK_PASSWORD}\r"
+    ))?;
+    session.expect("process 9 says error: wrong password")?;
+    session.expect(&format!("process 9 says it was {LATER}5 in UTC"))?;
     session
         .type_serial("get sys time now\rnew later.txt text=x\rls later.txt | pick modified\r")?;
     for line in [LATER, "ok", "modified", LATER] {

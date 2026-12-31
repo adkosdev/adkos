@@ -10,7 +10,6 @@ use core::fmt::{self, Write};
 
 use adkos_console::Editor;
 use adkos_crypto::Secret;
-use adkos_protocols::clock::Failure;
 use adkos_shell::Echo;
 use adkos_shell::asked::{Asked, asked};
 use adkos_shell::clock;
@@ -19,7 +18,6 @@ use adkos_shell::files::Place;
 use adkos_shell::run::Launch;
 use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, deliver, on_file};
 use adkos_shell::system::Query;
-use adkos_shell::units;
 use zeroize::Zeroize;
 
 use crate::account_steps::{self, Unlocked, Users};
@@ -27,10 +25,9 @@ use crate::install_steps::{self, Installer};
 use crate::lending::Lent;
 use crate::net_steps::{self, Network};
 use crate::prompt::{self, Console as _};
-use crate::protocol::{self, Fault, patience};
+use crate::protocol::{self, patience};
 use crate::run_steps::{self, Program, Programs};
 use crate::terminal::{Device, Terminal};
-use crate::time::NotSet;
 use crate::{Child, Error, MAX_MESSAGE, files, then_wiped};
 
 /// The boot's modes in which the shell starts with something else than a
@@ -55,8 +52,8 @@ pub trait Machine: Device + Programs {
     fn wait_for_checks(&self);
     /// The time of day in nanoseconds since 1970, if there is a time service.
     fn now(&self) -> Option<u64>;
-    /// Makes it be so many nanoseconds since 1970.
-    fn set_time(&self, nanoseconds: u64) -> Result<(), NotSet>;
+    /// Nanoseconds since the start.
+    fn clock(&self) -> u64;
     /// The kernel's records at `path`.
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error>;
 }
@@ -167,29 +164,14 @@ fn execute(
                 layout.name()
             )
         }
-        Asked::Time(nanoseconds) => set_time(nanoseconds, shell),
+        Asked::Time(nanoseconds) => {
+            let at = shell.device.clock();
+            session.set_time((nanoseconds, at), shell)
+        }
         Asked::Run(launch) => run(&launch, session.of_grant(launch.grant), reply, shell),
         Asked::Help(help) => write!(shell, "{help}"),
         Asked::Records(query) => show_records(&query, session, here, reply, shell),
         Asked::File(request) => on_file(&shell.device.files(), &request, here, shell),
-    }
-}
-
-/// Sets the time of day, and shows what it is then.
-fn set_time(nanoseconds: u64, shell: &mut Terminal<impl Machine>) -> fmt::Result {
-    match shell.device.set_time(nanoseconds) {
-        Ok(()) => {
-            let now = units::dated(nanoseconds).unwrap_or_default();
-            writeln!(
-                shell,
-                "it is {now} in UTC; the machine forgets it when it stops"
-            )
-        }
-        Err(Fault::Failed(Failure::Refused)) => writeln!(
-            shell,
-            "error: the time was not set: it cannot be before 2026"
-        ),
-        Err(_) => writeln!(shell, "error: the time service could not be reached"),
     }
 }
 

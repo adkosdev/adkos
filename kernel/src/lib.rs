@@ -1241,14 +1241,15 @@ fn users<L: Locks>(
     let both = Rights::READ.with(Rights::WRITE);
     let [accounts, shell_accounts] = system.channel();
     system.grant(SHELL, shell_accounts, both);
-    let [time, shell_time] = system.channel();
-    system.grant(TIME, time, both);
+    let shell_time = system.channel_to(TIME);
     system.grant(SHELL, shell_time, both);
+    let users_time = system.channel_to(TIME);
     let [vault, storage] = system.channel();
     let [stager, staging] = system.channel();
     system.grant(USERS, Object::Console, Rights::WRITE);
     system.grant(USERS, accounts, both);
     system.grant(USERS, vault, both);
+    system.grant(USERS, users_time, both);
     if let Some(tpm) = tpm.filter(|_| mode == Mode::Normal) {
         let mut pages = tpm.registers().into_iter();
         if let Some(registers) = pages.next() {
@@ -1272,8 +1273,7 @@ fn grant_ends<L: Locks>(system: &mut process::System<L>, ends: Option<[process::
     let Some(ends) = ends else {
         return;
     };
-    let [time, dates] = system.channel();
-    system.grant(TIME, time, both);
+    let dates = system.channel_to(TIME);
     for end in ends.into_iter().chain([dates]) {
         system.grant(FILES, end, both);
     }
@@ -2675,7 +2675,7 @@ mod tests {
     }
 
     #[test]
-    fn the_time_service_gets_the_clock_and_the_shell_and_files_a_channel_to_it() {
+    fn the_time_service_gets_the_clock_and_its_three_clients_a_channel_to_it() {
         let mut platform = FakePlatform::new();
         platform.user_flaw = Some(UserFlaw::Running);
         boot(&mut platform, "").unwrap();
@@ -2687,8 +2687,9 @@ mod tests {
                 other => panic!("{other:?} is no first end"),
             };
             let clients: Vec<_> = system.held(TIME).into_iter().map(peer).collect();
-            assert_eq!(clients.len(), 2);
+            assert_eq!(clients.len(), 3);
             assert_eq!(system.held(SHELL).get(7), clients.first());
+            assert_eq!(system.held(USERS).get(3), clients.get(1));
             let held = system.held(FILES);
             assert_eq!((held.len(), held.last()), (5, clients.last()));
         });
@@ -2929,7 +2930,11 @@ mod tests {
         boot_with(&mut platform, "", Some(hardware)).unwrap();
         platform.system(&mut |system| {
             let held = system.held(USERS);
-            assert!(tpm.registers().iter().all(|page| held.contains(page)));
+            let [registers, buffers @ ..] = &tpm.registers()[..] else {
+                panic!("no registers");
+            };
+            assert_eq!(held.get(4), Some(registers));
+            assert_eq!(held.get(9..), Some(buffers));
         });
     }
 

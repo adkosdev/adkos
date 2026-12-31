@@ -38,7 +38,7 @@ fuzz_target!(|data: &[u8]| {
         ..header
     };
     let mut bytes = [0; MAX_MESSAGE];
-    let mut service = Service::new(told, 0, 1);
+    let mut service = Service::new(told, 0, [1, 2]);
     let asked = [&clock_header.encode(), &body[..]].concat();
     service.answer(0, &asked, |_, _| true);
     service.answer(0, data, |_, _| true);
@@ -49,7 +49,7 @@ fuzz_target!(|data: &[u8]| {
     assert!(now.is_err() || now.is_ok_and(|now| now.reading == told));
 });
 
-/// The shell sets the time to that of `reading`, or is refused.
+/// `users` sets the time to that of `reading`, or is refused.
 fn sets(told: Reading, reading: Reading) {
     let set = SetRequest::default()
         .with_nanoseconds(reading.nanoseconds)
@@ -57,13 +57,13 @@ fn sets(told: Reading, reading: Reading) {
     let (mut sent, mut answered) = ([0; MAX_MESSAGE], Vec::new());
     let set = clock::Request::Set(set).encode(1, SINCE, &mut sent, &mut []);
     let (len, _) = set.expect("it encodes");
-    let mut service = Service::new(told, 0, 1);
+    let mut service = Service::new(told, 0, [1, 2]);
     service.answer(0, &sent[..len], |to, bytes| {
         answered.push((to, bytes.to_vec()));
         true
     });
     let [(0, answer)] = &answered[..] else {
-        panic!("only the shell gets an answer");
+        panic!("only `users` gets an answer");
     };
     let (header, body) = Header::decode(answer).expect("the answer has a header");
     let done = reply::<SetResponse>(&header, body, &[], SINCE).expect("it decodes");
