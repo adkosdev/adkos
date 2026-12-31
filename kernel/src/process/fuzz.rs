@@ -200,11 +200,15 @@ impl Random {
 }
 
 /// Zeroes the argument words call `number` does not read, in seven rounds of
-/// eight, so the calls are reached past the check that refuses them.
+/// eight, so the calls are reached past the check that refuses them, and in
+/// most of those the second of `MAP` and `READ`, which few objects read.
 fn mostly_spare_zero(random: &mut Random, number: u64, mut arguments: [u64; 4]) -> [u64; 4] {
     if !random.next().is_multiple_of(8) {
         for word in arguments.iter_mut().skip(call::arguments(number)) {
             *word = 0;
+        }
+        if matches!(number, call::MAP | call::READ) && !random.next().is_multiple_of(4) {
+            arguments[1] = 0;
         }
     }
     arguments

@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 31;
+pub const VERSION: u64 = 32;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
@@ -65,7 +65,10 @@ pub mod call {
     pub const RECEIVE: u64 = 6;
     pub const YIELD: u64 = 7;
     /// Maps the object behind a handle; the fourth argument names the kind
-    /// expected there (`map`), and another kind is `WrongObject`.
+    /// expected there (`map`), and another kind is `WrongObject`. The
+    /// second argument is read only for DMA memory, and the third, where the
+    /// size or the device's address is written, for all but a display; where
+    /// one is not read it must be zero, or the call fails with `BadCall`.
     pub const MAP: u64 = 8;
     pub const DESCRIBE: u64 = 9;
     pub const PORT_IN: u64 = 10;
@@ -80,6 +83,8 @@ pub mod call {
     /// of more than `MAX_ALLOCATION_PAGES` is made this way, one bounded call
     /// at a time.
     pub const ALLOCATE: u64 = 15;
+    /// Waits on the handles listed at the first argument, as many as the second
+    /// says, until the time of the third. With none, the address is not read.
     pub const WAIT: u64 = 16;
     pub const SHARE: u64 = 17;
     pub const SPAWN: u64 = 18;
@@ -92,7 +97,8 @@ pub mod call {
     pub const FREE: u64 = 25;
     pub const FILL: u64 = 26;
     /// Copies bytes of a boot record from an offset, or through a DMA handle the
-    /// address of a blocked DMA (at least 8 bytes, the offset ignored); see
+    /// address of a blocked DMA, into at least 8 bytes; the offset is not read
+    /// there and must be zero, or the call fails with `BadCall`. See
     /// `adkos::read_record` and `adkos::blocked_dma`.
     pub const READ: u64 = 27;
     /// Unmaps the shared memory the caller mapped at an address (the start
@@ -396,7 +402,8 @@ pub mod process {
     use super::{Error, Quota};
 
     /// The options of a launch, passed by pointer as [`super::MAX_OPTIONS`]
-    /// says, with the fields in the order below.
+    /// says, with the fields in the order below. The address of a list of
+    /// length zero is not read.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Launch {
         pub arguments: (u64, u64),
