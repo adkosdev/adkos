@@ -4,6 +4,7 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
+use adkos_protocols::time;
 pub use adkos_wire::control::Session;
 pub use adkos_wire::control::Speaks;
 use adkos_wire::control::{Accepted, Welcome};
@@ -313,7 +314,9 @@ fn call_on<'b>(
 }
 
 /// Waits up to `limit` milliseconds on `line` for the answer to
-/// `transaction`, passing over late answers to other calls.
+/// `transaction`, passing over late answers to other calls, and that the time
+/// changed: `now` tells the new one. Any other event ends the wait, as its caller
+/// would lose it.
 fn answer_to<'b>(
     transaction: u32,
     line: &mut impl Line,
@@ -321,7 +324,7 @@ fn answer_to<'b>(
     buffer: &'b mut [u8; MAX_MESSAGE],
 ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
     let received = next_within(line, limit, buffer, |message| {
-        is_arguments(message) || is_late(message, transaction)
+        is_arguments(message) || is_time_change(message) || is_late(message, transaction)
     })?;
     let (header, body, handle) = decoded(buffer, received)?;
     if !is_answer(&header) {
@@ -335,6 +338,13 @@ fn answer_to<'b>(
 
 const fn is_answer(header: &Header) -> bool {
     matches!(header.kind, Kind::Response | Kind::Error)
+}
+
+fn is_time_change(message: &[u8]) -> bool {
+    Header::decode(message).is_ok_and(|(header, _)| {
+        (header.kind, header.protocol, header.method)
+            == (Kind::Event, time::PROTOCOL, time::CHANGED)
+    })
 }
 
 /// Whether `message` answers another call than `transaction`: one whose
@@ -543,6 +553,26 @@ mod tests {
         let mut line = Queued([message(Kind::Request, 8)].into(), 0);
         let asked = answer_to(8, &mut line, 1000, &mut buffer).map(|_| ());
         assert_eq!(asked, Err(Error::WrongObject));
+    }
+
+    #[test]
+    fn only_a_change_of_the_time_is_passed_over_among_events() {
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut buffer = [0; MAX_MESSAGE];
+        let mut heard = |protocol, method| {
+            let event = Header {
+                kind: Kind::Event,
+                protocol,
+                method,
+                transaction: 0,
+            };
+            let mut line = Queued([event.encode(), message(Kind::Response, 8)].into(), 0);
+            answer_to(8, &mut line, 1000, &mut buffer).map(|(header, ..)| header.kind)
+        };
+        assert_eq!(heard(time::PROTOCOL, time::CHANGED), Ok(Kind::Response));
+        let lost = Err(Error::WrongObject);
+        assert_eq!(heard(time::PROTOCOL, time::NEW_ZONES), lost);
+        assert_eq!(heard(time::PROTOCOL + 1, time::CHANGED), lost);
     }
 
     #[test]

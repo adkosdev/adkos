@@ -3,7 +3,7 @@
 Three clocks, each for one thing. The kernel has one today, `CLOCK`, in
 milliseconds since it started, and no machine sleeps yet, so it is both of the
 first two. The third is a protocol, [`time`](../idl/time.adl), which the time
-service answers to `files` alone so far
+service answers to `files` and, through the shell, to programs
 ([boot](boot/services.md#time-of-day)).
 
 | Clock | While the machine sleeps | For |
@@ -60,6 +60,7 @@ Until programs are served these they may still change. They lack:
   their step, and how a wait names its clock.
 - What to do about `boot` being the same number for all programs: two that may not
   talk to each other can find out that they run on the same machine.
+- How the owner vouches for the time that they set, and how it outlives the machine
+  being off.
 - Whom the time service asks for the time beyond the machine. It asks nobody that
   the owner did not allow.
-- How the owner sets the time.

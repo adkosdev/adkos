@@ -47,6 +47,17 @@ pub struct Date {
     pub minute: u8,
 }
 
+impl Date {
+    /// Its start in UTC, in nanoseconds since 1970: none before that year, nor
+    /// past what 64 bits hold, in 2554.
+    #[must_use]
+    pub fn nanoseconds(self) -> Option<u64> {
+        let (year, month, day) = (self.year, self.month, self.day);
+        let date = DateTime::new(year, month, day, self.hour, self.minute, 0).ok()?;
+        u64::try_from(date.unix_duration().as_nanos()).ok()
+    }
+}
+
 /// A date written `2026-12-01`, or `2026-12-01T14:30` with the time.
 #[must_use]
 pub fn date(text: &str) -> Option<Date> {
@@ -115,6 +126,8 @@ fn number<T: core::str::FromStr>(digits: &str) -> Option<T> {
 mod tests {
     use super::{Date, date, dated, duration, size};
 
+    const MINUTE: u64 = 60_000_000_000;
+
     #[test]
     fn sizes_are_powers_of_1024() {
         assert_eq!(size("512"), Some(512));
@@ -174,6 +187,8 @@ mod tests {
             (u64::MAX, "2554-07-21T23:34"),
         ] {
             assert_eq!(dated(nanoseconds).as_deref(), Some(shown));
+            let back = date(shown).and_then(Date::nanoseconds);
+            assert_eq!(back, Some(nanoseconds / MINUTE * MINUTE));
         }
     }
 

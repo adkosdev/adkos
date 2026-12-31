@@ -14,7 +14,7 @@
 #![no_main]
 
 use adkos_shell::files::{self, MAX_PATH, Place};
-use adkos_shell::{disk, grammar::Line, help, home, net, run, system, units, users};
+use adkos_shell::{clock, disk, grammar::Line, help, home, net, run, system, units, users};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(
@@ -91,6 +91,10 @@ fn check(text: &str) {
     let Ok(line) = Line::parse(text) else {
         return;
     };
+    if let Some(Ok(time)) = clock::ask(&line) {
+        let shown = units::dated(time).and_then(|shown| units::date(&shown));
+        assert!(time == 0 || shown.and_then(units::Date::nanoseconds) == Some(time));
+    }
     if let Some(Err(refused)) = net::ask(&line) {
         let _ = refused.to_string();
     }

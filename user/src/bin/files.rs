@@ -13,12 +13,12 @@ use core::fmt::Write;
 use adkos_crypto::Secret;
 use adkos_fs::v7::Block;
 use adkos_protocols::sealed;
-use adkos_protocols::time::{self, NowResponse};
+use adkos_serve::NO_DATE;
 use adkos_serve::sealed::SealedMemory;
-use adkos_serve::time::Dates;
 use adkos_user::driver::{Failure, Step, report};
 use adkos_user::lent_files::LentFiles;
-use adkos_user::protocol::{self, Beside, Fault, patience};
+use adkos_user::protocol::{self, Beside, patience};
+use adkos_user::time::{self, Dates};
 use adkos_user::volume_mount::{
     self, New, NotReplaced, Opened, Part, Settled, System, Users, Volume, open,
 };
@@ -166,7 +166,7 @@ fn changed(memory: u64, length: u32, place: u8) -> Option<(usize, Vec<u8>)> {
 
 /// The kernel, and the console.
 #[derive(Clone, Copy)]
-struct Kernel(Dates);
+struct Kernel(Option<Dates>);
 
 impl System for Kernel {
     fn random(&self, bytes: &mut [u8]) -> bool {
@@ -174,7 +174,7 @@ impl System for Kernel {
     }
 
     fn date(&self) -> u64 {
-        self.0.at(clock())
+        self.0.map_or(NO_DATE, Dates::now)
     }
 
     fn say(&self, line: &[u8]) {
@@ -182,28 +182,16 @@ impl System for Kernel {
     }
 }
 
-/// The dates by the time service on `channel`, asked once: it tells the same
-/// until the machine is off.
-fn dates(channel: u64) -> Dates {
-    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-    let answer: Result<NowResponse, Fault<time::Failure>> = protocol::ask(
-        channel,
-        patience::TIME,
-        |transaction, bytes, handles| {
-            let now = time::Request::Now(time::NowRequest::default());
-            now.encode(transaction, time::SINCE, bytes, handles)
-        },
-        (&mut buffer, &mut slot),
-        time::SINCE,
-        time::Failure::from_value,
-    );
-    if answer.is_err() {
+/// The dates by the time service on `channel`.
+fn dates(channel: u64) -> Option<Dates> {
+    let reading = time::read(channel).ok();
+    if reading.is_none() {
         log(
             CONSOLE,
-            b"files was not told the time, so nothing gets a date",
+            b"files was not told the time, so no date is right until it is",
         );
     }
-    Dates(answer.ok().map(|now| now.reading))
+    reading.map(Dates)
 }
 
 fn no_failure(_: u32) -> Option<()> {
@@ -215,9 +203,10 @@ fn main(argument: u64) -> u64 {
     let token = argument >> 8;
     let users = FIRST_DISK.saturating_add(disks);
     let staging_channel = users.saturating_add(1);
-    let kernel = Kernel(dates(staging_channel.saturating_add(1)));
+    let time = staging_channel.saturating_add(1);
+    let kernel = Kernel(dates(time));
     match mount_first(disks, token, (users, staging_channel), &kernel) {
-        Ok(Some((files, staging))) => serve(files, [SHELL, users], staging, kernel),
+        Ok(Some((files, staging))) => serve(files, [SHELL, users], staging, (time, kernel)),
         Ok(None) => {
             if write(CONSOLE, b"files found no file system").is_err() {
                 return 1;
@@ -379,21 +368,37 @@ impl Beside for StagingClient {
     }
 }
 
+/// The time service on `channel` tells that the time changed: dates go by the new
+/// one, or by the old if it does not answer. False once the channel failed.
+fn hears_the_time(channel: u64, kernel: &mut Kernel) -> bool {
+    let told = protocol::receive_message(channel, &mut [0; MAX_MESSAGE])
+        .map(|(_, _, moved)| moved.into_iter().for_each(release));
+    if told == Err(adkos_user::Error::PeerClosed) {
+        return false;
+    }
+    if let Some(dates) = dates(channel) {
+        *kernel = Kernel(Some(dates));
+    }
+    true
+}
+
 /// Serves directories and files to the shell and `users` on `clients`, until
 /// either closes its channel, and to whoever got a channel from them, the sealed
 /// protocol to `users`, and to it too the block protocol on the staging
-/// partition while that channel lasts. A message that cannot be read, or an
+/// partition while that channel lasts. `time` tells when
+/// the time changes, which is heard before all others. A message that cannot be read, or an
 /// answer its client has no room for, is dropped.
 fn serve(
     mut files: Volume<Disk>,
     clients: [u64; 2],
     mut staging: Option<StagingClient>,
-    kernel: Kernel,
+    (time, mut kernel): (u64, Kernel),
 ) -> u64 {
     let mut request = [0; MAX_MESSAGE];
     let mut keyed = protocol::Session::default();
     let mut lent = LentFiles::new(clients[0], clients[1]);
     let mut last = 0;
+    let mut time = Some(time);
     loop {
         let until = if lent.tell() {
             FOREVER
@@ -404,11 +409,19 @@ fn serve(
         let known = known.chain(staging.as_ref().map(|staging| staging.channel));
         let mut channels: Vec<_> = known.chain(lent.others()).collect();
         channels.sort_unstable_by_key(|channel| (*channel <= last, *channel));
+        channels.splice(..0, time);
         let client = match wait_any(&channels, until).map(|ready| channels.get(ready)) {
             Ok(Some(client)) => *client,
             Err(adkos_user::Error::TimedOut) => continue,
             _ => return 0,
         };
+        if time == Some(client) {
+            if !hears_the_time(client, &mut kernel) {
+                release(client);
+                time = None;
+            }
+            continue;
+        }
         last = client;
         let now = kernel.date();
         if let Some(served) = &mut staging

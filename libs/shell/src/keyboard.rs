@@ -37,12 +37,10 @@ pub fn ask(line: &Line<'_>) -> Option<Result<Layout, Refused>> {
     else {
         return None;
     };
-    let mut fields = line.fields.iter();
-    let field = fields.next().filter(|_| fields.next().is_none());
-    let bare = !line.options.has_other_than(&[]) && line.filters.is_empty() && line.save.is_none();
-    let layout = field
-        .filter(|&(name, _)| bare && name == "layout" && words.iter().eq(["input"]))
-        .and_then(|(_, name)| Layout::named(name));
+    let layout = line
+        .only_field("layout")
+        .filter(|_| words.iter().eq(["input"]))
+        .and_then(Layout::named);
     Some(layout.ok_or(Refused))
 }
 

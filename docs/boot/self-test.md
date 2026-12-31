@@ -13,7 +13,7 @@ bus mastering are turned off, but an NVMe or AHCI controller's or a virtio
 disk's whose DMA goes through the IOMMU, whose `nvme`, `ahci` or `block`
 driver starts only to show the IOMMU blocking its DMA (below) and then
 stops. The shell says the same, then waits until
-`selftest` writes to a channel the kernel gave both (the shell's handle 7)
+`selftest` writes to a channel the kernel gave both (the shell's handle 8)
 or ends, and only then says `shell ready, type help`; its argument is 1 in
 test mode. Commands that need the disk or the accounts fail. Since `files`
 does not start, a base slot on trial is not confirmed: the boot spends one of

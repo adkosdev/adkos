@@ -21,6 +21,11 @@ fn main(_: u64) -> u64 {
         return 2;
     }
     say!("shout cannot reach other files");
+    let Ok(dates) = app::dates() else {
+        say!("shout was not told the time");
+        return 5;
+    };
+    say!("shout was told the date {}", dates.now() / 1_000_000_000);
     let Ok(file) = app::file() else {
         say!("shout was given no file");
         return 1;

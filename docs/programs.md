@@ -34,6 +34,7 @@ program can watch its own pressure with `adkos::pressure()`.
 | `file.replace(bytes)` | puts other bytes in the place of all that it holds; whoever reads it finds the old ones or the new ones, also after the power is cut |
 | `file.write_all(offset, bytes)` | writes at an offset, or at the end with `None`; not whole if it fails halfway |
 | `file.copy()` | a copy of a file lent by its path (up to 1 MiB), in shared memory of the program's own that `read_bytes` reads, with the file's size |
+| `dates()` | the dates by the time of day, reckoned from one answer: `dates()?.now()` is the date in nanoseconds since 1970, in UTC. It is for people, as nobody vouches for it ([time](time.md)) |
 | `Network::ask()` | asks for the network lent with `with net`; refused otherwise |
 | `network.resolve(name)` | resolves a name through DNS |
 | `network.connect(address, port)` | opens a TCP stream, closed when dropped |

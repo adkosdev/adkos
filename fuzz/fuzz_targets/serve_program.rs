@@ -1,5 +1,5 @@
 //! Any message of a program to the shell, on the channel it was started with
-//! or on those of the item it was lent, answered by the code the shell runs.
+//! or on those of the item it was lent and of the time, answered by the code the shell runs.
 //! Nothing may panic, a request gets one answer at most and none when it asks
 //! for none, the item stays text within its limit, and every handle the
 //! program sends or the shell makes is given or closed once.
@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
+use adkos_protocols::time::{self, Reading};
 use adkos_protocols::{account, open_file, program, socket};
 use adkos_shell::files::Place;
 use adkos_shell::run::Grant;
@@ -123,6 +124,10 @@ impl Lender for &Shell {
     fn network(&self) -> Option<u64> {
         (!self.is_full.get()).then(|| self.hold())
     }
+
+    fn time(&self) -> Option<Reading> {
+        (!self.is_down).then_some(Reading::default())
+    }
 }
 
 /// A message to one of the services, well formed or not, and the transaction
@@ -130,7 +135,7 @@ impl Lender for &Shell {
 fn message(source: &mut Source<'_>, bytes: &mut [u8; MAX_MESSAGE]) -> (usize, u32) {
     let transaction = source.below(3) as u32;
     let handles = &mut [0; 1];
-    let written = match source.below(8) {
+    let written = match source.below(9) {
         0 => {
             let raw = source.bytes(MAX_MESSAGE);
             bytes[..raw.len()].copy_from_slice(raw);
@@ -143,10 +148,15 @@ fn message(source: &mut Source<'_>, bytes: &mut [u8; MAX_MESSAGE]) -> (usize, u3
                 max: source.below(3) as u32,
                 name: None,
             };
-            let protocols = [program::PROTOCOL, socket::PROTOCOL, open_file::PROTOCOL];
+            let protocols = [
+                program::PROTOCOL,
+                socket::PROTOCOL,
+                open_file::PROTOCOL,
+                time::PROTOCOL,
+            ];
             let header = Header {
                 kind: Kind::Request,
-                protocol: protocols[source.below(3)],
+                protocol: protocols[source.below(4)],
                 method: control::HELLO,
                 transaction,
             };
@@ -170,6 +180,7 @@ fn message(source: &mut Source<'_>, bytes: &mut [u8; MAX_MESSAGE]) -> (usize, u3
             bytes,
             handles,
         ),
+        7 => time::Request::arbitrary(source, 0).encode(transaction, 0, bytes, handles),
         _ => open_file::Request::arbitrary(source, 0).encode(transaction, 0, bytes, handles),
     };
     written.map_or((0, transaction), |(len, _)| (len, transaction))
