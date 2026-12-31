@@ -692,15 +692,15 @@ fn shown(spread: Option<measure::Spread>) -> String {
 /// Nothing when the memory it needs is not there.
 fn disk_password() -> Option<measure::Spread> {
     use adkos_vault::header::{COST_FLOOR, Factor};
-    let (mut password, mut salt) = ([0; 32], [0; 32]);
+    let (mut password, mut salt) = (Secret::<[u8; 32]>::unfilled(), Secret::unfilled());
     for buffer in [&mut password, &mut salt] {
-        entropy(buffer).ok()?;
+        entropy(buffer.expose_mut()).ok()?;
     }
     let mut stretched = true;
     let spread = measure::cycles_of(SLOW_TRIES, || {
-        let password = core::hint::black_box(&password);
+        let password = core::hint::black_box(password.expose());
         stretched = stretched
-            && core::hint::black_box(Factor::password(password, &salt, COST_FLOOR)).is_ok();
+            && core::hint::black_box(Factor::password(password, salt.expose(), COST_FLOOR)).is_ok();
     })?;
     stretched.then_some(spread)
 }
