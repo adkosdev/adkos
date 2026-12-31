@@ -29,6 +29,6 @@ Part of the [guarantees](../guarantees.md).
 - A failed attempt to take a kernel lock without waiting leaves it with its
   holder, so two CPUs never change what it guards at once:
   `adkos: check locks ok` in `xtask/src/scenarios.rs::boots_from`,
-  `checks=7` in `scenario shows_every_check_in_selftest`, and the Loom
+  `checks=8` in `scenario shows_every_check_in_selftest`, and the Loom
   models of `loom/src/lock_tests.rs`, which also check that the next holder
   sees what the last one wrote and that interrupts come back as they were.

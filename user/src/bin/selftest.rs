@@ -456,6 +456,7 @@ fn summary(boot: &Boot<'_>, shown: &Shown) -> String {
     let timing = adkos_report::timing(&log)
         .into_iter()
         .chain(adkos_report::round_trips(&log))
+        .chain(adkos_report::wakes(&log))
         .chain([adkos_report::dma_map(&log)])
         .chain(measured.iter().cloned())
         .chain(restarts(&shown.milliseconds));
