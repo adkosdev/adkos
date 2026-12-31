@@ -107,7 +107,7 @@ mod tests {
 
     /// What each kind of host printed for the two CPUs of a machine that had
     /// booted to the shell, up to EFER, and whether one was in user mode.
-    const HOSTS: [(&str, &str, bool); 3] = [
+    const HOSTS: &[(&str, &str, bool)] = &[
         (
             "KVM on Intel",
             include_str!("registers/kvm-intel.txt"),
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn every_reading_is_the_same_on_every_host() {
-        for (host, printed, user_mode) in HOSTS {
+        for &(host, printed, user_mode) in HOSTS {
             let registers = Registers::new(printed.to_owned());
             assert_eq!(registers.mode_not_set(2), None, "{host}");
             assert!(registers.instruction_pointer().is_some(), "{host}");
@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn a_mode_the_firmware_left_is_found_on_every_host() {
-        for (host, printed, _) in HOSTS {
+        for &(host, printed, _) in HOSTS {
             let table = printed
                 .lines()
                 .find(|line| line.starts_with("LDT="))
