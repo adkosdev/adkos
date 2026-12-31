@@ -1,0 +1,4 @@
+cpus=1 online=1 memory=1024 cpu=qemu64 disk-error=read-always@8a37b42206decdf8
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine that draws a disk that fails every read of a
+sector.
