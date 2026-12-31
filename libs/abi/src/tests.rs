@@ -9,6 +9,17 @@ use super::{
 };
 
 #[test]
+fn the_largest_sizes_are_what_the_abi_says() {
+    use super::{LARGE_DMA, MAX_ALLOCATION, MAX_DMA, MAX_SHARED, PAGE};
+    assert_eq!(MAX_DMA, 0x1_0000);
+    assert_eq!([MAX_SHARED, LARGE_DMA], [0x20_0000; 2]);
+    assert_eq!(MAX_ALLOCATION, 0x40_0000);
+    for size in [MAX_DMA, MAX_SHARED, LARGE_DMA, MAX_ALLOCATION] {
+        assert!(size.is_multiple_of(PAGE));
+    }
+}
+
+#[test]
 fn errors_are_small_negative_codes_that_decode_back() {
     assert_eq!(Error::BadCall.code(), u64::MAX);
     assert_eq!(Error::TimedOut.code(), 10u64.wrapping_neg());
