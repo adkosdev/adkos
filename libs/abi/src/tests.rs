@@ -268,4 +268,5 @@ fn the_protocol_has_the_high_half_of_the_rights_and_the_kernel_the_low_one() {
     assert_eq!(rights::PROTOCOL.trailing_zeros(), 32);
     assert_eq!(rights::PROTOCOL.leading_ones(), 32);
     assert_eq!(rights::PROTOCOL & rights::ALL, 0);
+    assert_eq!(rights::DEBUG & (rights::PROTOCOL | rights::ALL), 0);
 }

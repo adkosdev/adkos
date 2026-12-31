@@ -40,7 +40,8 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    before ExitBootServices, since some firmware leaves it running under the OS, so
    a hang there restarts nothing ([Known debt](../debt/restarts-without-end.md)).
 3. It reads the optional `\adkos\cmdline` boot options and the firmware
-   clock (UEFI `GetTime`, local time on most PCs), and finds the SMBIOS
+   clock (UEFI `GetTime`, turned to UTC if the firmware says its time zone,
+   which most do not), and finds the SMBIOS
    entry point. The kernel names the machine from the manufacturer, product
    and version of the SMBIOS System Information structure
    (`adkos_acpi::smbios`, which checks the entry point's checksum and never
@@ -408,7 +409,7 @@ All addresses are virtual, inside the physical memory window, except `acpi_rsdp`
 | `acpi_rsdp` | Physical address of the ACPI RSDP, or 0 |
 | `base_slot` | Token of the base slot booted, or 0 (see [base slots](#base-slots-ab)) |
 | `smbios` | From version 7: physical address of the SMBIOS entry point, or 0 |
-| `clock` | From version 7: the firmware clock when the loader ran, or all zero when it gave none or a value out of range |
+| `clock` | From version 7: the firmware clock when the loader ran, in UTC if the firmware says its time zone, or all zero when it gave none or a value out of range |
 | `release` | From version 8: the key list version and security floor the loader enforced |
 | `secure_boot`, `event_log` | From version 9: the firmware's Secure Boot state and a copy of the TPM event log |
 | `loader` | From version 10: the loader the release signature covers |
