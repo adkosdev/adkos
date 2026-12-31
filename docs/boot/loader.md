@@ -126,8 +126,13 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    never used. The kernel rejects implausible results and starts the timer at 100 Hz,
    or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
-   crate, which sleeps one second of its clock to prove interrupts work and
-   prints `sleeping 1000 ms` and `woke after <n> ms`.
+   crate, which goes on at once. A boot with `selftest` or `stress`
+   (see [boot options](#boot-options)) first sleeps one second of the clock
+   and prints `sleeping 1000 ms` and `woke after <n> ms`, so that a scenario
+   compares it with the host's; every boot shows that timer interrupts work,
+   since each CPU but the first counts as ready only after two of its own, the
+   first counts its own to wait for the others, and with a single CPU only they
+   take the spinning threads of the threads check off it.
    The kernel's clock, in milliseconds, reads the TSC at the rate the kernel
    chose, so it counts the time a CPU does not run, such as while a
    hypervisor runs other work; timer interrupts missed then are not replayed,
@@ -450,7 +455,7 @@ port, test mode included.
 | Option | Effect |
 |---|---|
 | `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow`, `fault=nmi-in-entry` | Raise that fault after boot, to check memory protection, exception reporting and, in the `scenarios` image, the restart that follows |
-| `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
+| `stress` | Sleep a second to check the clock, and run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, in the `scenarios` image only, for the boot scenarios and `cargo xtask bench net` to test the network (see [Network](services.md#network)); without it no service listens on the network |
 | `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no `files` or `users` starts and no disk is served (see [Self-test](self-test.md#self-test)) |
 
