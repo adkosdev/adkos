@@ -64,33 +64,36 @@ stays stopped in every mode: a restart would only refuse it again.
 
 ## Starting the other CPUs
 
-The bootstrap CPU copies a small startup routine to four free pages below
-1 MiB taken from the memory map (code and parameters, then a temporary PML4,
+The bootstrap CPU copies a small startup routine to four free pages below 1
+MiB taken from the memory map (code and parameters, then a temporary PML4,
 PDPT and page directory that identity map the first 2 MiB and share the
-kernel's higher half). For each CPU it sends INIT, waits 20 ms, sends a
-STARTUP IPI and a second one if the CPU has not arrived after 20 ms, then
-waits up to 0.5 s.
+kernel's higher half). It starts them all at once, so that many CPUs take no
+longer than two: it sends INIT to each, waits 10 to 20 ms once, sends each a
+STARTUP IPI and a second one if some CPU has not arrived within two ticks,
+which those that run ignore, then waits up to 1 s until all are ready.
 
 The CPU runs the routine in real mode, loads a temporary GDT, enters protected
 mode, enables PAE, long mode, no-execute, paging and write protection, clears
-the cache-disable bits that INIT sets, and jumps to the kernel. There it switches to the kernel page tables and its own
-stack, GDT, TSS with a fault stack, and starts its local APIC timer in
-the same mode as the bootstrap CPU. After 2 of its own ticks it reports ready
-and takes threads from the scheduler. The kernel reports `cpus=` (enabled in the MADT)
-and `online=` (CPUs that reported ready). Only the first thread of each core
-is started (the SMT level of CPUID leaf 0xB, or leaf 0x8000001E on AMD CPUs
-without it, says which APIC ID bits number the threads), so two processes never
-run at once on siblings that share buffers. A CPU that reports neither leaf
-but has hyper-threading is read from the legacy fields (logical IDs per
-package in leaf 1, cores per package in leaf 4 on Intel; AMD had no SMT
-before Zen); without a core count only one processor per package starts. A guest trusts the topology its
-hypervisor reports. Up to 64 CPUs are
-started; xAPIC mode cannot address APIC IDs above 255.
+the cache-disable bits that INIT sets, and jumps to the kernel. There it
+switches to the kernel page tables, takes the next number, which gives it its
+own stack, GDT, TSS with a fault stack, and starts its local APIC timer in the
+same mode as the bootstrap CPU. After 2 of its own ticks it reports ready and
+takes threads from the scheduler. The kernel reports `cpus=` (enabled in the
+MADT) and `online=` (CPUs that reported ready). Only the first thread of each
+core is started (the SMT level of CPUID leaf 0xB, or leaf 0x8000001E on AMD
+CPUs without it, says which APIC ID bits number the threads), so two processes
+never run at once on siblings that share buffers. A CPU that reports neither
+leaf but has hyper-threading is read from the legacy fields (logical IDs per
+package in leaf 1, cores per package in leaf 4 on Intel; AMD had no SMT before
+Zen); without a core count only one processor per package starts. A guest
+trusts the topology its hypervisor reports. Up to 64 CPUs are started; xAPIC
+mode cannot address APIC IDs above 254.
 
 Each of those stacks sits above an unmapped guard page, so an overflow raises a
-page fault, reported from that CPU's own fault stack. If a CPU does not arrive, no
-further CPUs are started, so a late arrival can never share a stack. The other
-CPUs halt until the scheduler exists.
+page fault, reported from that CPU's own fault stack. A CPU that is not ready
+in time is left out, the rest run, and the kernel logs
+`adkos: cpus that did not start=<n>`. One that comes later has a number and a
+stack no other CPU has, and halts.
 
 Each CPU also has a 4 KiB entry stack, where the task state sends every
 interrupt and system call from user mode. The stub copies the frame to the
@@ -243,7 +246,9 @@ kernel stack of the next thread on every switch.
   moves by a fixed rule is not detected, a row of [Known debt](../debt.md#known-debt). Nothing else is mapped,
   so a stack overflow or a stray pointer faults.
 - **Protections.** SMEP, SMAP and UMIP are turned on when the CPU reports them,
-  and boot prints which ones are active (`adkos: protections ...`). The kernel
+  and boot prints which ones are active (`adkos: protections ...`). Without
+  UMIP a program can learn the kernel image's address, a row of
+  [Known debt](../debt.md#known-debt). The kernel
   never reads user memory through user addresses: it checks each page in the
   process tables and copies it through the physical window.
 - **No vector or floating-point state.** Every CPU turns x87, MMX, SSE and AVX
@@ -253,6 +258,11 @@ kernel stack of the next thread on every switch.
   that uses it is killed (`invalid-opcode` or `device-not-available`) instead
   of reading what another process left, as it could on the boot CPU, where
   the firmware had left SSE on. A boot scenario shows the x87 and SSE faults.
+- **Segment registers.** Programs may load `ds`, `es`, `fs` and `gs`, and no
+  entry or exit of the kernel saves them, so the kernel clears them whenever
+  it loads a process's address space: a program reads nothing there that
+  another left, nor what it left itself once its CPU ran something else. A
+  boot scenario runs two programs in a row that load them all.
 - **One way in.** A program enters the kernel only through the interrupts the
   kernel installs. Every CPU turns `syscall` and `sysenter` off (EFER.SCE and
   `IA32_SYSENTER_CS` clear), sets EFER, CR0, CR4 and DR7 whole and has no
