@@ -93,6 +93,9 @@ const DMA_OPTIONS_AT: u64 = 0x3000;
 
 impl UserAccess for Machine {
     const USER_END: u64 = 1 << 47;
+    fn own_calls(&self) -> Range<u64> {
+        call::PORT_IN..call::PORT_OUT + 1
+    }
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         if let Some(bytes) = self.page(address, len) {
             return Some(bytes.to_vec());
@@ -196,6 +199,14 @@ impl Random {
 
     fn pick<T: Copy>(&mut self, values: &[T]) -> T {
         values[usize::try_from(self.next().checked_rem(values.len() as u64).unwrap()).unwrap()]
+    }
+}
+
+/// The number of a call, or a retired one.
+fn any_call(random: &mut Random) -> u64 {
+    match random.next() % (CALLS + 2) {
+        number @ 0..CALLS => number,
+        number => call::PORT_IN | number & 1,
     }
 }
 
@@ -400,7 +411,7 @@ fn random_system_calls_never_panic_or_leak() {
                 .map(|value| perhaps_held(&mut random, &system, caller, value));
             match random.next() % 32 {
                 0 => {
-                    let number = random.next() % CALLS;
+                    let number = any_call(&mut random);
                     let arguments = mostly_spare_zero(&mut random, number, arguments);
                     if let Outcome::Return(result) =
                         machine.enter(&mut system, caller, number, arguments)
@@ -417,7 +428,7 @@ fn random_system_calls_never_panic_or_leak() {
                         let at = head.wrapping_add(step) % queue::SLOTS;
                         let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
                         machine.store(entry, step);
-                        let number = random.next() % CALLS;
+                        let number = any_call(&mut random);
                         machine.store(entry + 1, number);
                         let arguments = [(); 4].map(|()| {
                             let value = random.pick(&VALUES);
