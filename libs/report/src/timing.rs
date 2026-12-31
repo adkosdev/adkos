@@ -44,6 +44,9 @@ pub const TIMING_KEYS: &[&str] = &[
     "cycles-per-us",
     "syscall-ns",
     "unlock-ns",
+    "disk-password-us",
+    "tpm-answer-ns",
+    "tpm-counter-ns",
     "memory-map-ns",
     "dma-map-cycles",
     "xhci-restart-ms",
@@ -87,6 +90,8 @@ pub const MEMORY_KEYS: &[&str] = &[
     "reclaimable-kib",
     "free-kib",
     "base-used-kib",
+    "ecc",
+    "ecc-modules",
 ];
 
 /// Each mark of the boot the kernel times from the loader's start, as
@@ -242,6 +247,8 @@ pub fn dma_map(log: &str) -> (&'static str, String) {
 /// drivers start, and `base-used-kib`, the usable memory less the free: the
 /// frames the kernel took for its heap and tables, those the boot checks
 /// left in use, the frame map and the first MiB, which is never handed out.
+/// Then how the firmware says the memory corrects errors, and how many of its
+/// modules have the bits for it.
 #[must_use]
 pub fn memory(log: &str) -> Vec<(&'static str, String)> {
     let summary = log
@@ -261,6 +268,12 @@ pub fn memory(log: &str) -> Vec<(&'static str, String)> {
     let number = |text: Option<&str>| text?.parse::<u64>().ok();
     if let (Some(usable), Some(free)) = (number(word(summary, "usable=")), number(free)) {
         fields.push(("base-used-kib", format!("{}", usable.saturating_sub(free))));
+    }
+    let correction = line_after(log, "adkos: ecc ").unwrap_or_default();
+    fields.extend(words(correction, &[("array=", "ecc")]));
+    if let (Some(wider), Some(modules)) = (word(correction, "wider="), word(correction, "modules="))
+    {
+        fields.push(("ecc-modules", format!("{wider}/{modules}")));
     }
     fields
 }

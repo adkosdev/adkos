@@ -345,7 +345,10 @@ closes in item 11 in two steps:
 ## The TPM in the test report
 
 The `[tpm]` section of the test mode report ([self-test](boot/self-test.md#self-test)) gives the
-`interface` from the kernel's `adkos: tpm interface=` line and, when the
+`interface` from the kernel's `adkos: tpm interface=` line, the TPM's `place`
+that follows from it and from the vendor the TPM names (`chip`, `processor`,
+`processor, by its vendor` for a CRB of Intel's, or `chip or processor`;
+nothing tells whether the bus of a chip is within reach) and, when the
 kernel kept a TPM, `unreachable` with the step at which `selftest` failed
 to open it or to ask its first question, after which it asks nothing
 more (such as `locality`, `buffer`,
@@ -381,10 +384,11 @@ this machine's previous report on that stick, `changed`, or `first`,
 compared by keyed tags the record's header keeps and never by their
 values (`adkos_user::report::Marks`, below). In test mode the kernel
 hands the TPM and the event log to `selftest` instead of `users`, and
-`selftest` sends it only `GetCapability`, `PCR_Read` and `NV_ReadPublic`
-of those three indices, without sessions, the commands that change
-nothing in it: any other command is refused before it reaches the TPM
-(`adkos_user::tpm::ReadOnly`), but for a last `TPM2_Shutdown` in a
-[run of boots](boot/self-test.md#a-run-of-boots), so a test boot never seals, unseals,
+`selftest` sends it only `GetCapability`, `PCR_Read`, `NV_ReadPublic`
+of those three indices and of the boot counter, and `NV_Read` of the ECC
+P-256 certificate and of that counter with their empty passwords, the
+commands that change nothing in it: any other command is refused before it
+reaches the TPM (`adkos_user::tpm::ReadOnly`), but for a last `TPM2_Shutdown`
+in a [run of boots](boot/self-test.md#a-run-of-boots), so a test boot never seals, unseals,
 extends nor clears anything, and the report never carries a PCR value or
 a key.

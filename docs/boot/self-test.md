@@ -223,7 +223,18 @@ and the key unwrap of an account unlock, timed 10 times in the same form
 (`unlock-ns`): Argon2id over a password at the cost a real account uses,
 then the unwrap, on a throwaway record `selftest` wraps itself, so no
 account is read; each try also takes and gives back Argon2id's memory, and
-the field is left out when that memory is not there.
+the field is left out when that memory is not there,
+stretching a disk password, timed 10 times in the same form but in
+microseconds (`disk-password-us`): Argon2id at the least cost a volume may
+ask for, 64 MiB and three passes, over a random password and salt, so no disk
+is read (`none` when that memory is not there; the kernel keeps it for
+`selftest` as it does for `users` in a normal boot),
+and what the TPM takes, each timed 10 times: to answer the shortest question
+the report asks it (`tpm-answer-ns`) and to read the boot counter that an
+installed adkos keeps in it (`tpm-counter-ns`; test mode makes none, so on a
+machine without one it is `none`, as either is when the TPM does not answer;
+an answer after more than 50 ms is seen only at the timer's next tick). A boot reads that counter through a session
+that proves the value, which takes longer than the read timed here.
 `dma-map-cycles` is what the first disk driver, in the order the kernel started
 them, whose stray DMA the IOMMU blocked measured before it ended, in cycles:
 taking ten pages its device may use, one at a time (`none` when no driver did);
@@ -270,7 +281,12 @@ heap and tables, those the boot checks left in use, the frame map and the
 first MiB, which is never handed out, but not the kernel's image nor the
 loader's memory, which are not usable memory, nor the drivers and services
 (`adkos_report::timing` and `adkos_report::memory`, from the kernel's own
-lines alone, except those program lines). `[devices]` gives each PCI function the
+lines alone, except those program lines), then how the firmware says, in the
+SMBIOS tables, that the memory corrects errors (`ecc`: `none`, `parity`,
+`single-bit`, `multi-bit`, `crc`, `unknown` or `untold`) and how many of its
+modules say they have bits beside the data to do it with
+(`ecc-modules=<n>/<modules>`). Firmware may claim a correction its modules
+have no bits for, so the two are given apart. `[devices]` gives each PCI function the
 kernel lists, keyed by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's
