@@ -394,6 +394,7 @@ mod tests {
             array(3, 3),
             module(72, 64, 8192),
             module(64, 64, 8192),
+            module(64, 64, 8192),
             module(72, 64, 0),
             module(0xffff, 64, 8192),
             module(72, 0xffff, 8192),
@@ -401,7 +402,7 @@ mod tests {
         ]);
         let expected = ErrorCorrection {
             array: "multi-bit",
-            modules: 4,
+            modules: 5,
             wider: 1,
         };
         assert_eq!(found, Some(expected));
@@ -430,6 +431,8 @@ mod tests {
     fn tells_no_correction_without_an_array_of_system_memory() {
         assert_eq!(correction_of(&[module(72, 64, 8192)]), None);
         assert_eq!(correction_of(&[array(4, 6)]), None);
+        let end = structure(END_OF_TABLE, &[], &[]);
+        assert_eq!(correction_of(&[end, array(3, 6)]), None);
         assert_eq!(correction_of(&[structure(MEMORY_ARRAY, &[3], &[])]), None);
         let short = structure(MEMORY_DEVICE, &[0; 9], &[]);
         let found = correction_of(&[array(3, 3), short]).unwrap();
