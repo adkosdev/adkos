@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use adkos_disk::nvme::{
-    COMPLETION, Capabilities, Completion, NAMESPACE_FIELDS, Position, namespace_sectors,
+    self, COMPLETION, Capabilities, Completion, NAMESPACE_FIELDS, Position, namespace_sectors,
     ready_timeout,
 };
 use adkos_user::protocol::patience;
@@ -105,6 +105,8 @@ struct Controller {
     next: u16,
     sectors: u64,
     identity: Identity,
+    /// Whether it has a volatile write cache, if it told.
+    cached: Option<bool>,
     /// A request timed out and the device may still own its buffers, so no
     /// other request is sent.
     stuck: bool,
@@ -151,6 +153,7 @@ impl Controller {
             next: 0,
             sectors: 0,
             identity: Identity::new(Bus::Nvme, &[], &[]),
+            cached: None,
             stuck: false,
         };
         controller.start().step("admin commands")?;
@@ -190,7 +193,8 @@ impl Controller {
         )
     }
 
-    /// The controller's model and serial numbers, from its `IDENTIFY` data.
+    /// The controller's model and serial numbers, from its `IDENTIFY` data,
+    /// which also tells of its write cache.
     fn identify_controller(&mut self) -> Result<Identity, Error> {
         let data = self.address(DATA)?;
         self.admin(IDENTIFY, 0, data, [IDENTIFY_CONTROLLER, 0])?;
@@ -199,6 +203,8 @@ impl Controller {
         let (Some(model), Some(serial)) = (model, serial) else {
             return Err(Error::BadAddress);
         };
+        let fields = self.memory.read(DATA);
+        self.cached = fields.as_ref().map(nvme::cached);
         Ok(Identity::new(Bus::Nvme, &model, &serial))
     }
 
@@ -316,6 +322,10 @@ impl block::Disk for Controller {
 
     fn identity(&self) -> Option<Identity> {
         Some(self.identity)
+    }
+
+    fn cached(&self) -> Option<bool> {
+        self.cached
     }
 }
 
