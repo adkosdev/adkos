@@ -1448,8 +1448,8 @@ fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
 }
 
 /// Every CPU has the modes that the kernel sets, no local descriptor table
-/// and no breakpoint, and a program that uses `syscall` or `sysenter`, which
-/// the image turned on first, is killed.
+/// and no breakpoint, though the image left others on first, and a program
+/// that uses `syscall` or `sysenter` is killed.
 fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .cpus(2)
@@ -1460,6 +1460,7 @@ fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     let registers = session.monitor("info registers -a")?;
     for set in [
         "EFER=0000000000000d00",
+        "CR0=80010035 ",
         "CR4=00300060",
         "DR7=0000000000000400",
         "LDT=0000 0000000000000000 00000000 ",
