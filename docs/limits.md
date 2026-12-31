@@ -394,7 +394,7 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `user/src/tpm_chip/lockout.rs::MAX_TRIES`: the wrong auth values a TPM is told to take; the TPM counts and refuses them, as `user/src/tpm_chip/tests.rs::the_tpm_takes_max_tries_wrong_secrets_and_no_more` shows of one.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
-- `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
+- `libs/hid/src/lib.rs::READ_CAPACITY`: a SCSI command.
 - `user/src/bin/block.rs::CAPACITY`: the offset of the disk's size in its virtio configuration.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.
 - `libs/wire/src/lib.rs::MAX_BODY`: `MAX_MESSAGE` less the header; the code holds a message to `MAX_MESSAGE`, whose row covers it.

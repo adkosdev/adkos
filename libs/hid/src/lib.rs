@@ -191,8 +191,26 @@ pub fn capacity(answer: &[u8; 8]) -> Option<(u64, u32)> {
         .then(|| (u64::from(last) + 1, size))
 }
 
+/// SCSI READ CAPACITY (10), whose answer [`capacity`] reads.
+pub const READ_CAPACITY: [u8; 10] = [0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
 /// SCSI SYNCHRONIZE CACHE (10) for the whole medium.
 pub const SYNCHRONIZE_CACHE: [u8; 10] = [0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// The bytes of fixed-format SCSI sense data that [`REQUEST_SENSE`] asks for.
+pub const SENSE: usize = 18;
+/// REQUEST SENSE for the 18 bytes of fixed-format sense data, which also
+/// clears the condition a stick reported, such as a unit attention.
+pub const REQUEST_SENSE: [u8; 6] = [0x03, 0, 0, 0, 18, 0];
+
+/// Whether `sense`, asked for once a device failed a command, says that it
+/// does not take the command, or gives no reason at all: its key is ILLEGAL
+/// REQUEST or NO SENSE. Any other means that something went wrong.
+#[must_use]
+pub const fn refuses(sense: &[u8; SENSE]) -> bool {
+    let [_, _, key, ..] = *sense;
+    matches!(key & 0xf, 0 | 5)
+}
 
 /// SCSI READ (10) of `count` blocks from `block`.
 #[must_use]

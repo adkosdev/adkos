@@ -16,8 +16,8 @@ use super::{
     release, send, wait,
 };
 
-use adkos_serve::block::{Answer, Page};
-pub use adkos_serve::block::{Disk, Identity, MAX_BYTES};
+use adkos_serve::block::{Answer, Page, cache_name};
+pub use adkos_serve::block::{Disk, Identity, MAX_BYTES, flush_name};
 
 /// Why a call did not succeed.
 pub type Fault = protocol::Fault<Failure>;
@@ -434,7 +434,8 @@ fn announce(disk: &mut impl Disk, name: &str, console: u64) -> Option<()> {
     if let Some(identity) = disk.identity() {
         let model = core::str::from_utf8(identity.model()).unwrap_or_default();
         let serial = core::str::from_utf8(identity.serial_end()).unwrap_or_default();
-        write!(line, " serial={serial} model={model}").ok()?;
+        let cache = cache_name(disk.cached());
+        write!(line, " serial={serial} cache={cache} model={model}").ok()?;
     }
     super::write(console, line.as_bytes()).ok().map(drop)
 }
