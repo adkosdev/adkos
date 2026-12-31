@@ -3,7 +3,7 @@
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
 # only the boot scenarios (the two with little memory also under KASAN), the
-# machines whose boots once failed, the
+# kept chaos machines, the
 # short fuzz (which also shows that every fuzz target still builds), cargo mutants on the lines they change, Miri, the
 # big-endian run and Kani over the packages their changes reach, and the secret-flow
 # check when they touch the primitives, and none of them when they change only
@@ -109,7 +109,7 @@ jobs:
       - run: .github/scripts/offline.sh cargo xtask scenarios ${{ matrix.profile == 'release' && '--release' || '' }}
         env:
           ADKOS_REQUIRE_TOOLS: "1"
-      # The machines whose boots once failed.
+      # The machines whose boots once failed, and one of each kind.
       - if: matrix.profile == 'release'
         run: .github/scripts/offline.sh cargo xtask chaos --kept --release
         env:
@@ -125,7 +125,7 @@ jobs:
 
   # Only this profile builds the kernel with sanitizer instrumentation, so
   # only it shows a change that breaks the loading or the boot of that image.
-  # A pull request boots only the machines that once failed and the scenarios
+  # A pull request boots only the kept chaos machines and the scenarios
   # with little memory, where a
   # program or a kernel that grows shows first.
   kasan:
