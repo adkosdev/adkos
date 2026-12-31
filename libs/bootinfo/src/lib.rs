@@ -7,8 +7,10 @@ pub mod rate;
 
 use core::fmt;
 use core::ops::Range;
+use core::time::Duration;
 
 use adkos_bytes::{Fields, be, le};
+use der::DateTime;
 
 pub const MAGIC: u64 = le::u64(*b"adkosBI\0");
 pub const VERSION: u32 = 17;
@@ -470,8 +472,11 @@ pub fn tpm_random(answer: &[u8]) -> Option<[u8; 32]> {
     answer.strip_prefix(&HEADER)?.try_into().ok()
 }
 
-/// A date and time as the firmware clock reads it, local time on most PCs;
-/// its time zone is not kept.
+/// The minutes of a day, the largest time zone of an `EFI_TIME`.
+const DAY_MINUTES: i16 = 24 * 60;
+
+/// A date and time as the firmware clock reads it, in UTC if the firmware says
+/// its time zone; most PCs do not, and some keep local time.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Clock {
@@ -503,6 +508,41 @@ impl Clock {
             && self.minute < 60
             && self.second < 60;
         if valid { self } else { Self::UNKNOWN }
+    }
+
+    /// A clock that reads the time of `zone` in UTC, which is `zone` minutes
+    /// later, as the `TimeZone` of an `EFI_TIME` counts them. It is left as it
+    /// is when that is more than a day, as a zone the firmware does not know
+    /// is, and when either date is not a real one since 1970.
+    #[must_use]
+    pub fn in_utc(self, zone: i16) -> Self {
+        if !(-DAY_MINUTES..=DAY_MINUTES).contains(&zone) {
+            return self;
+        }
+        self.later(i64::from(zone).saturating_mul(60))
+            .unwrap_or(self)
+    }
+
+    fn later(self, seconds: i64) -> Option<Self> {
+        let date = DateTime::new(
+            self.year,
+            self.month,
+            self.day,
+            self.hour,
+            self.minute,
+            self.second,
+        );
+        let since_1970 = date.ok()?.unix_duration().as_secs();
+        let moved = Duration::from_secs(since_1970.checked_add_signed(seconds)?);
+        let date = DateTime::from_unix_duration(moved).ok()?;
+        Some(Self {
+            year: date.year(),
+            month: date.month(),
+            day: date.day(),
+            hour: date.hour(),
+            minute: date.minutes(),
+            second: date.seconds(),
+        })
     }
 
     /// The clock as one decimal number, `20261206140209` for
@@ -1795,6 +1835,51 @@ mod tests {
             assert_eq!(wrong.checked(), Clock::UNKNOWN);
         }
         assert_eq!(clock.digits(), 20_260_131_235_959);
+    }
+
+    fn clock(digits: u64) -> Clock {
+        let field = |unit: u64| u8::try_from(digits / unit % 100).unwrap();
+        Clock {
+            year: u16::try_from(digits / 10_000_000_000).unwrap(),
+            month: field(100_000_000),
+            day: field(1_000_000),
+            hour: field(10_000),
+            minute: field(100),
+            second: field(1),
+        }
+    }
+
+    #[test]
+    fn a_clock_with_a_time_zone_is_told_in_utc() {
+        for (read, zone, utc) in [
+            (20_261_231_120_000, 0, 20_261_231_120_000),
+            (20_261_231_120_000, 480, 20_261_231_200_000),
+            (20_261_231_120_000, -60, 20_261_231_110_000),
+            (20_261_231_233_015, 60, 20_270_101_003_015),
+            (20_240_301_000_000, -1, 20_240_229_235_900),
+            (20_260_301_001_500, -330, 20_260_228_184_500),
+            (20_261_231_120_000, 1440, 20_270_101_120_000),
+            (20_261_231_120_000, -1440, 20_261_230_120_000),
+        ] {
+            assert_eq!(clock(read).in_utc(zone), clock(utc), "{read} {zone}");
+        }
+    }
+
+    #[test]
+    fn a_clock_is_left_as_read_without_a_zone_or_a_real_date() {
+        let read = clock(20_261_231_120_000);
+        for zone in [2047, 1441, -1441, i16::MIN, i16::MAX] {
+            assert_eq!(read.in_utc(zone), read);
+        }
+        for unreal in [
+            Clock::UNKNOWN,
+            clock(20_260_231_120_000),
+            clock(19_691_231_235_959),
+        ] {
+            assert_eq!(unreal.in_utc(60), unreal);
+        }
+        let (first, last) = (clock(19_700_101_000_000), clock(99_991_231_235_959));
+        assert_eq!((first.in_utc(-1), last.in_utc(1)), (first, last));
     }
 
     #[test]

@@ -110,7 +110,7 @@ const EARLIEST_ENROLMENT: Time = Time {
 };
 
 /// The fields of an `EFI_TIME` that an authenticated write may set; its time
-/// zone stays zero, so a firmware clock on local time gives a stamp that is
+/// zone stays zero, so a firmware clock on local time that does not say so gives a stamp that is
 /// off by the zone's hours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Time {
