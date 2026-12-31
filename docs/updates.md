@@ -112,8 +112,9 @@ list that already exists.
   reproduce`, run every night, builds the payload with a toy profile and
   without, here and in a second checkout at another path, and fails unless the
   bytes match; a second machine, with another system image, then builds it
-  again and must get the same bytes. Signing outside CI is not done yet; see
-  the Release builds row of
+  again and must get the same bytes. [Releases](releases.md) says how anyone
+  checks a payload and how it will be signed outside CI, which is not done
+  yet; see the Release builds row of
   [Known debt](debt.md#known-debt).)
 - **Transparency log**: every base image and package manifest is published in
   an append-only public log, as Android does for Pixel images. A machine

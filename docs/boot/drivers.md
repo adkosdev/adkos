@@ -303,7 +303,8 @@ claim it as a BAR.
   the kernel keeps every frame of that process until reboot instead of
   reusing memory the device may still reach, and leaves bus mastering off
   outside test mode.
-  Then it starts the same program again, up to three times, with the same
+  Then it starts the same program again, up to three times (thirteen in test
+  mode for `xhci` and the service that `selftest` crashes), with the same
   handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back once the new instance
   takes DMA memory, which every driver does only after it has reset or
@@ -313,7 +314,8 @@ claim it as a BAR.
   one's bus addresses (`keeps_late_dma_out_of_new_memory_behind_an_iommu`). Where
   no IOMMU holds the device back (`no-iommu` or test mode) the kernel keeps
   every frame of a killed driver until reboot too, and says
-  `keeps its frames`, so at most the memory of four instances of each driver
+  `keeps its frames`, so at most the memory of four instances of each driver,
+  fourteen of an `xhci` in test mode
   (`keeps_late_dma_out_of_new_memory_without_an_iommu`). The kernel
   leaves bus mastering off for a driver it does not start again. A clean exit is never restarted,
   and neither is `users`, whose count of wrong disk secrets lives in its memory.

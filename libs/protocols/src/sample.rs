@@ -16,6 +16,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 0xf000_0000;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 1;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 2;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_NAME: usize = 8;
 
@@ -730,6 +739,9 @@ impl<'a> Request<'a> {
         if header.protocol != PROTOCOL || header.kind != wire::Kind::Request {
             return Err(wire::Error::Header);
         }
+        if level < FLOOR {
+            return Err(wire::Error::Level);
+        }
         match header.method {
             LIST => wire::decode(body, handles, level).map(Self::List),
             LEND => wire::decode(body, handles, level).map(Self::Lend),
@@ -1009,7 +1021,7 @@ mod tests {
             let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
             assert_eq!(
                 Request::decode(&header, body, &handles[..count], SINCE),
-                Err(wire::Error::Method)
+                Err(wire::Error::Level)
             );
         }
     }

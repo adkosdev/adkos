@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use adkos_protocols::program;
 use adkos_shell::run::Grant;
-use adkos_wire::control::{Accepted, Session, Speaks};
+use adkos_wire::control::{Accepted, Session};
 use adkos_wire::{self as wire, Handle, Header, Kind, Wire, status};
 
 use crate::account as accounts;
@@ -136,12 +136,12 @@ impl<'g, L: Lender> Lent<'g, L> {
         if header.kind != Kind::Request {
             return;
         }
-        let (session, since) = match header.protocol {
-            program::PROTOCOL => (&mut self.program, program::SINCE),
-            socket::PROTOCOL => (&mut self.sockets, socket::SINCE),
+        let (session, speaks) = match header.protocol {
+            program::PROTOCOL => (&mut self.program, program::speaks::<{ program::SINCE }>()),
+            socket::PROTOCOL => (&mut self.sockets, socket::speaks::<{ socket::SINCE }>()),
             _ => return,
         };
-        match session.accept(header.method, body, Speaks::levels(since, since)) {
+        match session.accept(header.method, body, speaks) {
             Accepted::Hello(agreed) => {
                 self.tell(&header, agreed.as_ref().map_err(|code| *code), 0);
             }
@@ -168,7 +168,7 @@ impl<'g, L: Lender> Lent<'g, L> {
             Ok(_) => Err(status::UNKNOWN_METHOD),
             Err(error) => Err(undecoded(error)),
         };
-        self.hand(header, lent, |object| {
+        self.hand((header, level), lent, |object| {
             program::LentResponse::default().with_object(object)
         });
     }
@@ -198,7 +198,7 @@ impl<'g, L: Lender> Lent<'g, L> {
             Ok(_) => Err(refused),
             Err(error) => Err(undecoded(error)),
         };
-        self.hand(header, lent, |channel| {
+        self.hand((header, level), lent, |channel| {
             socket::NetworkResponse::default().with_channel(channel)
         });
     }
@@ -207,25 +207,18 @@ impl<'g, L: Lender> Lent<'g, L> {
     /// closes the handle if it does not reach the program.
     fn hand<'a, T: Wire<'a>, H>(
         &self,
-        header: &Header,
+        (header, level): (&Header, u32),
         lent: Result<u64, u32>,
         response: impl FnOnce(Handle<H>) -> T,
     ) {
         match lent {
             Ok(handle) => {
                 let response = response(Handle::new(handle));
-                if header.transaction == 0 || self.answer(header, Ok(&response), 0).is_err() {
+                if self.answer(header, Ok(&response), level).is_err() {
                     self.lender.release(handle);
                 }
             }
-            Err(code) => self.refuse(header, code),
-        }
-    }
-
-    /// Answers with the error `code`, unless the request wants no answer.
-    fn refuse(&self, header: &Header, code: u32) {
-        if header.transaction != 0 {
-            self.tell::<u32>(header, Err(code), 0);
+            Err(code) => self.tell::<u32>(header, Err(code), 0),
         }
     }
 

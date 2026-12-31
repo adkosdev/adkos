@@ -414,6 +414,11 @@ fn what_is_no_request_gets_no_answer() {
             protocol: accounts::PROTOCOL,
             ..header
         },
+        Header {
+            method: HELLO,
+            transaction: 0,
+            ..header
+        },
     ] {
         loan.serve(OWN, &[&header.encode()[..], body].concat(), None);
     }

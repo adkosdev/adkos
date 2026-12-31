@@ -9,7 +9,7 @@ use adkos_fs::v7::BLOCK;
 use adkos_fs::v7::inode::Inode;
 use adkos_fs::v7::volume::{Device, Error};
 use adkos_protocols::open_file::{
-    self, AboutResponse, AsideResponse, DateRequest, DateResponse, Failure, LendMemoryResponse,
+    AboutResponse, AsideResponse, DateRequest, DateResponse, Failure, LendMemoryResponse,
     LendRequest, LendResponse, MAX_DATA, PlaceResponse, ReadIntoRequest, ReadIntoResponse,
     ReadRequest, ReadResponse, Request, ResizeRequest, ResizeResponse, Rights, SyncResponse,
     TakeBackRequest, TakeBackResponse, WriteFromRequest, WriteFromResponse, WriteRequest,
@@ -50,7 +50,7 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
         &mut self,
         (channel, header): (u64, &Header),
         request: &Request<'_>,
-        answer: (&mut [u8], &mut [u64]),
+        answer: (u32, &mut [u8], &mut [u64]),
     ) -> Result<(usize, usize), wire::Error> {
         let (file, inode) = match self.opened(channel) {
             Ok(opened) => opened,
@@ -84,7 +84,7 @@ impl<D: Device, P: Pairs + Memories> Service<'_, D, P> {
             Request::Lend(lend) => reply(header, &self.lend(file, *lend), answer),
             _ => {
                 let unknown = Err::<&u32, _>(status::UNKNOWN_METHOD);
-                wire::answer(header, unknown, open_file::SINCE, answer.0, answer.1)
+                wire::answer(header, unknown, answer.0, answer.1, answer.2)
             }
         }
     }
@@ -342,10 +342,10 @@ fn allow(file: File, rights: Rights) -> Result<(), Failure> {
 fn reply<'v, T: Wire<'v>>(
     header: &Header,
     result: &Result<T, Failure>,
-    (bytes, handles): (&mut [u8], &mut [u64]),
+    (level, bytes, handles): (u32, &mut [u8], &mut [u64]),
 ) -> Result<(usize, usize), wire::Error> {
     let result = result.as_ref().map_err(|failure| failure.value());
-    wire::answer(header, result, open_file::SINCE, bytes, handles)
+    wire::answer(header, result, level, bytes, handles)
 }
 
 pub(crate) const fn failure(error: Error) -> Failure {

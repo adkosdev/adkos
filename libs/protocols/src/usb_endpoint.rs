@@ -30,6 +30,15 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 19;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 /// The most bytes in a message: three packets of 1024 bytes, all an
 /// interrupt endpoint moves in one interval at high speed.
