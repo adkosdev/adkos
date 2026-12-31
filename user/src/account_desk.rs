@@ -247,8 +247,11 @@ impl<F: Files, S: System> Desk<F, S> {
                 let key = self.check(owner(recover.code.0), Record::Recovery)?;
                 self.keys.room_for(name)?;
                 self.revoked = true;
-                self.accounts(random)
-                    .bind(owner(recover.new.0), recover.code.0, key.expose())?;
+                self.accounts(random).recover(
+                    owner(recover.new.0),
+                    recover.code.0,
+                    key.expose(),
+                )?;
                 self.open_session(name, &key).map(Answer::Session)
             }
             Request::Remove(remove) => {

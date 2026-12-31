@@ -646,13 +646,26 @@ fn a_recovery_key_in_words_opens_the_account_on_any_machine() {
     assert_eq!(store.failures(), Some(1));
 }
 
+/// A record with its words, as version 2 will always be: made at [`crate::COST`] and
+/// checked by its digest.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_known_recovery_record_opens_with_its_words() {
+    let store = Memory::default();
+    set_recovery_words(&store, "ana", &SECRET, &KEY_BYTES, &RANDOM, crate::COST).unwrap();
+    let record = store.read(&path("ana", "recovery")).unwrap();
+    let digest = adkos_crypto::sha384(&record);
+    assert_eq!(digest[..8], [53, 48, 76, 70, 112, 250, 58, 197]);
+}
+
 #[test]
 fn a_mistyped_recovery_key_is_no_attempt() {
     let store = with_words();
     let device = phrase::write(&SECRET, Kind::Device).expose().clone();
-    for typed in ["", "code", "abandon", &device] {
+    for typed in ["", "code", "abandon"] {
         assert_eq!(recover(&store, typed), Err(MISTYPED));
     }
+    assert_eq!(recover(&store, &device), Err(DEVICE_PHRASE));
     let attempt = attempt(b"\xff", Record::Recovery);
     let mistyped = check_shown(&store, &mut Attempts::new(0), at(0), attempt, CHEAP);
     assert_eq!(mistyped, Err(MISTYPED));

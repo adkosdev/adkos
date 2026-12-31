@@ -13,8 +13,8 @@ use alloc::string::String;
 use adkos_crypto::{Cost, Secret};
 
 use super::{
-    Attempt, Failure, NOT_FOUND, OLDER, ROOT, Record, Store, TAMPERED, TPM_CHANGED, WAIT, WRONG,
-    bound_to, machine_tag, path, recovery_tie, rewrap, wrapped,
+    Attempt, Failure, NOT_FOUND, OLDER, ROOT, Record, Store, TAMPERED, TPM_CHANGED, WAIT,
+    WORDS_VERSION, WRONG, bound_to, machine_tag, path, recovery_tie, rewrap, wrapped,
 };
 use crate::{KEY, Key, RECOVERY, WRAP_RANDOM, home, recovery_code};
 
@@ -202,6 +202,22 @@ impl<S: Homes, R: FnMut(&mut [u8]) -> Result<(), Failure>> Accounts<'_, S, R> {
         self.store
             .write(&path(owner.name, "machine"), &machine_tag(owner.machine))?;
         self.set_recovery(owner.name, code, &[], key)?;
+        self.set_password(owner, key)
+    }
+
+    /// Gives the account `owner`, whose recovery `code` opened `key`, its new password and
+    /// this machine. The `recovery` record stays as it is when words open it, since it is
+    /// of no machine: wrapped again under what was typed, it would no longer open with
+    /// the same words typed in another way.
+    pub fn recover(&mut self, owner: Owner<'_>, code: &str, key: &Key) -> Result<(), Failure> {
+        let recovery = self
+            .store
+            .read(&path(owner.name, Record::Recovery.file()))?;
+        if recovery.first() != Some(&WORDS_VERSION) {
+            return self.bind(owner, code, key);
+        }
+        self.store
+            .write(&path(owner.name, "machine"), &machine_tag(owner.machine))?;
         self.set_password(owner, key)
     }
 

@@ -30,7 +30,7 @@ use adkos_bytes::le;
 use adkos_crypto::{Cost, Secret};
 
 use crate::attempts::{self, Attempts};
-use crate::phrase::{self, Kind, PHRASE};
+use crate::phrase::{self, Kind, Misread, PHRASE};
 use crate::{Key, WRAP_RANDOM};
 
 /// Why a check failed: the users service's reason, which it maps to a code.
@@ -46,9 +46,11 @@ pub const WAIT: Failure = "too many attempts, wait";
 /// There was no memory to check the password, so it was neither right nor
 /// wrong and did not count as an attempt.
 pub const NO_MEMORY: Failure = "no memory";
-/// What was typed is not a recovery key, or not one of a user: a mistake that tells
-/// nothing and is no attempt.
+/// What was typed is not the words of a recovery key: a mistake that tells nothing of the
+/// right one and is no attempt.
 pub const MISTYPED: Failure = "mistyped recovery key";
+/// The words typed are a device phrase, which is no attempt either.
+pub const DEVICE_PHRASE: Failure = "device phrase";
 /// A file that holds a value of the wrong size or version.
 pub const TAMPERED: Failure = "tampered";
 /// A record made before records had a version.
@@ -142,31 +144,43 @@ pub fn wrapped(record: &[u8]) -> Result<&[u8], Failure> {
     }
 }
 
-/// What a record on disk is opened with: its context, the bytes that were typed or that
-/// the words typed say, and the wrapped key.
-type Opening<'a> = (String, Secret<Vec<u8>>, &'a [u8]);
+/// What opens a record on disk.
+struct Opening<'a> {
+    context: String,
+    /// The bytes that were typed, or that the words typed say.
+    secret: Secret<Vec<u8>>,
+    /// The machine secret, or nothing.
+    machine: &'a [u8],
+    wrapped: &'a [u8],
+}
 
 fn opened_with<'a>(
     name: &str,
     record: Record,
     typed: &[u8],
+    machine: &'a [u8],
     sealed: &'a [u8],
 ) -> Result<Opening<'a>, Failure> {
     match (record, sealed.split_first()) {
         (Record::Recovery, Some((&WORDS_VERSION, sealed))) if sealed.len() == crate::RECORD => {
             let words = str::from_utf8(typed).map_err(|_| MISTYPED)?;
-            let secret = phrase::read(words, Kind::User).map_err(|_| MISTYPED)?;
-            Ok((
-                context(name, record, WORDS_VERSION),
-                Secret::new(secret.expose().to_vec()),
-                sealed,
-            ))
+            let secret = phrase::read(words, Kind::User).map_err(|misread| match misread {
+                Misread::Other(_) => DEVICE_PHRASE,
+                _ => MISTYPED,
+            })?;
+            Ok(Opening {
+                context: context(name, record, WORDS_VERSION),
+                secret: Secret::new(secret.expose().to_vec()),
+                machine: &[],
+                wrapped: sealed,
+            })
         }
-        _ => Ok((
-            wrap_context(name, record),
-            Secret::new(typed.to_vec()),
-            wrapped(sealed)?,
-        )),
+        _ => Ok(Opening {
+            context: wrap_context(name, record),
+            secret: Secret::new(typed.to_vec()),
+            machine,
+            wrapped: wrapped(sealed)?,
+        }),
     }
 }
 
@@ -252,11 +266,18 @@ pub fn check(
         _ => machine,
     };
     let sealed = store.read(&path(name, record.file()))?;
-    let (context, secret, sealed) = opened_with(name, record, password, &sealed)?;
+    let opening = opened_with(name, record, password, machine, &sealed)?;
     store
         .write(&counter, &failures.saturating_add(1).to_le_bytes())
         .map_err(|_| WAIT)?;
-    let key = match crate::unlock(&context, secret.expose(), machine, sealed, cost) {
+    let opened = crate::unlock(
+        &opening.context,
+        opening.secret.expose(),
+        opening.machine,
+        opening.wrapped,
+        cost,
+    );
+    let key = match opened {
         Ok(key) => key,
         Err(crate::Refused::NoMemory) => {
             #[expect(
@@ -318,8 +339,7 @@ pub fn rewrap(
 
 /// Wraps `key` under the recovery key `secret` of account `name`, in place of the one it
 /// had, with `random` for its salt and nonce. The user keeps `secret` as the words of
-/// [`Kind::User`]. It opens the account on any machine, so an account made before
-/// accounts recorded their machine must record it first.
+/// [`Kind::User`]. It opens the account on any machine.
 pub fn set_recovery_words(
     store: &impl Store,
     name: &str,
