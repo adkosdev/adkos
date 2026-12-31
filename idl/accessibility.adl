@@ -190,7 +190,7 @@ protocol accessibility = 60 @since(0) {
     /// Text that may take several, one after the other, with nothing between
     /// them.
     struct Text {
-        text: string<MAX_TEXT>;
+        text: string<MAX_TEXT> @text;
         /// Whether no more of it comes.
         last: bool;
     }

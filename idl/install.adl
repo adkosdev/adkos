@@ -88,7 +88,7 @@ protocol install = 18 @since(0) {
     /// no confirmation, but still refuses a disk it would refuse as `alike`.
     /// Either way it answers the partitions it writes. The disk keeps
     /// `mode` for good.
-    @2 install(name: string<MAX_NAME>, confirmation: string<MODEL>, dry: bool, mode: Mode)
+    @2 install(name: string<MAX_NAME> @name, confirmation: string<MODEL> @text, dry: bool, mode: Mode)
         -> (partitions: vec<Partition, PARTITIONS>) ! Failure;
     /// Erases the disk `name`, once `confirmation` is what names it, as for
     /// `install`: zeroes both copies of the header of every volume that its
@@ -99,6 +99,6 @@ protocol install = 18 @since(0) {
     /// refuse. Either way it answers what the disk held before; an
     /// `unlisted` one may still hold it. `failed`
     /// leaves a disk to erase again.
-    @3 erase(name: string<MAX_NAME>, confirmation: string<MODEL>, dry: bool)
+    @3 erase(name: string<MAX_NAME> @name, confirmation: string<MODEL> @text, dry: bool)
         -> (held: Contents) ! Failure;
 }

@@ -359,6 +359,8 @@ pub const CREATE: u32 = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct CreateRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub proof: wire::Text<'a, MAX_SECRET>,
 }
@@ -431,6 +433,8 @@ pub const UNLOCK: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct UnlockRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub password: wire::Text<'a, MAX_SECRET>,
 }
@@ -504,6 +508,8 @@ pub const GET: u32 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct GetRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub item: wire::Text<'a, MAX_NAME>,
 }
 
@@ -568,6 +574,8 @@ pub const SET: u32 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct SetRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub item: wire::Text<'a, MAX_NAME>,
     pub text: wire::Text<'a, MAX_ITEM>,
 }
@@ -640,6 +648,8 @@ pub const PASSWORD: u32 = 7;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct PasswordRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub old: wire::Text<'a, MAX_SECRET>,
     pub new: wire::Text<'a, MAX_SECRET>,
@@ -702,6 +712,8 @@ pub const REMOVE: u32 = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RemoveRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub proof: wire::Text<'a, MAX_SECRET>,
 }
@@ -752,6 +764,8 @@ pub const ERASE: u32 = 9;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct EraseRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub item: wire::Text<'a, MAX_NAME>,
 }
 
@@ -793,6 +807,8 @@ pub const KEEP: u32 = 10;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct KeepRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub item: wire::Text<'a, MAX_NAME>,
     pub text: wire::Text<'a, MAX_ITEM>,
 }
@@ -868,6 +884,8 @@ pub const RECOVER: u32 = 11;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RecoverRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub code: wire::Text<'a, MAX_CODE>,
     pub new: wire::Text<'a, MAX_SECRET>,
@@ -951,6 +969,8 @@ pub const WRITE: u32 = 12;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct WriteRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub item: wire::Text<'a, MAX_NAME>,
     pub offset: u64,
     pub text: wire::Text<'a, MAX_ITEM>,
@@ -1080,6 +1100,8 @@ pub const SETUP: u32 = 14;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct SetupRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub password: wire::Text<'a, MAX_SECRET>,
 }
@@ -1312,6 +1334,8 @@ pub const CLAIM: u32 = 17;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ClaimRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub code: wire::Text<'a, MAX_CODE>,
     pub password: wire::Text<'a, MAX_SECRET>,
@@ -1408,6 +1432,8 @@ pub const RENEW_RECOVERY: u32 = 18;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RenewRecoveryRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub password: wire::Text<'a, MAX_SECRET>,
 }
@@ -1726,6 +1752,8 @@ pub const LIST: u32 = 23;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ListRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub after: wire::Text<'a, MAX_NAME>,
 }
 

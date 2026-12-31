@@ -385,6 +385,8 @@ pub const INSTALL: u32 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct InstallRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub confirmation: wire::Text<'a, MODEL>,
     pub dry: bool,
@@ -489,6 +491,8 @@ pub const ERASE: u32 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct EraseRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub confirmation: wire::Text<'a, MODEL>,
     pub dry: bool,

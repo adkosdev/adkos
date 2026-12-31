@@ -156,6 +156,8 @@ pub enum Program<'a> {
     /// A capsule, by its identifier: `org.example.calc`. The profile and
     /// its manifest say what it may use, and it goes on when the client
     /// ends.
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     Capsule(wire::Text<'a, MAX_NAME>),
     File(FromFile<'a>),
 }

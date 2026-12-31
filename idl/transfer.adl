@@ -94,9 +94,9 @@ protocol transfer = 61 @since(0) {
     /// serves itself, as closing it before the end tells that it failed. The base
     /// reads them once at most. Kinds are compared byte for byte, and one given
     /// twice is `refused`. `docs/surfaces.md` lists those that all should have.
-    @2 form(kind: string<MAX_KIND>, bytes: handle<byte_stream>) -> () ! Failure;
+    @2 form(kind: string<MAX_KIND> @text, bytes: handle<byte_stream>) -> () ! Failure;
     /// One of the files that it is, and the name to give it.
-    @3 file(name: string<MAX_NAME>, file: File) -> () ! Failure;
+    @3 file(name: string<MAX_NAME> @text, file: File) -> () ! Failure;
     /// It is what the person pastes from now on, in place of the last. Refused if
     /// at `begin` they had not just acted on the window, or something else was
     /// copied since. If they did not ask to copy or cut with a command, the base
@@ -126,7 +126,7 @@ protocol transfer = 61 @since(0) {
 
     /// What may be dropped on this window, the best first. Of anything else it is
     /// told nothing. Empty and without files, as at first, it takes nothing.
-    @8 accept(kinds: vec<string<MAX_KIND>, MAX_KINDS>, files: bool) -> () ! Failure;
+    @8 accept(kinds: vec<string<MAX_KIND>, MAX_KINDS> @text, files: bool) -> () ! Failure;
     /// Something is over the window, or moved there, or another way is `asked`. The
     /// next is not sent until `answer`, and has the latest place.
     @9 event over(over: Over);

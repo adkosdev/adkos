@@ -102,11 +102,21 @@ pub enum Older {
     LeavesOut,
 }
 
+/// What a server does with a string that a client sends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    /// `@name`: looks something up by it.
+    Name,
+    /// `@text`: keeps, shows or compares it.
+    Text,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
     pub docs: Vec<String>,
     pub name: String,
     pub ty: Type,
+    pub said: Option<Said>,
     pub since: Option<u64>,
     pub deprecated: Option<Deprecation>,
     pub older: Option<Older>,
@@ -129,6 +139,7 @@ pub struct Variant {
     pub ordinal: u64,
     pub name: String,
     pub ty: Type,
+    pub said: Option<Said>,
     pub since: Option<u64>,
     pub deprecated: Option<Deprecation>,
     pub at: Position,
@@ -571,6 +582,7 @@ impl Parser {
                 let name = self.word()?;
                 self.expect(":")?;
                 let ty = self.ty()?;
+                let said = self.said();
                 let (since, deprecated) = self.levels()?;
                 self.expect(";")?;
                 variants.push(Variant {
@@ -578,6 +590,7 @@ impl Parser {
                     ordinal,
                     name,
                     ty,
+                    said,
                     since,
                     deprecated,
                     at,
@@ -676,6 +689,7 @@ impl Parser {
         let name = self.word()?;
         self.expect(":")?;
         let ty = self.ty()?;
+        let said = self.said();
         let (since, deprecated) = self.levels()?;
         let older = if self.attribute("restricts") {
             Some(Older::Refuses)
@@ -688,11 +702,20 @@ impl Parser {
             docs,
             name,
             ty,
+            said,
             since,
             deprecated,
             older,
             at,
         })
+    }
+
+    fn said(&mut self) -> Option<Said> {
+        if self.attribute("name") {
+            Some(Said::Name)
+        } else {
+            self.attribute("text").then_some(Said::Text)
+        }
     }
 
     fn size(&mut self) -> Result<Size, Error> {

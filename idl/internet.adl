@@ -78,7 +78,7 @@ protocol internet = 49 @since(0) {
     /// The same, to a port of a name, which the connection also tells if it has
     /// no address. If it has several, more than one is tried, and the first that
     /// opens is kept.
-    @2 connect_name(name: string<MAX_NAME>, port: u16) -> (connection: handle<tcp>) ! Failure;
+    @2 connect_name(name: string<MAX_NAME> @name, port: u16) -> (connection: handle<tcp>) ! Failure;
     /// Takes the connections that come to a port of this machine, or to any
     /// free one if it is 0, and says which. At most `connections` of them are
     /// open at once. They are set apart from the share of the client, and stay
@@ -106,7 +106,7 @@ protocol internet = 49 @since(0) {
     /// hold. The answer comes when they are known or after 30 s at most, and
     /// later calls are answered before. It tells nothing of the names that other
     /// capsules asked for: no answer is kept from one for another.
-    @5 resolve(name: string<MAX_NAME>) -> (addresses: vec<Address, MAX_ADDRESSES>, seconds: u32) ! Failure;
+    @5 resolve(name: string<MAX_NAME> @name) -> (addresses: vec<Address, MAX_ADDRESSES>, seconds: u32) ! Failure;
     /// Asks a machine whether it is there, and tells how long its answer took,
     /// in nanoseconds. Answered as `resolve` is.
     @6 ping(to: Address) -> (nanoseconds: u64) ! Failure;

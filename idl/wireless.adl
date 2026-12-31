@@ -115,7 +115,7 @@ protocol wireless = 33 @since(0) {
     /// tells who listens where else this machine has been. What it hears comes
     /// as `heard`; answered at the end. A card with a connection keeps it,
     /// and tells the access point when it is away.
-    @5 scan(channels: vec<u16, MAX_SCANNED>, dwell: u16, ask: bool, name: bytes<MAX_NAME>) -> () ! Failure;
+    @5 scan(channels: vec<u16, MAX_SCANNED>, dwell: u16, ask: bool, name: bytes<MAX_NAME> @name) -> () ! Failure;
     @6 stop() -> () ! Failure;
     /// Stays with one access point, whose address is `peer`, using `address`,
     /// and leaves the one before. `beacon` is the whole beacon or answer the
@@ -129,7 +129,7 @@ protocol wireless = 33 @since(0) {
     @9 associated(answer: bytes<MAX_FRAME>) -> () ! Failure;
     /// Joins the access point of `tune`, for a card that does it by itself,
     /// with the elements the service gives, and returns the whole answer.
-    @10 join(name: bytes<MAX_NAME>, elements: bytes<MAX_ABILITIES>) -> (answer: bytes<MAX_FRAME>) ! Failure;
+    @10 join(name: bytes<MAX_NAME> @name, elements: bytes<MAX_ABILITIES>) -> (answer: bytes<MAX_FRAME>) ! Failure;
     /// Sends a packet that sets up the keys, of type 0x888E, without its
     /// Ethernet header. It leaves before any `key` asked after it is used.
     @11 prove(packet: bytes<MAX_FRAME>) -> () ! Failure;
