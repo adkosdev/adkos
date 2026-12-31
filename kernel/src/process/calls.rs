@@ -4,6 +4,8 @@
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
+use core::ops::Range;
+
 use adkos_bytes::le;
 
 use crate::lock::Locks;
@@ -31,7 +33,7 @@ impl CallQueue {
         arguments: [u64; 4],
         run: impl FnMut(&mut U, u64, [u64; 4]) -> Outcome,
     ) -> Outcome {
-        let number = speculation::below(number, CALLS).unwrap_or(u64::MAX);
+        let number = known(number, user.own_calls());
         if !call::unused_are_zero(number, &arguments) {
             return Outcome::Return(Error::BadCall.code());
         }
@@ -135,6 +137,17 @@ impl CallQueue {
     }
 }
 
+/// `number` if it is of a call every architecture has or one of its `own`,
+/// or else one no call has. It is masked to the range it was found in, so a
+/// mispredicted check gives no other number either.
+fn known(number: u64, own: Range<u64>) -> u64 {
+    let count = own.end.saturating_sub(own.start);
+    speculation::below(number.wrapping_sub(own.start), count)
+        .map(|index| own.start.wrapping_add(index))
+        .or_else(|| speculation::below(number, CALLS))
+        .unwrap_or(u64::MAX)
+}
+
 /// Answers a call that needs nothing from the system's records, so that it
 /// takes no lock; `None` for every other call, which [`System::run`] runs.
 pub fn answer_alone(
@@ -181,7 +194,7 @@ impl<L: Locks> System<L> {
             return outcome;
         }
         let [first, second, third, fourth] = arguments;
-        let number = speculation::below(number, CALLS).unwrap_or(u64::MAX);
+        let number = known(number, call.user.own_calls());
         let result = match number {
             call::EXIT => return Outcome::Exit(first),
             call::WRITE => self.write(&mut call, first, (second, third), None),

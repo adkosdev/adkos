@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 31;
+pub const VERSION: u64 = 32;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
@@ -47,6 +47,17 @@ pub const MAX_IMAGE: u64 = 1 << 20;
 pub const CONFIG_BYTES: usize = 256;
 pub const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 
+/// The number of each architecture, the same wherever one is named. Numbers
+/// are only added.
+pub mod architecture {
+    pub const X86_64: u64 = 1;
+    pub const AARCH64: u64 = 2;
+    pub const RISCV64: u64 = 3;
+}
+
+/// The numbers of the system calls: those every architecture has count from
+/// zero, and those only one has from [`own`](call::own). 10 and 11 are
+/// retired and never used again.
 pub mod call {
     pub const EXIT: u64 = 0;
     pub const WRITE: u64 = 1;
@@ -68,8 +79,6 @@ pub mod call {
     /// expected there (`map`), and another kind is `WrongObject`.
     pub const MAP: u64 = 8;
     pub const DESCRIBE: u64 = 9;
-    pub const PORT_IN: u64 = 10;
-    pub const PORT_OUT: u64 = 11;
     pub const QUERY: u64 = 12;
     pub const CLOCK: u64 = 13;
     pub const ENTROPY: u64 = 14;
@@ -109,6 +118,19 @@ pub mod call {
     /// mapped or sent through the handle before stays as it was, and so do
     /// its copies: this revokes nothing.
     pub const NARROW: u64 = 31;
+
+    /// The first number of the calls only `architecture` has
+    /// ([`super::architecture`]). On any other they are `BadCall`.
+    #[must_use]
+    pub const fn own(architecture: u64) -> u64 {
+        0x8000_0000 | architecture << 16
+    }
+
+    /// Reads a port of the range behind a handle: its offset there and the
+    /// width in bytes, 1, 2 or 4.
+    pub const PORT_IN: u64 = own(super::architecture::X86_64);
+    /// Writes one: its offset, the value and the width.
+    pub const PORT_OUT: u64 = PORT_IN + 1;
 
     /// How many of the four argument words call `number` reads. The rest are
     /// reserved and must be zero, or the call fails with `BadCall`, so a

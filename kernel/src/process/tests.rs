@@ -51,6 +51,8 @@ struct User {
     stray: u64,
     blocked: Vec<(Pci, u64)>,
     no_iommu: bool,
+    /// Those of `x86_64` when none.
+    own_calls: Option<Range<u64>>,
     unreadable_from: Option<u64>,
     unwritable_from: Option<u64>,
     /// How far each reading of the clock moves it.
@@ -80,6 +82,11 @@ impl UserAccess for User {
     /// Smaller than `x86_64`'s, so the tests show the kernel takes the end
     /// from here; every test mapping lies far below it.
     const USER_END: u64 = 1 << 38;
+
+    fn own_calls(&self) -> Range<u64> {
+        let ports = call::PORT_IN..call::PORT_OUT + 1;
+        self.own_calls.clone().unwrap_or(ports)
+    }
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         let end = address.checked_add(len as u64)?;
         if address < 0x1000 || self.unreadable_from.is_some_and(|from| end > from) {
@@ -627,6 +634,37 @@ fn only_the_queue_calls_and_exit_enter_directly() {
             call(&mut system, &mut user, A, number, [QUEUE_AT, 0, 0, 0]),
             Error::BadCall.code()
         );
+    }
+}
+
+#[test]
+fn only_the_architecture_that_has_a_call_of_its_own_answers_it() {
+    let (mut system, mut user) = system();
+    let ports = Object::Ports {
+        base: 0x60,
+        count: 5,
+    };
+    let ports = system.grant(A, ports, Rights::READ).unwrap();
+    let mut read = |number, own| {
+        user.own_calls = own;
+        call(&mut system, &mut user, A, number, [ports, 0, 1, 0])
+    };
+    let refused = Error::BadCall.code();
+    assert_eq!(call::PORT_IN, 0x8001_0000);
+    assert_eq!(read(call::PORT_IN, None), 0x6001);
+    assert_eq!(read(call::PORT_IN, Some(0..0)), refused);
+    for number in [
+        10,
+        11,
+        CALLS,
+        call::own(0),
+        call::PORT_IN - 1,
+        call::PORT_OUT + 1,
+        call::own(adkos_abi::architecture::AARCH64),
+        call::PORT_IN + (1 << 32),
+        u64::MAX,
+    ] {
+        assert_eq!(read(number, None), refused, "{number:#x}");
     }
 }
 
