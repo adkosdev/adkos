@@ -66,6 +66,7 @@ fn main(start: u64) -> u64 {
         4 => Fault::ReadCounter,
         7 => Fault::Vector,
         8 => Fault::FloatingPoint,
+        11 => Fault::Segments,
         SPIN => loop {
             core::hint::spin_loop();
         },

@@ -183,7 +183,8 @@ pub trait Paging {
     /// Loads the roots of a process on this CPU, or the kernel's for `None`,
     /// with interrupts masked. Loading a process's roots also keeps what
     /// the previous process taught the branch predictors from steering it,
-    /// and no translation of the previous space survives.
+    /// no translation of the previous space survives, and any register that
+    /// a program may load and the kernel does not save is cleared.
     fn set_root(roots: Option<Self::Roots>);
 
     /// Maps a frame of `allocate` at `virtual_address`, writable
