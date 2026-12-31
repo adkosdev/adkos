@@ -269,6 +269,12 @@ kernel stack of the next thread on every switch.
   local descriptor table. A boot scenario shows that a program that uses
   either instruction is killed, and reads EFER, CR0, CR4, DR7 and the
   descriptor table on every CPU.
+- **One list of CPU state.** `core/src/arch/x86_64/state.rs` lists what the
+  firmware could leave set, or one process to the next, and what the kernel
+  does with each. Every CPU sets the registers of its table whole and reads
+  them back, and boot says so (`adkos: check cpu-state ok`, or `failed` with
+  their names). In the images of the boot scenarios each register first gets
+  another value, so one that the kernel stops setting fails there.
 - **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user

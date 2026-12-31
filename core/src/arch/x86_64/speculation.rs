@@ -316,7 +316,16 @@ fn report() -> CpuReport {
     report
 }
 
-/// Turns on, on this CPU, what `detect` chose. False if this CPU cannot
+/// The bits of EFER that `detect` chose.
+pub(super) fn extended_features() -> u64 {
+    if BRANCH_RESTRICTION.load(Ordering::Relaxed) == 2 {
+        EFER_AUTOMATIC_IBRS
+    } else {
+        0
+    }
+}
+
+/// Turns on, on this CPU, what `detect` chose outside EFER. False if this CPU cannot
 /// keep LFENCE serializing that the entry barrier relies on, so it must not
 /// run user code.
 #[must_use]
@@ -325,9 +334,6 @@ pub(super) fn apply() -> bool {
     let spec_ctrl = KERNEL_SPEC_CTRL.load(Ordering::Relaxed);
     if spec_ctrl != 0 {
         write_msr(SPEC_CTRL, spec_ctrl);
-    }
-    if BRANCH_RESTRICTION.load(Ordering::Relaxed) == 2 {
-        write_msr(EFER, read_msr(EFER) | EFER_AUTOMATIC_IBRS);
     }
     serializing
 }

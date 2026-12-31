@@ -119,6 +119,10 @@ pub trait EarlyConsole {
 
 /// Threads: the first frame of a new kernel thread, switching between
 /// kernel threads, and entering and leaving user mode.
+///
+/// Each architecture keeps one list, in its `state` module, of the state of a
+/// CPU that a program could use or read: set whole at boot, never from what
+/// the firmware left, then changed with the process or turned off.
 pub trait Context {
     /// The words a new thread's stack starts with, written from the stack
     /// pointer [`Context::initial_frame`] returns up to its `top`.

@@ -571,6 +571,7 @@ fn discover(
         })
         .ok()?;
     let online = start_processors(machine, memory, &processors);
+    log_state(machine);
     Some(Hardware {
         processors: topology.processors,
         online: online as u32,
@@ -602,6 +603,19 @@ fn start_processors(machine: &mut Machine, memory: &[MemoryRegion], processors: 
             1
         }
     }
+}
+
+/// Logs whether every CPU that started keeps the state the kernel set.
+fn log_state(machine: &mut Machine) {
+    if arch::state_left().next().is_none() {
+        say!(machine, "adkos: check cpu-state ok");
+        return;
+    }
+    logged(write!(machine, "adkos: check cpu-state failed"));
+    for name in arch::state_left() {
+        logged(write!(machine, " {name}"));
+    }
+    say!(machine);
 }
 
 /// The TPM the firmware names, with a CRB's buffers read from its control

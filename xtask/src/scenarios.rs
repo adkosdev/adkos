@@ -1464,10 +1464,11 @@ fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
 fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .cpus(2)
-        .option("-cpu", MELTDOWN_CPU)
+        .option("-cpu", "qemu64,vendor=GenuineIntel,+smep,+smap,+rdtscp")
         .boot()?;
     opens_the_scratch_disk(&mut session)?;
     session.expect("says shell ready")?;
+    session.sees("adkos: check cpu-state ok")?;
     let registers = session.monitor("info registers -a")?;
     for set in [
         "EFER=0000000000000d00",
