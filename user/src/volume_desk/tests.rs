@@ -1,4 +1,5 @@
 mod anchor;
+mod keyboard;
 mod only_read;
 mod renewing;
 mod serving;
@@ -91,7 +92,15 @@ fn reseal(desk: &mut Service<'_>, code: &str, password: &str) -> Result<String, 
 
 fn state(desk: &mut Service<'_>) -> State {
     match desk.handle(&Request::Disk(DiskRequest::default())) {
-        Ok(Answer::Disk(state)) => state,
+        Ok(Answer::Disk { state, .. }) => state,
+        _ => panic!("no state"),
+    }
+}
+
+/// The keyboard layout `desk` says the disk records.
+fn keyboard(desk: &mut Service<'_>) -> u16 {
+    match desk.handle(&Request::Disk(DiskRequest::default())) {
+        Ok(Answer::Disk { keyboard, .. }) => keyboard,
         _ => panic!("no state"),
     }
 }

@@ -128,8 +128,15 @@ fn each_answer_reaches_the_client_whole() {
             None,
         ),
         (
-            Answer::Disk(Disk::Locked),
-            body(&DiskResponse::default().with_state(Disk::Locked)),
+            Answer::Disk {
+                state: Disk::Locked,
+                keyboard: 2,
+            },
+            body(
+                &DiskResponse::default()
+                    .with_state(Disk::Locked)
+                    .with_keyboard(2),
+            ),
             None,
         ),
         (

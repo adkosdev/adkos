@@ -20,6 +20,8 @@ pub struct Person {
     /// How many times the keys typed ahead were dropped.
     dropped: Vec<()>,
     drop_fails: bool,
+    /// The layout of the keyboard they type with.
+    pub layout: Layout,
 }
 
 impl Person {
@@ -81,6 +83,14 @@ impl Console for Person {
         let held = line.get_mut(..typed.len()).unwrap();
         held.copy_from_slice(typed.as_bytes());
         Ok(core::str::from_utf8(held).unwrap())
+    }
+
+    fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
     }
 }
 

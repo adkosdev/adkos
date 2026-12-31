@@ -8,6 +8,7 @@ use core::fmt::{self, Write};
 
 use adkos_console::{Editor, MAX_LINE, Missed, printable};
 use adkos_crypto::Secret;
+use adkos_hid::Layout;
 use adkos_shell::Escaped;
 use adkos_shell::danger::{self, Care, Go, Level};
 use zeroize::Zeroize;
@@ -24,6 +25,10 @@ pub trait Console: Write {
     /// are dropped.
     fn ask<'l>(&mut self, line: &'l mut [u8; MAX_LINE], shown: bool)
     -> Result<&'l str, fmt::Error>;
+    /// The layout the keys are read in.
+    fn layout(&self) -> Layout;
+    /// Reads the keys as a keyboard with `layout` prints them from now on.
+    fn set_layout(&mut self, layout: Layout);
 }
 
 /// The most bytes of one line the console prints.

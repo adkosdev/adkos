@@ -141,7 +141,9 @@ yet, and the shell says which lines are. `set dev input layout=es` makes the
 keys write what a Spanish keyboard prints on them until the machine stops, and
 `layout=us` what a US one does. Where a password is asked for, which is never
 shown, the screen says which layout is in use, and Tab changes it until
-the machine stops and starts the password again.
+the machine stops and starts the password again. The disk keeps the layout in
+use when its password is typed, at the start or for `set disk password`, and
+the next boot starts with it.
 Before `shell ready`, the shell sets up or opens an encrypted disk: on a new
 one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code

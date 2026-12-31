@@ -23,7 +23,7 @@ use crate::account_steps::{self, Unlocked, Users};
 use crate::install_steps::{self, Installer};
 use crate::lending::Lent;
 use crate::net_steps::{self, Network};
-use crate::prompt;
+use crate::prompt::{self, Console as _};
 use crate::protocol::{self, patience};
 use crate::run_steps::{self, Program, Programs};
 use crate::terminal::{Device, Terminal};
