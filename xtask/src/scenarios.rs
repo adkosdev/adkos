@@ -3135,6 +3135,8 @@ const FILES_LACK_MEMORY: &str = "adkos: process 14 says files failed at memory: 
 /// What `files` says before it looks at the disks when the time service, which
 /// may lack memory too, did not answer.
 const FILES_WITHOUT_TIME: &str = "files was not told the time, so no date is right until it is";
+/// What `files` says when no disk it could look at holds a file system.
+const FILES_FOUND_NOTHING: &str = "files found no file system";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is [`LEAST_MEMORY_HEADROOM_MIB`]
@@ -3336,17 +3338,21 @@ fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     }
     session.sees(&format!("{SHELL_SAYS}shell ready"))?;
     session.settle()?;
+    let driver_ended = session.saw(DISK_DRIVER_OUT_OF_MEMORY).is_some();
     let mut said = session.saw_all(FILES_SAY);
-    if let Some(line) = said.find(|line| goes_on(line)) {
-        return Err(format!("files lacked memory and went on to {line:?}").into());
+    if let Some(line) = said.find(|line| goes_on(line, driver_ended)) {
+        return Err(format!("memory ran out, and files went on to {line:?}").into());
     }
     no_panic_or_exception(session)
 }
 
-/// Whether `files`, which lacks memory, may not say `line`: that it lacks memory,
-/// or that the time service did not answer, is all it may.
-fn goes_on(line: &str) -> bool {
-    !line.contains(FILES_LACK_MEMORY) && !line.contains(FILES_WITHOUT_TIME)
+/// Whether `line` shows that `files` went on without the volume: it says
+/// anything but that it lacks memory, that it was not told the time or, once
+/// the disk's driver ended for lack of memory, that it found no disk to serve.
+fn goes_on(line: &str, driver_ended: bool) -> bool {
+    !line.contains(FILES_LACK_MEMORY)
+        && !line.contains(FILES_WITHOUT_TIME)
+        && !(driver_ended && line.contains(FILES_FOUND_NOTHING))
 }
 
 fn no_panic_or_exception(session: &Session) -> Result {
@@ -7054,12 +7060,14 @@ mod tests {
     #[test]
     fn files_without_memory_says_nothing_of_a_disk() {
         const FILES: &str = include_str!("../../user/src/bin/files.rs");
-        assert!(FILES.contains(FILES_WITHOUT_TIME));
-        for allowed in [FILES_LACK_MEMORY, FILES_WITHOUT_TIME] {
-            assert!(!goes_on(allowed));
+        for line in [FILES_WITHOUT_TIME, FILES_FOUND_NOTHING] {
+            assert!(FILES.contains(line));
         }
-        for disk in ["found no file system", "ok disk=0 lost=0"] {
-            assert!(goes_on(&format!("{FILES_SAY}{disk}")));
+        for driver_ended in [false, true] {
+            assert!(!goes_on(FILES_LACK_MEMORY, driver_ended));
+            assert!(!goes_on(FILES_WITHOUT_TIME, driver_ended));
+            assert!(goes_on(MOUNTED, driver_ended));
+            assert_eq!(goes_on(FILES_FOUND_NOTHING, driver_ended), !driver_ended);
         }
     }
 

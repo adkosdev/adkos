@@ -28,7 +28,7 @@ mod tests {
         };
         assert!(!being_served(&printed("(none)")).unwrap());
         assert!(being_served(&printed("32 ")).unwrap());
-        assert!(being_served(&printed("32 48 (level) ")).unwrap());
-        assert!(being_served("Error: no local APIC\r\n").is_err());
+        assert!(being_served(&printed("32 48(level) ")).unwrap());
+        assert!(being_served("local apic state not available\r\n").is_err());
     }
 }
