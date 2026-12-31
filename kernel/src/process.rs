@@ -234,6 +234,7 @@ impl Rights {
     pub const TRANSFER: Self = Self(adkos_abi::rights::TRANSFER);
     pub const MAP: Self = Self(adkos_abi::rights::MAP);
     pub const ALL: Self = Self(adkos_abi::rights::ALL);
+    pub const DEBUG: Self = Self(adkos_abi::rights::DEBUG);
     pub const PROTOCOL: Self = Self(adkos_abi::rights::PROTOCOL);
 
     #[must_use]
@@ -249,6 +250,16 @@ impl Rights {
     /// The protocol's half alone, the kernel's half zero.
     const fn protocol(self) -> u64 {
         self.0 & Self::PROTOCOL.0
+    }
+
+    /// These rights as a handle holds them: what lets it debug a process
+    /// stays with who was given it.
+    const fn held(self) -> Self {
+        if self.contains(Self::DEBUG) {
+            self.without(Self::DUPLICATE.with(Self::TRANSFER))
+        } else {
+            self
+        }
     }
 
     const fn contains(self, other: Self) -> bool {

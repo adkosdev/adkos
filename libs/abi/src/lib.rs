@@ -189,6 +189,10 @@ pub mod rights {
     /// for it by name. It never grows: a right added later comes only from a
     /// new call or option, so no program gains a power it does not know.
     pub const ALL: u64 = 31;
+    /// To read and write the memory and threads of a process, which `WRITE`
+    /// (to end it) does not give. No call gives this yet. A handle that has it
+    /// can neither be duplicated nor sent, whatever other rights it was given.
+    pub const DEBUG: u64 = 32;
     /// The half each protocol gives its own meaning. A channel's first
     /// handles have all of it.
     pub const PROTOCOL: u64 = 0xffff_ffff << 32;
