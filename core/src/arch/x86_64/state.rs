@@ -2,17 +2,21 @@
 //! what the kernel makes of it. Everything the firmware may leave set, or one
 //! process to the next, belongs in this list:
 //!
-//! - **Set whole on every CPU at boot**, never from what it held: [`STATE`],
-//!   and in [`super::gdt::load`] the descriptor tables and the segments.
+//! - **Set whole on every CPU at boot**, never from what it held: [`STATE`];
+//!   the descriptor tables and segments, in [`super::gdt::load`] and
+//!   [`super::interrupts::load`]; and `DE_CFG`, in [`mod@super::speculation`].
 //! - **Changed with the process**: the page tables and the segment registers,
-//!   in [`super::user::set_root`]; the general registers and flags, in
-//!   [`mod@super::entry`] and [`super::context`]; the branch predictors and
-//!   buffers, in [`mod@super::speculation`].
+//!   in [`super::user::set_root`]; the general registers and flags, on every
+//!   entry and exit, in [`super::user`] and [`super::interrupts`]; the branch
+//!   predictors and buffers, in [`mod@super::speculation`].
 //! - **Off, so neither saved nor cleared**: x87, MMX, SSE, AVX, protection
 //!   keys, the instructions that write the segment bases, `rdpmc`, `syscall`,
 //!   `sysenter` and breakpoints. Their other registers are out of reach.
-//! - **Left as the firmware set it**: the memory types (MTRR), which describe
-//!   the machine, and the performance counters, which no program can read.
+//! - **Left as it was**: the memory types (MTRR), which describe the machine;
+//!   the time stamp counter and AMD's frequency counters, which a program can
+//!   read, a row of Known debt; and `IA32_DEBUGCTL` and
+//!   `IA32_UMWAIT_CONTROL`, which only change how a program's own trap flag
+//!   and waits behave.
 //!
 //! Attack: none, writes constants to registers and reads them back
 
@@ -39,7 +43,7 @@ const NO_BREAKPOINTS: u64 = 1 << 10;
 const SYSENTER_SEGMENT: u32 = 0x174;
 const FS_BASE: u32 = 0xc000_0100;
 const GS_BASE: u32 = 0xc000_0101;
-/// What `rdtscp` gives a program beside the counter.
+/// What `rdtscp`, beside the counter, and `rdpid` give a program.
 const COUNTER_AUXILIARY: u32 = 0xc000_0103;
 const EXTENDED: u32 = 0x8000_0000;
 
@@ -62,7 +66,8 @@ struct State {
     other: u64,
 }
 
-static STATE: [State; 9] = [
+/// CR4 comes before CR0: it drops what needs the write protection of CR0.
+static STATE: [State; 10] = [
     State {
         name: "cr4",
         register: Register::Cr4,
@@ -98,6 +103,12 @@ static STATE: [State; 9] = [
         register: Register::Msr(PAGE_ATTRIBUTE_TABLE),
         value: || Some(PAGE_ATTRIBUTES),
         other: 0b110 << 32,
+    },
+    State {
+        name: "speculation-control",
+        register: Register::Msr(speculation::SPEC_CTRL),
+        value: speculation::control,
+        other: 1,
     },
     State {
         name: "fs-base",
@@ -164,47 +175,49 @@ fn control_4() -> u64 {
     .fold(CR4_PAE, |flags, (_, flag)| flags | flag)
 }
 
+/// Whether this CPU has `rdpid` or `rdtscp`.
 fn has_counter_auxiliary() -> bool {
-    __cpuid(EXTENDED).eax > EXTENDED && __cpuid(EXTENDED + 1).edx & 1 << 27 != 0
+    (__cpuid(0).eax >= 7 && __cpuid_count(7, 0).ecx & 1 << 22 != 0)
+        || __cpuid(EXTENDED).eax > EXTENDED && __cpuid(EXTENDED + 1).edx & 1 << 27 != 0
 }
 
 impl Register {
     pub(super) fn read(self) -> u64 {
         let value: u64;
-        // SAFETY: reading a control or debug register has no side effects.
-        unsafe {
-            match self {
-                Self::Cr0 => {
-                    asm!("mov {}, cr0", out(reg) value, options(nomem, nostack, preserves_flags));
-                }
-                Self::Cr4 => {
-                    asm!("mov {}, cr4", out(reg) value, options(nomem, nostack, preserves_flags));
-                }
-                Self::Dr7 => {
-                    asm!("mov {}, dr7", out(reg) value, options(nomem, nostack, preserves_flags));
-                }
-                Self::Msr(msr) => value = read_msr(msr),
-            }
+        match self {
+            // SAFETY: reading CR0 has no side effects.
+            Self::Cr0 => unsafe {
+                asm!("mov {}, cr0", out(reg) value, options(nomem, nostack, preserves_flags));
+            },
+            // SAFETY: reading CR4 has no side effects.
+            Self::Cr4 => unsafe {
+                asm!("mov {}, cr4", out(reg) value, options(nomem, nostack, preserves_flags));
+            },
+            // SAFETY: reading DR7 has no side effects.
+            Self::Dr7 => unsafe {
+                asm!("mov {}, dr7", out(reg) value, options(nomem, nostack, preserves_flags));
+            },
+            Self::Msr(msr) => value = read_msr(msr),
         }
         value
     }
 
     /// Only [`set`] calls this, with the values of [`STATE`].
     fn write(self, value: u64) {
-        // SAFETY: every value keeps paging, its write protection and 64-bit mode on, asks only for features that the CPU reports or always has, and arms no breakpoint; the kernel never touches user pages through user addresses, the loader refuses 5-level paging, which could not be turned off here, no firmware hands over a CPU that still runs virtual machines, and the kernel is built without x87, MMX or SSE code and uses no global page, no PCID and none of the other features of CR4.
-        unsafe {
-            match self {
-                Self::Cr0 => {
-                    asm!("mov cr0, {}", in(reg) value, options(nomem, nostack, preserves_flags));
-                }
-                Self::Cr4 => {
-                    asm!("mov cr4, {}", in(reg) value, options(nomem, nostack, preserves_flags));
-                }
-                Self::Dr7 => {
-                    asm!("mov dr7, {}", in(reg) value, options(nomem, nostack, preserves_flags));
-                }
-                Self::Msr(msr) => write_msr(msr, value),
-            }
+        match self {
+            // SAFETY: every value of CR0 in `STATE` keeps paging, its write protection and protected mode on, and the kernel is built without x87, MMX or SSE code.
+            Self::Cr0 => unsafe {
+                asm!("mov cr0, {}", in(reg) value, options(nomem, nostack, preserves_flags));
+            },
+            // SAFETY: every value of CR4 in `STATE` keeps 64-bit paging on and asks only for features that the CPU reports or always has; the kernel never touches user pages through user addresses, the loader refuses 5-level paging, which could not be turned off here, no firmware hands over a CPU that still runs virtual machines, and the kernel uses no global page, no PCID and none of the other features.
+            Self::Cr4 => unsafe {
+                asm!("mov cr4, {}", in(reg) value, options(nomem, nostack, preserves_flags));
+            },
+            // SAFETY: no value of DR7 in `STATE` arms a breakpoint.
+            Self::Dr7 => unsafe {
+                asm!("mov dr7, {}", in(reg) value, options(nomem, nostack, preserves_flags));
+            },
+            Self::Msr(msr) => write_msr(msr, value),
         }
     }
 }

@@ -33,7 +33,7 @@ QEMU without an IOMMU and expects that line and the report saved.
 
 Each check the boot runs reports one line, `adkos: check <name> ok
 <details>` or `adkos: check <name> failed: <error>`: `page-tables`, `locks`,
-`memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
+[`cpu-state`](kernel.md), `memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
 `stress`, `stress`, with `selftest` [`wakes`](#how-late-a-program-wakes), and in a
 [long test](#a-long-test) `long`.
 `adkos_user::checks::parse` reads them.

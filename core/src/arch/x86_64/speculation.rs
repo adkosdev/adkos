@@ -15,7 +15,7 @@ use adkos_report::records::Switches;
 use super::gdt::KERNEL_DATA;
 use super::{AMD_VENDOR, EFER, HYPERVISOR, INTEL_VENDOR, MAX_CPUS, read_msr, write_msr};
 
-const SPEC_CTRL: u32 = 0x48;
+pub(super) const SPEC_CTRL: u32 = 0x48;
 const PRED_CMD: u32 = 0x49;
 const ARCH_CAPABILITIES: u32 = 0x10a;
 const PRED_CMD_IBPB: u64 = 1;
@@ -325,17 +325,23 @@ pub(super) fn extended_features() -> u64 {
     }
 }
 
-/// Turns on, on this CPU, what `detect` chose outside EFER. False if this CPU cannot
-/// keep LFENCE serializing that the entry barrier relies on, so it must not
-/// run user code.
+/// What `detect` chose for `IA32_SPEC_CTRL`, zero included, unless this CPU
+/// lacks it.
+pub(super) fn control() -> Option<u64> {
+    const INTEL_IBRS: u32 = 1 << 26;
+    const AMD_IBRS: u32 = 1 << 14;
+    let chosen = KERNEL_SPEC_CTRL.load(Ordering::Relaxed);
+    let report = report();
+    (chosen != 0 || report.leaf_7_edx & INTEL_IBRS != 0 || report.extended_8_ebx & AMD_IBRS != 0)
+        .then_some(chosen)
+}
+
+/// Makes LFENCE serializing on this CPU if `detect` chose it. False if the
+/// CPU cannot, since the entry barrier relies on it, so it must not run user
+/// code.
 #[must_use]
 pub(super) fn apply() -> bool {
-    let serializing = !SERIALIZE_LFENCE.load(Ordering::Relaxed) || serialize_lfence();
-    let spec_ctrl = KERNEL_SPEC_CTRL.load(Ordering::Relaxed);
-    if spec_ctrl != 0 {
-        write_msr(SPEC_CTRL, spec_ctrl);
-    }
-    serializing
+    !SERIALIZE_LFENCE.load(Ordering::Relaxed) || serialize_lfence()
 }
 
 /// Keeps branch predictions made by one address space from steering the next:
@@ -405,7 +411,7 @@ pub(super) fn note_switch(cleared: bool) {
     }
 }
 
-/// Whether the registers [`apply`] sets on every CPU still hold what it wrote.
+/// Whether what `detect` chose for the registers of every CPU still holds.
 fn registers_kept() -> bool {
     let spec_ctrl = KERNEL_SPEC_CTRL.load(Ordering::Relaxed);
     let automatic = BRANCH_RESTRICTION.load(Ordering::Relaxed) == 2;

@@ -1464,7 +1464,10 @@ fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
 fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .cpus(2)
-        .option("-cpu", "qemu64,vendor=GenuineIntel,+smep,+smap,+rdtscp")
+        .option(
+            "-cpu",
+            "qemu64,vendor=GenuineIntel,+smep,+smap,+rdtscp,+spec-ctrl",
+        )
         .boot()?;
     opens_the_scratch_disk(&mut session)?;
     session.expect("says shell ready")?;
@@ -4023,7 +4026,7 @@ fn repeats_the_checks_without_losing_memory_in_a_long_test(esp: &Path) -> Result
     session.expect("adkos: check long ok minutes=1 rounds=")?;
     session.expect("adkos: time long ms=")?;
     session.expect("adkos: process 19 says ok   long")?;
-    session.expect("adkos: process 19 says selftest done checks=9 failed=0")?;
+    session.expect("adkos: process 19 says selftest done checks=10 failed=0")?;
     session.expect("says shell ready").map(drop)
 }
 
@@ -4154,6 +4157,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.expect("adkos: pci 00:00.0 8086:29c0 class=060000")?;
     let checks = [
         "page-tables",
+        "cpu-state",
         "memory",
         "heap",
         "threads",
@@ -4166,7 +4170,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     }
     session.sees("adkos: time drivers ms=")?;
     session.sees("adkos: process 19 says selftest time ms=")?;
-    session.sees("adkos: process 19 says selftest done checks=8 failed=0")?;
+    session.sees("adkos: process 19 says selftest done checks=9 failed=0")?;
     session.sees("adkos: process 19 says verdict strict=no no-iommu=no unproven-tpm=no")?;
     session.sees(&format!(
         "adkos: process 26 says xhci reports zone sectors={}",
@@ -4264,7 +4268,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("header", "machine").is_some_and(|machine| machine.starts_with("QEMU "))
         && field("checks", "stress") == Some("ok")
         && field("checks", "locks") == Some("ok")
-        && field("totals", "checks") == Some("8")
+        && field("totals", "checks") == Some("9")
         && field("totals", "failed") == Some("0")
         && field("devices", "00:04.0")
             == Some("1b36:000d class=0c03 kind=usb driver=xhci isolated=yes")
@@ -4765,7 +4769,7 @@ fn reports_a_silent_tpm_in_test_mode(esp: &Path) -> Result {
     session.expect("adkos: tpm interface=fifo")?;
     session.silence_the_tpm()?;
     for line in [
-        "selftest done checks=8 failed=0",
+        "selftest done checks=9 failed=0",
         "verdict strict=no no-iommu=no unproven-tpm=no",
         "  tpm: the TPM did not answer",
         "[tpm]",

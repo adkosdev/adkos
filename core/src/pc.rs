@@ -611,7 +611,7 @@ fn log_state(machine: &mut Machine) {
         say!(machine, "adkos: check cpu-state ok");
         return;
     }
-    logged(write!(machine, "adkos: check cpu-state failed"));
+    logged(write!(machine, "adkos: check cpu-state failed:"));
     for name in arch::state_left() {
         logged(write!(machine, " {name}"));
     }
