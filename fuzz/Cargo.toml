@@ -188,6 +188,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sealed_phrase"
+path = "fuzz_targets/sealed_phrase.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "serve_account"
 path = "fuzz_targets/serve_account.rs"
 test = false

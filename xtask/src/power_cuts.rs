@@ -56,6 +56,12 @@ const FORMATS: &[(&str, Cover)] = &[
     ("adkos-program-1", SIGNED),
     ("adkos-signed-1", SIGNED),
     (
+        "adkos-phrase-1",
+        Cover::NotRewritten(
+            "a prototype that nothing writes yet; whatever comes to write it reads it back before the disk is touched",
+        ),
+    ),
+    (
         "adkos-report-1",
         Cover::NotRewritten("a test-mode report, written once; a torn one is only a lost report"),
     ),

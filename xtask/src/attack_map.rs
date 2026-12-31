@@ -164,6 +164,7 @@ fn formats() -> Vec<(&'static str, Answer)> {
                 "planned; no code reads it yet, and its reader lands with its fuzz target".to_owned(),
             ),
         ),
+        ("adkos-phrase-1", attacked(&["fuzz sealed_phrase"])),
         (
             "adkos-report-1",
             NoOutsideInput(
