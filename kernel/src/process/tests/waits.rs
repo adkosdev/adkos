@@ -324,18 +324,19 @@ fn a_sender_out_of_messages_hears_when_it_may_send_again() {
     waiting.system.processes.get_mut(B).unwrap().messages = messages;
 }
 
-/// `B` with 4 messages, one of them on a channel it watches and two on
-/// another, refused where it watches: more wait than it has left.
+/// `B` with 2 messages left and 4 unread, one of them on a channel it
+/// watches, where it was refused another, and two on channel 0.
 fn crowded() -> (Waiting, [u64; 4]) {
     let mut waiting = Waiting::new();
     let (theirs, other) = waiting.channel();
-    waiting.system.processes.get_mut(B).unwrap().messages = 4;
+    let (_, third) = waiting.channel();
+    waiting.system.processes.get_mut(B).unwrap().messages = 6;
     waiting.register(other, 7, WRITABLE, EDGE);
     assert_eq!(waiting.collect(4), [(7, WRITABLE)]);
     let send = [other, 0x2000, 1, NO_HANDLE];
     assert_eq!(waiting.b(call::SEND, send), 1);
-    for _ in 0..2 {
-        waiting.b(call::SEND, [0, 0x2000, 1, NO_HANDLE]);
+    for channel in [0, 0, third] {
+        assert_eq!(waiting.b(call::SEND, [channel, 0x2000, 1, NO_HANDLE]), 1);
     }
     assert_eq!(waiting.b(call::SEND, send), Error::WouldBlock.code());
     assert_eq!(waiting.enter(4, FOREVER), Outcome::Block(FOREVER));
@@ -356,9 +357,31 @@ fn a_sender_with_too_much_unread_hears_when_its_channel_is_read_empty() {
 fn a_sender_with_too_much_unread_hears_when_other_channels_are_read() {
     let (mut waiting, _) = crowded();
     assert_eq!(waiting.receive(A, 1), 1);
+    assert_eq!(waiting.system.wakes(), [], "as many wait as it has left");
+    assert_eq!(waiting.receive(A, 1), 1);
     assert_eq!(waiting.system.wakes(), [B]);
     assert_eq!(waiting.collect(4), [(7, WRITABLE)]);
     assert!(waiting.system.processes[B].crowded.is_empty());
+}
+
+#[test]
+fn a_sender_to_a_full_channel_sleeps_while_only_others_are_read() {
+    let mut waiting = Waiting::new();
+    let (theirs, other) = waiting.channel();
+    waiting.register(0, 7, WRITABLE, EDGE);
+    assert_eq!(waiting.collect(4), [(7, WRITABLE)]);
+    assert_eq!(waiting.b(call::SEND, [other, 0x2000, 1, NO_HANDLE]), 1);
+    let send = [0, 0x2000, 1, NO_HANDLE];
+    for _ in 0..CHANNEL_DEPTH {
+        assert_eq!(waiting.b(call::SEND, send), 1);
+    }
+    assert_eq!(waiting.b(call::SEND, send), Error::WouldBlock.code());
+    assert_eq!(waiting.enter(4, FOREVER), Outcome::Block(FOREVER));
+    let read = [theirs, 0x3000, 64, 0x3100];
+    assert_eq!(waiting.call(A, call::RECEIVE, read), 1);
+    assert_eq!(waiting.system.wakes(), []);
+    assert_eq!(waiting.receive(A, 1), 1);
+    assert_eq!(waiting.system.wakes(), [B]);
 }
 
 #[test]
