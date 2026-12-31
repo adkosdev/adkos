@@ -359,6 +359,7 @@ const TIMER_HZ: u32 = 100;
 /// A tick in milliseconds; `TIMER_HZ` divides 1000.
 const MILLISECONDS_PER_TICK: u64 = 1000 / TIMER_HZ as u64;
 pub(crate) const PAGE: u64 = 4096;
+const NANOSECONDS_PER_MILLISECOND: u64 = 1_000_000;
 const REGISTERS_ROOM: u64 = 1 << 43;
 const REGISTERS_SIZE: u64 = 256 * PAGE;
 static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
@@ -709,6 +710,22 @@ impl Machine {
     }
 }
 
+/// Logs how long the firmware took from the machine's reset to the loader's start, `none` when
+/// its tables do not tell it.
+fn log_firmware_time(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) {
+    let firmware = Firmware {
+        physical_offset: machine.physical_offset,
+        memory,
+    };
+    match adkos_acpi::fpdt::loader_started(&firmware, rsdp) {
+        Ok(Some(nanoseconds)) => {
+            let ms = nanoseconds / NANOSECONDS_PER_MILLISECOND;
+            say!(machine, "adkos: firmware ms={ms}");
+        }
+        _ => say!(machine, "adkos: firmware ms=none"),
+    }
+}
+
 /// Logs the barrier costs and starts the lock, heap and scheduler timing that
 /// the self-test reports.
 fn start_measuring(machine: &mut Machine) {
@@ -785,6 +802,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     say!(machine, "{}", records::Version);
     log_protections(&mut machine);
     if adkos_kernel::selftest(command_line) {
+        log_firmware_time(&mut machine, memory, info.acpi_rsdp);
         start_measuring(&mut machine);
     }
     if let Some(exposure) = arch::speculation_left_open() {

@@ -4021,8 +4021,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: process 26 says xhci iommu blocked-dma=yes")?;
     session.reject("says block ")?;
     session.expect("adkos: process 19 says report saved")?;
-    session.expect("adkos: process 26 restarted 1 of 3")?;
-    session.expect("adkos: process 19 says restart attack: ")?;
+    session.expect("adkos: process 26 restarted 1 of 13")?;
+    session.expect("adkos: process 26 restarted 10 of 13")?;
+    session.expect("adkos: process 19 says restart attack: xhci crashed and came back 10 times")?;
     session.expect("adkos: process 19 says after the crash: report saved")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::BEGIN))?;
     session.expect("adkos: process 19 says arch=x86_64")?;
@@ -4128,6 +4129,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("display", "scroll-16-ms").is_some()
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
+        && field("timing", "firmware-ms") == Some("none")
         && [
             "loader-to-kernel-ms",
             "loader-to-hardware-ms",
@@ -4149,6 +4151,8 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "user-mode-wake-here").is_some_and(|wait| wait != "none")
         && field("timing", "verw-cycles").is_some_and(ten_repetitions)
         && field("timing", "memory-map-ns").is_some_and(ten_repetitions)
+        && field("timing", "service-restart-ns").is_some_and(ten_repetitions)
+        && field("timing", "xhci-restarts-ms").is_some_and(ten_repetitions)
         && field("timing", "cr3-cycles").is_some_and(ten_repetitions)
         && field("timing", "bhi-cycles").is_some_and(ten_repetitions)
         && field("timing", "user-mode-lock-hold").is_some_and(ten_repetitions)

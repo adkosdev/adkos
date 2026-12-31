@@ -69,6 +69,9 @@ const NOT_RAISED: Failure = "release not raised";
 /// The files service is gone, or asked for something else.
 const NO_STORAGE: Failure = "no storage";
 
+/// The only level spoken with `files`, since it sends no `hello`.
+const LEVEL: u32 = volume::speaks::<{ volume::SINCE }>().max;
+
 type Failure = &'static str;
 
 /// The files service, which holds the disk and asks `users` for its key.
@@ -364,7 +367,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let files = &self.desk.files;
         let mut buffer = [0; MAX_MESSAGE];
         let (header, body, handle) = files.wait(&mut buffer)?;
-        let asked = match volume::Request::decode(&header, body, handle.as_slice(), volume::SINCE) {
+        let asked = match volume::Request::decode(&header, body, handle.as_slice(), LEVEL) {
             Ok(volume::Request::New(new)) => Some(Asked::New(header, new.partition)),
             Ok(volume::Request::Open(open)) => files
                 .take(open.copies.raw(), [open.first, open.second])
@@ -775,7 +778,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         answers::answer_open(&self.desk.files, request, response, None)?;
         let mut buffer = [0; MAX_MESSAGE];
         let (header, body) = self.receive(&mut buffer)?;
-        let asked = volume::Request::decode(&header, body, &[], volume::SINCE);
+        let asked = volume::Request::decode(&header, body, &[], LEVEL);
         if matches!(asked, Ok(volume::Request::Reseal(_))) {
             return Ok(header);
         }

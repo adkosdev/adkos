@@ -20,7 +20,8 @@ compile-time check refuses the build. A pull request runs it too
 (`limits-mutants --since`), for the rows it adds or changes and the rows
 whose constant or tests are in a file it touches, or whose constant a
 source file it touches names, so a limit whose tests do not see it is found
-before the change merges.
+before the change merges. Of a file generated from the IDL, or one where only
+test functions change, only the items that changed count.
 
 `cargo xtask limits`, part of `ci-fast`, fails when:
 
@@ -113,6 +114,7 @@ counts in [Known debt](debt.md#known-debt).
 | Boot slots the loader tries | `boot/src/slots.rs::MAX_SLOTS` | Not tested yet |
 | xHCI capabilities the loader walks | `boot/src/usb.rs::MAX_CAPABILITIES` | Not tested yet |
 | Bytes of the name of an event the loader measures | `boot/src/uefi.rs::MAX_EVENT_NAME` | Not tested yet |
+| Bytes of the firmware's boot times read | `libs/acpi/src/fpdt.rs::MAX_BOOT_TABLE` | `libs/acpi/src/tests/fpdt.rs::a_boot_table_is_read_only_to_max_boot_table` |
 | I/O APICs read from the ACPI tables | `libs/acpi/src/lib.rs::MAX_IO_APICS` | `libs/acpi/tests/limits.rs::max_io_apics_are_all_kept`, `libs/acpi/tests/limits.rs::ten_times_max_io_apics_keep_the_first_and_count_them_all`, `libs/acpi/tests/limits.rs::a_madt_claiming_u32_max_bytes_is_unreadable`, `libs/acpi/tests/limits.rs::io_apic_entries_of_u8_max_bytes_are_counted_without_reading_past_them`, `libs/acpi/tests/limits.rs::extreme_a_million_io_apics_keep_the_first_and_count_them_all` |
 | Bytes of an SMBIOS table read | `libs/acpi/src/smbios.rs::MAX_TABLE` | `libs/acpi/src/smbios/limits_tests.rs::a_table_of_max_table_bytes_is_read_whole`, `libs/acpi/src/smbios/limits_tests.rs::ten_times_max_table_bytes_are_read_only_to_the_limit`, `libs/acpi/src/smbios/limits_tests.rs::a_table_claiming_u32_max_bytes_is_read_only_to_max_table`, `libs/acpi/src/smbios/limits_tests.rs::names_from_string_u8_max_of_u8_max_long_strings_are_cut_at_max_name` |
 | Bytes of an SMBIOS name kept | `libs/acpi/src/smbios.rs::MAX_NAME` | `libs/acpi/src/smbios/limits_tests.rs::a_name_of_max_name_bytes_is_kept_whole`, `libs/acpi/src/smbios/limits_tests.rs::a_name_of_ten_times_max_name_bytes_is_cut_at_the_limit`, `libs/acpi/src/smbios/limits_tests.rs::names_from_string_u8_max_of_u8_max_long_strings_are_cut_at_max_name` |
