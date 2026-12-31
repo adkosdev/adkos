@@ -64,7 +64,7 @@ impl Store for Shelf {
 
 impl Homes for Shelf {
     fn directory(&self, path: &str) -> Result<(), Failure> {
-        assert!(!path.contains(".."), "{path} leaves the accounts");
+        assert!(!path.contains(".."), "a path leaves the accounts");
         self.entries.borrow_mut().insert(path.into(), None);
         Ok(())
     }
