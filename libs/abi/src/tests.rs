@@ -245,6 +245,15 @@ fn dma_options_name_no_subdomain_yet_and_zero_anything_newer() {
 }
 
 #[test]
+fn the_calls_of_one_architecture_have_the_numbers_of_its_range() {
+    use super::{architecture, call};
+    assert_eq!(call::own(architecture::X86_64), 0x8001_0000);
+    assert_eq!(call::own(architecture::AARCH64), 0x8002_0000);
+    assert_eq!(call::own(architecture::RISCV64), 0x8003_0000);
+    assert_eq!([call::PORT_IN, call::PORT_OUT], [0x8001_0000, 0x8001_0001]);
+}
+
+#[test]
 fn only_the_arguments_a_call_reads_may_be_nonzero() {
     use super::call;
     let read = [

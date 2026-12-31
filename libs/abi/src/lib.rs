@@ -123,7 +123,7 @@ pub mod call {
     /// ([`super::architecture`]). On any other they are `BadCall`.
     #[must_use]
     pub const fn own(architecture: u64) -> u64 {
-        0x8000_0000 | architecture << 16
+        (architecture << 16).saturating_add(0x8000_0000)
     }
 
     /// Reads a port of the range behind a handle: its offset there and the
