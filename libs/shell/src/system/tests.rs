@@ -257,6 +257,13 @@ fn the_disks_are_listed_like_any_records() {
 }
 
 #[test]
+fn only_the_records_of_sys_may_tell_the_time() {
+    let on_sys = |line| matches!(asked(line), Some(Ok(query)) if query.on_sys());
+    assert!(on_sys("ls sys") && on_sys("get sys time now"));
+    assert!(!on_sys("ls dev") && !on_sys("ls disk"));
+}
+
+#[test]
 fn the_accounts_are_listed_like_any_records() {
     let users = "name=ana state=locked\nname=eva state=unlocked\n";
     let on_users = |line| matches!(asked(line), Some(Ok(query)) if query.on_users());

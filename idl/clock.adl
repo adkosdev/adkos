@@ -1,7 +1,8 @@
 /// A clock that keeps the time of day: the one of the machine that runs on a
 /// battery, one a virtual machine is given, or one of a network card. It is
 /// for the time service of the base, which follows the best it has and tells
-/// programs the time without asking any of them.
+/// programs the time without asking any of them. That service serves it too, but
+/// only to the shell, where the owner of the machine sets the time.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol clock = 14 @since(0) {
