@@ -1,4 +1,5 @@
-//! The exception that ends each run of the `fault` program.
+//! The exceptions that end the runs of the `fault` program whose number names
+//! an instruction.
 //!
 //! Intel and AMD do not raise the same one for every instruction, and under
 //! KVM the CPU is the host's: the CI gives a job either. A scenario that named
@@ -6,37 +7,31 @@
 //! this table, whose rows come from both makers' manuals.
 
 /// A run of `fault` with the argument `number`, which raises `kind` of
-/// `adkos_user::Fault`.
+/// `adkos_user::Fault` and ends by one of `exceptions`: more than one where
+/// the makers differ.
 pub struct Fault {
     number: u64,
     kind: &'static str,
-    intel: &'static str,
-    amd: &'static str,
+    exceptions: &'static [&'static str],
 }
 
-const fn same(number: u64, kind: &'static str, exception: &'static str) -> Fault {
+const fn row(number: u64, kind: &'static str, exceptions: &'static [&'static str]) -> Fault {
     Fault {
         number,
         kind,
-        intel: exception,
-        amd: exception,
+        exceptions,
     }
 }
 
 const FAULTS: &[Fault] = &[
-    same(1, "ReadKernel", "page-fault"),
-    same(2, "Privileged", "general-protection"),
-    same(3, "WriteCode", "page-fault"),
-    same(4, "ReadCounter", "general-protection"),
-    same(7, "Vector", "invalid-opcode"),
-    same(8, "FloatingPoint", "device-not-available"),
-    same(12, "Syscall", "invalid-opcode"),
-    Fault {
-        number: 13,
-        kind: "Sysenter",
-        intel: "general-protection",
-        amd: "invalid-opcode",
-    },
+    row(1, "ReadKernel", &["page-fault"]),
+    row(2, "Privileged", &["general-protection"]),
+    row(3, "WriteCode", &["page-fault"]),
+    row(4, "ReadCounter", &["general-protection"]),
+    row(7, "Vector", &["invalid-opcode"]),
+    row(8, "FloatingPoint", &["device-not-available"]),
+    row(12, "Syscall", &["invalid-opcode"]),
+    row(13, "Sysenter", &["general-protection", "invalid-opcode"]),
 ];
 
 /// The row of `fault number`.
@@ -48,23 +43,19 @@ pub fn run(number: u64) -> Result<&'static Fault, String> {
 }
 
 impl Fault {
-    /// Whether `line` says that the kernel killed the program for the
-    /// exception that a CPU of either maker raises.
+    /// Whether `line` says that the kernel killed the program for an
+    /// exception of the row.
     pub fn killed(&self, line: &str) -> bool {
         line.split_once(" killed ")
             .and_then(|(_, rest)| rest.split_whitespace().next())
-            .is_some_and(|exception| [self.intel, self.amd].contains(&exception))
+            .is_some_and(|exception| self.exceptions.contains(&exception))
     }
 
     /// How the run ends, to say it when it did not.
     pub fn ending(&self) -> String {
-        let Self {
-            number,
-            kind,
-            intel,
-            amd,
-        } = self;
-        format!("`fault {number}` ({kind}) ends by {intel} on Intel and by {amd} on AMD")
+        let Self { number, kind, .. } = self;
+        let exceptions = self.exceptions.join(" or ");
+        format!("`fault {number}` ({kind}) ends by {exceptions}")
     }
 }
 
@@ -73,12 +64,14 @@ mod tests {
     use super::*;
 
     const PROGRAM: &str = include_str!("../../user/src/bin/fault.rs");
-    const SCENARIOS: &str = include_str!("scenarios.rs");
+    /// The sources that read what the machine writes.
+    const READERS: &[&str] = &[include_str!("scenarios.rs"), include_str!("chaos.rs")];
     const EXCEPTIONS: &str = include_str!("../../core/src/arch/x86_64/interrupts.rs");
     /// Returns unless a segment register was left loaded.
     const RETURNS: &str = "Segments";
 
-    /// Each `<number> => Fault::<kind>,` of the program.
+    /// Each `<number> => Fault::<kind>,` of the program: an arm written
+    /// another way is not seen, and [`run`] refuses its number.
     fn runs() -> Vec<(u64, &'static str)> {
         PROGRAM
             .lines()
@@ -96,7 +89,7 @@ mod tests {
 
     #[test]
     fn every_exception_is_one_the_kernel_names() {
-        for exception in FAULTS.iter().flat_map(|row| [row.intel, row.amd]) {
+        for exception in FAULTS.iter().flat_map(|row| row.exceptions) {
             let name = format!("\"{exception}\",");
             assert!(EXCEPTIONS.contains(&name), "{exception}");
         }
@@ -120,12 +113,15 @@ mod tests {
     }
 
     /// A scenario that names the exception itself may hold for one maker only.
+    /// `exception <name>` is the kernel's own fault, not a program's.
     #[test]
     fn no_scenario_names_the_exception_of_an_instruction() {
-        let (scenarios, _) = SCENARIOS.split_once("#[cfg(test)]\nmod tests").unwrap();
-        for exception in FAULTS.iter().flat_map(|row| [row.intel, row.amd]) {
-            let named = format!("killed {exception}");
-            assert!(!scenarios.contains(&named), "{named}: ask faults::run");
+        for source in READERS {
+            let checks = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+            for exception in FAULTS.iter().flat_map(|row| row.exceptions) {
+                let checks = checks.replace(&format!("exception {exception}"), "");
+                assert!(!checks.contains(exception), "{exception}: ask faults::run");
+            }
         }
     }
 }
