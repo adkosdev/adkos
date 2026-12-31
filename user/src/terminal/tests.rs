@@ -100,17 +100,17 @@ fn a_line_is_printed_once_it_ends_to_the_log_and_the_screen() {
 fn a_screen_that_refused_text_gets_no_more_and_the_log_goes_on() {
     for (at, logged) in ["two|", "one|two|", "two|"].into_iter().enumerate() {
         let mut terminal = typing(b"");
-        assert!(terminal.prompt());
+        terminal.prompt();
         terminal.device.screen_fails.set(true);
         match at {
-            0 => assert!(!terminal.prompt()),
+            0 => terminal.prompt(),
             1 => writeln!(terminal, "one").unwrap(),
             _ => terminal.echo(b"o"),
         }
         terminal.device.screen_fails.set(false);
         writeln!(terminal, "two").unwrap();
         terminal.echo(b"o");
-        assert!(!terminal.prompt());
+        terminal.prompt();
         assert_eq!(terminal.seen(), pair(logged, "\x1b[33m> \x1b[0m"));
     }
 }
@@ -164,13 +164,29 @@ fn a_line_is_asked_for_trimmed_and_echoed_only_when_shown() {
     assert!(terminal.seen().1.starts_with(" ana  "));
     let mut terminal = typing(b"word\r");
     assert_eq!(terminal.ask(&mut line, false), Ok("word"));
-    assert_eq!(terminal.seen(), pair("", "\n"));
+    assert_eq!(terminal.seen(), pair("", "keyboard us, Tab changes it: \n"));
     assert_eq!(terminal.ask(&mut line, true), Err(fmt::Error));
+}
+
+/// The keys typed before the tab were read in the other layout, so they are
+/// forgotten.
+#[test]
+fn a_tab_changes_the_layout_of_a_secret_and_starts_it_again() {
+    let mut line = [0; MAX_LINE];
+    let mut terminal = typing(b"wo\tword\r\t\tkey\ra\tb\r");
+    assert_eq!(terminal.ask(&mut line, false), Ok("word"));
+    let [us, es] = ["us", "es"].map(|name| format!("keyboard {name}, Tab changes it: "));
+    assert_eq!(terminal.seen().1, format!("{us}\n{es}\n"));
+    assert_eq!(terminal.ask(&mut line, false), Ok("key"));
+    assert!(terminal.seen().1.ends_with(&format!("{es}\n{us}\n{es}\n")));
+    assert_eq!(terminal.typing.expose().layout().name(), "es");
+    terminal.device.later.borrow_mut().extend(b"c\r");
+    assert_eq!(terminal.ask(&mut line, true), Ok("c"));
 }
 
 #[test]
 fn a_line_that_lost_something_is_asked_for_again_without_the_keys_after_it() {
-    let mut terminal = typing("secreto\tñ\ryes\r".as_bytes());
+    let mut terminal = typing("secreto\u{303}ñ\ryes\r".as_bytes());
     terminal.device.later.borrow_mut().extend(b"word\r");
     terminal.device.drop_fails.set(Some(Error::TimedOut));
     let mut line = [0; MAX_LINE];
@@ -178,7 +194,11 @@ fn a_line_that_lost_something_is_asked_for_again_without_the_keys_after_it() {
     let (log, screen) = terminal.seen();
     let why = prompt::refusal(Missed::Character);
     assert_eq!(log, format!("error: {why}|type it again:|"));
-    assert_eq!(screen, format!("\nerror: {why}\ntype it again:\n\n"));
+    let layout = "keyboard us, Tab changes it: ";
+    assert_eq!(
+        screen,
+        format!("{layout}\nerror: {why}\ntype it again:\n{layout}\n")
+    );
     assert!(line[4..].iter().all(|&byte| byte == 0));
 }
 
@@ -275,7 +295,7 @@ fn a_secret_lost_while_a_program_ran_is_asked_for_again() {
         "{log}"
     );
     assert!(
-        !screen.contains("\n\nerror") && !screen.contains("ls"),
+        screen.contains("changes it: \nerror") && !screen.contains("ls"),
         "{screen}"
     );
 }

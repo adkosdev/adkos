@@ -112,6 +112,8 @@ pub trait Keys {
     /// it tells once.
     fn lost(&mut self) -> bool;
     fn echo(&mut self, bytes: &[u8]);
+    /// Reads the keys in the next layout, and shows which it is.
+    fn change_layout(&mut self);
 }
 
 /// Why a line that lost what `missed` tells is refused, which
@@ -136,7 +138,8 @@ pub const fn refusal(missed: Missed) -> &'static str {
 
 /// Waits for a line typed into `editor`, echoed when `shown`; `None` when the
 /// keys end first. A hidden line only moves the screen to the next row when
-/// it ends, and its echo is never kept. A line that lost something is
+/// it ends, and its echo is never kept; there, a tab changes the layout of the
+/// keyboard and starts the line again. A line that lost something is
 /// forgotten, since what is left may ask for something else.
 pub fn type_line(
     keys: &mut impl Keys,
@@ -144,14 +147,17 @@ pub fn type_line(
     shown: bool,
 ) -> Option<Result<(), Missed>> {
     if keys.lost() {
-        if shown {
-            keys.echo(b"\n");
-        }
+        keys.echo(b"\n");
         return Some(Err(Missed::Ahead));
     }
     let mut echo = Secret::new(Vec::with_capacity(4 * MAX_LINE));
     loop {
         let key = keys.next()?;
+        if !shown && key == b'\t' {
+            editor.finish(false);
+            keys.change_layout();
+            continue;
+        }
         echo.expose_mut().clear();
         let done = editor.key(key, &mut |bytes| {
             if shown {
