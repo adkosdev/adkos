@@ -275,8 +275,9 @@ mod tests {
     /// A keyboard says anything, and an accent may wait before it.
     #[test]
     fn any_press_writes_a_few_bytes() {
+        let step = if cfg!(miri) { 7 } else { 1 };
         for layout in Layout::ALL {
-            for usage in 0..=u8::MAX {
+            for usage in (0..=u8::MAX).step_by(step) {
                 for bits in 0..8 {
                     let held = Held {
                         shift: bits & 1 != 0,
