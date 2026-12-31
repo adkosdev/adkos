@@ -23,7 +23,7 @@ const FIXED: usize = 4;
 /// channel that holds none, whatever its clients leave unread
 /// ([`SERVICE_MESSAGES`]). It can hold all the memory that they may lend too.
 pub const MAX_CHANNELS: usize = SERVICE_MESSAGES / 4 - FIXED;
-const _: () = assert!((MAX_CHANNELS + FIXED) * 2 <= SERVICE_MESSAGES);
+const _: () = assert!((MAX_CHANNELS + FIXED) * 4 == SERVICE_MESSAGES);
 const _: () = assert!((MAX_CHANNELS + FIXED) * (1 + MAX_REGIONS) <= SERVICE_HANDLES);
 
 /// How many of them may come from one to a file, or to a directory that was
