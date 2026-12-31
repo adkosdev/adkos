@@ -34,7 +34,7 @@ impl Shelf {
     fn started(&self, what: &str, options: &Options<'_>) -> Result<Child, Error> {
         self.asked.borrow_mut().push(format!(
             "{what} {} {:?} {}",
-            options.arguments, options.handles, options.quota.pages
+            options.arguments, options.handles, options.quota.memory
         ));
         self.refuses.map_or(Ok(CHILD), Err)
     }
@@ -98,7 +98,7 @@ fn a_program_starts_with_its_argument_output_and_memory() {
     for (name, image) in [("hello", "hello"), ("/apps/tool", "image+signature")] {
         let shelf = Shelf::default();
         assert_eq!(start(&shelf, &launch(name)), Ok(CHILD));
-        let expected = format!("{image} {} [30] 1024", u64::MAX);
+        let expected = format!("{image} {} [30] 4194304", u64::MAX);
         assert_eq!(*shelf.asked.borrow(), [expected]);
         assert!(shelf.released.borrow().is_empty());
     }

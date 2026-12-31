@@ -126,7 +126,7 @@ which reports `stopped`, and forgets the keys typed before it, unless the progra
 wait for the next line, up to 640 of them. A line past that is dropped
 whole with those after it, which the shell says once it has run the lines
 before, unless one of those asks a question or is refused, which drops all that
-was typed after it. `run <program> ... memory=<size>`, such as `memory=4M`, sets the page budget it lends the
+was typed after it. `run <program> ... memory=<size>`, such as `memory=4M`, sets the memory budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
 from the file system and starts it only if the signature verifies (see
 [boot.md](../boot/loader.md#signed-programs)). `run <program> with net` lends the
