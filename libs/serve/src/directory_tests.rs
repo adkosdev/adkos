@@ -980,8 +980,10 @@ fn one_that_was_entered_never_takes_every_channel() {
     opened.push(served.enter(one, "", READ, Some(0)).unwrap());
     assert_eq!(served.open(one, "a", How::MAKE, READ), full);
 
-    let other = served.enter(all, "", READ, None).unwrap();
-    for _ in 0..MAX_CHANNELS - MAX_FROM_ONE - 2 {
+    let rest = MAX_CHANNELS - MAX_FROM_ONE - 2;
+    let most = u32::try_from(rest).unwrap();
+    let other = served.enter(all, "", READ, Some(most)).unwrap();
+    for _ in 0..rest {
         opened.push(served.open(other, "a", How::MAKE, READ).unwrap());
     }
     assert_eq!(served.open(other, "a", How::MAKE, READ), full);

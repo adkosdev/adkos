@@ -42,7 +42,7 @@ These are the least that a program may count on. They become
 
 | What | How much | Past it |
 | --- | --- | --- |
-| Channels open at once that come from one to a directory, unless `enter` said another number | [half of those that `files` lends](limits.md), as long as others leave them | `full` |
+| Channels open at once that come from one to a directory, unless `enter` said another number | [6](limits.md), as long as others leave them | `full` |
 | Regions of memory lent by one channel of a file | 8 | `full` |
 | Bytes that `read_into` or `write_from` moves in a call | 1 MiB | Fewer are read; `bad_value` to write |
 | Names that changed and nobody took yet, in a directory that is watched | 64 | `lost`: list it again |
