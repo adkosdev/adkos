@@ -274,7 +274,8 @@ kernel stack of the next thread on every switch.
   does with each. Every CPU sets the registers of its table whole and reads
   them back, and once they run boot says so (`adkos: check cpu-state ok`, or `failed` with
   their names). In the images of the boot scenarios each register first gets
-  another value, so one that the kernel stops setting fails there.
+  another value, so one that the kernel stops setting fails there (the
+  speculation control only under KVM, as emulated CPUs have none).
 - **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user

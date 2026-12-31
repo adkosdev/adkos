@@ -329,10 +329,12 @@ pub(super) fn extended_features() -> u64 {
 /// lacks it.
 pub(super) fn control() -> Option<u64> {
     const INTEL_IBRS: u32 = 1 << 26;
-    const AMD_IBRS: u32 = 1 << 14;
+    const AMD_IBRS_STIBP_OR_SSBD: u32 = 1 << 14 | 1 << 15 | 1 << 24;
     let chosen = KERNEL_SPEC_CTRL.load(Ordering::Relaxed);
     let report = report();
-    (chosen != 0 || report.leaf_7_edx & INTEL_IBRS != 0 || report.extended_8_ebx & AMD_IBRS != 0)
+    (chosen != 0
+        || report.leaf_7_edx & INTEL_IBRS != 0
+        || report.extended_8_ebx & AMD_IBRS_STIBP_OR_SSBD != 0)
         .then_some(chosen)
 }
 
@@ -411,7 +413,7 @@ pub(super) fn note_switch(cleared: bool) {
     }
 }
 
-/// Whether what `detect` chose for the registers of every CPU still holds.
+/// Whether the mitigations that `detect` turned on in registers still are.
 fn registers_kept() -> bool {
     let spec_ctrl = KERNEL_SPEC_CTRL.load(Ordering::Relaxed);
     let automatic = BRANCH_RESTRICTION.load(Ordering::Relaxed) == 2;
