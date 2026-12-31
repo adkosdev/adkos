@@ -263,6 +263,12 @@ kernel stack of the next thread on every switch.
   it loads a process's address space: a program reads nothing there that
   another left, nor what it left itself once its CPU ran something else. A
   boot scenario runs two programs in a row that load them all.
+- **One way in.** A program enters the kernel only through the interrupts the
+  kernel installs. Every CPU turns `syscall` and `sysenter` off (EFER.SCE and
+  `IA32_SYSENTER_CS` clear), sets EFER, CR0, CR4 and DR7 whole and has no
+  local descriptor table. A boot scenario shows that a program that uses
+  either instruction is killed, and reads EFER, CR0, CR4, DR7 and the
+  descriptor table on every CPU.
 - **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user

@@ -38,7 +38,7 @@ pub(crate) fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u6
 /// Raises `kind` on purpose, which kills this process, except
 /// [`Fault::Segments`], which returns unless it finds a selector.
 pub fn fault(kind: Fault) {
-    // SAFETY: each case but `Segments` faults in user mode on purpose: a read of the kernel half, the privileged `cli` with the alignment and direction flags set, which the kernel must not take over, `rdpmc` while CR4.PCE is clear (as the kernel keeps it), a write to this process's own read-only code, or an SSE or x87 instruction while the kernel keeps them off, which faults before it changes any register. `Segments` loads the data selector that `ss` holds where 64-bit code ignores it or nothing uses it, and faults only if it finds a selector there. The kernel kills a process that faults instead of running it.
+    // SAFETY: each case but `Segments` faults in user mode on purpose: a read of the kernel half, the privileged `cli` with the alignment and direction flags set, which the kernel must not take over, `rdpmc` while CR4.PCE is clear (as the kernel keeps it), a write to this process's own read-only code, an SSE or x87 instruction while the kernel keeps them off, or `syscall` or `sysenter`, which it keeps off too: these fault before they change any register. `Segments` loads the data selector that `ss` holds where 64-bit code ignores it or nothing uses it, and faults only if it finds a selector there. The kernel kills a process that faults instead of running it.
     unsafe {
         match kind {
             Fault::ReadKernel => asm!(
@@ -85,6 +85,10 @@ pub fn fault(kind: Fault) {
                 other = out(reg) _,
                 options(nomem, nostack),
             ),
+            Fault::Syscall => {
+                asm!("syscall", out("rcx") _, out("r11") _, options(nomem, nostack));
+            }
+            Fault::Sysenter => asm!("sysenter", options(nomem, nostack)),
         }
     }
 }
