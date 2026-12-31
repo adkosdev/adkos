@@ -244,7 +244,7 @@ kernel stack of the next thread on every switch.
   so a stack overflow or a stray pointer faults.
 - **Protections.** SMEP, SMAP and UMIP are turned on when the CPU reports them,
   and boot prints which ones are active (`adkos: protections ...`). Without
-  UMIP a program can learn the kernel's address, a row of
+  UMIP a program can learn the kernel image's address, a row of
   [Known debt](../debt.md#known-debt). The kernel
   never reads user memory through user addresses: it checks each page in the
   process tables and copies it through the physical window.
