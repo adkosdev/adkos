@@ -17,6 +17,7 @@ const TEST_PROGRAMS: &[&str] = &[
     "user/src/bin/crowd.rs",
     "user/src/bin/echo.rs",
     "user/src/bin/selftest.rs",
+    "user/src/bin/stress.rs",
     "user/src/handles.rs",
 ];
 
