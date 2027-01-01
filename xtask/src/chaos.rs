@@ -16,6 +16,9 @@
 //! - 1 to 2048 bits of the volume flipped after the files are written and
 //!   before the next boot: each file must then read back whole or be
 //!   refused, never with other content;
+//! - 1 to 2048 bits flipped in the newer of two base slots, and one time in
+//!   four in the older one too: the loader refuses what it finds damaged,
+//!   starts the other slot, and with none left stops with an error;
 //! - a disk that fails every read or every write of one sector, or its
 //!   flushes from a drawn one on, once or every time, while the files are
 //!   written and read: each write answers `ok` or an error, and none
@@ -89,6 +92,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Result;
 use crate::bad_network;
+use crate::broken_slots;
 use crate::build::{self, Profile};
 use crate::flush_cuts;
 use crate::little_memory;
@@ -199,6 +203,8 @@ enum Interruption {
     /// After the files are written, this many bits of the volume rot before
     /// the next boot, at places this number picks.
     RottenBits(usize, u64),
+    /// Bits of the base slots flip before the boot; this number picks which.
+    BrokenSlots(u64),
     /// The disk fails the reads or the writes that touch one sector, or a
     /// flush, once (`true`) or every time, while the files are written and
     /// read. This number picks the sector or the flush.
@@ -230,8 +236,9 @@ enum Interruption {
 }
 
 impl Interruption {
-    /// Every kind is as likely as none. The moment is
-    /// drawn first, so that the draws after it do not depend on the kind.
+    /// Every number drawn for the kind is as likely; some kinds share one. The
+    /// moment is drawn first, so that the draws after it do not depend on the
+    /// kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
         let file = usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES;
@@ -254,6 +261,7 @@ impl Interruption {
                 file,
                 slowest + moment % (fastest - slowest + 1),
             )),
+            5 if moment >> 32 & 1 == 1 => Some(Self::BrokenSlots(next(state))),
             5 => Some(Self::RottenBits(
                 1 << (moment % ROTTEN_BITS_POWERS),
                 next(state),
@@ -393,6 +401,7 @@ impl fmt::Display for Draw {
                 write!(formatter, " tpm-storage-lost-after={}ms", after.as_millis())
             }
             Some(Interruption::BadNetwork(draw)) => write!(formatter, " bad-network={draw:x}"),
+            Some(Interruption::BrokenSlots(draw)) => write!(formatter, " broken-slots={draw:x}"),
             Some(Interruption::FlushCuts(draw)) => write!(formatter, " flush-cuts={draw:x}"),
             Some(Interruption::SealCut(stage, draw)) => {
                 write!(formatter, " seal-cut={}@{draw:x}", name_of(STAGES, stage))
@@ -474,6 +483,7 @@ impl Interruption {
                 Self::TpmLost(Broken::Storage, Duration::from_millis(number(text, "ms")?))
             }
             ("bad-network", None) => Self::BadNetwork(u64::from_str_radix(text, 16).ok()?),
+            ("broken-slots", None) => Self::BrokenSlots(u64::from_str_radix(text, 16).ok()?),
             ("flush-cuts", None) => Self::FlushCuts(u64::from_str_radix(text, 16).ok()?),
             ("seal-cut", None) => {
                 let (name, draw) = text.split_once('@')?;
@@ -791,6 +801,7 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
                 scenarios::survives_losing_the_tpm(machine, broken, after)
             }
             Some(Interruption::BadNetwork(draw)) => bad_network::survives(machine, draw),
+            Some(Interruption::BrokenSlots(draw)) => broken_slots::survives(machine, draw),
             Some(Interruption::FlushCuts(draw)) => flush_cuts::survives_drawn_cuts(&machine, draw),
             Some(Interruption::SealCut(stage, draw)) => {
                 setup_cuts::survives_a_drawn_cut(machine, stage, draw)
@@ -933,7 +944,7 @@ mod tests {
             ),
             (
                 30,
-                "cpus=1 online=1 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand rotten-bits=2048@7ad41208056d6fd8",
+                "cpus=1 online=1 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand broken-slots=7ad41208056d6fd8",
             ),
             (
                 32,
@@ -951,6 +962,10 @@ mod tests {
             (
                 52,
                 "cpus=2 online=2 memory=256 cpu=max seal-cut=renew@3372e10c0f6ef2d3",
+            ),
+            (
+                98,
+                "cpus=1 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand rotten-bits=1024@94954a56b2611752",
             ),
             (
                 103,
@@ -1095,7 +1110,12 @@ mod tests {
             }),
             count(|draw| matches!(draw.interruption, Some(Interruption::Freeze(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::SlowDisk(..)))),
-            count(|draw| matches!(draw.interruption, Some(Interruption::RottenBits(..)))),
+            count(|draw| {
+                matches!(
+                    draw.interruption,
+                    Some(Interruption::RottenBits(..) | Interruption::BrokenSlots(_))
+                )
+            }),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskError(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskLost(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskFull(_)))),
@@ -1125,6 +1145,8 @@ mod tests {
         assert!(refused.min(low) >= 20, "{refused} and {low}");
         assert!(count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))) > 0);
         assert!(count(|draw| matches!(draw.interruption, Some(Interruption::BadNetwork(_)))) > 0);
+        assert!(count(|draw| matches!(draw.interruption, Some(Interruption::RottenBits(..)))) > 0);
+        assert!(count(|draw| matches!(draw.interruption, Some(Interruption::BrokenSlots(_)))) > 0);
         let (slowest, fastest) = SLOW_DISK_IOPS;
         assert!(draws.iter().all(|draw| match draw.interruption {
             Some(Interruption::Freeze(_, pause)) => {

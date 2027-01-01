@@ -147,6 +147,7 @@ impl Interruption {
         let mut kinds = match self {
             Self::LowMemory(_) => return Vec::new(),
             Self::BadNetwork(_)
+            | Self::BrokenSlots(_)
             | Self::FlushCuts(_)
             | Self::SealCut(..)
             | Self::RefusedFrame(_) => Vec::new(),
