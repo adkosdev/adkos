@@ -603,6 +603,20 @@ fn a_disk_open_only_to_be_read_is_told_from_any_other() {
 }
 
 #[test]
+fn a_disk_whose_tpm_fails_says_what_still_opens_it() {
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::Unavailable),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["right"]);
+    assert_eq!(
+        person.seen,
+        format!("{LOCKED}\nerror: unavailable\n{TYPE_THE_CODE}\n")
+    );
+}
+
+#[test]
 fn a_disk_that_takes_no_writes_says_so_before_it_asks_for_the_code() {
     let users = scripted([
         disk(accounts::Disk::Locked),
@@ -638,6 +652,18 @@ fn only_a_reseal_may_have_changed_a_disk_only_read() {
     let person = open(&users, &["forgot", "yes", "code", "new", "new"]);
     let reason = accounts::reason(Failure::OnlyRead);
     let told = format!("error: {reason}\n{OLD_OR_NEW}\n");
+    assert!(person.seen.ends_with(&told), "{}", person.seen);
+}
+
+#[test]
+fn a_reseal_the_tpm_fails_says_what_still_opens_the_disk() {
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::Unavailable),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["forgot", "yes", "code", "new", "new"]);
+    let told = format!("error: unavailable\n{OLD_OR_NEW}\n{TYPE_THE_CODE}\n");
     assert!(person.seen.ends_with(&told), "{}", person.seen);
 }
 

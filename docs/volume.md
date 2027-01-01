@@ -489,7 +489,8 @@ passwords changed and accounts removed since then are back as they were, and
 asks for the recovery code. With it the volume adopts the counter's value and
 goes on as it is, accounts included, so whoever restores a copy on purpose, or has a disk that failed,
 loses nothing but what the disk lost. Whoever only puts an older disk in the
-machine gets it in use only if the owner types the code after that warning.
+machine gets it in use only if the owner types the code after that warning,
+or after the one that the TPM does not answer, when nothing can be compared.
 Until then nothing is written in the volume or its header and the boot counter
 does not move. Without the code it does not open.
 
