@@ -1879,33 +1879,43 @@ fn only_the_first(written: &[usize]) -> Result {
     Ok(())
 }
 
-/// Boots from the disk a previous boot left, which mounts as the same
-/// volume: every cut file in `written` reads back whole, and every other one
-/// whole or as an error.
+/// Boots from the disk a previous boot left: every cut file in `written` reads
+/// back whole, and every other one whole or as an error.
 fn holds_what_was_written(machine: Machine, written: &[usize]) -> Result {
+    reads_back(&mut boots_with_the_volume(machine)?, written)
+}
+
+/// Boots from the disk a previous boot left, which mounts as the same volume.
+fn boots_with_the_volume(machine: Machine) -> Result<Session> {
     let mut session = machine.kept_disk().boot()?;
     opens_the_scratch_disk(&mut session)?;
     let mounted = session.sees(MOUNTED)?;
     if !mounted.ends_with(" formatted=no") {
         return Err(format!("the next boot lost the volume: {mounted:?}").into());
     }
+    Ok(session)
+}
+
+/// Every cut file in `written` reads back whole, and every other one whole or
+/// as an error.
+fn reads_back(session: &mut Session, written: &[usize]) -> Result {
     session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
     for index in 0..CUT_FILES {
         session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
     }
-    let said = shell_said(&mut session)?;
+    let said = shell_said(session)?;
     for index in 0..CUT_FILES {
         let (name, text) = cut_file(index);
         let answer = only_answer(&said, &format!("> get /{name}"));
         if written.contains(&index) && answer != Some(text.as_str()) {
             return Err(format!(
-                "{name}'s write answered ok, and the next boot lost it: the shell said {said:?}"
+                "{name}'s write answered ok, and it does not read back: the shell said {said:?}"
             )
             .into());
         }
         whole_or_refused(&said, index)?;
     }
-    lives_on(&session)
+    lives_on(session)
 }
 
 /// Boots `machine`, opens its disk, writes and reads every cut file and
@@ -2132,6 +2142,56 @@ pub fn survives_losing_the_disk(machine: Machine, file: usize, after: Duration) 
     drop(session);
     only_the_first(&written)?;
     holds_what_was_written(machine, &written)
+}
+
+/// Fills the disk once the cut file number `file` is written. Each one after
+/// it then finds no room, nor does a new content for the first one, and the
+/// small files there read back whole. Once one of the largest files is
+/// removed, those refused are written, and the next boot holds them all.
+pub fn survives_a_full_disk(machine: Machine, file: usize) -> Result {
+    let mut session = machine.clone().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.expect(&format!("{SHELL_SAYS}shell ready"))?;
+    writes_every_one(&mut session, 0..=file)?;
+    fills_the_volume(&mut session)?;
+    let replacing = format!("set /{} text=new", cut_file(0).0);
+    if is_forced(&mut session, &replacing)? {
+        return Err("a file was replaced on a full disk".into());
+    }
+    let refused = file + 1..CUT_FILES;
+    for index in refused.clone() {
+        if writes_cut_file(&mut session, index)? {
+            return Err(format!("cut-{index} had room on a full disk").into());
+        }
+    }
+    let written: Vec<usize> = (0..=file).collect();
+    reads_back(&mut session, &written)?;
+    holds_what_filled_it(&mut session)?;
+    if !is_forced(&mut session, &format!("rm /f{}", FILLING_FILES - 1))? {
+        return Err("a full disk had no room to remove a file".into());
+    }
+    writes_every_one(&mut session, refused)?;
+    drop(session);
+    let mut session = boots_with_the_volume(machine)?;
+    reads_back(&mut session, &(0..CUT_FILES).collect::<Vec<_>>())?;
+    holds_what_filled_it(&mut session)
+}
+
+/// Writes the cut files `indexes`, for which there is room.
+fn writes_every_one(session: &mut Session, indexes: impl IntoIterator<Item = usize>) -> Result {
+    for index in indexes {
+        if !writes_cut_file(session, index)? {
+            return Err(format!("cut-{index} had no room").into());
+        }
+    }
+    Ok(())
+}
+
+/// Writes the cut file `index`, and says whether there was room for it.
+fn writes_cut_file(session: &mut Session, index: usize) -> Result<bool> {
+    let (name, text) = cut_file(index);
+    session.allow(READ_TIME);
+    is_done(session, &format!("set /{name} text={text}"))
 }
 
 /// How many lines say that a process was killed or restarted.
@@ -6270,20 +6330,56 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     waits_after_three_wrong_passwords(&mut session)
 }
 
+/// How many files [`fills_the_volume`] makes before their copies.
+const FILLING_FILES: usize = 13;
+
+/// The smallest files that [`fills_the_volume`] made hold the first one over and
+/// over, twice as many times as the one before.
+fn holds_what_filled_it(session: &mut Session) -> Result {
+    const READ: usize = 8;
+    for file in 0..READ {
+        session.type_serial(&format!("get /f{file}\r"))?;
+    }
+    let said = shell_said(session)?;
+    let read = |file: usize| -> String {
+        let echo = format!("> get /f{file}");
+        let answer = said.iter().skip_while(|said| **said != echo).skip(1);
+        answer
+            .take_while(|said| !said.starts_with("> "))
+            .copied()
+            .collect()
+    };
+    let first = read(0);
+    for file in 0..READ {
+        let found = read(file);
+        if !first.contains("handles") || found != first.repeat(1 << file) {
+            return Err(format!("/f{file} came back as {found:?}").into());
+        }
+    }
+    Ok(())
+}
+
+/// As [`is_done`], of a `command` that only changes a file that is there with
+/// `--force`.
+fn is_forced(session: &mut Session, command: &str) -> Result<bool> {
+    session.type_serial(&format!("{command} --force\r"))?;
+    session.expect(&format!("{SHELL_SAYS}audit: --force"))?;
+    had_room(session, command)
+}
+
 /// Makes files, each of twice the size of the one before, and copies them
 /// from the largest down until none fits, then directories until there is no
 /// room for one.
 fn fills_the_volume(session: &mut Session) -> Result {
-    const FILES: usize = 13;
     session.allow(TIME_TO_FILL);
     is_done(session, "ls proc > /f0")?;
-    for file in 1..FILES {
+    for file in 1..FILLING_FILES {
         let half = file - 1;
         for _ in 0..2 {
             is_done(session, &format!("get /f{half} --append > /f{file}"))?;
         }
     }
-    for file in (0..FILES).rev() {
+    for file in (0..FILLING_FILES).rev() {
         repeats_until_full(session, |copy| format!("cp /f{file} /c{file}-{copy}"))?;
     }
     repeats_until_full(session, |index| format!("new /d{index} kind=dir"))
@@ -6302,6 +6398,12 @@ fn repeats_until_full(session: &mut Session, command: impl Fn(usize) -> String) 
 fn is_done(session: &mut Session, command: &str) -> Result<bool> {
     session.type_serial(&format!("{command}\r"))?;
     session.expect(&format!("{SHELL_SAYS}> {command}"))?;
+    had_room(session, command)
+}
+
+/// Whether the answer to `command` is that it was done, and not that there is
+/// no room.
+fn had_room(session: &mut Session, command: &str) -> Result<bool> {
     let answer = session.expect(SHELL_SAYS)?;
     if answer.contains("error: no room is left on the volume or in that directory") {
         return Ok(false);

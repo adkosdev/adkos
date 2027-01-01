@@ -87,16 +87,20 @@ impl<D: Device> Files<D> {
         if self.record.growth(owner.inode).is_some() {
             return Ok(());
         }
-        let levels = if inode.extent_tree == 0 {
-            None
-        } else {
-            let top = self.read_node(inode.tree_owner, &Place::top(inode))?;
-            Some(top.level().saturating_add(1))
-        };
+        let levels = self.levels(inode)?;
         let inline = inode.extents.iter().flatten().count();
         self.record
             .start_growth(owner.inode, Growth::from(inline, levels));
         Ok(())
+    }
+
+    /// The levels of the tree of extents of a file, if it has one.
+    pub(super) fn levels(&mut self, inode: &Inode) -> Result<Option<u8>, Error> {
+        if inode.extent_tree == 0 {
+            return Ok(None);
+        }
+        let top = self.read_node(inode.tree_owner, &Place::top(inode))?;
+        Ok(Some(top.level().saturating_add(1)))
     }
 
     /// Adds `extent` to a file without a tree, or makes its tree when it is one
