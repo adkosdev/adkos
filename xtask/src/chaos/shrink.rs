@@ -156,6 +156,11 @@ impl Interruption {
                 Self::PowerCut(file, Duration::ZERO),
                 Self::PowerCut(file, half(after)),
             ],
+            Self::DiskLost(file, after) => vec![
+                Self::DiskLost(0, after),
+                Self::DiskLost(file, Duration::ZERO),
+                Self::DiskLost(file, half(after)),
+            ],
             Self::CutWhileRecovering(file, after, recovering) => vec![
                 Self::PowerCut(file, after),
                 Self::CutWhileRecovering(0, after, recovering),

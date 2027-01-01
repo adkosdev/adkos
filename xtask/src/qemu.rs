@@ -34,7 +34,7 @@ pub const SCRATCH_SECTORS: usize = 20480;
 const INSTALLED_SECTORS: usize = 12288;
 const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
-pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
+pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1,addr=0x1c";
 /// A second PCI root bus, which the firmware sees by the port on it.
 pub const SECOND_ROOT: &str = "pxb-pcie,id=root2,bus=pcie.0,bus_nr=64";
 /// The password that opens the scratch disk's encrypted volume, and that
@@ -1611,6 +1611,21 @@ impl Session {
         read_to_prompt(&mut monitor)?;
         writeln!(monitor, "{command}")?;
         read_to_prompt(&mut monitor)
+    }
+
+    /// Takes the disk of [`Machine::nvme_behind_a_root_port`] out with no
+    /// warning to the system: turns the power of its slot off, in the Slot
+    /// Control register of its root port, through the I/O ports, which the
+    /// system leaves alone. QEMU still lists the disk, but it answers nothing.
+    pub fn pull_the_disk(&self) -> Result {
+        const SLOT_CONTROL: u32 = 0x8000_0000 | 0x1c << 11 | 0x6c;
+        const POWER_AND_ITS_LIGHT_OFF: u32 = 0x700;
+        self.monitor(&format!("o /w 0xcf8 {SLOT_CONTROL:#x}"))?;
+        self.monitor(&format!("o /h 0xcfc {POWER_AND_ITS_LIGHT_OFF:#x}"))?;
+        if !self.monitor("i /h 0xcfc")?.contains("= 0x0700") {
+            return Err("the slot of the disk kept its power".into());
+        }
+        Ok(())
     }
 
     /// Stops QEMU for `pause`, as a busy host does when it runs other work
