@@ -13,7 +13,9 @@
 use core::cell::RefCell;
 
 use adkos_abi::Error;
-use adkos_protocols::block::{self, Failure, ReadRequest, Request, SECTOR, WriteRequest};
+use adkos_protocols::block::{
+    self, Failure, MAX_SECTORS, ReadRequest, Request, SECTOR, WriteRequest,
+};
 use adkos_serve::block::{Answer, Disk, MAX_BYTES, Page, answer};
 
 /// A disk in memory that counts the transfers it was asked for.
@@ -87,7 +89,8 @@ fn a_block_call_moves_up_to_max_bytes_and_refuses_more() {
     };
     let page = Lent(RefCell::new((0..MAX_BYTES).map(|at| at as u8).collect()));
     let mut data = [0; MAX_BYTES];
-    let most = u8::try_from(MAX_BYTES / SECTOR).unwrap();
+    let most = 8;
+    assert_eq!(MAX_SECTORS, usize::from(most));
     assert_eq!(
         answer(&mut disk, Some(&page), true, write(0, most), &mut data),
         Answer::Written

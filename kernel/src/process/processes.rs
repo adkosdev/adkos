@@ -159,4 +159,19 @@ mod tests {
         assert_eq!(table.insert(MAX_PROCESSES - 1, 'b'), Ok(None));
         assert_eq!(table.len(), 1);
     }
+
+    /// Under Miri the table takes the first 16 ids only, as growing it to the
+    /// last takes tens of seconds.
+    #[test]
+    fn a_full_table_refuses_ten_times_as_many_and_takes_a_freed_id() {
+        let (fit, step) = if cfg!(miri) { (16, 4096) } else { (65_536, 1) };
+        let mut table = Processes::new();
+        let refused = (MAX_PROCESSES..MAX_PROCESSES * 10).step_by(step);
+        let ids = (0..fit).chain(refused).chain([u32::MAX]);
+        let taken = ids.filter(|&id| table.insert(id, ()).is_ok()).count();
+        assert_eq!((taken, table.len()), (fit as usize, fit as usize));
+        assert_eq!(table.remove(8), Some(()));
+        assert_eq!(table.insert(MAX_PROCESSES, ()), Err(()));
+        assert_eq!(table.insert(8, ()), Ok(None));
+    }
 }

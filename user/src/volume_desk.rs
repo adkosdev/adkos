@@ -24,6 +24,7 @@ use crate::account_desk::{Desk, Files, System, short_of_memory};
 use crate::chip::{Chip, MachineSecret, Pinned, Sealable, SealedBlob};
 use crate::client::{Client, Message};
 use crate::own_key::Boot;
+use crate::refusal::NOT_STARTED;
 use crate::{MAX_MESSAGE, account, refusal, seal as sealing, volume};
 
 mod anchor;
@@ -349,28 +350,31 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
 
     /// Starts the TPM and takes the one `volume` request of `files`: `new`
     /// and `open` wait for the shell. When `files` finds no volume it ends,
-    /// and the disk stays closed.
-    pub fn begin(&mut self, tpm: Result<Option<T>, Failure>) {
-        match self.first_request(tpm) {
+    /// and the disk stays closed. When the TPM of the machine does not start,
+    /// no disk is made and only the recovery code opens one.
+    pub fn begin(&mut self, tpm: Option<T>) {
+        self.tpm = tpm;
+        let started = self.tpm.as_mut().map_or(Ok(()), Chip::startup);
+        match self.first_request() {
             Ok(Asked::New(request, partition)) => {
+                if let Err(failure) = started {
+                    answers::refuse(&self.desk.files, &request);
+                    return self.finish(Disk::Failed, Err(failure));
+                }
                 self.disk = Disk::New(New {
                     request,
                     partition,
                     made: None,
                 });
             }
-            Ok(Asked::Open(request, stored)) => self.lock_volume(request, stored),
+            Ok(Asked::Open(request, stored)) => self.lock_volume(request, stored, started),
             Err(failure) => self.finish(Disk::Failed, Err(failure)),
         }
     }
 
-    /// The first request of `files`, once the `tpm` started; any but one for
-    /// a new volume or to open one is refused.
-    fn first_request(&mut self, tpm: Result<Option<T>, Failure>) -> Result<Asked, Failure> {
-        self.tpm = tpm?;
-        if let Some(tpm) = &mut self.tpm {
-            tpm.startup()?;
-        }
+    /// The first request of `files`; any but one for a new volume or to open
+    /// one is refused.
+    fn first_request(&self) -> Result<Asked, Failure> {
         let files = &self.desk.files;
         let mut buffer = [0; MAX_MESSAGE];
         let (header, body, handle) = files.wait(&mut buffer)?;
@@ -454,16 +458,25 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     }
 
     /// Keeps an `open` request waiting for the shell, with the TPM's secret
-    /// released from its header already; a header that does not parse is
-    /// refused at once.
-    fn lock_volume(&mut self, request: wire::Header, stored: Stored) {
+    /// released from its header already unless it did not start; a header that
+    /// does not parse is refused at once, and so is one without a seal when the
+    /// TPM did not start, as no such disk opens beside a TPM.
+    fn lock_volume(&mut self, request: wire::Header, stored: Stored, started: Result<(), Failure>) {
         let Ok(copies) = stored.read() else {
             answers::refuse(&self.desk.files, &request);
             return self.finish(Disk::Failed, Err("tampered"));
         };
         let claims = copies.claims();
         let sealed = sealing::kept(claims.disk_slot().as_ref(), claims.tpm_profile().as_ref());
-        let machine = if self.other_mode(claims.record(RecordKind::Mode)) {
+        let machine = if let Err(failure) = started {
+            if sealed.is_empty() {
+                answers::refuse(&self.desk.files, &request);
+                return self.finish(Disk::Failed, Err(failure));
+            }
+            let system = &self.desk.system;
+            system.say(format_args!("users tpm not started reason={failure}"));
+            Err(NOT_STARTED)
+        } else if self.other_mode(claims.record(RecordKind::Mode)) {
             Err("boot options")
         } else if sealed.is_empty() {
             self.release(&sealed, &[])
@@ -975,7 +988,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         self.disk_attempts = attempts;
         match unlocked {
             Ok(unlocked) => {
-                if matches!(locked.machine, Err(PENDING)) {
+                if matches!(locked.machine, Err(PENDING | NOT_STARTED)) {
                     locked.machine = Err("opened by recovery code");
                 }
                 self.open_volume(locked, unlocked)
@@ -1003,7 +1016,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             None => self
                 .unlock_by_password(locked, slot.as_ref(), typed)
                 .map_err(|failure| match failure {
-                    "tpm changed" | "boot options" if code.is_some() => WRONG,
+                    "tpm changed" | "boot options" | NOT_STARTED if code.is_some() => WRONG,
                     _ => failure,
                 })?,
         };

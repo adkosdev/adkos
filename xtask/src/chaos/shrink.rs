@@ -148,9 +148,10 @@ impl Interruption {
             Self::LowMemory(_) => return Vec::new(),
             Self::FlushCuts(_) | Self::SealCut(..) => Vec::new(),
             Self::Reset(after) => vec![Self::Reset(Duration::ZERO), Self::Reset(half(after))],
-            Self::TpmLost(after) => {
-                vec![Self::TpmLost(Duration::ZERO), Self::TpmLost(half(after))]
-            }
+            Self::TpmLost(broken, after) => vec![
+                Self::TpmLost(broken, Duration::ZERO),
+                Self::TpmLost(broken, half(after)),
+            ],
             Self::PowerCut(file, after) => vec![
                 Self::PowerCut(0, after),
                 Self::PowerCut(file, Duration::ZERO),

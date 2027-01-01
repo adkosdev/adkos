@@ -240,6 +240,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         opens_a_disk_with_a_worn_header_copy,
     ),
     (
+        "opens_by_the_recovery_code_when_the_tpm_fails",
+        opens_by_the_recovery_code_when_the_tpm_fails,
+    ),
+    (
         "opens_the_disk_after_a_firmware_update",
         crate::firmware_update::opens_the_disk_after_a_firmware_update,
     ),
@@ -846,7 +850,9 @@ pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
         fs::remove_dir_all(&copy)?;
     }
     let _ = fs::remove_file(copy.with_extension("ovmf-vars.fd"));
-    let _ = fs::remove_dir_all(copy.with_extension("tpm"));
+    for state in ["tpm", qemu::TAKEN_TPM] {
+        let _ = fs::remove_dir_all(copy.with_extension(state));
+    }
     copy_tree(esp, &copy)?;
     Ok(copy)
 }
@@ -3105,26 +3111,44 @@ fn no_echo(session: &Session) -> Result {
 /// machine, so that a draw loses it before, during or after them.
 pub const LATEST_TPM_LOSS: Duration = Duration::from_secs(8);
 
+/// What fails in a TPM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Broken {
+    /// It answers nothing.
+    Chip,
+    /// It answers errors.
+    Storage,
+}
+
 /// The TPM fails as soon as the first user's passwords are typed.
 fn survives_losing_the_tpm_in_the_first_setup(esp: &Path) -> Result {
-    survives_losing_the_tpm(Machine::new(esp.to_path_buf()), Duration::ZERO)
+    survives_losing_the_tpm(
+        Machine::new(esp.to_path_buf()),
+        Broken::Chip,
+        Duration::ZERO,
+    )
 }
 
 /// The TPM fails [`LATEST_TPM_LOSS`] after the first user's passwords are
 /// typed, when the disk is set up unless the host is slow.
 fn survives_losing_the_tpm_after_the_first_setup(esp: &Path) -> Result {
-    survives_losing_the_tpm(Machine::new(esp.to_path_buf()), LATEST_TPM_LOSS)
+    survives_losing_the_tpm(
+        Machine::new(esp.to_path_buf()),
+        Broken::Chip,
+        LATEST_TPM_LOSS,
+    )
 }
 
 /// Boots a new machine with a TPM, types the first user's name and
-/// passwords, and `after` that the TPM fails, as a chip that breaks: swtpm
-/// is killed and QEMU fails every later TPM command. The shell gets ready
-/// and answers a command, with what it lists or an error, nothing faults
-/// and no process is killed or restarted from the passwords on. On the next
+/// passwords, and `after` that the TPM fails: as a chip that breaks, when
+/// swtpm is killed and QEMU fails every later TPM command, or as one that can
+/// store nothing ([`Machine::take_the_tpm_storage`]). The shell gets ready and
+/// answers a command, with what it lists or an error, nothing faults and no
+/// process is killed or restarted from the passwords on. On the next
 /// boot, with the TPM back, the machine either asks for a new disk again,
 /// since nothing was sealed, or opens the disk it sealed with the password;
 /// either way the TPM is then used again and the shell answers.
-pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
+pub fn survives_losing_the_tpm(machine: Machine, broken: Broken, after: Duration) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
     }
@@ -3139,7 +3163,10 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
         types_the_end_back(&mut session, line)?;
         thread::sleep(lost_at.saturating_duration_since(Instant::now()));
     }
-    session.pull_the_tpm()?;
+    match broken {
+        Broken::Chip => session.pull_the_tpm()?,
+        Broken::Storage => machine.take_the_tpm_storage()?,
+    }
     session.allow(after);
     if shown.is_none() {
         let line = first_of(&mut session, &[RECOVERY_CODE, SHELL_READY])?;
@@ -3156,6 +3183,9 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
     session.reject("panic")?;
     session.reject("exception")?;
     drop(session);
+    if broken == Broken::Storage {
+        machine.return_the_tpm_storage()?;
+    }
     let mut session = machine.kept_disk().boot()?;
     opens_or_makes_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
@@ -3166,6 +3196,57 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
     session.settle()?;
     session.reject("panic")?;
     session.reject("exception")
+}
+
+/// A TPM that answers errors since its storage failed, or that does not start,
+/// keeps the disk locked though the password is right, says what to do, and
+/// lets the recovery code open it. The next boot, with the TPM as it was,
+/// opens it with the password.
+fn opens_by_the_recovery_code_when_the_tpm_fails(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let machine = Machine::new(esp.to_path_buf()).tpm();
+    let mut session = machine.clone().boot()?;
+    session.expect(NEW_DISK_PROMPT)?;
+    let code = makes_the_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.settle()?;
+    drop(session);
+    let machine = machine.kept_disk();
+    let mut session = machine.clone().boot()?;
+    session.sees(LOCKED_PROMPT)?;
+    machine.take_the_tpm_storage()?;
+    opens_only_by_the_recovery_code(&mut session, &code)?;
+    drop(session);
+    machine.return_the_tpm_storage()?;
+    let mut session = machine.clone().boot()?;
+    session.expect("adkos-boot: random bytes for the kernel tpm=yes")?;
+    session.pull_the_tpm()?;
+    session.sees("adkos: process 18 says users tpm not started reason=")?;
+    opens_only_by_the_recovery_code(&mut session, &code)?;
+    drop(session);
+    let mut session = machine.boot()?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees("adkos: process 18 says users ok tpm=yes")?;
+    lives_on(&session)
+}
+
+/// The locked disk refuses [`DISK_PASSWORD`], though it is right, and opens by
+/// its recovery `code`.
+fn opens_only_by_the_recovery_code(session: &mut Session, code: &str) -> Result {
+    session.sees(LOCKED_PROMPT)?;
+    session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says error: unavailable")?;
+    session.expect("adkos: process 9 says type the disk recovery code, ")?;
+    opens_the_disk(session, code)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    if answers_a_command(session)?.is_none() {
+        return Err("the shell lists nothing of the disk the recovery code opened".into());
+    }
+    lives_on(session)
 }
 
 /// Answers the boot's first question: a new disk is made for ana with

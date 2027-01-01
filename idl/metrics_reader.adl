@@ -1,0 +1,141 @@
+/// The numbers that the programs of this machine tell of their work, and those that
+/// the base takes of each, to read. They are parted as the logs are, of the machine
+/// and of each person, and whoever holds this channel reads one part alone. The log
+/// service of the base serves it, and nothing sends them anywhere. `docs/log.md` tells
+/// who gets which. A reader shows the texts of a program as `log_reader` says.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol metrics_reader = 66 @since(0) {
+    const MAX_ID = 96;
+    const MAX_KEY = 64;
+    const MAX_IMAGE = 64;
+    const MAX_FILE_NAME = 128;
+    const MAX_METRIC = 128;
+    const MAX_ABOUT = 256;
+    const MAX_NAME = 48;
+    const MAX_LABEL = 128;
+    const MAX_LABELS = 12;
+    const MAX_BUCKETS = 258;
+
+    /// As in `log_reader`.
+    enum Scope : u8 { machine = 0, person = 1 }
+
+    /// As in `metrics`.
+    enum Unit : u8 {
+        things = 0,
+        bytes = 1,
+        nanoseconds = 2,
+        millionths = 3,
+        microjoules = 4,
+        microwatts = 5,
+        millikelvin = 6,
+        hertz = 7,
+    }
+
+    /// As in `metrics`.
+    enum Kind : u8 { total = 0, level = 1, spread = 2 }
+
+    /// As in `metrics`.
+    struct Label {
+        name: string<MAX_NAME>;
+        value: string<MAX_LABEL>;
+    }
+
+    /// As in `metrics`.
+    struct Metric {
+        name: string<MAX_METRIC>;
+        kind: Kind;
+        unit: Unit;
+        about: string<MAX_ABOUT>;
+        labels: vec<Label, MAX_LABELS>;
+    }
+
+    /// As in `metrics`.
+    struct Bucket {
+        step: u16;
+        count: u64;
+    }
+
+    /// As in `metrics`.
+    struct Spread {
+        sum: u64;
+        highest: u64;
+        buckets: vec<Bucket, MAX_BUCKETS>;
+    }
+
+    /// As in `log_reader`.
+    struct FromFile {
+        image: bytes<MAX_IMAGE>;
+        name: string<MAX_FILE_NAME>;
+    }
+
+    /// As in `log_reader`.
+    struct Source {
+        id: string<MAX_ID>;
+        publisher: bytes<MAX_KEY>?;
+        build: u64;
+        run: u64;
+        file: FromFile?;
+    }
+
+    /// One number of one run of a program. When the program starts again it is another
+    /// series, whose totals start from 0.
+    struct Series {
+        /// From 1 up, higher for one declared later, counted apart for the machine and
+        /// for each person, and never given twice until the machine starts again. A run
+        /// that declares the same on another channel has the same one.
+        number: u64;
+        scope: Scope;
+        /// Whom it is about.
+        source: Source;
+        /// Whether the base took it, as it does the time, the memory and the messages of
+        /// each run. If not, all of the metric and its values are the word of the
+        /// program.
+        of_base: bool;
+        metric: Metric;
+    }
+
+    /// Of the kind that its metric says. One of another kind is not kept.
+    union Value {
+        @1 total: u64;
+        @2 level: i64;
+        @3 spread: Spread;
+    }
+
+    struct Reading {
+        /// When its program last answered, in nanoseconds of the `boot` clock, also if
+        /// this one had not changed.
+        at: u64;
+        /// The program ended or closed its channel, so it does not change any more. A
+        /// level counts no longer then, and a total still does.
+        ended: bool;
+        value: Value;
+    }
+
+    enum Failure : u32 {
+        /// A value out of range.
+        refused = 1,
+        /// The person's files are locked.
+        locked = 2,
+        /// That series is not kept any more.
+        gone = 3,
+    }
+
+    /// The first series after that `number`, or absent if there is none. One whose
+    /// program ended stays with its last reading until its room is needed. A reader of an
+    /// older level is not sent a series in which there is anything that it does not know.
+    @1 next(number: u64) -> (series: Series?) ! Failure;
+    /// Its last reading, or absent if there is none yet.
+    @2 read(number: u64) -> (reading: Reading?) ! Failure;
+    /// Has the numbers asked for every so many nanoseconds, not more often than each
+    /// second, for as long as this channel is open or until it says another. 0 is that
+    /// this reader has no hurry.
+    @3 every(nanoseconds: u64) -> () ! Failure;
+    /// The programs were asked, and what they answered is here. The service waits for
+    /// them no more than a short time, always the same: what comes later is of the next
+    /// time. It is not sent again until this channel calls `next` or `read`, whatever
+    /// they answer.
+    @4 event fresh();
+
+    lane { next, read }
+}
