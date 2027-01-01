@@ -455,6 +455,7 @@ impl Services {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "each word reads the whole list, which takes too long")]
 fn the_words_of_a_key_typed_as_a_command_are_neither_run_nor_kept() {
     let words = |between: &str| ["abstract"; 24].join(between);
     for line in [
@@ -463,6 +464,8 @@ fn the_words_of_a_key_typed_as_a_command_are_neither_run_nor_kept() {
         words("."),
         format!("\"{}\"", words("|")),
         format!("set notes.txt text=\"{}\"", words(" ")),
+        format!("run hello with ~/a text={}", words(".")),
+        format!("unlock user ana recovery {}", words(" ")),
         ["1. Abst 2. ZOO"; 3].join("\t").replace('\t', " "),
     ] {
         let desk = desk(&[&line, "\x1b[A"]);

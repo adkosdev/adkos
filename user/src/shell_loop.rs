@@ -15,6 +15,7 @@ use adkos_shell::asked::{Asked, asked};
 use adkos_shell::clock;
 use adkos_shell::disk;
 use adkos_shell::files::Place;
+use adkos_shell::home;
 use adkos_shell::run::Launch;
 use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, deliver, on_file};
 use adkos_shell::system::Query;
@@ -104,9 +105,10 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
         }
         let line = Secret::new(Vec::from(editor.line()));
         let text = core::str::from_utf8(line.expose()).unwrap_or_default();
-        let echo = format!("{}", Echo(text));
+        let echo = Secret::new(format!("{}", Echo(text)));
+        let echo = echo.expose();
         let whole = echo.split_whitespace().eq(text.split_whitespace());
-        let words = whole && phrase::is_in(text);
+        let words = !home::writes(text) && then_wiped(|| phrase::is_in(text));
         editor.finish(whole && !words);
         if words {
             if shell.refuse(prompt::WORDS).is_err() {

@@ -78,6 +78,7 @@ pub fn asked<'a>(line: &'a str, here: &Place) -> Result<Asked<'a>, Refused<'a>> 
         Refused::Help(_) => refused,
         _ if users::is_on_a_user(line) => Refused::User(users::Refused::Unknown),
         _ if disk::hides(line) => Refused::Disk(disk::Refused::Password),
+        _ if home::hides(line) => Refused::Home(home::Refused::Form),
         _ => refused,
     })
 }

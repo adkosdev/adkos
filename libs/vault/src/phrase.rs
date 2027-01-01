@@ -135,12 +135,13 @@ pub fn read(text: &str, kind: Kind) -> Result<Secret<[u8; PHRASE]>, Misread> {
 /// typed in any way that [`read`] takes.
 #[must_use]
 pub fn is_in(text: &str) -> bool {
-    pieces(text)
-        .scan(0_usize, |row, typed| {
-            *row = find(typed).map_or(0, |_| row.saturating_add(1));
-            Some(*row)
-        })
-        .any(|row| row >= ROW)
+    pieces(text).nth(ROW - 1).is_some()
+        && pieces(text)
+            .scan(0_usize, |row, typed| {
+                *row = find(typed).map_or(0, |_| row.saturating_add(1));
+                Some(*row)
+            })
+            .any(|row| row >= ROW)
 }
 
 /// What the key of the machine that holds `volume` is made from. The machine keeps only
