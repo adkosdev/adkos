@@ -1849,6 +1849,9 @@ pub fn survives_a_disk_error(machine: Machine, failing: Failing, once: bool, pic
         .and_then(|written| {
             if failing == Failing::Flush && !once {
                 only_the_first(&written)?;
+                if written.len() == CUT_FILES {
+                    return Err("the disk refused no flush of a write".into());
+                }
             }
             holds_what_was_written(machine, &written)
         })
@@ -1868,11 +1871,8 @@ pub enum Failing {
 const DRAWN_FLUSHES: u64 = 150;
 
 /// Checks that the cut files whose write answered `ok` are those before the
-/// first one refused, on a disk that refuses every flush from some moment on.
+/// first one refused, on a disk that refuses each from some moment on.
 fn only_the_first(written: &[usize]) -> Result {
-    if written.len() == CUT_FILES {
-        return Err("the disk refused no flush of a write".into());
-    }
     if !written.iter().copied().eq(0..written.len()) {
         return Err(format!("only the writes {written:?} answered ok").into());
     }
@@ -1914,15 +1914,21 @@ fn writes_and_reads_through(machine: Machine) -> Result<Vec<usize>> {
     let mut session = machine.boot()?;
     opens_the_scratch_disk(&mut session)?;
     session.expect(&format!("{SHELL_SAYS}shell ready"))?;
-    session.allow(2 * READ_TIME * u32::try_from(CUT_FILES)?);
     for index in 0..CUT_FILES {
         let (name, text) = cut_file(index);
         session.type_serial(&format!("set /{name} text={text}\r"))?;
     }
+    answers_each_file(&mut session)
+}
+
+/// Reads every cut file, whose writes were typed, and checks the answers to
+/// both; returns the files whose write answered `ok`.
+fn answers_each_file(session: &mut Session) -> Result<Vec<usize>> {
+    session.allow(2 * READ_TIME * u32::try_from(CUT_FILES)?);
     for index in 0..CUT_FILES {
         session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
     }
-    let said = shell_said(&mut session)?;
+    let said = shell_said(session)?;
     let mut written = Vec::new();
     for index in 0..CUT_FILES {
         let (name, text) = cut_file(index);
@@ -1937,7 +1943,7 @@ fn writes_and_reads_through(machine: Machine) -> Result<Vec<usize>> {
         }
         whole_or_refused(&said, index)?;
     }
-    lives_on(&session)?;
+    lives_on(session)?;
     Ok(written)
 }
 
@@ -2108,6 +2114,24 @@ pub fn writes_through(
     }
     session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
     holds_every_file_whole(&mut session)
+}
+
+/// Takes the disk out `after` the shell starts the write of file number
+/// `file`. Each write answers `ok` or an error, and only an error from the
+/// first one refused on, as does one more after them all; each file reads back
+/// whole or as an error, neither the shell nor `files` is killed and nothing
+/// faults. The next boot, with the disk back, holds whole every file whose
+/// write answered `ok`, and every other one whole or not at all.
+pub fn survives_losing_the_disk(machine: Machine, file: usize, after: Duration) -> Result {
+    let (mut session, _) = writes_up_to(machine.clone().nvme_behind_a_root_port(), file)?;
+    thread::sleep(after);
+    session.pull_the_disk()?;
+    let written = answers_each_file(&mut session)?;
+    session.type_serial("set /after-the-loss text=lost\r")?;
+    session.expect(&format!("{SHELL_SAYS}error: "))?;
+    drop(session);
+    only_the_first(&written)?;
+    holds_what_was_written(machine, &written)
 }
 
 /// How many lines say that a process was killed or restarted.
