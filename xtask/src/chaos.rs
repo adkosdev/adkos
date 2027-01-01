@@ -30,6 +30,9 @@
 //!   meanwhile, answers again after, and a TCP connection opened before
 //!   echoes what it sent while the cable was out or ends with an error,
 //!   never hangs;
+//! - a network that loses, doubles and holds back packets both ways from the
+//!   start, so that they arrive out of order too: connections at once still
+//!   echo all they send and the shell opens connections and resolves names;
 //! - the TPM lost, or its storage so that it answers errors, 0 to 8 seconds
 //!   after the first user's passwords are typed: the shell still answers,
 //!   nothing faults and no process is killed or restarted, and the next boot,
@@ -78,6 +81,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Result;
+use crate::bad_network;
 use crate::build::{self, Profile};
 use crate::flush_cuts;
 use crate::qemu::{self, Machine, Session};
@@ -195,6 +199,9 @@ enum Interruption {
     DiskFull(usize),
     /// The network cable is out for this long once the echo answers.
     LinkDown(Duration),
+    /// The network loses, doubles and holds back the packets that this number
+    /// draws.
+    BadNetwork(u64),
     /// The TPM fails so, this long after the first user's passwords are typed.
     TpmLost(Broken, Duration),
     /// The power goes at places of a run of file changes that this number
@@ -242,6 +249,7 @@ impl Interruption {
                 moment & 1 == 1,
                 next(state),
             )),
+            7 if moment >> 32 & 1 == 1 => Some(Self::BadNetwork(next(state))),
             7 => Some(Self::LinkDown(Duration::from_secs(
                 1 + moment % LONGEST_LINK_DOWN_SECONDS,
             ))),
@@ -365,6 +373,7 @@ impl fmt::Display for Draw {
             Some(Interruption::TpmLost(Broken::Storage, after)) => {
                 write!(formatter, " tpm-storage-lost-after={}ms", after.as_millis())
             }
+            Some(Interruption::BadNetwork(draw)) => write!(formatter, " bad-network={draw:x}"),
             Some(Interruption::FlushCuts(draw)) => write!(formatter, " flush-cuts={draw:x}"),
             Some(Interruption::SealCut(stage, draw)) => {
                 write!(formatter, " seal-cut={}@{draw:x}", name_of(STAGES, stage))
@@ -441,6 +450,7 @@ impl Interruption {
             ("tpm-storage-lost-after", None) => {
                 Self::TpmLost(Broken::Storage, Duration::from_millis(number(text, "ms")?))
             }
+            ("bad-network", None) => Self::BadNetwork(u64::from_str_radix(text, 16).ok()?),
             ("flush-cuts", None) => Self::FlushCuts(u64::from_str_radix(text, 16).ok()?),
             ("seal-cut", None) => {
                 let (name, draw) = text.split_once('@')?;
@@ -757,6 +767,7 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
             Some(Interruption::TpmLost(broken, after)) => {
                 scenarios::survives_losing_the_tpm(machine, broken, after)
             }
+            Some(Interruption::BadNetwork(draw)) => bad_network::survives(machine, draw),
             Some(Interruption::FlushCuts(draw)) => flush_cuts::survives_drawn_cuts(&machine, draw),
             Some(Interruption::SealCut(stage, draw)) => {
                 setup_cuts::survives_a_drawn_cut(machine, stage, draw)
@@ -1055,7 +1066,12 @@ mod tests {
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskError(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskLost(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskFull(_)))),
-            count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))),
+            count(|draw| {
+                matches!(
+                    draw.interruption,
+                    Some(Interruption::LinkDown(_) | Interruption::BadNetwork(_))
+                )
+            }),
             count(|draw| matches!(draw.interruption, Some(Interruption::TpmLost(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::LowMemory(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::FlushCuts(_)))),
@@ -1065,6 +1081,8 @@ mod tests {
             kinds.iter().all(|kind| (50..130).contains(kind)),
             "{kinds:?}"
         );
+        assert!(count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))) > 0);
+        assert!(count(|draw| matches!(draw.interruption, Some(Interruption::BadNetwork(_)))) > 0);
         let (slowest, fastest) = SLOW_DISK_IOPS;
         assert!(draws.iter().all(|draw| match draw.interruption {
             Some(Interruption::Freeze(_, pause)) => {

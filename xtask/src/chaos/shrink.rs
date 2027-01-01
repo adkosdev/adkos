@@ -146,7 +146,7 @@ impl Interruption {
     fn plainer(self) -> Vec<Option<Self>> {
         let mut kinds = match self {
             Self::LowMemory(_) => return Vec::new(),
-            Self::FlushCuts(_) | Self::SealCut(..) => Vec::new(),
+            Self::BadNetwork(_) | Self::FlushCuts(_) | Self::SealCut(..) => Vec::new(),
             Self::Reset(after) => vec![Self::Reset(Duration::ZERO), Self::Reset(half(after))],
             Self::TpmLost(broken, after) => vec![
                 Self::TpmLost(broken, Duration::ZERO),
