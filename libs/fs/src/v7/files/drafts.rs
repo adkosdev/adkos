@@ -1,16 +1,19 @@
-//! What small files made aside hold, in memory until they are placed, so that
-//! the disk takes each of them in one commit instead of one for every change.
+//! What small files made aside hold, in memory until they are placed, and the
+//! end of the larger ones, so that the disk takes each of them in one commit
+//! instead of one for every change.
 //!
 //! Attack: `fuzz fs_v7_files`,
 //! `libs/fs/src/v7/files/aside_props.rs::what_is_aside_is_never_seen_half_placed`
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::ops::Range;
 
-use super::super::BLOCK;
-use super::super::extents::Owner;
+use super::super::extents::{MAX_LEVEL, Owner};
 use super::super::inode::{INLINE, Inode, Kind, PER_BLOCK};
 use super::super::volume::Error;
+use super::super::{BLOCK, MAX_FILE};
+use super::content::place;
 use super::operations::new_inode;
 
 /// The most bytes that a file made aside holds in memory. Any journal holds
@@ -42,9 +45,30 @@ enum Draft {
     OnDisk(Owner),
 }
 
-/// A file in memory.
+/// What the disk has of a file whose end is in memory.
+#[derive(Debug)]
+pub(super) struct Before {
+    pub there: Owner,
+    pub size: u64,
+    /// The levels of its tree of extents, if it has one.
+    pub levels: Option<u8>,
+}
+
+impl Before {
+    /// The most nodes that the extents of [`MAX_DRAFT`] bytes add to its tree: a
+    /// first one, or one in each level, where a node that splits in two has room
+    /// for all of them, and a new top while there may be one.
+    fn new_nodes(&self) -> usize {
+        let levels = self.levels.unwrap_or(0).min(MAX_LEVEL);
+        usize::from(levels).saturating_add(1)
+    }
+}
+
+/// A file in memory, or its end.
 #[derive(Debug)]
 pub(super) struct Content {
+    /// What comes before `bytes`, when they are only the end.
+    pub before: Option<Before>,
     pub bytes: Vec<u8>,
     pub created: u64,
     pub modified: u64,
@@ -52,10 +76,20 @@ pub(super) struct Content {
 }
 
 impl Content {
+    /// Where its bytes start in the file.
+    pub(super) fn start(&self) -> u64 {
+        self.before.as_ref().map_or(0, |before| before.size)
+    }
+
+    /// Which of its bytes is the one at `offset` of the file.
+    fn index(&self, offset: u64) -> usize {
+        usize::try_from(offset.saturating_sub(self.start())).unwrap_or(usize::MAX)
+    }
+
     fn inode(&self) -> Inode {
         Inode {
             generation: GENERATION,
-            size: self.bytes.len() as u64,
+            size: self.start().saturating_add(self.bytes.len() as u64),
             content_changed: self.modified,
             inode_changed: self.changed,
             ..new_inode(Kind::Orphan, self.created)
@@ -64,7 +98,7 @@ impl Content {
 
     /// Copies the bytes from `offset` on, and gives how many there were.
     pub(super) fn read(&self, offset: u64, buffer: &mut [u8]) -> usize {
-        let from = usize::try_from(offset).unwrap_or(usize::MAX);
+        let from = self.index(offset);
         let bytes = self.bytes.get(from..).unwrap_or_default();
         let pairs = buffer.iter_mut().zip(bytes);
         pairs.map(|(to, byte)| *to = *byte).count()
@@ -75,7 +109,7 @@ impl Content {
         if data.is_empty() {
             return;
         }
-        let from = usize::try_from(offset).unwrap_or(usize::MAX);
+        let from = self.index(offset);
         let end = from.saturating_add(data.len());
         self.set_len(end.max(self.bytes.len()));
         if let Some(place) = self.bytes.get_mut(from..end) {
@@ -87,7 +121,7 @@ impl Content {
     /// Cuts it to `size` bytes, which the limits hold, or makes it longer with
     /// zeros.
     pub(super) fn resize(&mut self, size: u64, now: u64) {
-        self.set_len(usize::try_from(size).unwrap_or(0));
+        self.set_len(self.index(size));
         (self.modified, self.changed) = (now, now);
     }
 
@@ -111,6 +145,7 @@ impl Drafts {
         };
         self.made = self.made.saturating_add(1);
         let content = Content {
+            before: None,
             bytes: Vec::new(),
             created: now,
             modified: now,
@@ -120,9 +155,10 @@ impl Drafts {
         owner
     }
 
-    /// How many are in memory.
+    /// How many are whole in memory.
     pub(super) fn in_memory(&self) -> usize {
-        self.contents().count()
+        let whole = self.contents().filter(|content| content.before.is_none());
+        whole.count()
     }
 
     fn contents(&self) -> impl Iterator<Item = &Content> {
@@ -132,24 +168,30 @@ impl Drafts {
         })
     }
 
-    /// Whether the file of `owner` is in memory and may hold `size` bytes there.
-    pub(super) fn may_hold(&self, owner: Owner, size: u64) -> bool {
+    /// Whether the file of `owner` is in memory, and may have `bytes` there.
+    pub(super) fn may_hold(&self, owner: Owner, bytes: &Range<u64>) -> bool {
         let Some(content) = self.content(owner) else {
             return false;
         };
         let held: usize = self.contents().map(blocks).sum();
         let others = held.saturating_sub(blocks(content));
         let most = (MAX_DRAFTS / BLOCK).saturating_sub(others);
-        size <= MAX_DRAFT as u64 && size.div_ceil(BLOCK as u64) <= most as u64
+        let len = content.index(bytes.end);
+        let fits = len <= MAX_DRAFT && len.div_ceil(BLOCK) <= most;
+        fits && bytes.start >= content.start() && bytes.end <= MAX_FILE
     }
 
     /// The blocks that the disk needs at most to take every file in memory: for
     /// what they hold, for a tree of the extents of each that has more than an
-    /// inode names, and for their inodes and the tree of these.
+    /// inode names, or what the one on the disk grows, and for the inodes of
+    /// those not there yet and the tree of these.
     pub(super) fn reserved(&self) -> usize {
         let held = self.contents().map(|content| {
-            let blocks = blocks(content);
-            blocks.saturating_add(usize::from(blocks > INLINE))
+            let blocks = new_blocks(content);
+            blocks.saturating_add(match &content.before {
+                None => usize::from(blocks > INLINE),
+                Some(before) => before.new_nodes(),
+            })
         });
         let inodes = self.in_memory().div_ceil(PER_BLOCK);
         let tree = usize::from(inodes != 0);
@@ -181,17 +223,17 @@ impl Drafts {
     }
 
     /// Makes the file of `owner`, in memory, `size` bytes long if it is shorter,
-    /// and gives how long it was.
+    /// and gives how many bytes were in memory.
     pub(super) fn grow(&mut self, owner: Owner, size: u64) -> usize {
         let Some(content) = self.content_mut(owner) else {
             return 0;
         };
         let len = content.bytes.len();
-        content.set_len(len.max(usize::try_from(size).unwrap_or(0)));
+        content.set_len(len.max(content.index(size)));
         len
     }
 
-    /// Cuts the file of `owner`, in memory, to `len` bytes.
+    /// Cuts what is in memory of the file of `owner` to `len` bytes.
     pub(super) fn cut(&mut self, owner: Owner, len: usize) {
         if let Some(content) = self.content_mut(owner) {
             content.set_len(len);
@@ -208,28 +250,34 @@ impl Drafts {
         }
     }
 
-    /// Notes that the file of `owner` is in memory and holds `content`.
+    /// Notes that the file of `owner`, or its end, is in memory as `content`.
     pub(super) fn keep(&mut self, owner: Owner, content: Content) {
         self.all.insert(owner.inode, Draft::InMemory(content));
     }
 
-    /// Notes that the file of `owner` is on the disk from now on, as `there`.
+    /// Notes that all the file of `owner` is on the disk from now on, as `there`.
     pub(super) fn move_to(&mut self, owner: Owner, there: Owner) {
         self.all.insert(owner.inode, Draft::OnDisk(there));
     }
 
-    /// The handle on the disk of the file of `owner`.
+    /// The handle on the disk of the file of `owner`, which may have its end in
+    /// memory.
     ///
     /// # Errors
     ///
-    /// [`Error::NotFound`] for a file made aside that is in memory or no longer
-    /// there.
+    /// [`Error::NotFound`] for a file made aside that is whole in memory or no
+    /// longer there.
     pub(super) fn on_disk(&self, owner: Owner) -> Result<Owner, Error> {
-        match self.all.get(&owner.inode) {
-            _ if !is_draft(owner) => Ok(owner),
-            Some(Draft::OnDisk(there)) if owner.generation == GENERATION => Ok(*there),
-            _ => Err(Error::NotFound),
+        if !is_draft(owner) {
+            return Ok(owner);
         }
+        let draft = self.all.get(&owner.inode);
+        let there = match draft.filter(|_| owner.generation == GENERATION) {
+            Some(Draft::OnDisk(there)) => Some(*there),
+            Some(Draft::InMemory(content)) => content.before.as_ref().map(|before| before.there),
+            None => None,
+        };
+        there.ok_or(Error::NotFound)
     }
 
     /// Forgets the file of `owner`.
@@ -240,7 +288,16 @@ impl Drafts {
     }
 }
 
-/// The blocks that `content` takes.
+/// The blocks of the disk that `content` may take, as it need not start with one.
+fn new_blocks(content: &Content) -> usize {
+    if content.bytes.is_empty() {
+        return 0;
+    }
+    let before = place(content.start());
+    before.saturating_add(content.bytes.len()).div_ceil(BLOCK)
+}
+
+/// The blocks of memory that `content` takes.
 fn blocks(content: &Content) -> usize {
     content.bytes.len().div_ceil(BLOCK)
 }
