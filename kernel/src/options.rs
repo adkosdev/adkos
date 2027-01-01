@@ -10,6 +10,8 @@ use crate::{
 
 /// Followed by a number, refuses one page or page table that programs take.
 const REFUSED_FRAME: &str = "refuse-frame=";
+/// Whether this image is built for the boot scenarios.
+const FOR_SCENARIOS: bool = cfg!(feature = "scenarios");
 
 /// Raises the fault that `command_line` asks for, and says which of its
 /// options are unknown or of no use in `mode`.
@@ -21,7 +23,7 @@ pub(crate) fn take_the_rest(
     let known = [STRESS_OPTION, SELFTEST_OPTION, ECHO_OPTION];
     for option in command_line
         .split_whitespace()
-        .filter(|option| !known.contains(option) && refused_frame(option).is_none())
+        .filter(|option| !known.contains(option) && refused_frame(option, FOR_SCENARIOS).is_none())
     {
         if needs_selftest(option) {
             if mode != Mode::SelfTest {
@@ -46,20 +48,20 @@ pub(crate) fn take_the_rest(
 pub(crate) fn count_the_memory(platform: &mut impl Platform, command_line: &str) {
     let free = platform.free_frames().kib();
     say!(platform, "adkos: memory free={free} KiB before drivers");
-    if let Some(number) = refused_frame(command_line) {
+    if let Some(number) = refused_frame(command_line, FOR_SCENARIOS) {
         platform.refuse_frame(number);
     }
 }
 
-/// The allocation that `command_line` asks to refuse, in an image built for the
-/// boot scenarios.
-fn refused_frame(command_line: &str) -> Option<u64> {
+/// The allocation that `command_line` asks to refuse, which only an image built
+/// `for_scenarios` takes.
+fn refused_frame(command_line: &str, for_scenarios: bool) -> Option<u64> {
     let mut options = command_line.split_whitespace();
     options
         .find_map(|option| option.strip_prefix(REFUSED_FRAME))?
         .parse()
         .ok()
-        .filter(|&number| cfg!(feature = "scenarios") && number > 0)
+        .filter(|&number| for_scenarios && number > 0)
 }
 
 /// Whether `option` is one that only a `selftest` boot takes.
@@ -75,9 +77,11 @@ mod tests {
 
     #[test]
     fn only_a_build_for_the_boot_scenarios_refuses_a_page() {
-        let asked = cfg!(feature = "scenarios").then_some(7);
-        assert_eq!(refused_frame("refuse-frame=7"), asked);
-        assert_eq!(refused_frame("stress refuse-frame=7 echo"), asked);
+        for asked in ["refuse-frame=7", "stress refuse-frame=7 echo"] {
+            assert_eq!(refused_frame(asked, true), Some(7));
+            assert_eq!(refused_frame(asked, false), None);
+        }
+        assert_eq!(refused_frame("refuse-frame=1", true), Some(1));
         for other in [
             "",
             "refuse-frame",
@@ -86,7 +90,7 @@ mod tests {
             "refuse-frame=-1",
             "refuse-frame=x",
         ] {
-            assert_eq!(refused_frame(other), None, "{other}");
+            assert_eq!(refused_frame(other, true), None, "{other}");
         }
     }
 }
