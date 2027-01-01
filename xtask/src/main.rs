@@ -139,11 +139,13 @@ commands:
              lost or answering errors while the disk is made, or drawn
              power cuts interrupt a first boot, or the machine has less
              memory than the system is built for; ends with `chaos seed=<n>
-             scenarios=<n> failed=<n> skipped=<n>`, and a failed boot prints
-             the command that boots its machine again; `--kept` boots
-             instead every seed kept in xtask/chaos-seeds/, one file per
-             seed that once failed and at least one per kind of machine,
-             and ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`;
+             scenarios=<n> failed=<n> skipped=<n> power-cuts=<n> booted=<n>`
+             and the fastest, mean and slowest time from the loader to the
+             drivers, and a failed boot prints the command that boots its
+             machine again; `--kept` boots instead every seed kept in
+             xtask/chaos-seeds/, one file per seed that once failed and at
+             least one per kind of machine, and ends with the same line,
+             which starts with `chaos kept`;
              `--shrink` looks for a plainer machine that fails as the
              seed's does, booting each `--boots` times, and prints its line
              for that folder
