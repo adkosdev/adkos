@@ -165,7 +165,6 @@ fn the_key_of_the_machine_depends_on_the_phrase_and_the_volume() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 1 } else { 256 }))]
     #[test]
     fn what_is_written_is_read_again(phrase: [u8; PHRASE]) {
         let words = write(&phrase).expose().clone();
