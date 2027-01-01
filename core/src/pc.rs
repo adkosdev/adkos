@@ -491,7 +491,8 @@ fn discover(
     machine: &mut Machine,
     memory: &[MemoryRegion],
     info: &BootInfo,
-    (framebuffer, one_cpu): (bool, bool),
+    framebuffer: bool,
+    one_cpu: bool,
 ) -> Option<Hardware> {
     let rsdp = info.acpi_rsdp;
     let firmware = Firmware {
@@ -875,7 +876,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     }
     log_self_checks(&mut machine);
     let one_cpu = adkos_kernel::one_cpu(command_line);
-    let hardware = discover(&mut machine, memory, info, (framebuffer, one_cpu));
+    let hardware = discover(&mut machine, memory, info, framebuffer, one_cpu);
     if let Some(ms) = info
         .loader_started()
         .and_then(|started| Arch::milliseconds_between(started, entered))
