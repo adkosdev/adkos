@@ -361,6 +361,7 @@ const SCENARIOS: &[(&str, Check)] = &[
         "rests_in_little_memory",
         crate::little_memory::rests_in_little_memory,
     ),
+    ("rests_when_idle", crate::rest::rests_when_idle),
     (
         "rotates_and_revokes_signing_keys",
         rotates_and_revokes_signing_keys,

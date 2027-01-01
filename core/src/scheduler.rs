@@ -24,10 +24,13 @@ const TABLE_RESERVE: u64 = 3;
 pub static TIMING: AtomicBool = AtomicBool::new(false);
 
 mod halted;
+pub mod rest;
 
 /// CPUs halted on their home thread until an interrupt, so that a CPU that
 /// makes a thread ready can wake one with `kick_halted`.
 static HALTED: AtomicU64 = AtomicU64::new(0);
+/// How many times an interrupt woke a CPU that halted for lack of work.
+static WAKES: AtomicU64 = AtomicU64::new(0);
 const _: () = assert!(MAX_CPUS <= u64::BITS as usize);
 /// The return, counted from that of the system call that made a thread
 /// ready, at which a halted CPU is kicked to run it: a program that sends,
@@ -104,6 +107,10 @@ struct PerCpu {
     /// System calls the running thread returned from since one of them
     /// made a thread ready, that one included; zero if none did.
     returns_since_wake: u8,
+    /// Whether the CPU ran a thread since its last tick.
+    ran: bool,
+    /// Whether its periodic tick is stopped (see [`rest`]).
+    resting: bool,
 }
 
 struct Cpus([UnsafeCell<PerCpu>; MAX_CPUS]);
@@ -124,6 +131,8 @@ static CPUS: Cpus = Cpus(
             previous: null_mut(),
             after: After::Keep,
             returns_since_wake: 0,
+            ran: false,
+            resting: false,
         })
     }; MAX_CPUS],
 );
@@ -246,6 +255,7 @@ fn wait_for_work() {
     let empty = QUEUE.lock().ready.is_empty();
     if empty {
         Arch::wait_for_interrupt();
+        WAKES.fetch_add(1, Ordering::Relaxed);
         halted::clear(&HALTED, Arch::cpu());
     } else {
         schedule(After::Requeue);
@@ -283,6 +293,11 @@ fn kick_other() {
     if let Some(cpu) = halted::claim_other(&HALTED, Arch::cpu()) {
         Arch::wake_cpu(cpu);
     }
+}
+
+/// How many times idle CPUs woke since boot.
+pub fn wakes() -> u64 {
+    WAKES.load(Ordering::Relaxed)
 }
 
 pub fn preempt() {
@@ -384,6 +399,8 @@ fn schedule(after: After) {
     };
     if current == home {
         halted::clear(&HALTED, Arch::cpu());
+        // SAFETY: interrupts are disabled and only this CPU touches its entry.
+        rest::end(unsafe { &mut *cpu });
     }
     // SAFETY: interrupts are disabled, `current` is running here and `next` was taken off the queue, so no other CPU uses either, and `next` keeps the kernel stack top its `enter_user` saved, or zero.
     unsafe {
@@ -422,6 +439,10 @@ fn finish() {
                 queue.ready.push_back((previous, None));
             } else {
                 queue.blocked.insert(id, (previous, deadline));
+                if rest::misses(deadline) {
+                    drop(queue);
+                    Arch::wake_cpu(rest::TIMEKEEPER);
+                }
             }
             woken
         }

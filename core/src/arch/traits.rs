@@ -56,6 +56,15 @@ pub trait Timer {
     /// How many CPUs have taken at least one tick.
     fn ticking_cpus() -> u64;
 
+    /// Stops this idle CPU's periodic tick and takes one `periods` ticks later instead, or
+    /// sooner where the timer cannot wait as long. Called again, it starts that wait over.
+    /// Call it with interrupts masked.
+    fn rest(periods: u64);
+
+    /// Starts this CPU's periodic tick again after [`Self::rest`], the time since counted as idle.
+    /// Call it with interrupts masked.
+    fn tick_again();
+
     /// The milliseconds all CPUs were busy and idle, in that order, leaving
     /// out time a hypervisor took from them where the layer can tell.
     fn usage() -> (u64, u64);

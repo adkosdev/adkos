@@ -100,6 +100,7 @@ pub extern "sysv64" fn tick(frame: *const u64) {
     if before >= READY_TICKS {
         crate::scheduler::preempt();
     }
+    crate::scheduler::rest::after_tick();
     // SAFETY: the timer stub passes the stack pointer below the nine registers it saved, so the code segment the CPU pushed is ten words above it.
     if unsafe { frame.add(10).read() } & 3 == 3 {
         crate::user::unmap_expired();
@@ -175,6 +176,22 @@ fn prepare() {
 fn start_periodic() {
     write(TIMER, PERIODIC | u32::from(TIMER_VECTOR));
     write(INITIAL_COUNT, PERIOD.load(Ordering::Relaxed));
+}
+
+/// Stops this CPU's periodic tick, for one tick `periods` later, or sooner if the timer cannot
+/// count that far.
+pub fn rest(periods: u64) {
+    super::usage::rest(true);
+    let count = u64::from(PERIOD.load(Ordering::Relaxed)).saturating_mul(periods);
+    write(TIMER, u32::from(TIMER_VECTOR));
+    write(INITIAL_COUNT, u32::try_from(count).unwrap_or(u32::MAX));
+}
+
+/// Starts this CPU's periodic tick again after [`rest`].
+pub fn tick_again() {
+    super::usage::tick(true);
+    super::usage::rest(false);
+    start_periodic();
 }
 
 pub fn id() -> u32 {

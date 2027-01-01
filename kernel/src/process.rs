@@ -229,6 +229,8 @@ pub struct Stats {
     pub usage: (u64, u64),
     /// The CPUs whose time `usage` counts, busy and idle, in milliseconds.
     pub cpus: u64,
+    /// How many times idle CPUs woke since boot.
+    pub wakes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

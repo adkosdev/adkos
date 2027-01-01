@@ -248,7 +248,8 @@ impl UserAccess for Access<'_> {
         Stats {
             free_kib: free.kib(),
             available: free.available(),
-            ticks: Arch::ticks(),
+            ticks: crate::clock() / crate::pc::MILLISECONDS_PER_TICK,
+            wakes: scheduler::wakes(),
             usage: Arch::usage(),
             cpus: Arch::ticking_cpus(),
         }

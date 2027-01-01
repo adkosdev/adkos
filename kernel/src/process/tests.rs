@@ -179,6 +179,7 @@ impl UserAccess for User {
             ticks: 9,
             usage: (3, 5),
             cpus: 2,
+            wakes: 7,
         }
     }
 
@@ -1601,7 +1602,7 @@ fn the_namespace_answers_records_by_path() {
     assert_eq!(
         query("/sys"),
         answer(concat!(
-            "name=mem free=1048576\nname=time ticks=9 boot=20261206090507\nname=cpu busy=3 idle=5 cpus=2\n",
+            "name=mem free=1048576\nname=time ticks=9 boot=20261206090507\nname=cpu busy=3 idle=5 cpus=2 wakes=7\n",
             "name=release keys=3 floor=5\n",
             "name=machine tpm=yes iommu=yes remapping=no mode=2\n",
             "name=secureboot enabled=1 setup=0 log=3\n",

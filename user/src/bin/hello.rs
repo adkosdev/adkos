@@ -20,6 +20,11 @@ const CONSOLE: u64 = 0;
 const LAUNCHER: u64 = 1;
 /// The argument of the copy that [`killed_before_it_exits`] kills.
 const TO_BE_KILLED: &str = "1";
+/// The argument of a run that keeps its CPU busy for a while and then sleeps, so that the other
+/// CPUs are at rest when it asks to be woken.
+const SLEEPS_LATE: u64 = 2;
+/// How long that run is busy, in milliseconds: several ticks of the kernel's timer.
+const BUSY: u64 = 60;
 const MESSAGE: &[u8] = b"hello from user mode";
 /// Milliseconds of the pauses below, which every boot waits for: each no longer
 /// than a check of a sleep, or of a handle that expires, needs.
@@ -42,8 +47,13 @@ static RELOCATED: &[u8] = MESSAGE;
 
 fn main(start: u64) -> u64 {
     let by_the_kernel = start == 0;
-    if !by_the_kernel && adkos_user::number(start) == Some(1) {
-        return exits_once_killed();
+    match (!by_the_kernel)
+        .then(|| adkos_user::number(start))
+        .flatten()
+    {
+        Some(1) => return exits_once_killed(),
+        Some(SLEEPS_LATE) => return u64::from(!sleeps_late()),
+        _ => {}
     }
     let (mut first, mut second) = ([0; 32], [0; 32]);
     let began = clock();
@@ -199,6 +209,15 @@ fn slept() -> bool {
     let start = clock();
     sleep(SLEPT);
     clock() >= start.saturating_add(SLEPT)
+}
+
+/// Keeps this CPU busy for [`BUSY`], then sleeps.
+fn sleeps_late() -> bool {
+    let end = deadline(BUSY);
+    while clock() < end {
+        core::hint::spin_loop();
+    }
+    slept()
 }
 
 /// A handle lent until a moment is there before the moment and gone once it
