@@ -239,9 +239,7 @@ impl Wanted {
     #[must_use]
     pub const fn sort(self, event: Trb) -> Sorted {
         if self.matches(event) {
-            if event.succeeded()
-                || event.code() == RING_STOPPED && matches!(self, Self::RingStopped)
-            {
+            if matches!(self, Self::RingStopped) || event.succeeded() {
                 Sorted::Done(event)
             } else {
                 Sorted::Failed(event.code())

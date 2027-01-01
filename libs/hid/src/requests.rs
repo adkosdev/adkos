@@ -2,13 +2,13 @@
 //! setup packets with the request type lowest: the standard ones, those of
 //! HID devices and those of hubs, with the hub port features they name.
 //!
-//! Attack: none, constants only
+//! Attack: none, declares constants, with no logic
 
 pub const GET_DESCRIPTOR: u64 = 0x0680;
 pub const DEVICE: u64 = 0x0100;
 pub const CONFIGURATION: u64 = 0x0200;
-pub const HUB_DESCRIPTOR: u64 = 0x06a0 | 0x2900 << 16;
-pub const SUPERSPEED_HUB_DESCRIPTOR: u64 = 0x06a0 | 0x2a00 << 16;
+pub const HUB_DESCRIPTOR: u64 = 0x2900_06a0;
+pub const SUPERSPEED_HUB_DESCRIPTOR: u64 = 0x2a00_06a0;
 pub const SET_HUB_DEPTH: u64 = 0x0c20;
 pub const SET_CONFIGURATION: u64 = 0x0900;
 pub const SET_PROTOCOL: u64 = 0x0b21;
