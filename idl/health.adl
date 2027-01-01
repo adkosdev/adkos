@@ -27,8 +27,8 @@ protocol health = 27 @since(0) {
     }
 
     /// `detail` says why, naming no person and no file. It is the program's
-    /// own word: the supervisor writes it to the log of the machine escaped,
-    /// under the name of the program and only so often, and sends it nowhere.
+    /// own word: the supervisor writes it to the log (`log_reader`) under the name
+    /// of the program and only so often, and sends it nowhere.
     @1 check() -> (state: State, detail: string<MAX_DETAIL>);
     /// The state changed, and the supervisor may ask at once: only answers to
     /// `check` count. Only the last change is sent to a supervisor that is
