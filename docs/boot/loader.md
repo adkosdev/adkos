@@ -443,10 +443,10 @@ longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
 
 Space separated; an empty `\adkos\cmdline` is the same as none. Unknown options
 are reported and ignored. `fault=`,
-`stress` and `echo` are test options. `fault=` and `stress` are taken only
+`stress`, `one-cpu` and `echo` are test options. All but `echo` are taken only
 in test mode, or in an image built with the kernel's `scenarios` feature, which only the boot
 scenarios and `cargo xtask run` build. Anywhere else the kernel ignores them
-(`fault=` with `adkos: fault=<kind> needs test mode`), so whoever can
+(`fault=` and `one-cpu` with a line such as `adkos: one-cpu needs test mode`), so whoever can
 write the ESP cannot use them to stop a normal boot or open a network port in
 it; writing `selftest` with them still can stop a boot that opens no disk or
 account. `echo` is taken only in the `scenarios` image, whose boot archive
@@ -459,6 +459,7 @@ port, test mode included.
 | `stress` | Sleep a second to check the clock, and run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, in the `scenarios` image only, for the boot scenarios and `cargo xtask bench net` to test the network (see [Network](services.md#network)); without it no service listens on the network |
 | `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no `files` or `users` starts and no disk is served (see [Self-test](self-test.md#self-test)) |
+| `one-cpu` | Leave every other CPU stopped, as if the machine had one, to measure what a message or a program takes without the others |
 | `long=<minutes>` | With `selftest`, repeat its checks for that long (see [A long test](self-test.md#a-long-test)) |
 | `loop=<boots>` | With `selftest`, restart the machine until it has booted that many times (see [A run of boots](self-test.md#a-run-of-boots)) |
 

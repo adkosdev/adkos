@@ -43,8 +43,11 @@
 //!   shell had answered, that of 300 more on a disk that confirmed flushes it
 //!   did not do holds nothing false, and the system boots from one of them;
 //! - a power cut at a drawn moment of the first setup, of the boot after it,
-//!   of a seal to a new TPM or of a new disk password, with the TPM as it was then: the next boot
-//!   asks for the setup or the recovery code again or opens the disk;
+//!   of a seal to a new TPM, of a new disk password, of the first boot of a
+//!   newer release or of an account made, claimed and removed, with the TPM as
+//!   it was then: the next boot asks for the setup or the recovery code again
+//!   or opens the disk, with the TPM's release index raised and the account
+//!   whole or not there;
 //! - 64, 80, 112 or 160 MiB of memory, around the least that opens the
 //!   disk, which the line shows as its memory: the loader stops with
 //!   an error, or the kernel stops and names the service the memory left
@@ -157,6 +160,8 @@ const STAGES: &[(&str, Stage)] = &[
     ("boot", Stage::Boot),
     ("seal", Stage::Seal),
     ("renew", Stage::Renew),
+    ("raise", Stage::Raise),
+    ("accounts", Stage::Accounts),
 ];
 /// What a disk may fail to do, as a line names it.
 const FAILING: &[(&str, Failing)] = &[
@@ -901,7 +906,7 @@ mod tests {
             ),
             (
                 9,
-                "cpus=2 online=1 memory=512 cpu=max seal-cut=boot@c8e98cd697316060",
+                "cpus=2 online=1 memory=512 cpu=max seal-cut=accounts@c8e98cd697316060",
             ),
             (
                 11,
@@ -919,12 +924,12 @@ mod tests {
             (19, "cpus=3 online=3 memory=256 cpu=max refused-frame=3746"),
             (
                 21,
-                "cpus=2 online=2 memory=256 cpu=max seal-cut=seal@a6ad050a0bbb75c1",
+                "cpus=2 online=2 memory=256 cpu=max seal-cut=raise@a6ad050a0bbb75c1",
             ),
             (25, "cpus=3 online=3 memory=80 cpu=max low-memory"),
             (
                 24,
-                "cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=renew@90de9a11db7fe1f7",
+                "cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=boot@90de9a11db7fe1f7",
             ),
             (
                 30,
@@ -944,6 +949,10 @@ mod tests {
                 "cpus=3 online=3 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand freeze=file-0+12s",
             ),
             (
+                52,
+                "cpus=2 online=2 memory=256 cpu=max seal-cut=renew@3372e10c0f6ef2d3",
+            ),
+            (
                 103,
                 "cpus=2 online=2 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand disk-error=flush-once@32a7ccedb7ba1795",
             ),
@@ -954,6 +963,10 @@ mod tests {
             (
                 205,
                 "cpus=2 online=1 memory=256 cpu=max disk-error=flush-always@cf3a92b068e52f5d",
+            ),
+            (
+                257,
+                "cpus=2 online=2 memory=256 cpu=qemu64 seal-cut=seal@4d0d6590e615d8ec",
             ),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
