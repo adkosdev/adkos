@@ -941,6 +941,48 @@ impl wire::Wire<'_> for LogResponse {
     }
 }
 
+/// Where it tells the numbers of its work. It may be asked again, as when that
+/// channel closed, and then it declares them again.
+///
+/// Fails with [`Failure`].
+pub const METRICS: u32 = 11;
+
+/// The request of [`METRICS`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct MetricsRequest;
+
+wire::empty!(MetricsRequest);
+
+/// The response to [`METRICS`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct MetricsResponse {
+    pub metrics: wire::Handle<crate::metrics::Endpoint>,
+}
+
+impl MetricsResponse {
+    /// Sets `metrics`.
+    #[must_use]
+    pub const fn with_metrics(mut self, metrics: wire::Handle<crate::metrics::Endpoint>) -> Self {
+        self.metrics = metrics;
+        self
+    }
+}
+
+impl wire::Wire<'_> for MetricsResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.metrics, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            metrics: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -953,6 +995,7 @@ pub enum Request<'a> {
     Settings(SettingsRequest),
     Time(TimeRequest),
     Log(LogRequest),
+    Metrics(MetricsRequest),
 }
 
 impl<'a> Request<'a> {
@@ -968,6 +1011,7 @@ impl<'a> Request<'a> {
             Self::Settings(_) => SETTINGS,
             Self::Time(_) => TIME,
             Self::Log(_) => LOG,
+            Self::Metrics(_) => METRICS,
         }
     }
 
@@ -990,6 +1034,7 @@ impl<'a> Request<'a> {
             SETTINGS => wire::decode(body, handles, level).map(Self::Settings),
             TIME => wire::decode(body, handles, level).map(Self::Time),
             LOG => wire::decode(body, handles, level).map(Self::Log),
+            METRICS => wire::decode(body, handles, level).map(Self::Metrics),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1017,6 +1062,7 @@ impl<'a> Request<'a> {
             Self::Settings(body) => wire::message(header, body, level, bytes, handles),
             Self::Time(body) => wire::message(header, body, level, bytes, handles),
             Self::Log(body) => wire::message(header, body, level, bytes, handles),
+            Self::Metrics(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1059,6 +1105,9 @@ pub fn reply_again(
         LOG => {
             wire::arbitrary::reply_again::<LogResponse>(header, body, handles, level, bytes, sent)
         }
+        METRICS => wire::arbitrary::reply_again::<MetricsResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -1180,6 +1229,8 @@ mod tests {
             round_trip!(TimeResponse::default(), level);
             round_trip!(LogRequest, level);
             round_trip!(LogResponse::default(), level);
+            round_trip!(MetricsRequest, level);
+            round_trip!(MetricsResponse::default(), level);
         }
     }
 
@@ -1222,6 +1273,7 @@ mod tests {
             Request::Settings(SettingsRequest),
             Request::Time(TimeRequest),
             Request::Log(LogRequest),
+            Request::Metrics(MetricsRequest),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1368,6 +1420,15 @@ mod tests {
             LogResponse::default()
         );
     }
+
+    #[test]
+    fn setters_build_values_2() {
+        assert_eq!(
+            MetricsResponse::default()
+                .with_metrics(<wire::Handle<crate::metrics::Endpoint>>::default()),
+            MetricsResponse::default()
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -1456,5 +1517,17 @@ mod proofs {
     #[kani::unwind(34)]
     fn log_response() {
         wire::decodes_back!(LogResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn metrics_request() {
+        wire::decodes_back!(MetricsRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn metrics_response() {
+        wire::decodes_back!(MetricsResponse, 32);
     }
 }

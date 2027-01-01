@@ -2226,7 +2226,7 @@ fn writes_cut_file(session: &mut Session, index: usize) -> Result<bool> {
 }
 
 /// How many lines say that a process was killed or restarted.
-fn processes_ended(session: &Session) -> usize {
+pub fn processes_ended(session: &Session) -> usize {
     session.saw_all(" killed ").count() + session.saw_all(" restarted ").count()
 }
 
@@ -3099,7 +3099,7 @@ fn echoes_or_ends(connection: &mut TcpStream) -> Result {
 }
 
 /// The UDP echo answers within [`ECHO_ATTEMPTS`] tries.
-fn echoes_udp(session: &Session) -> Result {
+pub fn echoes_udp(session: &Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = [0; 64];
@@ -3223,9 +3223,10 @@ pub fn survives_losing_the_tpm(machine: Machine, broken: Broken, after: Duration
     session.reject("exception")
 }
 
-/// A TPM that answers errors since its storage failed keeps the disk locked
-/// though the password is right, says what to do, and lets the recovery code
-/// open it. The next boot, with the TPM as it was, opens it with the password.
+/// A TPM that answers errors since its storage failed, or that does not start,
+/// keeps the disk locked though the password is right, says what to do, and
+/// lets the recovery code open it. The next boot, with the TPM as it was,
+/// opens it with the password.
 fn opens_by_the_recovery_code_when_the_tpm_fails(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -3239,25 +3240,38 @@ fn opens_by_the_recovery_code_when_the_tpm_fails(esp: &Path) -> Result {
     drop(session);
     let machine = machine.kept_disk();
     let mut session = machine.clone().boot()?;
-    session.expect(LOCKED_PROMPT)?;
+    session.sees(LOCKED_PROMPT)?;
     machine.take_the_tpm_storage()?;
-    session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
-    session.expect("adkos: process 9 says error: unavailable")?;
-    session.expect("adkos: process 9 says type the disk recovery code, ")?;
-    opens_the_disk(&mut session, &code)?;
-    session.expect("adkos: process 9 says disk open")?;
-    session.sees("adkos: process 9 says shell ready")?;
-    if answers_a_command(&mut session)?.is_none() {
-        return Err("the shell lists nothing of the disk the recovery code opened".into());
-    }
-    lives_on(&session)?;
+    opens_only_by_the_recovery_code(&mut session, &code)?;
     drop(session);
     machine.return_the_tpm_storage()?;
+    let mut session = machine.clone().boot()?;
+    session.expect("adkos-boot: random bytes for the kernel tpm=yes")?;
+    session.pull_the_tpm()?;
+    session.sees("adkos: process 18 says users tpm not started reason=")?;
+    opens_only_by_the_recovery_code(&mut session, &code)?;
+    drop(session);
     let mut session = machine.boot()?;
     opens_the_disk(&mut session, DISK_PASSWORD)?;
     session.expect("adkos: process 9 says disk open")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     lives_on(&session)
+}
+
+/// The locked disk refuses [`DISK_PASSWORD`], though it is right, and opens by
+/// its recovery `code`.
+fn opens_only_by_the_recovery_code(session: &mut Session, code: &str) -> Result {
+    session.sees(LOCKED_PROMPT)?;
+    session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says error: unavailable")?;
+    session.expect("adkos: process 9 says type the disk recovery code, ")?;
+    opens_the_disk(session, code)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    if answers_a_command(session)?.is_none() {
+        return Err("the shell lists nothing of the disk the recovery code opened".into());
+    }
+    lives_on(session)
 }
 
 /// Answers the boot's first question: a new disk is made for ana with
@@ -3740,7 +3754,7 @@ fn streams(session: &mut Session) -> Result {
 }
 
 /// Streams `STREAM_BYTES` through the echo once, and returns the rate.
-fn stream_once(session: &mut Session) -> Result<u64> {
+pub fn stream_once(session: &mut Session) -> Result<u64> {
     let sent: Vec<u8> = (0..=u8::MAX).cycle().take(STREAM_BYTES).collect();
     let started = Instant::now();
     let mut stream = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
@@ -3768,7 +3782,7 @@ fn kilobits_per_second(bytes: usize, during: Duration) -> u64 {
 
 /// A port of the host that listens answers a `ping`, and one that does not
 /// is refused.
-fn connects_out(session: &mut Session) -> Result {
+pub fn connects_out(session: &mut Session) -> Result {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let host = thread::spawn(move || -> std::io::Result<Vec<u8>> {
@@ -3794,7 +3808,7 @@ fn connects_out(session: &mut Session) -> Result {
 
 /// Answers one query, finding only `adkos.test` and the names `crowd` floods
 /// `net` with.
-fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
+pub fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
     let mut query = [0; 512];
     let (len, from) = socket.recv_from(&mut query)?;
     let query = &query[..len];

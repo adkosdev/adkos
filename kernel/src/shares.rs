@@ -259,12 +259,16 @@ mod tests {
         assert_eq!([shared, plenty[0]], [plenty[1], 2 * plenty[1]]);
         let mut last = [0; 4];
         let mut openings = 0;
-        for free in (0..200_000).step_by(97) {
+        let step = if cfg!(miri) { 997 } else { 97 };
+        for free in (0..200_000).step_by(step) {
             let now = pages(free);
             assert!(now.iter().sum::<u64>() <= free);
             if now[2] >= PASSWORD_PAGES && last[2] < PASSWORD_PAGES {
                 let rest = now.iter().sum::<u64>() - PASSWORD_PAGES;
-                assert!(rest.abs_diff(PASSWORD_PAGES / 4) < 97 + 17, "{now:?}");
+                assert!(
+                    rest.abs_diff(PASSWORD_PAGES / 4) < step as u64 + 17,
+                    "{now:?}"
+                );
                 openings += 1;
             } else {
                 assert!(now.iter().zip(last).all(|(now, last)| *now >= last));
@@ -311,6 +315,21 @@ mod tests {
         }
     }
 
+    /// The fewest frames, under 2^20, that are `enough`, as any more must be.
+    fn fewest(enough: impl Fn(u64) -> bool) -> u64 {
+        let (mut short, mut found) = (0, 1 << 20);
+        assert!(!enough(short) && enough(found));
+        while found.abs_diff(short) > 1 {
+            let middle = u64::midpoint(short, found);
+            if enough(middle) {
+                found = middle;
+            } else {
+                short = middle;
+            }
+        }
+        found
+    }
+
     #[test]
     fn a_service_is_short_only_when_its_share_may_not_start_its_image() {
         let drivers = [(SHELL, "shell"), (FILES, "files")];
@@ -321,11 +340,10 @@ mod tests {
         assert_eq!(short.needed, process::start_pages(8192));
         assert!(short.share < short.needed);
         assert!(pages(0).is_some_and(|short| short.name == "shell"));
-        let enough = (8000..1 << 20).find(|&free| pages(free).is_none()).unwrap();
+        let enough = fewest(|free| pages(free).is_none());
         let alone = [(INPUT, "input")];
-        let exact = (0..1 << 20)
-            .find(|&free| service(frames(free), &[INPUT], INPUT).0.pages == process::start_pages(1))
-            .unwrap();
+        let start = process::start_pages(1);
+        let exact = fewest(|free| service(frames(free), &[INPUT], INPUT).0.pages >= start);
         assert_eq!(shortfall(&alone, &[1], frames(exact)), None);
         assert!(shortfall(&alone, &[1], frames(exact - 1)).is_some());
         let files = service(frames(enough), &[SHELL, FILES], FILES).0.pages;
@@ -344,7 +362,7 @@ mod tests {
             };
             shortfall(&alone, &[1], free)
         };
-        let enough = (0..4096).find(|&tables| with(tables).is_none()).unwrap();
+        let enough = fewest(|tables| with(tables).is_none());
         assert!(enough >= process::RESERVE_TABLES + needed);
         let short = with(enough - 1).unwrap();
         assert_eq!((short.needed, short.share), (needed, needed - 1));

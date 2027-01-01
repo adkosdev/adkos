@@ -69,6 +69,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "device_phrase"
+path = "fuzz_targets/device_phrase.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "devicetree_blob"
 path = "fuzz_targets/devicetree_blob.rs"
 test = false

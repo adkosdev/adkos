@@ -110,6 +110,9 @@ Part of the [guarantees](../guarantees.md).
   inside an executable segment, and every relocation patching eight bytes of
   writable data, none in an image at a fixed address:
   `fuzz elf_image`.
+- Any text typed as a device phrase is read or refused without a panic, and what is
+  read is what its words say; any 256 bits are written as words that read as the same:
+  `fuzz device_phrase`.
 - A hostile Devicetree from the firmware never panics the kernel's reader,
   which keeps at most its limit of devices, each with registers that do not
   wrap or overlap, refuses a blob past its size or nesting, and reads 2 MiB
