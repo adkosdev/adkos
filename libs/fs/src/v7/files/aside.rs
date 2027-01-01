@@ -1,5 +1,6 @@
-//! Files made aside: they have no name, wait in the unfinished list, so that a
-//! mount frees them, and give their content to another file in one commit.
+//! Files made aside: they have no name and give their content to another file
+//! in one commit. They are in memory while they are small; those on the disk
+//! wait in the unfinished list, so that a mount frees them.
 //!
 //! Attack: `fuzz fs_v7_files`,
 //! `libs/fs/src/v7/files/aside_props.rs::what_is_aside_is_never_seen_half_placed`
@@ -9,13 +10,14 @@ use super::super::extents::Owner;
 use super::super::inode::Kind;
 use super::super::volume::{Device, Error};
 use super::Files;
+use super::drafts::Content;
 use super::operations::{Place, new_inode};
 use super::unfinished::Freed;
 
 /// The most files that are aside at once.
 pub const MAX_ASIDE: usize = 128;
 
-/// A file made aside.
+/// A file made aside that the disk has.
 pub(super) struct Aside {
     generation: u64,
     /// Whether it only waits to be freed.
@@ -23,26 +25,105 @@ pub(super) struct Aside {
 }
 
 impl<D: Device> Files<D> {
-    /// Makes an empty file without a name, which every call that takes a handle
-    /// takes until [`Files::place`] or [`Files::drop_aside`]. The next mount
-    /// frees it.
+    /// Makes an empty file without a name, which every call for a file in clear
+    /// takes until [`Files::place`] or [`Files::drop_aside`]. While it holds up
+    /// to [`MAX_DRAFT`](super::MAX_DRAFT) bytes it may be in memory, and the room
+    /// that its bytes need on the disk is kept for it, not that of a new name. The next mount frees it, and its
+    /// handle is not to be used after that.
     ///
     /// # Errors
     ///
-    /// [`Error::TooManyAside`] past [`MAX_ASIDE`], and those of
-    /// [`Files::create`].
+    /// [`Error::TooManyAside`] past [`MAX_ASIDE`], and those of [`Files::write`].
     pub fn make_aside(&mut self, now: u64) -> Result<Owner, Error> {
         self.finish()?;
-        if self.aside.len() >= MAX_ASIDE {
+        self.volume.check_writable()?;
+        let count = self.aside.len().saturating_add(self.drafts.in_memory());
+        if count >= MAX_ASIDE {
             return Err(Error::TooManyAside);
         }
-        let owner = self.new_orphan(now)?;
+        let owner = self.drafts.add(now);
+        let room = self.find_room();
+        if room.is_err() {
+            self.drafts.end(owner);
+        }
+        room.map(|()| owner)
+    }
+
+    /// Checks that the files in memory have their room on the disk, once what was
+    /// freed is counted.
+    fn find_room(&mut self) -> Result<(), Error> {
+        let reserved = self.drafts.reserved();
+        if self.has_free(reserved)? {
+            return Ok(());
+        }
+        self.finish()?;
+        if self.volume.is_logged() {
+            self.commit_blocks()?;
+        }
+        if self.has_free(reserved)? {
+            Ok(())
+        } else {
+            Err(Error::Full)
+        }
+    }
+
+    /// Runs `change` on the file of `owner` and answers true, if it is in memory
+    /// and may have `size` bytes there.
+    pub(super) fn change_draft(
+        &mut self,
+        owner: Owner,
+        size: u64,
+        change: impl FnOnce(&mut Content),
+    ) -> Result<bool, Error> {
+        if !self.drafts.may_hold(owner, size) {
+            return Ok(false);
+        }
+        self.ready()?;
+        self.volume.check_writable()?;
+        let before = self.drafts.reserved();
+        let len = self.drafts.grow(owner, size);
+        if self.drafts.reserved() != before
+            && let Err(error) = self.find_room()
+        {
+            self.drafts.cut(owner, len);
+            return Err(error);
+        }
+        self.drafts.content_mut(owner).map(change);
+        Ok(true)
+    }
+
+    /// The handle on the disk of the file of `owner`, which goes there first if
+    /// it was made aside and is in memory.
+    pub(super) fn moved_to_disk(&mut self, owner: Owner) -> Result<Owner, Error> {
+        let Some(content) = self.drafts.take(owner) else {
+            return self.drafts.on_disk(owner);
+        };
+        match self.write_orphan(&content) {
+            Ok(there) => {
+                self.drafts.move_to(owner, there);
+                Ok(there)
+            }
+            Err(error) => {
+                self.drafts.keep(owner, content);
+                Err(error)
+            }
+        }
+    }
+
+    /// Makes a file aside on the disk with `content`.
+    fn write_orphan(&mut self, content: &Content) -> Result<Owner, Error> {
+        self.finish()?;
+        let there = self.new_orphan(content.created)?;
         let aside = Aside {
-            generation: owner.generation,
+            generation: there.generation,
             is_dropped: false,
         };
-        self.aside.insert(owner.inode, aside);
-        Ok(owner)
+        self.aside.insert(there.inode, aside);
+        let written = self.write_parts(there, 0, &content.bytes, content.modified);
+        if written.is_err() {
+            self.drop_orphan(there);
+        }
+        written.map(|()| there)
     }
 
     /// Puts the content of the file `aside` in the place of the one of `owner`,
@@ -52,13 +133,17 @@ impl<D: Device> Files<D> {
     ///
     /// # Errors
     ///
-    /// [`Error::NotFound`] when one of the two is not there, [`Error::BadName`]
-    /// when both are the same, and those of [`Files::write`].
+    /// [`Error::NotFound`] when one of the two is not there or both were made
+    /// aside, [`Error::BadName`] when both are the same, and those of [`Files::write`].
     pub fn place(&mut self, aside: Owner, owner: Owner, now: u64) -> Result<(), Error> {
         if aside == owner {
             return Err(Error::BadName);
         }
-        self.give(aside, now, |_| Ok(owner)).map(drop)
+        let whole = |files: &mut Self, data: &[u8]| {
+            files.replace_whole(owner, data, now)?;
+            Ok(owner)
+        };
+        self.give(aside, now, whole, |_| Ok(owner)).map(drop)
     }
 
     /// Makes a file called `name` in a directory with the content of the file
@@ -78,37 +163,68 @@ impl<D: Device> Files<D> {
         name: &[u8],
         now: u64,
     ) -> Result<Owner, Error> {
-        self.give(aside, now, |files| {
-            files.make_named(Place::In(directory, name), new_inode(Kind::File, now), None)
+        let place = Place::In(directory, name);
+        let whole = |files: &mut Self, data: &[u8]| {
+            files.operation(|files| files.make_with(place, data, now))
+        };
+        self.give(aside, now, whole, |files| {
+            files.make_named(place, new_inode(Kind::File, now), None)
         })
     }
 
-    /// Gives the content of the file `aside` to the one that `to` answers, in
-    /// one commit.
+    /// Gives the content of the file `aside` to another, in one commit: with
+    /// `whole` when it is in memory, and otherwise from the disk to the one that
+    /// `to` answers.
     fn give(
         &mut self,
         aside: Owner,
         now: u64,
+        whole: impl Fn(&mut Self, &[u8]) -> Result<Owner, Error>,
         to: impl Fn(&mut Self) -> Result<Owner, Error>,
     ) -> Result<Owner, Error> {
-        let placed = self.operation(|files| {
-            let new = files.open(aside)?;
-            if !files.is_aside(aside.inode) {
-                return Err(Error::NotFound);
+        if let Some(content) = self.drafts.take(aside) {
+            let placed = whole(self, &content.bytes);
+            if !matches!(placed, Ok(_) | Err(Error::Device)) {
+                self.drafts.keep(aside, content);
             }
-            let owner = to(files)?;
-            files.swap_content(owner, aside, new, now)?;
-            Ok(owner)
-        });
+            return placed;
+        }
+        let there = self.drafts.on_disk(aside)?;
+        let placed = self.give_from_disk(there, now, to);
         if matches!(placed, Ok(_) | Err(Error::Device)) {
             self.drop_aside(aside);
         }
         placed
     }
 
+    fn give_from_disk(
+        &mut self,
+        aside: Owner,
+        now: u64,
+        to: impl Fn(&mut Self) -> Result<Owner, Error>,
+    ) -> Result<Owner, Error> {
+        self.operation(|files| {
+            let new = files.open_on_disk(aside)?;
+            if !files.is_aside(aside.inode) {
+                return Err(Error::NotFound);
+            }
+            let owner = to(files)?;
+            files.swap_content(owner, aside, new, now)?;
+            Ok(owner)
+        })
+    }
+
     /// Frees a file made aside, now or before the next change. Any other handle
     /// stays as it is.
     pub fn drop_aside(&mut self, owner: Owner) {
+        let there = self.drafts.on_disk(owner);
+        self.drafts.end(owner);
+        if let Ok(there) = there {
+            self.drop_orphan(there);
+        }
+    }
+
+    fn drop_orphan(&mut self, owner: Owner) {
         let aside = self.aside.get_mut(&owner.inode);
         if let Some(aside) = aside.filter(|aside| aside.generation == owner.generation) {
             aside.is_dropped = true;

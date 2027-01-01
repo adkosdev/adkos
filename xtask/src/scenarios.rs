@@ -1863,9 +1863,9 @@ pub enum Failing {
     Flush,
 }
 
-/// Which flush fails is drawn among this many: about half of those that the
-/// writes of the cut files take, at some twelve each.
-const DRAWN_FLUSHES: u64 = 150;
+/// Which flush fails is drawn among this many: the few that opening the volume
+/// takes and most of those of the cut files, which take one each.
+const DRAWN_FLUSHES: u64 = 24;
 
 /// Checks that the cut files whose write answered `ok` are those before the
 /// first one refused, on a disk that refuses every flush from some moment on.
