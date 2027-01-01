@@ -1,0 +1,5 @@
+cpus=3 online=3 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand disk-lost=file-8+95ms
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine whose disk is taken out while it writes. Seed 7
+draws it 3 ms into the write; at 95 ms, near the end of one, a flush that
+fails and is passed for done was seen to fail this boot.
