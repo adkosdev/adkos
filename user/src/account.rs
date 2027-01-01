@@ -69,10 +69,10 @@ pub const fn reason(failure: Failure) -> &'static str {
         }
         Failure::BadTime => "the time cannot be before 2026",
         Failure::MistypedKey => {
-            "that is not a recovery key: look for a word that is missing, misspelt or out of its place"
+            "that is not a recovery key: look for a word that is missing, misspelt or out of its place, and run the command again"
         }
         Failure::DevicePhrase => {
-            "those are the words of the machine: type those of the recovery key of this user"
+            "those are the words of the machine: run the command again and type those of the recovery key of this user"
         }
         Failure::WrongCode => "that is not the end of the code",
         Failure::OpenedByCode => {

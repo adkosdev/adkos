@@ -223,9 +223,9 @@ pub enum Failure {
     /// `set_time` got a date before 2026.
     BadTime,
     /// `recover` got something that is no recovery key, or has a mistake in a
-    /// word. It counts as no attempt.
+    /// word, for an account whose key is in words. It counts as no attempt.
     MistypedKey,
-    /// `recover` got the device phrase, which opens no account.
+    /// `recover` got the device phrase for an account whose key is in words.
     DevicePhrase,
 }
 

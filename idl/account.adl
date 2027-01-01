@@ -114,9 +114,9 @@ protocol account = 8 @since(0) {
         /// `set_time` got a date before 2026.
         bad_time = 29,
         /// `recover` got something that is no recovery key, or has a mistake in a
-        /// word. It counts as no attempt.
+        /// word, for an account whose key is in words. It counts as no attempt.
         mistyped_key = 30,
-        /// `recover` got the device phrase, which opens no account.
+        /// `recover` got the device phrase for an account whose key is in words.
         device_phrase = 31,
     }
 

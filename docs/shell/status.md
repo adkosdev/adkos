@@ -199,7 +199,8 @@ below `~`, without directories: `get ~/<name>` reads one, `set ~/<name>
 text=<text>` writes one in the "only while unlocked" class, or with `--keep`
 in the "after first unlock" one, and `rm ~/<name>` erases one. `rm`, and
 `set` over a file that exists, are destructive and take `--dry` and
-`--force`. The log and the history keep a `set` below `~` without its text.
+`--force`. The log and the history keep a `set` below `~` without its text,
+and nothing of a line that looks like the words of a recovery key.
 `ls ~`, `cp` and `mv` to or from `~`, and `|` and `>` after `get ~/<name>`
 are not built yet; a file whose name starts with `~` is written `./~name` (see
 [boot.md](../boot/encrypted-users.md#encrypted-users-and-the-tpm)). `run <program> [number] with

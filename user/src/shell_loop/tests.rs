@@ -454,6 +454,16 @@ impl Services {
     }
 }
 
+#[test]
+fn the_words_of_a_key_typed_as_a_command_stay_out_of_the_log_and_the_history() {
+    let words = ["absolute"; 24].join(" ");
+    let desk = desk(&[&words, "\x1b[A"]);
+    desk.typed();
+    let lines = desk.lines.borrow().concat();
+    assert!(!lines.contains("absolute absolute"), "{lines}");
+    assert_eq!(desk.logged(), ["> (words hidden)"]);
+}
+
 /// A mode in which the shell opens no disk and waits for no checks.
 const INSTALLING: u64 = 2;
 

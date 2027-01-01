@@ -570,8 +570,9 @@ under another account, opens nothing; a record of another version or size,
 as a cut write leaves it, answers `tampered` before any password is tried
 and counts no attempt (`adkos_vault::account`).
 `recover` uses the recovery key to set a new password; on a disk only read it
-only opens the account. Words with a mistake in them, or those of the device
-phrase, are told apart from a wrong key and count no attempt. Every boot scenario without a TPM that mounts the scratch disk types its
+only opens the account. On an account whose key is in words, which nothing makes
+yet, words with a mistake, or those of the device phrase, are told apart from a
+wrong key and count no attempt. Every boot scenario without a TPM that mounts the scratch disk types its
 password and
 expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
