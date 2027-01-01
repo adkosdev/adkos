@@ -15,12 +15,15 @@ type Failure = &'static str;
 /// defined again for another writer.
 pub const NOT_HELD: Failure = "release index not held";
 
+/// Why a TPM that did not start keeps the machine secret.
+pub const NOT_STARTED: Failure = "tpm not started";
+
 /// What the disk prompt answers when the TPM keeps the machine secret for
 /// `failure`.
 #[must_use]
 pub fn unreleased(failure: Failure) -> Failure {
     match failure {
-        "boot options" => failure,
+        "boot options" | NOT_STARTED => failure,
         _ => "tpm changed",
     }
 }
