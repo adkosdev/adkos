@@ -13,7 +13,7 @@ use super::layout::USER_END;
 use super::trampoline::set_entry_roots;
 use super::{
     ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT, UNCACHED,
-    USER, WRITABLE, WRITE_COMBINING, entry as table_entry, leaf, root_table, table, write_msr,
+    USER, WRITABLE, WRITE_COMBINING, entry as table_entry, leaf, root_table, table,
 };
 use crate::arch::Caching;
 
@@ -86,6 +86,7 @@ global_asm!(
     "jmp adkos_syscall_stub",
     ".set adkos_block, adkos_block + {block}",
     ".endr",
+    ".org adkos_syscall_stubs + {cpus} * {stub}",
     "adkos_syscall_stub:",
     "push {data}",
     "push [rsp + 32]",
@@ -109,6 +110,7 @@ global_asm!(
     "pop rdi", "pop rsi", "pop rdx", "pop rcx",
     super::trampoline::return_from_syscall!(),
     cpus = const super::MAX_CPUS,
+    stub = const STUB_SIZE,
     blocks = sym super::trampoline::BLOCKS,
     top = const super::trampoline::TOP,
     user_stack = const super::trampoline::USER_STACK,
@@ -136,30 +138,25 @@ unsafe extern "sysv64" {
     static adkos_syscall_stubs: u8;
 }
 
-const STAR: u32 = 0xc000_0081;
-const LSTAR: u32 = 0xc000_0082;
-const CSTAR: u32 = 0xc000_0083;
-const FMASK: u32 = 0xc000_0084;
-/// Every flag a program may set, and the interrupt flag.
-const CLEARED_FLAGS: u64 = 0x0025_7fd5;
+/// Every flag a program may set, and the interrupt flag, which `syscall`
+/// clears.
+pub(super) const CLEARED_FLAGS: u64 = 0x0025_7fd5;
 /// `sysretq` takes the stack segment 8 above this selector and the code
 /// segment 16 above it.
 const RETURN_SEGMENTS: u64 = USER_DATA - 8;
 const _: () = assert!(USER_CODE == RETURN_SEGMENTS + 16);
+/// The segments that `syscall` and `sysretq` load.
+pub(super) const CALL_SEGMENTS: u64 = RETURN_SEGMENTS << 48 | (KERNEL_CODE as u64) << 32;
+/// The room of one stub; the `.org` after them stops the build if one needs
+/// more.
 const STUB_SIZE: u64 = 32;
 
-/// Sets where `syscall` enters the kernel on this CPU, `cpu`; EFER opens it
-/// ([`super::state`]). It is the only way a program calls the kernel. The stub of a CPU finds the CPU's
-/// entry stack from its own address, so no `swapgs` is needed. No program can
-/// run 32-bit code, as no segment holds any, but its `syscall` would come to
-/// the same stub.
-pub(super) fn set_syscall_entry(cpu: usize) {
+/// Where `syscall`, the only way a program calls the kernel, enters it on
+/// this CPU. Each CPU has a stub, which finds the CPU's entry stack from its
+/// own address, so no `swapgs` is needed.
+pub(super) fn syscall_entry() -> u64 {
     let stubs = (&raw const adkos_syscall_stubs).addr() as u64;
-    let stub = stubs.saturating_add((cpu as u64).saturating_mul(STUB_SIZE));
-    write_msr(STAR, RETURN_SEGMENTS << 48 | u64::from(KERNEL_CODE) << 32);
-    write_msr(LSTAR, stub);
-    write_msr(CSTAR, stub);
-    write_msr(FMASK, CLEARED_FLAGS);
+    stubs.saturating_add((super::cpu() as u64).saturating_mul(STUB_SIZE))
 }
 
 /// The page tables of a process: `full` maps the whole kernel half too and

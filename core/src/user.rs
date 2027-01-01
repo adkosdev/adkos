@@ -584,6 +584,15 @@ pub fn check_page_tables() -> bool {
             )
             .is_some()
     });
+    let past_the_end = space
+        .map(
+            crate::arch::layout::USER_END,
+            true,
+            false,
+            crate::allocate_table,
+            crate::allocate_frame,
+        )
+        .is_some();
     let kernel = &raw const OUTPUT as usize as u64;
     let protected = space.write(TOP, &[0])
         && space.protect(TOP)
@@ -618,6 +627,7 @@ pub fn check_page_tables() -> bool {
     }
     let (held, released) = space.release(crate::free_frame);
     mapped
+        && !past_the_end
         && protected
         && shared
         && top == Some(1)

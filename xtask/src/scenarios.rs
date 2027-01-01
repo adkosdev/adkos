@@ -1595,7 +1595,7 @@ fn finds_no_registers(session: &Session, user_mode: bool) -> Result {
     Err(format!("{found} looks of {ENTRY_LOOKS} were as expected, user={user_mode}").into())
 }
 
-/// The words of the frame that `iretq` reads.
+/// The words of the frame that the return to user mode reads.
 const FRAME_WORDS: usize = 5;
 
 /// Whether the stopped CPU was in user mode, and its entry stack up to the

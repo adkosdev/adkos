@@ -6,7 +6,8 @@
 
 use adkos_bootinfo::{PHYSICAL_OFFSET, PHYSICAL_WINDOW_AREA};
 
-/// One past the highest user address: the lower half of the address space.
+/// One past the highest user address: the lower half of the address space
+/// but for its last page, so that no `syscall` ends where `sysretq` faults.
 pub const USER_END: u64 = (1 << 47) - 4096;
 /// The first address of the kernel half, where the loader starts the
 /// physical window.

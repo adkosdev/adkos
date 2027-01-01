@@ -4,4 +4,4 @@ Transient execution, entries: an exception, an NMI among them, that lands inside
 
 - Class: Minor
 - Why: A change that dropped them there would pass the tests; programs cannot raise NMIs
-- Stage: 2 (item 12), with the `syscall` entry
+- Stage: 2 (item 12)

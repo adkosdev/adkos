@@ -1,9 +1,8 @@
 //! The entry stack of each CPU. Every interrupt from user mode lands on it
 //! (`rsp0` of the task state points at its header), system calls move to it
-//! first, and
-//! `enter_from_user!` moves the frame to the kernel stack of the running
-//! thread; `return_to_user!` moves it back before the return. Only these
-//! pages, the stubs, the descriptor tables and the mitigation flags that
+//! first, and `enter_from_user!` moves the frame to the kernel stack of the
+//! running thread; `return_to_user!` moves it back before the return. Only
+//! these pages, the stubs, the descriptor tables and the mitigation flags that
 //! `exit_barrier!` reads need to stay mapped while user code runs.
 //!
 //! Attack: none, drives the processor or firmware state it set up itself
