@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adkos"
-version = "0.30.0"
+version = "0.32.0"
 dependencies = [
  "adkos-abi",
  "adkos-bytes",
@@ -51,6 +51,7 @@ name = "adkos-bootinfo"
 version = "0.1.0"
 dependencies = [
  "adkos-bytes",
+ "der",
 ]
 
 [[package]]
@@ -61,6 +62,7 @@ version = "0.1.0"
 name = "adkos-console"
 version = "0.1.0"
 dependencies = [
+ "unicode-normalization",
  "zeroize",
 ]
 
@@ -233,6 +235,10 @@ dependencies = [
 [[package]]
 name = "adkos-shell"
 version = "0.1.0"
+dependencies = [
+ "adkos-hid",
+ "der",
+]
 
 [[package]]
 name = "adkos-sign"

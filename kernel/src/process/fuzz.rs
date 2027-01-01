@@ -8,6 +8,7 @@ use std::vec::Vec;
 
 use adkos_bytes::le;
 
+use super::tests::check_invariants;
 use super::*;
 
 /// The system as host tests build it, on standard mutexes.
@@ -92,6 +93,9 @@ const DMA_OPTIONS_AT: u64 = 0x3000;
 
 impl UserAccess for Machine {
     const USER_END: u64 = 1 << 47;
+    fn own_calls(&self) -> Range<u64> {
+        call::PORT_IN..call::PORT_OUT + 1
+    }
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         if let Some(bytes) = self.page(address, len) {
             return Some(bytes.to_vec());
@@ -198,12 +202,24 @@ impl Random {
     }
 }
 
+/// The number of a call, or a retired one.
+fn any_call(random: &mut Random) -> u64 {
+    match random.next() % (CALLS + 2) {
+        number @ 0..CALLS => number,
+        number => call::PORT_IN | number & 1,
+    }
+}
+
 /// Zeroes the argument words call `number` does not read, in seven rounds of
-/// eight, so the calls are reached past the check that refuses them.
+/// eight, so the calls are reached past the check that refuses them, and in
+/// most of those the second of `MAP` and `READ`, which few objects read.
 fn mostly_spare_zero(random: &mut Random, number: u64, mut arguments: [u64; 4]) -> [u64; 4] {
     if !random.next().is_multiple_of(8) {
         for word in arguments.iter_mut().skip(call::arguments(number)) {
             *word = 0;
+        }
+        if matches!(number, call::MAP | call::READ) && !random.next().is_multiple_of(4) {
+            arguments[1] = 0;
         }
     }
     arguments
@@ -401,7 +417,7 @@ fn random_system_calls_never_panic_or_leak() {
                 .map(|value| perhaps_held(&mut random, &system, caller, value));
             match random.next() % 32 {
                 0 => {
-                    let number = random.next() % CALLS;
+                    let number = any_call(&mut random);
                     let arguments = mostly_spare_zero(&mut random, number, arguments);
                     if let Outcome::Return(result) =
                         machine.enter(&mut system, caller, number, arguments)
@@ -418,7 +434,7 @@ fn random_system_calls_never_panic_or_leak() {
                         let at = head.wrapping_add(step) % queue::SLOTS;
                         let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
                         machine.store(entry, step);
-                        let number = random.next() % CALLS;
+                        let number = any_call(&mut random);
                         machine.store(entry + 1, number);
                         let arguments = [(); 4].map(|()| {
                             let value = random.pick(&VALUES);
@@ -435,7 +451,7 @@ fn random_system_calls_never_panic_or_leak() {
                     machine.store(3, given);
                 }
             }
-            super::tests::check_invariants(&system);
+            check_invariants(&system);
         }
         let ids: Vec<u32> = system.processes.keys().collect();
         for id in ids {

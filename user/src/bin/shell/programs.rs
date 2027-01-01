@@ -4,20 +4,21 @@
 
 #![forbid(unsafe_code)]
 
+use adkos_protocols::time::Reading;
 use adkos_wire as wire;
 
 use adkos_user::client::Client;
 use adkos_user::lending::Lender;
 use adkos_user::run_steps::{Next, Program};
 use adkos_user::{
-    Child, Ended, Error, FOREVER, MAX_MESSAGE, account, channel, input, lent_files, net_steps,
-    protocol, receive, release, send, sleep, socket, wait_any,
+    Child, Ended, Error, FOREVER, MAX_MESSAGE, account, channel, input, keys, lent_files,
+    net_steps, protocol, receive, release, send, sleep, socket, time, wait_any,
 };
 
 use adkos_protocols::program;
 
-use super::INPUT;
 use super::services::Net;
+use super::{INPUT, TIME};
 
 /// A program that was started, on its channel.
 pub struct Started(Child);
@@ -41,7 +42,10 @@ impl Program for Started {
     fn next(&self, channels: &[u64]) -> Result<Next, Error> {
         let awaited = Next::awaited(self.0.process, INPUT, channels);
         let ready = wait_any(&awaited, FOREVER)?;
-        Next::of(ready, &awaited, || input::take(INPUT).ok()).ok_or(Error::BadCall)
+        Next::of(ready, &awaited, || {
+            input::take(INPUT).ok().and_then(keys::typed)
+        })
+        .ok_or(Error::BadCall)
     }
 
     fn receive(
@@ -106,5 +110,9 @@ impl Lender for Started {
 
     fn network(&self) -> Option<u64> {
         net_steps::share(&Net)
+    }
+
+    fn time(&self) -> Option<Reading> {
+        time::read(TIME).ok()
     }
 }

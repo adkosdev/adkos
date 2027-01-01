@@ -11,6 +11,7 @@ use adkos_wire::{Bytes, Text, Wire};
 
 use crate::files::File;
 use crate::protocol::{self, patience};
+use crate::time::{self, Dates};
 use crate::{
     Error, MAX_MESSAGE,
     lane::{self, Lane},
@@ -65,8 +66,24 @@ pub fn file() -> Result<File, Error> {
 /// The channel of what the parent lent under `name`, which it gives once.
 pub fn lent(name: &str) -> Result<u64, Error> {
     let ask = program::Request::Lent(program::LentRequest::default().with_name(Text(name)));
+    given(&ask, |given: program::LentResponse| given.object.raw())
+}
+
+/// The dates by the time of day, or [`Error::NotFound`] when the program is not
+/// told it: `app::dates()?.now()` is the date of now.
+pub fn dates() -> Result<Dates, Error> {
+    let ask = program::Request::Time(program::TimeRequest::default());
+    let channel = given(&ask, |given: program::TimeResponse| given.time.raw())?;
+    time::read(Handle(channel).raw()).map(Dates)
+}
+
+/// The handle that `raw` finds in what the parent answers to `ask`.
+fn given<T: for<'s> Wire<'s>>(
+    ask: &program::Request<'_>,
+    raw: impl FnOnce(T) -> u64,
+) -> Result<u64, Error> {
     let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-    let given: Result<program::LentResponse, _> = protocol::ask(
+    let given: Result<T, _> = protocol::ask(
         PARENT,
         patience::USERS,
         |call, bytes, handles| ask.encode(call, program::SINCE, bytes, handles),
@@ -75,7 +92,7 @@ pub fn lent(name: &str) -> Result<u64, Error> {
         program::Failure::from_value,
     );
     match given {
-        Ok(given) => Ok(given.object.raw()),
+        Ok(given) => Ok(raw(given)),
         Err(protocol::Fault::Channel(error)) => Err(error),
         Err(_) => Err(Error::NotFound),
     }

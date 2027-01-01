@@ -11,7 +11,7 @@ use adkos_wire::Text;
 
 use super::*;
 use crate::account::{
-    ClaimRequest, CreateRequest, DiskRequest, EraseRequest, GetRequest, KeepRequest,
+    ClaimRequest, CreateRequest, DiskRequest, EraseRequest, GetRequest, KeepRequest, ListRequest,
     PasswordRequest, RecoverRequest, RemoveRequest, RenewRecoveryRequest, SetRequest,
     UnlockRequest, WriteRequest,
 };
@@ -33,11 +33,15 @@ const BOOT: u64 = 1_000_000;
 #[derive(Default)]
 struct Shelf {
     entries: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
+    reads_fail: Cell<bool>,
     items: memory::Shelf,
 }
 
 impl Store for Shelf {
     fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        if self.reads_fail.get() {
+            return Err("storage device");
+        }
         let entries = self.entries.borrow();
         entries.get(path).cloned().flatten().ok_or("not found")
     }
@@ -74,6 +78,13 @@ impl Files for Shelf {
 
     fn items(&self) -> &memory::Shelf {
         &self.items
+    }
+
+    fn homes(&self) -> Result<Vec<String>, Failure> {
+        let entries = self.entries.borrow();
+        let directories = entries.iter().filter(|(_, held)| held.is_none());
+        let names = directories.filter_map(|(path, _)| path.strip_prefix("/users/"));
+        Ok(names.rev().map(String::from).collect())
     }
 }
 
@@ -450,7 +461,7 @@ fn each_session_keeps_the_level_agreed_on_it() {
     office.with("ana", PASSWORD);
     office.with("bob", PASSWORD);
     let mut agreed = Session::default();
-    agreed.speak(crate::protocol::Speaks::levels(0, 0));
+    agreed.speak(account::speaks::<0>()).unwrap();
     office.desk.agree(12, agreed);
     let levels: Vec<_> = office.desk.sessions().iter().map(|s| s.wire).collect();
     assert_eq!(levels, [Session::default(), agreed]);
@@ -750,4 +761,93 @@ fn a_recovery_key_opens_an_account_of_a_volume_only_read_and_changes_nothing() {
     let files = core::mem::take(&mut office.desk.files);
     office.desk = Desk::new(files, &system, CHEAP);
     assert!(office.unlock("ana", PASSWORD).is_ok(), "nothing was bound");
+}
+
+/// What `list` answers after `after`: each name with its state, and whether
+/// more follow.
+fn listed(office: &Office<'_>, after: &str) -> (Vec<(String, State)>, bool) {
+    match office.desk.list(after) {
+        Ok(Answer::Accounts(accounts, more)) => (accounts, more),
+        _ => panic!("no list"),
+    }
+}
+
+#[test]
+fn the_accounts_are_listed_by_name_each_with_what_it_waits_for() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    assert_eq!(listed(&office, ""), (Vec::new(), false));
+    office.with("eva", PASSWORD);
+    let eva = office.channels()[0];
+    office.with("bob", PASSWORD);
+    office.desk.end_session(eva);
+    pending(office.ask(&create("ana", ROOT_PASSWORD)));
+    for home in ["cut", "not a name"] {
+        let path = format!("{}/{home}", records::ROOT);
+        office.desk.files.directory(&path).unwrap();
+    }
+    let all = [
+        ("ana", State::FirstUnlock),
+        ("bob", State::Unlocked),
+        ("cut", State::Broken),
+        ("eva", State::Locked),
+    ]
+    .map(|(name, state)| (name.to_string(), state));
+    assert_eq!(listed(&office, ""), (all.to_vec(), false));
+    assert_eq!(listed(&office, "bob"), (all[2..].to_vec(), false));
+    assert_eq!(listed(&office, "bz"), (all[2..].to_vec(), false));
+    assert_eq!(listed(&office, "eva"), (Vec::new(), false));
+    let list = Request::List(ListRequest::default());
+    assert_eq!(office.on_item("bob", &list).err(), Some(BAD_REQUEST));
+    office.desk.files.reads_fail.set(true);
+    let unread = listed(&office, "cut").0;
+    assert_eq!(unread, [("eva".to_string(), State::Unread)]);
+    office.desk.files.reads_fail.set(false);
+    office.desk.only_read();
+    assert_eq!(listed(&office, "").0.len(), 4);
+}
+
+#[test]
+fn an_account_cut_short_is_removed_with_the_owners_proof() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    let home = format!("{}/cut", records::ROOT);
+    office.desk.files.directory(&home).unwrap();
+    let refused = office.ask(&remove("cut", PASSWORD)).err();
+    assert!(refused.is_some());
+    assert_eq!(listed(&office, "").0.len(), 1);
+    assert!(office.ask(&remove("cut", ROOT_PASSWORD)).is_ok());
+    assert_eq!(listed(&office, "").0, []);
+    let gone = office.ask(&remove("cut", ROOT_PASSWORD)).err();
+    assert_eq!(gone, Some(records::NOT_FOUND));
+}
+
+#[test]
+fn a_list_longer_than_an_answer_goes_on_after_the_last_name() {
+    const PAGES: usize = if cfg!(miri) { 3 } else { 10 };
+    let system = fake();
+    let office = Office::open(&system);
+    let homes = |from, to| {
+        for at in from..to {
+            let path = format!("{}/u{at:03}", records::ROOT);
+            office.desk.files.directory(&path).unwrap();
+        }
+    };
+    homes(0, MAX_LISTED);
+    let (page, more) = listed(&office, "");
+    assert_eq!((page.len(), more), (MAX_LISTED, false));
+    homes(MAX_LISTED, PAGES * MAX_LISTED);
+    let (mut after, mut pages, mut seen) = (String::new(), 0, Vec::new());
+    loop {
+        let (page, more) = listed(&office, &after);
+        assert_eq!(page.len(), MAX_LISTED);
+        after.clone_from(&page.last().unwrap().0);
+        seen.extend(page);
+        pages += 1;
+        if !more {
+            break;
+        }
+    }
+    assert_eq!((pages, seen.len()), (PAGES, PAGES * MAX_LISTED));
+    assert!(seen.is_sorted_by(|(one, _), (other, _)| one < other));
 }

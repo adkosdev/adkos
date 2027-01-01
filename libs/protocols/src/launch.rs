@@ -21,8 +21,17 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 46;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
 /// The most handles a message of this protocol brings, for `call::ADMIT`.
 pub const MESSAGE_HANDLES: usize = 1;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_NAME: usize = 128;
 
@@ -149,6 +158,8 @@ pub enum Program<'a> {
     /// A capsule, by its identifier: `org.example.calc`. The profile and
     /// its manifest say what it may use, and it goes on when the client
     /// ends.
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     Capsule(wire::Text<'a, MAX_NAME>),
     File(FromFile<'a>),
 }

@@ -8,12 +8,14 @@
 extern crate alloc;
 
 pub mod asked;
+pub mod clock;
 pub mod danger;
 pub mod disk;
 pub mod files;
 pub mod grammar;
 pub mod help;
 pub mod home;
+pub mod keyboard;
 pub mod net;
 pub mod records;
 pub mod run;
@@ -80,7 +82,7 @@ impl fmt::Display for Error {
             Self::BadFilter => {
                 "a filter does not follow its form: where <field> <op> <value>, sort <field> [desc], pick <field>..., count, first <n> or last <n>"
             }
-            Self::TooManyRecords => "more records than the shell holds; narrow them with where",
+            Self::TooManyRecords => "more records than the shell holds",
             Self::NoField => "no record shown has that field; help names the fields",
             Self::Output => "the console could not be written",
         })

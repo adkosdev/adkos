@@ -59,7 +59,7 @@ protocol socket = 6 @since(0) {
     @10 receive_from(port: u16) -> (datagram: Datagram?) ! Failure;
     @11 send_to(port: u16, address: u32, remote: u16, data: bytes<MAX_DATAGRAM>) -> () ! Failure;
     /// The address of a name; waits for the answer.
-    @12 resolve(name: string<MAX_NAME>, patience: u32) -> (address: u32) ! Failure;
+    @12 resolve(name: string<MAX_NAME> @name, patience: u32) -> (address: u32) ! Failure;
     /// Sets the name server, or with port 0 goes back to the one the lease
     /// gave; only the shell may.
     @13 server(address: u32, port: u16) -> () ! Failure;

@@ -1,0 +1,6 @@
+cpus=4 online=2 memory=224 cpu=qemu64 link-down=14s
+The self-test kills a service ten times to time its return, and the boot
+pulled the network cable meanwhile, so the ten restarts were taken for a
+driver that did not survive the drop. No boot of the pull request that added
+them drew a lost link. The cable now stays in until the self-test's report
+ends.

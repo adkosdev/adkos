@@ -152,6 +152,12 @@ impl<'a> Claims<'a> {
         self.0.record(kind, 0)
     }
 
+    /// [`Header::keyboard`], as the header claims it.
+    #[must_use]
+    pub fn keyboard(&self) -> u16 {
+        self.0.keyboard()
+    }
+
     /// [`Header::tpm_profile`], as the header claims it.
     #[must_use]
     pub fn tpm_profile(&self) -> Option<TpmProfile> {
@@ -503,6 +509,22 @@ impl Header {
             None => self.records.push(Record::new(kind, id, body)),
         }
         true
+    }
+
+    /// The number of the keyboard layout the header records, or 0 for none.
+    #[must_use]
+    pub fn keyboard(&self) -> u16 {
+        self.record(Kind::Keyboard, 0)
+            .and_then(records::keyboard)
+            .unwrap_or_default()
+    }
+
+    /// Records the keyboard layout `number`, unless it is 0; returns whether
+    /// that changes the header.
+    pub fn set_keyboard(&mut self, number: u16) -> bool {
+        number != 0
+            && number != self.keyboard()
+            && self.set_record(Kind::Keyboard, 0, Vec::from(number.to_le_bytes()))
     }
 
     /// Removes the record of `kind` about the volume, if it holds one.

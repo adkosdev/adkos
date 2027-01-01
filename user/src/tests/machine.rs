@@ -37,6 +37,8 @@ pub struct Kernel {
     drawn: Cell<u64>,
     channels: Cell<u64>,
     pub said: RefCell<Vec<String>>,
+    /// The time it was told, and when its clock was at what.
+    pub time: Cell<Option<(u64, u64)>>,
 }
 
 impl Default for Kernel {
@@ -53,6 +55,7 @@ impl Default for Kernel {
             drawn: Cell::new(0),
             channels: Cell::new(10),
             said: RefCell::default(),
+            time: Cell::default(),
         }
     }
 }
@@ -135,5 +138,11 @@ impl Machine for &Kernel {
 
     fn named_mode(&self) -> Option<u64> {
         self.named.get().map(|mode| mode.value().into())
+    }
+
+    fn set_time(&self, nanoseconds: u64, at: u64) -> Result<(), Failure> {
+        let told = (nanoseconds > 0).then_some((nanoseconds, at));
+        self.time.set(Some(told.ok_or("bad time")?));
+        Ok(())
     }
 }

@@ -324,8 +324,8 @@ impl Queue {
         let entries = usize::from(size);
         let avail = 16 * entries;
         let used = (avail + 6 + 2 * entries).next_multiple_of(PAGE);
-        let pages = (used + 6 + 8 * entries).div_ceil(PAGE);
-        let ring = Dma::allocate(memory, pages as u64)?;
+        let bytes = used + 6 + 8 * entries;
+        let ring = Dma::allocate(memory, bytes as u64)?;
         for (register, offset) in [
             (QUEUE_DESCRIPTORS, 0),
             (QUEUE_DRIVER, avail),

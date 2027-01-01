@@ -15,6 +15,7 @@ use crate::danger::{Care, Go, Level, decide};
 use crate::files::{Action, MAX_PATH, Place, Request, resolve};
 use crate::grammar::Save;
 use crate::records::Row;
+use crate::units::dated;
 
 /// The most entries the shell reads for one line, of a directory or, for
 /// `ls --deep` and `grep --deep`, of all below it.
@@ -43,6 +44,9 @@ pub struct Entry<'a> {
     pub name: &'a str,
     pub kind: Kind,
     pub size: u64,
+    /// When what it holds changed last, in nanoseconds since 1970, or 0 when
+    /// nobody told the time.
+    pub modified: u64,
 }
 
 /// The files service, as the steps use it. Every path is whole, from the
@@ -95,8 +99,8 @@ pub trait Person<F>: Asks {
     fn fault(&mut self, fault: F) -> fmt::Result;
 }
 
-/// The records of what `asked` lists: `name kind size` of the entries of its
-/// directory or of the file itself, and after `--deep` also the `path` of
+/// The records of what `asked` lists: `name kind size modified` of the entries
+/// of its directory or of the file itself, and after `--deep` also the `path` of
 /// each, for every directory below too. The size of a directory
 /// is 0, not what its table takes, so sorting by it finds the largest files.
 fn listing<S: Files>(store: &S, asked: &Request<'_>) -> Result<Found, Failed<S::Fault>> {
@@ -111,6 +115,9 @@ fn listing<S: Files>(store: &S, asked: &Request<'_>) -> Result<Found, Failed<S::
             ("kind", kind.into()),
             ("size", format!("{size}")),
         ];
+        if let Some(modified) = dated(entry.modified) {
+            fields.push(("modified", modified));
+        }
         if let Some(path) = path {
             fields.push(("path", path.as_str().into()));
         }

@@ -23,8 +23,17 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 62;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
 /// The most handles a message of this protocol brings, for `call::ADMIT`.
 pub const MESSAGE_HANDLES: usize = 1;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_KIND: usize = 96;
 
@@ -402,6 +411,8 @@ pub const READ: u32 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ReadRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub kind: wire::Text<'a, MAX_KIND>,
 }
 

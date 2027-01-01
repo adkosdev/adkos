@@ -119,3 +119,19 @@ impl fmt::Write for Serial {
         Ok(())
     }
 }
+
+/// The console for addresses of the kernel, which reach the screen only in
+/// test mode: whoever looks at a machine in use need not see them.
+#[derive(Debug, Clone, Copy)]
+pub struct Addresses;
+
+impl fmt::Write for Addresses {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        crate::log::record(text.as_bytes());
+        Arch::write_console(text.as_bytes());
+        if crate::stop::stays_stopped() {
+            crate::screen::write(text.as_bytes());
+        }
+        Ok(())
+    }
+}

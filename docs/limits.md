@@ -20,7 +20,8 @@ compile-time check refuses the build. A pull request runs it too
 (`limits-mutants --since`), for the rows it adds or changes and the rows
 whose constant or tests are in a file it touches, or whose constant a
 source file it touches names, so a limit whose tests do not see it is found
-before the change merges.
+before the change merges. Of a file generated from the IDL, or one where only
+test functions change, only the items that changed count.
 
 `cargo xtask limits`, part of `ci-fast`, fails when:
 
@@ -62,13 +63,11 @@ counts in [Known debt](debt.md#known-debt).
 | Handles one process holds, whatever its quota | `kernel/src/process/handles.rs::MAX_HANDLES` | `kernel/src/process/handles.rs::a_quota_past_max_handles_gives_max_handles` |
 | Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | Not tested yet |
 | Bytes of options a caller passes by pointer (`Launch`, `DmaOptions`), their size word included | `libs/abi/src/lib.rs::MAX_OPTIONS` | `libs/abi/src/tests.rs::launch_option_sizes_past_the_limit_or_not_whole_words_are_refused`, `kernel/src/process/tests.rs::launch_options_carry_their_size_and_zero_anything_newer` |
-| Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
-| Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | `kernel/src/process/tests/quotas.rs::shared_memory_over_the_largest_is_refused_whatever_the_free_memory` |
+| Bytes of one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
+| Bytes of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED` | `kernel/src/process/tests/quotas.rs::shared_memory_over_the_largest_is_refused_whatever_the_free_memory` |
 | Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | `kernel/src/process/tests/quotas.rs::ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room`, `kernel/src/process/tests/quotas.rs::extreme_a_million_mappings_never_pass_the_limit` |
-| Pages of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA_PAGES` | `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused` |
-| Bytes of one DMA buffer asked with `DmaOptions` | `libs/abi/src/lib.rs::MAX_DMA` | `libs/abi/src/tests.rs::dma_options_round_trip_and_take_only_the_sizes_there_are`, `kernel/src/process/tests/quotas.rs::dma_options_refused_charge_nothing` |
-| Bytes of one large DMA buffer asked with `DmaOptions`, the one size past that | `libs/abi/src/lib.rs::LARGE_DMA` | `libs/abi/src/tests.rs::dma_options_round_trip_and_take_only_the_sizes_there_are`, `kernel/src/process/tests/quotas.rs::dma_options_refused_charge_nothing` |
-| Pages of one large DMA buffer, the one size past that | `libs/abi/src/lib.rs::LARGE_DMA_PAGES` | `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused` |
+| Bytes of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA` | `libs/abi/src/tests.rs::dma_options_round_trip_and_take_only_the_sizes_there_are`, `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused`, `kernel/src/process/tests/quotas.rs::dma_options_refused_charge_nothing` |
+| Bytes of one large DMA buffer, the one size past that | `libs/abi/src/lib.rs::LARGE_DMA` | `libs/abi/src/tests.rs::dma_options_round_trip_and_take_only_the_sizes_there_are`, `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused`, `kernel/src/process/tests/quotas.rs::dma_options_refused_charge_nothing` |
 | Bytes of a program image a launch accepts | `libs/abi/src/lib.rs::MAX_IMAGE` | `kernel/src/process/tests/launch_limits.rs::a_signed_image_of_max_image_bytes_launches`, `kernel/src/process/tests/launch_limits.rs::a_signed_image_one_byte_over_max_image_is_refused_unread`, `kernel/src/process/tests/launch_limits.rs::images_ten_times_max_image_and_of_u64_max_bytes_are_refused_unread` |
 | Bytes of a signed program: the image and its signature | `kernel/src/process/launch.rs::MAX_SIGNED_IMAGE` | `kernel/src/process/tests/launch_limits.rs::a_signed_image_of_max_image_bytes_launches`, `kernel/src/process/tests/launch_limits.rs::signed_images_past_max_signed_image_are_refused_unread`, `kernel/src/process/tests/launch_limits.rs::images_ten_times_max_image_and_of_u64_max_bytes_are_refused_unread` |
 | Program headers of one ELF image | `libs/elf/src/lib.rs::MAX_PROGRAM_HEADERS` | Not tested yet |
@@ -114,6 +113,7 @@ counts in [Known debt](debt.md#known-debt).
 | Boot slots the loader tries | `boot/src/slots.rs::MAX_SLOTS` | Not tested yet |
 | xHCI capabilities the loader walks | `boot/src/usb.rs::MAX_CAPABILITIES` | Not tested yet |
 | Bytes of the name of an event the loader measures | `boot/src/uefi.rs::MAX_EVENT_NAME` | Not tested yet |
+| Bytes of the firmware's boot times read | `libs/acpi/src/fpdt.rs::MAX_BOOT_TABLE` | `libs/acpi/src/tests/fpdt.rs::a_boot_table_is_read_only_to_max_boot_table` |
 | I/O APICs read from the ACPI tables | `libs/acpi/src/lib.rs::MAX_IO_APICS` | `libs/acpi/tests/limits.rs::max_io_apics_are_all_kept`, `libs/acpi/tests/limits.rs::ten_times_max_io_apics_keep_the_first_and_count_them_all`, `libs/acpi/tests/limits.rs::a_madt_claiming_u32_max_bytes_is_unreadable`, `libs/acpi/tests/limits.rs::io_apic_entries_of_u8_max_bytes_are_counted_without_reading_past_them`, `libs/acpi/tests/limits.rs::extreme_a_million_io_apics_keep_the_first_and_count_them_all` |
 | Bytes of an SMBIOS table read | `libs/acpi/src/smbios.rs::MAX_TABLE` | `libs/acpi/src/smbios/limits_tests.rs::a_table_of_max_table_bytes_is_read_whole`, `libs/acpi/src/smbios/limits_tests.rs::ten_times_max_table_bytes_are_read_only_to_the_limit`, `libs/acpi/src/smbios/limits_tests.rs::a_table_claiming_u32_max_bytes_is_read_only_to_max_table`, `libs/acpi/src/smbios/limits_tests.rs::names_from_string_u8_max_of_u8_max_long_strings_are_cut_at_max_name` |
 | Bytes of an SMBIOS name kept | `libs/acpi/src/smbios.rs::MAX_NAME` | `libs/acpi/src/smbios/limits_tests.rs::a_name_of_max_name_bytes_is_kept_whole`, `libs/acpi/src/smbios/limits_tests.rs::a_name_of_ten_times_max_name_bytes_is_cut_at_the_limit`, `libs/acpi/src/smbios/limits_tests.rs::names_from_string_u8_max_of_u8_max_long_strings_are_cut_at_max_name` |
@@ -204,6 +204,7 @@ counts in [Known debt](debt.md#known-debt).
 | `field=value` arguments of a shell line | `libs/shell/src/grammar.rs::MAX_FIELDS` | Not tested yet |
 | Objects lent with `with` | `libs/shell/src/grammar.rs::MAX_LENT` | Not tested yet |
 | Filters of a pipeline | `libs/shell/src/grammar.rs::MAX_FILTERS` | Not tested yet |
+| Accounts `users` lists | `user/src/storage.rs::MAX_HOMES` | `user/src/storage/tests.rs::more_accounts_than_are_listed_list_none` |
 | Pages of files `users` removes with an account | `user/src/account.rs::MAX_PAGES` | `user/src/tests.rs::a_service_that_always_lists_more_is_not_asked_for_ever` |
 | Bytes of memory a line lends a program | `libs/shell/src/run.rs::MAX_MEMORY` | `libs/shell/src/run/tests.rs::a_program_is_lent_at_most_max_memory` |
 | Bytes of an account name the shell sends to `users` | `libs/shell/src/users.rs::MAX_NAME` | Not tested yet |
@@ -297,6 +298,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of an account name | `libs/protocols/src/account.rs::MAX_NAME` | Not tested yet |
 | Bytes of a secret | `libs/protocols/src/account.rs::MAX_SECRET` | Not tested yet |
 | Bytes of a recovery code | `libs/protocols/src/account.rs::MAX_CODE` | Not tested yet |
+| Accounts in one answer to `ls user` | `libs/protocols/src/account.rs::MAX_LISTED` | `user/src/account_desk/tests.rs::a_list_longer_than_an_answer_goes_on_after_the_last_name`, `user/src/account_answers/tests.rs::the_longest_list_of_accounts_fits_one_message`, `user/src/account_steps/tests.rs::a_service_that_always_lists_more_accounts_is_not_asked_for_ever` |
 | Bytes of a stored item | `libs/protocols/src/account.rs::MAX_ITEM` | Not tested yet |
 | Bytes of stream data in one message | `libs/protocols/src/socket.rs::MAX_DATA` | Not tested yet |
 | Bytes of one datagram | `libs/protocols/src/socket.rs::MAX_DATAGRAM` | Not tested yet |
@@ -386,11 +388,12 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `libs/pci/src/lib.rs::PREFETCH_LIMIT_HIGH`: the offset of a bridge register.
 - `libs/iommu/src/amd.rs::EXCLUSION_LIMIT`: the offset of an IOMMU register.
 - `kernel/src/clock/tsc.rs::MAX_DIFFERENCE_PPM`: how far the TSC rate the hardware reports may be from the loader's measure and still be kept.
+- `kernel/src/lib.rs::MAX_LINE`: the bytes a platform keeps of a line of the kernel until its end; a longer one is written all the same, in pieces, and the test platform refuses it.
 - `libs/abi/src/lib.rs::MAX_ERROR_CODE`: the largest error code, which splits error results from handles and values.
 - `user/src/tpm_chip/lockout.rs::MAX_TRIES`: the wrong auth values a TPM is told to take; the TPM counts and refuses them, as `user/src/tpm_chip/tests.rs::the_tpm_takes_max_tries_wrong_secrets_and_no_more` shows of one.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
-- `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
+- `libs/hid/src/lib.rs::READ_CAPACITY`: a SCSI command.
 - `user/src/bin/block.rs::CAPACITY`: the offset of the disk's size in its virtio configuration.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.
 - `libs/wire/src/lib.rs::MAX_BODY`: `MAX_MESSAGE` less the header; the code holds a message to `MAX_MESSAGE`, whose row covers it.

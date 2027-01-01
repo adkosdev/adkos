@@ -9,7 +9,13 @@ const PAGES: u64 = 2;
 /// `A` with memory of its own.
 fn owner() -> (System, User, u64) {
     let (mut system, mut user) = connected();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGES, 0, 0, 0]);
+    let memory = call(
+        &mut system,
+        &mut user,
+        A,
+        call::SHARE,
+        [PAGES * PAGE, 0, 0, 0],
+    );
     user.memory.insert(0x2000, vec![5; 8]);
     (system, user, memory)
 }
@@ -49,7 +55,7 @@ fn sealed_memory_is_never_written_again() {
         call(system, user, id, call::FILL, [handle, 0x2000, 8, 0])
     };
     assert_eq!(fill(&mut system, &mut user, B, lent), 8);
-    let other = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let other = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let open = map(&mut system, &mut user, A, (other, map::LENT));
     assert!(open < User::USER_END, "other memory in use changes nothing");
     user.shared.clear();
@@ -132,7 +138,7 @@ fn a_receiver_that_demands_a_seal_gets_no_less() {
     assert!(address < User::USER_END);
     system.remove(A);
     assert!(system.freed().is_empty(), "it outlives who made it");
-    let other = call(&mut system, &mut user, B, call::SHARE, [1, 0, 0, 0]);
+    let other = call(&mut system, &mut user, B, call::SHARE, [PAGE, 0, 0, 0]);
     let open = map(&mut system, &mut user, B, (other, map::LENT));
     assert!(open < User::USER_END, "a seal is of one memory alone");
 }
@@ -165,7 +171,7 @@ fn memory_of_an_ended_child_is_its_parents_to_seal() {
     let child = FIRST_LAUNCHED;
     launch(&mut system, &mut user, launcher, (0x2000, 5), 60);
     let shared = [(); 2].map(|()| {
-        let memory = call(&mut system, &mut user, child, call::SHARE, [1, 0, 0, 0]);
+        let memory = call(&mut system, &mut user, child, call::SHARE, [PAGE, 0, 0, 0]);
         let handles = &system.processes[child].handles;
         let (object, _) = handles.with(|table| table.get(memory)).unwrap();
         (memory, system.grant(A, object, Rights::ALL).unwrap())

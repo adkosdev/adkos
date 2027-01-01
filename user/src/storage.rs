@@ -3,12 +3,13 @@
 //!
 //! Attack: `mutants user/src/storage.rs`
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos_fs::v7::Block;
 use adkos_protocols::{directory, open_file, sealed};
 use adkos_vault::account::manage::Homes;
-use adkos_vault::account::{NO_MEMORY, Store};
+use adkos_vault::account::{NO_MEMORY, ROOT, Store};
 
 use adkos_wire::Wire;
 
@@ -20,6 +21,8 @@ type Failure = &'static str;
 
 /// The most bytes of a file that are read, give or take an answer.
 const LARGEST: usize = 1 << 16;
+/// The most accounts that are listed; with more, `ls user` lists none.
+const MAX_HOMES: usize = 1024;
 const NOT_FOUND: Failure = "not found";
 const EXISTS: Failure = "exists";
 const FULL: Failure = "storage full";
@@ -39,6 +42,9 @@ pub trait Service: Client {
     /// and fits in one call. It needs no free room.
     fn write_over(&self, path: &str, data: &[u8]) -> Result<(), Fault>;
     fn new_directory(&self, path: &str) -> Result<(), Fault>;
+    /// The names of the directories in the one at `path`, which holds at most
+    /// `most` entries.
+    fn directories(&self, path: &str, most: usize) -> Result<Vec<String>, Fault>;
     /// Removes a file or an empty directory.
     fn remove(&self, path: &str) -> Result<(), Fault>;
     /// Fails with [`Fault::Channel`] once the service ended.
@@ -141,6 +147,14 @@ impl<F: Service> account_desk::Files for Storage<F> {
 
     fn items(&self) -> &Self {
         self
+    }
+
+    /// None on a volume that never had an account.
+    fn homes(&self) -> Result<Vec<String>, Failure> {
+        match self.0.directories(ROOT, MAX_HOMES).map_err(reason) {
+            Err(NOT_FOUND) => Ok(Vec::new()),
+            found => found,
+        }
     }
 }
 

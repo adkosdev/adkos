@@ -1,10 +1,10 @@
 # Starting programs
 
-Four protocols, of which only `lent` of `program` is served. Today the shell
+Four protocols, of which only `lent` and `time` of `program` are served. Today the shell
 starts programs itself with a system call, gives them one text and answers on
 their channel to it: `lent` hands over what the line names after `with`, under
-the name `adkos.file`, `directory`, `stream` and `time` tell that there is none,
-and the other calls are unknown ([writing programs](programs.md)).
+the name `adkos.file`, `time` a channel to the [time of day](time.md),
+`directory` and `stream` tell that there is none, and the other calls are unknown ([writing programs](programs.md)).
 
 - [`launch`](../idl/launch.adl): a launcher, a shell or a program that runs
   others asks for one to be started. The session serves it

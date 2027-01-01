@@ -2,7 +2,8 @@
 //! `GetCapability` questions, one `PCR_Read`, an `NV_ReadPublic` of each
 //! index where a manufacturer may store an endorsement key certificate,
 //! and the reads of the ECC P-256 one ([`crate::certificate`]), which read
-//! and change nothing in it, and what their answers say. Nothing that
+//! and change nothing in it, and what their answers say. The boot counter of
+//! an installed adkos is read too, only to time it. Nothing that
 //! identifies one TPM (its endorsement key, its certificate or serial) is
 //! reported: the certificate is read only to check its chain against the
 //! manufacturers' CAs, and the values of PCRs 0 to 7 only to compare them
@@ -81,8 +82,8 @@ pub fn certificate_questions() -> [Vec<u8>; EK_CERTIFICATE_KINDS] {
 
 /// Whether `command` only reads: a `GetCapability`, a `PCR_Read` or an
 /// `NV_ReadPublic` of one of [`CERTIFICATES`] without sessions, or a read
-/// of the ECC P-256 EK certificate, the commands a test mode report may
-/// send.
+/// of the ECC P-256 EK certificate or of adkos's boot counter, the commands a
+/// test mode report may send.
 #[must_use]
 pub fn reads_only(command: &[u8]) -> bool {
     let mut reader = Reader(command);
@@ -97,7 +98,7 @@ pub fn reads_only(command: &[u8]) -> bool {
     let plain = tag == Some(NO_SESSIONS)
         && len == Some(command.len())
         && (code == Some(GET_CAPABILITY) || code == Some(PCR_READ) || certificate);
-    plain || reads_the_certificate(command)
+    plain || reads_the_certificate(command) || reads_the_counter(command)
 }
 
 /// Whether `command` is exactly a [`crate::certificate::read_piece`], a
@@ -109,6 +110,12 @@ fn reads_the_certificate(command: &[u8]) -> bool {
     let len = be::u16([len_high, len_low]);
     let offset = be::u16([offset_high, offset_low]);
     command == crate::certificate::read_piece(offset, len).as_slice()
+}
+
+/// Whether `command` is exactly the read of the boot counter that is timed, or
+/// the question whether the TPM holds that counter.
+fn reads_the_counter(command: &[u8]) -> bool {
+    command == crate::read_counter_public() || command == crate::read_counter_unproven()
 }
 
 /// What the answers to [`certificate_questions`] say, as report fields:

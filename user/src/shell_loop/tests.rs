@@ -5,13 +5,16 @@ use alloc::string::ToString;
 use core::cell::{Cell, RefCell};
 
 use adkos_console::{MAX_LINE, STOP};
+use adkos_hid::{Held, Press};
 use adkos_protocols::directory::Failure;
+use adkos_protocols::time::Reading;
 use adkos_protocols::{account, install, program, socket};
 use adkos_shell::help::Help;
 use adkos_wire::{Handle, Text, Wire};
 
 use super::*;
 use crate::client::Client;
+use crate::keys::Typed;
 use crate::lending::Lender;
 use crate::run_steps::Next;
 use crate::{Cause, Ended, Killed, Options};
@@ -27,11 +30,15 @@ const CLOSED: &[u8] = b"closed";
 struct Services {
     asked: Rc<RefCell<Vec<String>>>,
     files: Rc<RefCell<BTreeMap<String, Vec<u8>>>>,
-    keys: Rc<RefCell<VecDeque<u8>>>,
+    keys: Rc<RefCell<VecDeque<Typed>>>,
     /// The lines logged, of which `room` more fit if it is limited.
     lines: Rc<RefCell<Vec<String>>>,
     room: Rc<Cell<Option<usize>>>,
     screen: Rc<RefCell<Vec<u8>>>,
+    /// The time of day, if there is a service.
+    now: Rc<Cell<Option<u64>>>,
+    /// Whether there is no screen.
+    dark: Rc<Cell<bool>>,
     /// The messages the next program sends; one with no bytes is not received.
     sends: Rc<RefCell<VecDeque<Vec<u8>>>>,
     /// Whether the shell was told of a message that it did not receive yet.
@@ -60,6 +67,9 @@ impl Users for Services {
             Some(session) => format!("users on {session}"),
             None => String::from("users"),
         });
+        if let account::Request::SetTime(set) = request {
+            self.note(format!("time {} at {}", set.nanoseconds, set.at));
+        }
         if !matches!(request, account::Request::Unlock(_)) {
             return Err(crate::account::Fault::Channel(GONE));
         }
@@ -131,12 +141,14 @@ impl Files for Services {
             name: "apps",
             kind: Kind::Directory,
             size: 0,
+            modified: 0,
         });
         for (name, data) in &*self.files.borrow() {
             each(Entry {
                 name: name.trim_start_matches('/'),
                 kind: Kind::File,
                 size: data.len() as u64,
+                modified: 0,
             });
         }
         Ok(())
@@ -184,7 +196,7 @@ impl Files for Services {
 }
 
 impl Device for Services {
-    fn key(&self) -> Result<u8, Error> {
+    fn key(&self) -> Result<Typed, Error> {
         self.keys.borrow_mut().pop_front().ok_or(GONE)
     }
 
@@ -202,6 +214,9 @@ impl Device for Services {
     }
 
     fn show(&self, text: &[u8]) -> Result<(), Error> {
+        if self.dark.get() {
+            return Err(GONE);
+        }
         self.screen.borrow_mut().extend_from_slice(text);
         Ok(())
     }
@@ -283,6 +298,10 @@ impl Lender for Services {
     fn network(&self) -> Option<u64> {
         None
     }
+
+    fn time(&self) -> Option<Reading> {
+        None
+    }
 }
 
 impl Program for Services {
@@ -291,7 +310,7 @@ impl Program for Services {
             self.note(String::from("waits for its end"));
         }
         if self.stops.take() {
-            return Ok(Next::Key(Some(STOP)));
+            return Ok(Next::Key(Some(Typed::Byte(STOP))));
         }
         let ended = self.sends.borrow().is_empty();
         assert!(!self.waits.replace(!ended), "a message is never received");
@@ -376,9 +395,18 @@ impl Machine for Services {
         self.note(String::from("checks"));
     }
 
+    fn now(&self) -> Option<u64> {
+        self.now.get()
+    }
+
+    fn clock(&self) -> u64 {
+        7
+    }
+
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error> {
         self.note(format!("kernel {path}"));
         let records = match path {
+            "/sys/time" => String::from("name=time ticks=7\n"),
             "/sys/mem" => String::from("name=mem total=64 free=9\n"),
             "/sys/long" => "name=a\n".repeat(200),
             "/sys/slow" => return Err(GONE),
@@ -394,7 +422,7 @@ impl Machine for Services {
 fn desk(lines: &[&str]) -> Services {
     let services = Services::default();
     let keys = lines.iter().flat_map(|line| line.bytes().chain(*b"\r"));
-    services.keys.borrow_mut().extend(keys);
+    services.keys.borrow_mut().extend(keys.map(Typed::Byte));
     services
 }
 
@@ -439,6 +467,8 @@ fn each_line_goes_to_the_service_of_its_step() {
         ("get net dns adkos.dev", "net"),
         ("check sys", "machine"),
         ("install disk sda --dry", "machine"),
+        ("erase disk sda", "install"),
+        ("ls user", "users"),
         ("ls disk", "install"),
         ("run hello", "spawn hello after > run hello"),
         ("ls sys mem", "kernel /sys/mem"),
@@ -450,6 +480,56 @@ fn each_line_goes_to_the_service_of_its_step() {
         let asked = desk.asked();
         assert_eq!(asked.first().map(String::as_str), Some(service), "{line}");
     }
+}
+
+#[test]
+fn a_list_of_accounts_that_cannot_be_read_is_refused_not_empty() {
+    let seen = desk(&["ls user"]).typed();
+    let refused = "error: the users service could not be reached";
+    assert!(seen.contains(refused), "{seen}");
+}
+
+#[test]
+fn the_time_is_shown_and_only_users_sets_it() {
+    let desk = desk(&[
+        "set sys time now=2026-12-31T14:30",
+        "abc",
+        "get sys time now",
+    ]);
+    desk.now.set(Some(60_000_000_000));
+    let seen = desk.typed();
+    assert!(seen.starts_with("to set the time,"), "{seen}");
+    assert!(seen.ends_with("error: the users service could not be reached\n1970-01-01T00:01\n"));
+    let sent = String::from("time 1798727400000000000 at 7");
+    assert!(desk.asked.borrow().contains(&sent));
+}
+
+#[test]
+fn without_a_time_service_only_the_ticks_are_shown() {
+    assert_eq!(desk(&["get sys time ticks"]).typed(), "7\n");
+}
+
+#[test]
+fn a_layout_changes_what_the_keys_write() {
+    let desk = desk(&["set dev input layout=es"]);
+    let key = |usage| {
+        Typed::Press(Press {
+            usage,
+            held: Held::default(),
+        })
+    };
+    desk.keys
+        .borrow_mut()
+        .extend([0x33, 0x34, 0x08, 0x28].map(key));
+    let seen = desk.typed();
+    assert!(
+        seen.starts_with("the keyboard layout is es until the machine stops\n"),
+        "{seen}"
+    );
+    assert_eq!(
+        desk.logged(),
+        ["> set dev input layout=es", "> \\u{f1}\\u{e9}"]
+    );
 }
 
 #[test]
@@ -580,7 +660,7 @@ fn a_secret_typed_on_a_line_reaches_neither_the_log_nor_the_history() {
 #[test]
 fn a_line_that_lost_a_letter_or_its_end_does_nothing_and_is_not_recalled() {
     let long = format!("rm /caf{}", " ".repeat(MAX_LINE));
-    for typed in ["rm /café", "rm /caf\tx", &long] {
+    for typed in ["rm /cafe\u{301}", "rm /caf\tx", &long] {
         let desk = desk(&[typed, "\x1b[A"]);
         desk.files
             .borrow_mut()
@@ -590,6 +670,27 @@ fn a_line_that_lost_a_letter_or_its_end_does_nothing_and_is_not_recalled() {
         assert!(!seen.contains("> rm"), "{seen}");
         assert_eq!(seen.matches("error: ").count(), 1, "{seen}");
     }
+}
+
+/// A line is not a secret when the machine has no screen to show it.
+#[test]
+fn letters_are_typed_with_no_screen_too() {
+    let desk = desk(&["new /a\u{f1}o.txt text=\u{e9}"]);
+    desk.dark.set(true);
+    let seen = desk.typed();
+    assert!(!seen.contains("error"), "{seen}");
+    assert!(desk.files.borrow().contains_key("/a\u{f1}o.txt"));
+    assert_eq!(desk.logged(), ["> new /a\\u{f1}o.txt text=\\u{e9}"]);
+}
+
+/// Nor does a tab in it change the layout and run what follows.
+#[test]
+fn a_tab_refuses_a_line_with_no_screen_too() {
+    let desk = desk(&["rm /caf\tnew /x text=a"]);
+    desk.dark.set(true);
+    let seen = desk.typed();
+    assert!(seen.contains("the line has a tab"), "{seen}");
+    assert!(desk.logged().is_empty() && desk.files.borrow().is_empty());
 }
 
 #[test]
@@ -683,16 +784,20 @@ fn a_file_or_a_disk_that_is_not_there_says_why() {
 }
 
 #[test]
-fn an_entry_keeps_its_name_its_kind_and_its_size() {
+fn an_entry_keeps_its_name_and_what_is_told_of_it() {
     for (kind, taken) in [
         (files::Kind::File, Kind::File),
         (files::Kind::Directory, Kind::Directory),
     ] {
-        let about = files::About::default().with_kind(kind).with_size(9);
+        let about = files::About::default()
+            .with_kind(kind)
+            .with_size(9)
+            .with_modified(7);
         let expected = Entry {
             name: "notes",
             kind: taken,
             size: 9,
+            modified: 7,
         };
         assert_eq!(entry("notes", &about), expected);
     }

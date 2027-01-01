@@ -3,7 +3,10 @@
 //!
 //! Attack: `mutants user/src/refusal.rs`
 
-use adkos_protocols::account;
+use adkos_protocols::{account, clock};
+
+use crate::protocol::Fault;
+use crate::time::NotSet;
 
 type Failure = &'static str;
 
@@ -53,7 +56,17 @@ pub fn code(failure: Failure) -> account::Failure {
         "only read" => Code::OnlyRead,
         "wrong code" => Code::WrongCode,
         "opened by recovery code" => Code::OpenedByCode,
+        "bad time" => Code::BadTime,
         _ => Code::Unavailable,
+    }
+}
+
+/// Why the time service did not set the time.
+#[must_use]
+pub fn unset(why: NotSet) -> Failure {
+    match why {
+        Fault::Failed(clock::Failure::Refused) => "bad time",
+        _ => "no time service",
     }
 }
 
@@ -91,6 +104,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_time_that_is_refused_is_told_from_no_service() {
+        let refused = unset(Fault::Failed(clock::Failure::Refused));
+        assert_eq!(code(refused), Code::BadTime);
+        let gone = unset(Fault::Channel(crate::Error::PeerClosed));
+        assert_eq!(code(gone), Code::Unavailable);
+    }
+
+    #[test]
     fn every_reason_a_person_can_act_on_has_a_code_of_its_own() {
         for (failure, answer) in [
             ("bad request", Code::BadRequest),
@@ -118,6 +139,7 @@ mod tests {
             ("boot options", Code::BootOptions),
             ("first unlock", Code::FirstUnlock),
             ("out of step", Code::OutOfStep),
+            ("bad time", Code::BadTime),
             ("only read", Code::OnlyRead),
             ("wrong code", Code::WrongCode),
             ("opened by recovery code", Code::OpenedByCode),

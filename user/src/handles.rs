@@ -18,8 +18,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos::{
-    Arrived, CHANNEL_DEPTH, Error, MAX_MESSAGE_HANDLES, NO_HANDLE, Sealed, Shared, channel, close,
-    deadline, discard, duplicate, duplicate_until, fill, limit_handles, narrow, receive,
+    Arrived, CHANNEL_DEPTH, Error, MAX_MESSAGE_HANDLES, NO_HANDLE, PAGE, Sealed, Shared, channel,
+    close, deadline, discard, duplicate, duplicate_until, fill, limit_handles, narrow, receive,
     receive_handles, release, rights, send, send_handles, share, sleep,
 };
 
@@ -44,7 +44,7 @@ type Refused = fn(&Own) -> bool;
 /// first abuse it did not refuse as it should.
 #[must_use]
 pub fn proof() -> String {
-    let Ok(memory) = share(1) else {
+    let Ok(memory) = share(PAGE) else {
         return String::from("untested: no memory to try them on");
     };
     let Ok((left, right)) = channel() else {

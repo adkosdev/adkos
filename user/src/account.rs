@@ -67,6 +67,7 @@ pub const fn reason(failure: Failure) -> &'static str {
         Failure::OnlyRead => {
             "the disk takes no writes, or refused its new seal: on this boot it can only be read"
         }
+        Failure::BadTime => "the time cannot be before 2026",
         Failure::WrongCode => "that is not the end of the code",
         Failure::OpenedByCode => {
             "the disk was opened with its recovery code, so the tpm keeps its secret: restart and type the disk password, or forgot if nobody knows it"

@@ -7,16 +7,16 @@
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_console::{Ahead, STOP};
+use adkos_console::STOP;
 use adkos_crypto::Secret;
 use adkos_shell::run::{self, Grant, Launch};
 use zeroize::Zeroize;
 
+use crate::keys::{Typed, Typing};
 use crate::lending::{Lender, Lent};
-use crate::{Cause, Child, Ended, Error, MAX_MESSAGE, Options, Quota, Text, files, unstarted};
-
-/// The bytes of one page of memory.
-const PAGE: u64 = 4096;
+use crate::{
+    Cause, Child, Ended, Error, MAX_MESSAGE, Options, PAGE, Quota, Text, files, unstarted,
+};
 
 /// Where programs come from, and what they are given.
 pub trait Programs {
@@ -65,7 +65,7 @@ pub fn start(programs: &impl Programs, launch: &Launch<'_>) -> Result<Child, &'s
         arguments: core::str::from_utf8(argument.as_bytes()).unwrap_or_default(),
         handles: &[output],
         quota: Quota {
-            pages: launch.memory.div_ceil(PAGE),
+            memory: launch.memory.div_ceil(PAGE).saturating_mul(PAGE),
             ..Quota::default()
         },
     };
@@ -104,7 +104,7 @@ pub enum Next {
     /// The program ended.
     End,
     /// A key, or `None` once there are no more.
-    Key(Option<u8>),
+    Key(Option<Typed>),
     /// A request on a channel that the program holds.
     Request(u64),
 }
@@ -121,7 +121,7 @@ impl Next {
 
     /// What came when the handle at `ready` among those `awaited` is, if there
     /// is one.
-    pub fn of(ready: usize, awaited: &[u64], key: impl FnOnce() -> Option<u8>) -> Option<Self> {
+    pub fn of(ready: usize, awaited: &[u64], key: impl FnOnce() -> Option<Typed>) -> Option<Self> {
         let handle = *awaited.get(ready)?;
         Some(match ready {
             0 => Self::End,
@@ -200,11 +200,11 @@ pub struct Followed<'r> {
 }
 
 /// Serves a program until it ends, or until Ctrl+C kills it. The other keys
-/// typed meanwhile are kept in `ahead`. Without the keys nothing else could
+/// typed meanwhile are kept in `typing`. Without the keys nothing else could
 /// stop the program, so losing them kills it too.
 pub fn follow<'r>(
     program: &mut impl Running,
-    ahead: &mut Ahead,
+    typing: &mut Typing,
     reply: &'r mut [u8; MAX_MESSAGE],
 ) -> Followed<'r> {
     let mut stopped = false;
@@ -212,7 +212,7 @@ pub fn follow<'r>(
         match program.next() {
             Ok(Next::End) => break program.ended(reply),
             Ok(Next::Key(key)) => {
-                let stops = ahead.stops(key.unwrap_or(STOP));
+                let stops = typing.stops(key.unwrap_or(Typed::Byte(STOP)));
                 stopped = (stops && program.kill()) || stopped;
             }
             Ok(Next::Request(channel)) => program.serve(channel, reply),

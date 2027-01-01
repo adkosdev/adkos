@@ -119,6 +119,9 @@ proptest! {
                 Some(Kind::SlotAuth) => {
                     prop_assert!(header.set_record(Kind::SlotAuth, 1, vec![1; 80]));
                 }
+                Some(Kind::Keyboard) => {
+                    prop_assert!(header.set_record(Kind::Keyboard, 0, vec![1; 2]));
+                }
                 Some(kind) => prop_assert!(header.set_record(kind, 0, stored.body)),
                 None => {
                     header.records.push(stored);

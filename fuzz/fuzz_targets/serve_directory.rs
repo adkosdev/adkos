@@ -176,7 +176,11 @@ fn ask_file(
             transaction: 1,
         };
         let mut handles = [0; MAX_HANDLES];
-        let answered = service.answer_file((on, &header), request, (bytes, &mut handles));
+        let answered = service.answer_file(
+            (on, &header),
+            request,
+            (open_file::SINCE, bytes, &mut handles),
+        );
         let (len, count) = answered.expect("every answer fits");
         let (header, _) = Header::decode(bytes).expect("the answer has a header");
         let is_done = header.kind == Sort::Response;
@@ -258,7 +262,11 @@ fuzz_target!(|data: &[u8]| {
             transaction: 1,
         };
         let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; MAX_HANDLES]);
-        let answered = service.answer((on, &header), &request, (&mut bytes, &mut handles));
+        let answered = service.answer(
+            (on, &header),
+            &request,
+            (directory::SINCE, &mut bytes, &mut handles),
+        );
         let (len, count) = answered.expect("every answer fits");
         let (header, _) = Header::decode(&bytes[..len]).expect("the answer has a header");
         assert!(count == 0 || header.kind == Sort::Response);

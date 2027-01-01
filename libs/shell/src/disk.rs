@@ -1,4 +1,5 @@
 //! Disks in the grammar: `install disk <name>`, with `--dry` or a `mode`,
+//! `erase disk <name>`, with `--dry`,
 //! `check sys`, which says whether adkos can be installed on this machine, and
 //! `set disk password` and `new disk recovery`; and the records of `ls disk`.
 //! A secret never goes on the line: one that changes the disk never shows,
@@ -21,6 +22,7 @@ pub enum Ask<'a> {
     /// `check sys`.
     Check,
     Install(Install<'a>),
+    Erase(Erase<'a>),
     /// `set disk password`, which the shell asks for afterwards.
     Password,
     /// `new disk recovery`, a new recovery code in place of the one it has.
@@ -37,6 +39,15 @@ pub struct Install<'a> {
     pub disk: &'a str,
     pub dry: bool,
     pub mode: InstallMode,
+}
+
+/// `erase disk <name>`, which erases that disk once the person confirms it, or
+/// with `--dry` says what it holds. `--force` is accepted and skips nothing, as
+/// in [`Install`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Erase<'a> {
+    pub disk: &'a str,
+    pub dry: bool,
 }
 
 /// The install mode `install disk` asks for.
@@ -77,6 +88,8 @@ pub enum Refused {
     Check,
     /// `install disk` without one name, or with a part it does not take.
     Install,
+    /// `erase disk` without one name, or with a part it does not take.
+    Erase,
     /// A field that is not one `mode` it has.
     Mode,
     /// `set disk` or `new disk` with anything but
@@ -90,6 +103,9 @@ impl Display for Refused {
             Self::Check => "check sys takes nothing more",
             Self::Install => {
                 "install disk takes the name of one disk, which ls disk shows, and --dry"
+            }
+            Self::Erase => {
+                "erase disk takes the name of one disk, which ls disk shows, and --dry"
             }
             Self::Mode => "the install modes are mode=no-iommu and mode=unproven-tpm; without one, the secure mode",
             Self::Password => {
@@ -158,8 +174,8 @@ pub fn write_shown(text: &str, out: &mut impl Write) -> fmt::Result {
         .try_for_each(|word| write!(out, " {word}"))
 }
 
-/// What `line` asks about installing, or `None` when it is neither
-/// `install disk` nor `check sys`.
+/// What `line` asks about installing or erasing, or `None` when it is none of
+/// `install disk`, `erase disk` and `check sys`.
 #[must_use]
 pub fn ask<'a>(line: &Line<'a>) -> Option<Result<Ask<'a>, Refused>> {
     let Some(Object::System { kind, words }) = line.object else {
@@ -170,6 +186,7 @@ pub fn ask<'a>(line: &Line<'a>) -> Option<Result<Ask<'a>, Refused>> {
     match (line.head, kind) {
         (Head::Action(Action::Check), Kind::Sys) => Some(check(line, words)),
         (Head::Action(Action::Install), Kind::Disk) => Some(install(line, words).map(Ask::Install)),
+        (Head::Action(Action::Erase), Kind::Disk) => Some(erase(line, words).map(Ask::Erase)),
         _ => None,
     }
 }
@@ -201,6 +218,19 @@ fn install<'a>(line: &Line<'a>, words: [Option<&'a str>; 2]) -> Result<Install<'
         disk,
         dry: line.options.has("dry"),
         mode,
+    })
+}
+
+fn erase<'a>(line: &Line<'a>, words: [Option<&'a str>; 2]) -> Result<Erase<'a>, Refused> {
+    let [Some(disk), None] = words else {
+        return Err(Refused::Erase);
+    };
+    if !line.fields.is_empty() || !takes_only(line, &["dry", "force"]) {
+        return Err(Refused::Erase);
+    }
+    Ok(Erase {
+        disk,
+        dry: line.options.has("dry"),
     })
 }
 

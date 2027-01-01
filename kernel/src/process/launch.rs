@@ -16,8 +16,8 @@ use crate::{Cause, Killed, UserOutcome, UserRun};
 use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
     LAUNCH_SHARE, LEAST_TABLES, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message,
-    Object, Owner, PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess,
-    options_size, read_message, store,
+    Object, Owner, PAGE_BYTES, PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED,
+    UserAccess, options_size, read_message, store,
 };
 
 /// The most page tables a program is lent past its part of the caller's.
@@ -138,7 +138,7 @@ impl<L: Locks> System<L> {
     fn lendable(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
-        asked: Quota,
+        asked: adkos_abi::Quota,
         moved: usize,
     ) -> Result<Quota, Error> {
         let free = call.user.stats().available / LAUNCH_SHARE;
@@ -150,10 +150,10 @@ impl<L: Locks> System<L> {
             .saturating_add(moved)
             .saturating_sub(2) as u64;
         let quota = Quota {
-            pages: if asked.pages == 0 {
+            pages: if asked.memory == 0 {
                 (remaining / LAUNCH_SHARE).min(free)
             } else {
-                asked.pages
+                asked.memory / PAGE_BYTES
             },
             handles: share(spare, asked.handles).max((moved as u64).saturating_add(1)),
             messages: share(caller.messages, asked.messages),
@@ -406,13 +406,19 @@ impl<L: Locks> System<L> {
     }
 
     pub(super) fn repay_message(&mut self, message: &Message) {
-        if let Some(sender) = message.sender {
-            let lent = Quota {
-                messages: 1,
-                handles: message.handles.len() as u64,
-                ..Quota::default()
-            };
-            self.repay(sender, lent);
+        let Some((id, serial)) = message.sender else {
+            return;
+        };
+        if let Some(sender) = self
+            .processes
+            .get_mut(id)
+            .filter(|process| process.serial == serial)
+        {
+            sender.messages = sender.messages.saturating_add(1);
+            sender.unread = sender.unread.saturating_sub(1);
+            sender
+                .handles
+                .with(|handles| handles.repay(message.handles.len()));
         }
     }
 }

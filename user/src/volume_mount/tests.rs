@@ -5,6 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use adkos_fs::v7::files::ROOT;
 use adkos_fs::v7::superblock::Superblock;
 use adkos_vault::header::{COPY, Header, State, Suite};
 
@@ -263,15 +264,18 @@ impl Users for Owner {
 
     fn only_read(&mut self, kept: bool) -> bool {
         self.person.asked_to_read.push(kept);
-        self.person.reads
+        self.person.reads || self.counter == 0
     }
 
     fn advance(&mut self, kept: bool) -> Option<u64> {
         self.kept.push(kept);
-        self.counter = self.counter.saturating_add(u64::from(!self.stuck));
+        let moves = self.counter != 0 && !self.stuck;
+        self.counter = self.counter.saturating_add(u64::from(moves));
         Some(self.counter)
     }
 }
+
+const DATE: u64 = 1_798_761_600_000_000_000;
 
 #[derive(Default)]
 struct Machine {
@@ -289,6 +293,10 @@ impl System for Machine {
             disk.0.borrow_mut().broken = 0..COPY_BLOCKS;
         }
         !self.no_entropy
+    }
+
+    fn date(&self) -> u64 {
+        DATE
     }
 
     fn say(&self, line: &[u8]) {
@@ -398,7 +406,7 @@ fn without_a_tpm_the_counter_is_neither_checked_nor_moved() {
     let (disk, _) = used(2);
     let mut users = owner(0);
     assert_eq!(boot(&disk, &mut users), Ok(6));
-    assert_eq!(users.kept, []);
+    assert_eq!(users.kept, [false]);
 }
 
 #[test]
@@ -640,6 +648,13 @@ fn a_disk_that_does_not_open_says_why() {
 }
 
 #[test]
+fn a_new_volume_has_the_date_it_was_made() {
+    let machine = Machine::default();
+    let mut files = open(Ram::new(), &Held::Scratch, &mut owner(4), &machine).unwrap();
+    assert_eq!(files.open(ROOT).unwrap().created, DATE);
+}
+
+#[test]
 fn a_setup_whose_headers_the_disk_refuses_is_not_opened() {
     let begun = Ram::new();
     begun.0.borrow_mut().broken = COPY_BLOCKS..2 * COPY_BLOCKS;
@@ -807,19 +822,26 @@ fn a_header_the_disk_refuses_is_said_not_to_be_stored() {
 }
 
 #[test]
-fn a_new_header_whose_generation_cannot_be_recorded_still_opens_without_a_tpm() {
+fn without_a_tpm_a_volume_that_takes_no_writes_is_only_read_unasked() {
     let (disk, users) = used(1);
     use_a_later_feature(&disk);
+    let mut alone = owner(0);
+    alone.header = Some((1, changed()));
     let machine = Machine::default();
-    let mut files = open(disk.clone(), &held(&disk), &mut owner(0), &machine).unwrap();
-    assert_eq!(replace_header(&mut files, 1, &changed(), &machine), Ok(()));
-    drop(files);
-    let machine = Machine::default();
-    let mut files = open(disk.clone(), &held(&disk), &mut owner(0), &machine).unwrap();
+    let mut files = open(disk.clone(), &held(&disk), &mut alone, &machine).unwrap();
+    assert!(files.is_only_read());
     assert_eq!(superblock(&mut files).epoch, users.counter);
-    assert_eq!(*machine.said.borrow(), [READ_ONLY]);
+    assert_eq!(machine.said.borrow()[1..], [READ_ONLY, SERVED_TO_READ]);
+    assert_eq!(alone.person.asked_to_read, [false], "the header is stored");
+    assert!(disk.holds(&changed()));
+
     disk.0.borrow_mut().broken = 0..BLOCKS;
-    assert_eq!(boot(&disk, &mut owner(0)), Ok(users.counter));
+    let mut files = open(disk.clone(), &held(&disk), &mut alone, &machine).unwrap();
+    assert!(files.is_only_read());
+    assert_eq!(alone.person.asked_to_read, [false, true]);
+    assert_eq!(alone.kept, [], "it moves no counter");
+    let refused = replace_header(&mut files, 1, &changed(), &machine);
+    assert_eq!(refused, Err(NotReplaced::Device));
 }
 
 #[test]
@@ -940,12 +962,12 @@ fn a_disk_that_refuses_writes_is_only_read_once_the_person_agrees() {
     let counter = users.counter;
     disk.0.borrow_mut().broken = 0..BLOCKS;
     let before = disk.0.borrow().blocks.clone();
-    assert_eq!(boot(&disk, &mut users), Err(RECORD_EPOCH));
+    assert_eq!(boot(&disk, &mut users), Err(NOT_WRITTEN));
     users.person.reads = true;
     let machine = Machine::default();
     let mut files = open(disk.clone(), &held(&disk), &mut users, &machine).unwrap();
     assert_eq!(content(&mut files), b"kept");
-    assert_eq!(*machine.said.borrow(), [RECORD_EPOCH, SERVED_TO_READ]);
+    assert_eq!(*machine.said.borrow(), [NOT_WRITTEN, SERVED_TO_READ]);
     assert_eq!(users.person.asked_to_read, [false; 2]);
     assert_eq!((users.counter, users.kept.len()), (counter, 2));
 

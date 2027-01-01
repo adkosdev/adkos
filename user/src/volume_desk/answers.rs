@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use adkos_vault::account::NO_MEMORY;
 use adkos_wire::{Handle, Header, Wire};
 
-use super::{Failure, NO_STORAGE, Storage};
+use super::{Failure, LEVEL, NO_STORAGE, Storage};
 use crate::{client, volume};
 
 /// Answers the `request` of `files` for a new volume with `response` and its
@@ -129,7 +129,7 @@ pub(super) fn refuse(files: &impl Storage, request: &Header) {
         clippy::let_underscore_must_use,
         reason = "`files` misses a refusal only once it stopped, or stopped draining its channel"
     )]
-    let _ = client::answer::<u32>(files, request, Err(refused), volume::SINCE);
+    let _ = client::answer::<u32>(files, request, Err(refused), LEVEL);
 }
 
 fn answer<'a, T: Wire<'a>>(
@@ -137,7 +137,7 @@ fn answer<'a, T: Wire<'a>>(
     request: &Header,
     response: &T,
 ) -> Result<(), Failure> {
-    client::answer(files, request, Ok(response), volume::SINCE).map_err(|_| NO_STORAGE)
+    client::answer(files, request, Ok(response), LEVEL).map_err(|_| NO_STORAGE)
 }
 
 /// The memory that lends `header` for the answer to `request`, which is

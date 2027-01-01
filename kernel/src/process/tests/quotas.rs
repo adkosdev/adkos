@@ -5,22 +5,27 @@
 
 use super::*;
 use crate::process::launch::MOST_SMALL_TABLES;
-use adkos_abi::{LARGE_DMA, MAX_DMA, map};
+use adkos_abi::LARGE_DMA;
 
 #[test]
 fn allocations_over_the_largest_are_refused_whatever_the_free_memory() {
     let (mut system, mut user) = connected();
     user.free_kib = Some(u64::MAX);
-    for pages in [
-        MAX_ALLOCATION_PAGES + 1,
-        MAX_ALLOCATION_PAGES * 10,
+    for bytes in [
+        1,
+        PAGE - 1,
+        PAGE + 1,
+        MAX_ALLOCATION - 1,
+        MAX_ALLOCATION + 1,
+        MAX_ALLOCATION + PAGE,
+        MAX_ALLOCATION * 10,
         u64::from(u32::MAX),
         u64::MAX,
     ] {
         assert_eq!(
-            call(&mut system, &mut user, A, call::ALLOCATE, [pages, 0, 0, 0]),
+            call(&mut system, &mut user, A, call::ALLOCATE, [bytes, 0, 0, 0]),
             Error::BadAddress.code(),
-            "{pages}"
+            "{bytes}"
         );
     }
     assert_eq!(system.processes[A].used, 0);
@@ -30,7 +35,7 @@ fn allocations_over_the_largest_are_refused_whatever_the_free_memory() {
             &mut user,
             B,
             call::ALLOCATE,
-            [MAX_ALLOCATION_PAGES, 0, 0, 0]
+            [MAX_ALLOCATION, 0, 0, 0]
         ),
         0x9000_0000
     );
@@ -40,7 +45,7 @@ fn allocations_over_the_largest_are_refused_whatever_the_free_memory() {
             &mut user,
             A,
             call::ALLOCATE,
-            [MAX_ALLOCATION_PAGES, 0, 0, 0]
+            [MAX_ALLOCATION, 0, 0, 0]
         ),
         0x9000_0000
     );
@@ -50,16 +55,21 @@ fn allocations_over_the_largest_are_refused_whatever_the_free_memory() {
 fn shared_memory_over_the_largest_is_refused_whatever_the_free_memory() {
     let (mut system, mut user) = connected();
     user.free_kib = Some(u64::MAX);
-    for pages in [
-        MAX_SHARED_PAGES + 1,
-        MAX_SHARED_PAGES * 10,
+    for bytes in [
+        1,
+        PAGE - 1,
+        PAGE + 1,
+        MAX_SHARED - 1,
+        MAX_SHARED + 1,
+        MAX_SHARED + PAGE,
+        MAX_SHARED * 10,
         u64::from(u32::MAX),
         u64::MAX,
     ] {
         assert_eq!(
-            call(&mut system, &mut user, A, call::SHARE, [pages, 0, 0, 0]),
+            call(&mut system, &mut user, A, call::SHARE, [bytes, 0, 0, 0]),
             Error::BadAddress.code(),
-            "{pages}"
+            "{bytes}"
         );
     }
     assert_eq!(system.processes[A].used, 0);
@@ -68,7 +78,7 @@ fn shared_memory_over_the_largest_is_refused_whatever_the_free_memory() {
         &mut user,
         B,
         call::SHARE,
-        [MAX_SHARED_PAGES, 0, 0, 0]
+        [MAX_SHARED, 0, 0, 0]
     )));
 }
 
@@ -76,71 +86,30 @@ fn shared_memory_over_the_largest_is_refused_whatever_the_free_memory() {
 fn dma_buffers_over_the_largest_are_refused() {
     let (mut system, mut user) = system();
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
-    for pages in [
-        MAX_DMA_PAGES + 1,
-        LARGE_DMA_PAGES - 1,
-        LARGE_DMA_PAGES + 1,
-        MAX_DMA_PAGES * 10,
+    for bytes in [
+        MAX_DMA + 1,
+        LARGE_DMA - 1,
+        LARGE_DMA + 1,
+        MAX_DMA * 10,
         u64::from(u32::MAX),
         u64::MAX,
     ] {
-        assert_eq!(
-            call(
-                &mut system,
-                &mut user,
-                A,
-                call::MAP,
-                [dma, pages, 0x2000, 0]
-            ),
-            Error::BadAddress.code(),
-            "{pages}"
-        );
+        let answer = map_within(&mut system, &mut user, dma, &[32, bytes, 0, 0]);
+        assert_eq!(answer, Error::BadCall.code(), "{bytes}");
     }
     assert_eq!(system.processes[A].used, 0);
-    assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::MAP,
-            [dma, MAX_DMA_PAGES, 0x2000, 0]
-        ),
-        0x7000_0000
-    );
-    let before = system.processes[A].used;
-    let large = [dma, LARGE_DMA_PAGES, 0x2000, 0];
-    assert_eq!(
-        call(&mut system, &mut user, A, call::MAP, large),
-        0x7000_0000
-    );
-    assert_eq!(system.processes[A].used, before + LARGE_DMA_PAGES);
-}
-
-/// Maps DMA memory for the driver `A` as `words` ask, and returns the answer.
-fn map_within(system: &mut System, user: &mut User, dma: u64, words: &[u64]) -> u64 {
-    user.memory.insert(
-        0x5000,
-        words.iter().flat_map(|word| word.to_le_bytes()).collect(),
-    );
-    let arguments = [dma, 0x5000, 0x2000, map::DMA_WITHIN];
-    call(system, user, A, call::MAP, arguments)
 }
 
 #[test]
 fn dma_options_size_a_buffer_in_bytes_and_charge_whole_pages() {
     let (mut system, mut user) = system();
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
-    for (bytes, pages) in [
-        (1, 1),
-        (PAGE_BYTES + 1, 2),
-        (MAX_DMA, MAX_DMA_PAGES),
-        (LARGE_DMA, LARGE_DMA_PAGES),
-    ] {
+    for (bytes, pages) in [(1, 1), (PAGE + 1, 2), (MAX_DMA, 16), (LARGE_DMA, 512)] {
         let before = system.processes[A].used;
         let answer = map_within(&mut system, &mut user, dma, &[32, bytes, 0, 0]);
         assert_eq!(answer, 0x7000_0000, "{bytes}");
         assert_eq!(system.processes[A].used, before + pages, "{bytes}");
-        assert_eq!(words::<1>(&user, 0x2000), [pages * PAGE_BYTES]);
+        assert_eq!(words::<1>(&user, 0x2000), [pages * PAGE]);
     }
 }
 
@@ -187,11 +156,8 @@ fn a_dma_buffer_whose_last_byte_a_device_cannot_reach_is_refused_and_charges_not
         assert_eq!(answer, Error::NoMemory.code(), "{bits} bits");
     }
     assert_eq!((system.processes[A].used, user.held), (0, 0));
-    for kind in [map::ANY, map::DMA] {
-        let mapped = call(&mut system, &mut user, A, call::MAP, [dma, 1, 0x2000, kind]);
-        assert_eq!(mapped, 0x7000_0000, "kind {kind}");
-        assert_eq!(user.last, u64::MAX, "kind {kind}");
-    }
+    let answer = map_dma(&mut system, &mut user, dma, 1);
+    assert_eq!((answer, user.last), (0x7000_0000, u64::MAX));
     for bits in [13, 32, 63, 64] {
         let answer = map_within(&mut system, &mut user, dma, &[32, 1, bits, 0]);
         assert_eq!(answer, 0x7000_0000, "{bits} bits");
@@ -210,7 +176,7 @@ fn map_many(system: &mut System, user: &mut User, memory: u64, attempts: usize) 
 #[test]
 fn ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room() {
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let mapped = map_many(&mut system, &mut user, memory, MAX_MAPPINGS * 10);
     assert_eq!(mapped.len(), MAX_MAPPINGS);
     assert_eq!(system.processes[A].mapped.len(), MAX_MAPPINGS);
@@ -228,7 +194,7 @@ fn ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room() {
 #[ignore = "long: a million calls; run in release with `--ignored`"]
 fn extreme_a_million_mappings_never_pass_the_limit() {
     let (mut system, mut user) = system();
-    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let mapped = map_many(&mut system, &mut user, memory, 1_000_000);
     assert_eq!(mapped.len(), MAX_MAPPINGS);
     for address in mapped {
@@ -250,15 +216,14 @@ fn the_free_memory_reserve_holds_against_every_charge_ten_times_over() {
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
     user.free_kib = Some((RESERVE_PAGES + 1) * 4);
     assert_eq!(
-        call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]),
+        call(&mut system, &mut user, A, call::ALLOCATE, [PAGE, 0, 0, 0]),
         0x9000_0000
     );
     let charged = system.processes[A].used;
-    for pages in [2, 10, MAX_ALLOCATION_PAGES].repeat(10) {
+    for pages in [2, 10, MAX_ALLOCATION / PAGE].repeat(10) {
         for (number, arguments) in [
-            (call::ALLOCATE, [pages, 0, 0, 0]),
-            (call::SHARE, [pages.min(MAX_SHARED_PAGES), 0, 0, 0]),
-            (call::MAP, [dma, pages.min(MAX_DMA_PAGES), 0x2000, 0]),
+            (call::ALLOCATE, [pages * PAGE, 0, 0, 0]),
+            (call::SHARE, [(pages * PAGE).min(MAX_SHARED), 0, 0, 0]),
         ] {
             assert_eq!(
                 call(&mut system, &mut user, A, number, arguments),
@@ -266,9 +231,11 @@ fn the_free_memory_reserve_holds_against_every_charge_ten_times_over() {
                 "{number} {pages}"
             );
         }
+        let refused = map_dma(&mut system, &mut user, dma, pages.min(MAX_DMA / PAGE));
+        assert_eq!(refused, Error::NoMemory.code(), "{pages}");
     }
     assert_eq!(system.processes[A].used, charged);
-    user.free_kib = Some((RESERVE_PAGES + MAX_ALLOCATION_PAGES) * 4);
+    user.free_kib = Some((RESERVE_PAGES + MAX_ALLOCATION / PAGE) * 4);
     for id in [A, B] {
         assert_eq!(
             call(
@@ -276,7 +243,7 @@ fn the_free_memory_reserve_holds_against_every_charge_ten_times_over() {
                 &mut user,
                 id,
                 call::ALLOCATE,
-                [MAX_ALLOCATION_PAGES, 0, 0, 0]
+                [MAX_ALLOCATION, 0, 0, 0]
             ),
             0x9000_0000
         );
@@ -290,14 +257,14 @@ fn extreme_a_million_requests_at_the_reserve_take_nothing() {
     user.free_kib = Some(RESERVE_PAGES * 4);
     for _ in 0..1_000_000 {
         assert_eq!(
-            call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]),
+            call(&mut system, &mut user, A, call::ALLOCATE, [PAGE, 0, 0, 0]),
             Error::NoMemory.code()
         );
     }
     assert_eq!(system.processes[A].used, 0);
     user.free_kib = Some(u64::MAX);
     assert_eq!(
-        call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]),
+        call(&mut system, &mut user, A, call::ALLOCATE, [PAGE, 0, 0, 0]),
         0x9000_0000
     );
 }
@@ -310,7 +277,7 @@ fn an_absurd_quota_saturates_its_kernel_cost() {
         messages: u64::MAX,
         programs: u64::MAX,
     };
-    assert_eq!(kernel_pages(absurd), u64::MAX.div_ceil(PAGE_BYTES));
+    assert_eq!(kernel_pages(absurd), u64::MAX.div_ceil(PAGE));
     let (mut system, _) = system();
     assert!(system.create(B, absurd));
     assert_eq!(system.processes[B].messages, u64::MAX);
@@ -323,7 +290,7 @@ fn a_program_at_its_table_share_is_refused_and_the_others_are_not() {
     let share = LEAST_TABLES + 10;
     system.limit_tables(A, share);
     let allocate = |system: &mut System, user: &mut User, id| {
-        call(system, user, id, call::ALLOCATE, [1, 0, 0, 0])
+        call(system, user, id, call::ALLOCATE, [PAGE, 0, 0, 0])
     };
     user.tables = share - tables_for(1);
     assert_eq!(allocate(&mut system, &mut user, A), 0x9000_0000);
@@ -379,9 +346,9 @@ fn a_small_program_is_lent_more_than_its_part_of_the_tables() {
         (400, 100),
         (1024, MOST_SMALL_TABLES),
         (1_000_000, MOST_SMALL_TABLES),
-        (u64::MAX - 1, 512),
+        (u64::MAX / PAGE, 512),
     ] {
-        let (mut system, mut user, launcher) = parent_with(512, u64::MAX - 1);
+        let (mut system, mut user, launcher) = parent_with(512, u64::MAX / PAGE);
         assert!(launched(&mut system, &mut user, launcher, pages));
         let lent = system.processes[FIRST_LAUNCHED].table_budget;
         assert_eq!(lent, tables, "{pages}");
@@ -444,4 +411,22 @@ fn a_launch_needs_the_least_tables_whatever_the_share() {
 
 fn is_handle(result: u64) -> bool {
     result < 1 << 32
+}
+
+#[test]
+fn a_launch_whose_memory_is_not_whole_pages_is_refused_and_lends_nothing() {
+    let (mut system, mut user, launcher) = launcher();
+    for memory in [1, PAGE - 1, PAGE + 1, u64::MAX] {
+        let options = Launch {
+            quota: adkos_abi::Quota {
+                memory,
+                ..adkos_abi::Quota::default()
+            },
+            ..Launch::default()
+        };
+        let refused = launch_with(&mut system, &mut user, launcher, options);
+        assert_eq!(refused, Error::BadCall.code(), "{memory}");
+    }
+    assert!(!system.processes.contains_key(FIRST_LAUNCHED));
+    assert_eq!(system.processes[A].lent, 0);
 }

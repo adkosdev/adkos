@@ -5,9 +5,11 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_console::STOP;
+use adkos_hid::{Press, Scancodes, Typed};
 use adkos_user::keyboard_controller::{self, Controller, READY};
-use adkos_user::{Error, FOREVER, deadline, input, port_in, port_out, release, sleep, wait_any};
+use adkos_user::{
+    Error, FOREVER, deadline, input, keys, port_in, port_out, release, sleep, wait_any,
+};
 
 adkos_user::entry!(main);
 
@@ -21,29 +23,6 @@ const OUTPUT: u64 = 5;
 const DATA: u64 = 0;
 const LINE_STATUS: u64 = 5;
 const AUXILIARY: u8 = 1 << 5;
-const RELEASED: u8 = 1 << 7;
-const ROWS: [(u8, &[u8], &[u8]); 5] = [
-    (0x02, b"1234567890-=\x08", b"!@#$%^&*()_+\x08"),
-    (0x10, b"qwertyuiop[]", b"QWERTYUIOP{}"),
-    (0x1e, b"asdfghjkl;'`", b"ASDFGHJKL:\"~"),
-    (0x2b, b"\\zxcvbnm,./", b"|ZXCVBNM<>?"),
-    (0x39, b" ", b" "),
-];
-const ENTER: u8 = 0x1c;
-const SHIFTS: [u8; 2] = [0x2a, 0x36];
-const CONTROL: u8 = 0x1d;
-const C: u8 = 0x2e;
-const EXTENDED: u8 = 0xe0;
-const EDITING: [(u8, &[u8]); 8] = [
-    (ENTER, b"\n"),
-    (0x48, b"\x1b[A"),
-    (0x50, b"\x1b[B"),
-    (0x4d, b"\x1b[C"),
-    (0x4b, b"\x1b[D"),
-    (0x47, b"\x1b[H"),
-    (0x4f, b"\x1b[F"),
-    (0x53, b"\x1b[3~"),
-];
 const PAUSE: u64 = 10;
 const LINES: [u64; 2] = [6, 7];
 
@@ -81,34 +60,7 @@ fn waiting() -> bool {
     !ready(KEYBOARD_STATUS, 0) && !ready(SERIAL, LINE_STATUS)
 }
 
-/// The keyboard's state between scancodes: shift, left or right Ctrl held,
-/// and an extended prefix waiting for its code.
-#[derive(Default)]
-struct Keyboard {
-    shifted: bool,
-    controls: [bool; 2],
-    extended: bool,
-}
-
-/// The bytes a key sends, as a serial terminal would send them: the arrows,
-/// home, end and delete of the extended scancodes as VT sequences.
-fn translate(scancode: u8, shifted: bool, extended: bool) -> Option<&'static [u8]> {
-    if extended {
-        return EDITING
-            .iter()
-            .find(|&&(code, _)| code == scancode)
-            .map(|&(_, bytes)| bytes);
-    }
-    if scancode == ENTER {
-        return Some(b"\n");
-    }
-    ROWS.iter().find_map(|&(first, plain, shift)| {
-        let index = usize::from(scancode.checked_sub(first)?);
-        if shifted { shift } else { plain }.get(index..=index)
-    })
-}
-
-fn keyboard(state: &mut Keyboard) -> Option<&'static [u8]> {
+fn keyboard(state: &mut Scancodes) -> Option<Press> {
     let status = port_in(KEYBOARD_STATUS, 0).ok()?;
     if status & READY == 0 {
         return None;
@@ -117,28 +69,7 @@ fn keyboard(state: &mut Keyboard) -> Option<&'static [u8]> {
     if status & AUXILIARY != 0 {
         return None;
     }
-    if scancode == EXTENDED {
-        state.extended = true;
-        return None;
-    }
-    let extended = core::mem::take(&mut state.extended);
-    let released = scancode & RELEASED != 0;
-    if !extended && SHIFTS.contains(&(scancode & !RELEASED)) {
-        state.shifted = !released;
-        return None;
-    }
-    if scancode & !RELEASED == CONTROL {
-        let [left, right] = &mut state.controls;
-        *(if extended { right } else { left }) = !released;
-        return None;
-    }
-    if released {
-        return None;
-    }
-    if state.controls != [false; 2] {
-        return (scancode == C && !extended).then_some(&[STOP]);
-    }
-    translate(scancode, state.shifted, extended)
+    state.press(scancode)
 }
 
 fn serial() -> Option<u8> {
@@ -165,15 +96,15 @@ fn main(argument: u64) -> u64 {
                 .into_iter()
                 .filter(|&has| has)
                 .count();
-    let mut state = Keyboard::default();
+    let mut state = Scancodes::default();
     loop {
-        let typed = keyboard(&mut state).unwrap_or_default();
-        let received = serial();
-        let keys = typed.iter().copied().chain(received);
+        let typed = keyboard(&mut state).map(Typed::Press);
+        let received = serial().map(Typed::Byte);
+        let keys = typed.into_iter().chain(received);
         let mut idle = true;
         for key in keys {
             idle = false;
-            if input::send(OUTPUT, key).is_err() {
+            if input::send(OUTPUT, keys::event(key)).is_err() {
                 return 1;
             }
         }

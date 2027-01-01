@@ -6,9 +6,12 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_report::Spread;
+
+use crate::Platform;
 
 /// How many values of each figure a stage keeps: the first ones after the
 /// last [`LockTimes::take`]; later ones are only counted.
@@ -150,6 +153,15 @@ impl LockCycles {
     }
 }
 
+/// Logs the lock cycles of the calls made during `stage`, when the platform
+/// times them.
+pub(crate) fn log(platform: &mut impl Platform, stage: &str) -> fmt::Result {
+    match platform.take_lock_cycles() {
+        Some(cycles) => writeln!(platform, "{}", cycles.line(stage)),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +190,31 @@ mod tests {
             (1, 2)
         );
         assert_eq!(times.take(), LockCycles::default());
+    }
+
+    #[test]
+    fn a_line_with_the_largest_numbers_is_written_whole() {
+        let most = u64::MAX;
+        let spread = Some(Spread {
+            min: most,
+            mean: most,
+            p90: most,
+            max: most,
+            p99: most,
+            near: 10,
+            repetitions: 10,
+            slow_per_mille: 1000,
+        });
+        let cycles = LockCycles {
+            calls: most,
+            wait: spread,
+            hold: spread,
+            allocations: spread,
+            wake_here: spread,
+            wake_elsewhere: spread,
+        };
+        let line = cycles.line("user-mode");
+        assert!(line.len() < crate::MAX_LINE, "{line}");
     }
 
     #[test]

@@ -7,8 +7,7 @@
 //! alone. Closing it locks the account; those methods are refused on the
 //! shell's channel, and the others on a session.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
@@ -25,8 +24,21 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 8;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
 /// The most handles a message of this protocol brings, for `call::ADMIT`.
 pub const MESSAGE_HANDLES: usize = 1;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
+
+mod types;
+
+pub use types::*;
 
 pub const MAX_NAME: usize = 32;
 
@@ -42,204 +54,8 @@ pub const CODE_GROUP: usize = 9;
 
 pub const MAX_ITEM: usize = 256;
 
-/// What the encrypted disk needs before the shell starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Disk {
-    /// The encrypted disk is open.
-    #[default]
-    Open,
-    /// A new disk waits for `setup`.
-    New,
-    /// The disk waits for `start`.
-    Locked,
-    /// The disk could not be set up or opened, and stays closed.
-    Failed,
-    /// `start` opened the disk, but it is out of step with the boot
-    /// counter: an older copy, or one that lost what it wrote. It waits
-    /// for the recovery code to go on with it as it is, in `start`, or
-    /// in `reseal` when that made a server's secret it has yet to answer.
-    OutOfStep,
-    /// `start` or `reseal` opened the disk, but it takes no writes, so it
-    /// cannot record the boot counter, or it refused the header with its
-    /// new seal. It waits for the recovery code, as
-    /// one `out_of_step` does, to be read only, its accounts too.
-    OnlyRead,
-}
-
-impl Disk {
-    /// The value on the wire.
-    #[must_use]
-    pub const fn value(self) -> u8 {
-        match self {
-            Self::Open => 1,
-            Self::New => 2,
-            Self::Locked => 3,
-            Self::Failed => 4,
-            Self::OutOfStep => 5,
-            Self::OnlyRead => 6,
-        }
-    }
-
-    /// The member with this value, at any level.
-    #[must_use]
-    pub const fn from_value(value: u8) -> Option<Self> {
-        match value {
-            1 => Some(Self::Open),
-            2 => Some(Self::New),
-            3 => Some(Self::Locked),
-            4 => Some(Self::Failed),
-            5 => Some(Self::OutOfStep),
-            6 => Some(Self::OnlyRead),
-            _ => None,
-        }
-    }
-}
-
-impl wire::Wire<'_> for Disk {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.value(), encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
-        Ok(value)
-    }
-}
-
-/// Why a request failed; the shell prints each as a short reason.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Failure {
-    #[default]
-    BadRequest,
-    BadName,
-    Exists,
-    NotFound,
-    Locked,
-    WrongPassword,
-    TooManyAttempts,
-    TooManyUnlocked,
-    TooLarge,
-    PastTheEnd,
-    Tampered,
-    Storage,
-    StorageFull,
-    StorageDevice,
-    StorageCorrupt,
-    NoStorage,
-    Unavailable,
-    /// A new password needs eight characters, with a digit when it has
-    /// under fourteen, and may not be a common one.
-    WeakPassword,
-    /// The TPM no longer releases the disk's secret: only the recovery
-    /// code opens it.
-    TpmChanged,
-    /// The TPM changed, a new TPM or a new measured boot, or lost the
-    /// boot counter: the disk recovery code seals the disk to it again
-    /// with `reseal`.
-    Reseal,
-    /// The boot has options, which keep the TPM's secret: remove them, or
-    /// open the disk with its recovery code.
-    BootOptions,
-    /// The account waits for its first unlock: the code typed was right,
-    /// and `claim` with it and a new password unlocks the account.
-    FirstUnlock,
-    /// The disk is out of step with the boot counter (see `Disk`).
-    OutOfStep,
-    /// `confirm` got something else than the end of the recovery code.
-    WrongCode,
-    /// The recovery code opened the disk on this boot, so the TPM keeps the
-    /// secret that the accounts and a new disk password need.
-    OpenedByCode,
-    /// The disk can only be read on this boot (see `Disk`).
-    OnlyRead,
-    /// Without a TPM a disk password needs fourteen characters, since a copy
-    /// of the disk is all that a search for it takes.
-    ShortWithoutTpm,
-}
-
-impl Failure {
-    /// The value on the wire.
-    #[must_use]
-    pub const fn value(self) -> u32 {
-        match self {
-            Self::BadRequest => 1,
-            Self::BadName => 2,
-            Self::Exists => 3,
-            Self::NotFound => 4,
-            Self::Locked => 5,
-            Self::WrongPassword => 6,
-            Self::TooManyAttempts => 7,
-            Self::TooManyUnlocked => 8,
-            Self::TooLarge => 9,
-            Self::PastTheEnd => 10,
-            Self::Tampered => 11,
-            Self::Storage => 12,
-            Self::StorageFull => 13,
-            Self::StorageDevice => 14,
-            Self::StorageCorrupt => 15,
-            Self::NoStorage => 16,
-            Self::Unavailable => 17,
-            Self::WeakPassword => 18,
-            Self::TpmChanged => 19,
-            Self::Reseal => 21,
-            Self::BootOptions => 22,
-            Self::FirstUnlock => 23,
-            Self::OutOfStep => 24,
-            Self::WrongCode => 25,
-            Self::OpenedByCode => 26,
-            Self::OnlyRead => 27,
-            Self::ShortWithoutTpm => 28,
-        }
-    }
-
-    /// The member with this value, at any level.
-    #[must_use]
-    pub const fn from_value(value: u32) -> Option<Self> {
-        match value {
-            1 => Some(Self::BadRequest),
-            2 => Some(Self::BadName),
-            3 => Some(Self::Exists),
-            4 => Some(Self::NotFound),
-            5 => Some(Self::Locked),
-            6 => Some(Self::WrongPassword),
-            7 => Some(Self::TooManyAttempts),
-            8 => Some(Self::TooManyUnlocked),
-            9 => Some(Self::TooLarge),
-            10 => Some(Self::PastTheEnd),
-            11 => Some(Self::Tampered),
-            12 => Some(Self::Storage),
-            13 => Some(Self::StorageFull),
-            14 => Some(Self::StorageDevice),
-            15 => Some(Self::StorageCorrupt),
-            16 => Some(Self::NoStorage),
-            17 => Some(Self::Unavailable),
-            18 => Some(Self::WeakPassword),
-            19 => Some(Self::TpmChanged),
-            21 => Some(Self::Reseal),
-            22 => Some(Self::BootOptions),
-            23 => Some(Self::FirstUnlock),
-            24 => Some(Self::OutOfStep),
-            25 => Some(Self::WrongCode),
-            26 => Some(Self::OpenedByCode),
-            27 => Some(Self::OnlyRead),
-            28 => Some(Self::ShortWithoutTpm),
-            _ => None,
-        }
-    }
-}
-
-impl wire::Wire<'_> for Failure {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.value(), encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
-        Ok(value)
-    }
-}
+/// The accounts of one answer to `list`.
+pub const MAX_LISTED: usize = 32;
 
 /// Creates an account that waits for its first unlock, with no password
 /// or key yet; answers the one-use code its user types at that unlock,
@@ -254,6 +70,8 @@ pub const CREATE: u32 = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct CreateRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub proof: wire::Text<'a, MAX_SECRET>,
 }
@@ -326,6 +144,8 @@ pub const UNLOCK: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct UnlockRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub password: wire::Text<'a, MAX_SECRET>,
 }
@@ -399,6 +219,8 @@ pub const GET: u32 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct GetRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub item: wire::Text<'a, MAX_NAME>,
 }
 
@@ -463,6 +285,8 @@ pub const SET: u32 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct SetRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub item: wire::Text<'a, MAX_NAME>,
     pub text: wire::Text<'a, MAX_ITEM>,
 }
@@ -535,6 +359,8 @@ pub const PASSWORD: u32 = 7;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct PasswordRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub old: wire::Text<'a, MAX_SECRET>,
     pub new: wire::Text<'a, MAX_SECRET>,
@@ -597,6 +423,8 @@ pub const REMOVE: u32 = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RemoveRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub proof: wire::Text<'a, MAX_SECRET>,
 }
@@ -647,6 +475,8 @@ pub const ERASE: u32 = 9;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct EraseRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub item: wire::Text<'a, MAX_NAME>,
 }
 
@@ -688,6 +518,8 @@ pub const KEEP: u32 = 10;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct KeepRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub item: wire::Text<'a, MAX_NAME>,
     pub text: wire::Text<'a, MAX_ITEM>,
 }
@@ -763,6 +595,8 @@ pub const RECOVER: u32 = 11;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RecoverRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub code: wire::Text<'a, MAX_CODE>,
     pub new: wire::Text<'a, MAX_SECRET>,
@@ -846,6 +680,8 @@ pub const WRITE: u32 = 12;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct WriteRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub item: wire::Text<'a, MAX_NAME>,
     pub offset: u64,
     pub text: wire::Text<'a, MAX_ITEM>,
@@ -920,7 +756,11 @@ impl wire::Wire<'_> for WriteResponse {
     }
 }
 
-/// The state of the encrypted disk.
+/// The state of the encrypted disk, and the `keyboard` its header records:
+/// the number of the layout that typed the disk's secret, or 0 when it
+/// records none or the disk is not `locked` or `open`. While it is `locked`
+/// nothing has proved the header, so this only chooses the layout to start
+/// with.
 ///
 /// Fails with [`Failure`].
 pub const DISK: u32 = 13;
@@ -937,6 +777,7 @@ wire::empty!(DiskRequest);
 #[non_exhaustive]
 pub struct DiskResponse {
     pub state: Disk,
+    pub keyboard: u16,
 }
 
 impl DiskResponse {
@@ -946,17 +787,26 @@ impl DiskResponse {
         self.state = state;
         self
     }
+
+    /// Sets `keyboard`.
+    #[must_use]
+    pub const fn with_keyboard(mut self, keyboard: u16) -> Self {
+        self.keyboard = keyboard;
+        self
+    }
 }
 
 impl wire::Wire<'_> for DiskResponse {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.state, encoder)?;
+        wire::Wire::encode(&self.keyboard, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
             state: wire::Wire::decode(decoder)?,
+            keyboard: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -966,7 +816,9 @@ impl wire::Wire<'_> for DiskResponse {
 /// server: `users` makes the disk secret. Answers the disk's recovery code
 /// and the server's secret (empty with a name), each shown once. The disk
 /// is not written until `confirm`, so a power loss before that leaves it
-/// `new`.
+/// `new`. The header records `keyboard`, the layout that typed the
+/// password, for the next boot to start with; 0 leaves what it records, as
+/// in the other methods that take one.
 ///
 /// Fails with [`Failure`].
 pub const SETUP: u32 = 14;
@@ -975,8 +827,11 @@ pub const SETUP: u32 = 14;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct SetupRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub password: wire::Text<'a, MAX_SECRET>,
+    pub keyboard: u16,
 }
 
 impl<'a> SetupRequest<'a> {
@@ -993,12 +848,20 @@ impl<'a> SetupRequest<'a> {
         self.password = password;
         self
     }
+
+    /// Sets `keyboard`.
+    #[must_use]
+    pub const fn with_keyboard(mut self, keyboard: u16) -> Self {
+        self.keyboard = keyboard;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for SetupRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.name, encoder)?;
         wire::Wire::encode(&self.password, encoder)?;
+        wire::Wire::encode(&self.keyboard, encoder)?;
         Ok(())
     }
 
@@ -1006,6 +869,7 @@ impl<'a> wire::Wire<'a> for SetupRequest<'a> {
         Ok(Self {
             name: wire::Wire::decode(decoder)?,
             password: wire::Wire::decode(decoder)?,
+            keyboard: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1051,7 +915,10 @@ impl<'a> wire::Wire<'a> for SetupResponse<'a> {
 
 /// Opens a locked disk with its password, a server's secret or the
 /// recovery code. One `out_of_step` or `only_read` takes only the recovery
-/// code.
+/// code. Answers whether the disk takes no writes on this boot, so that it is
+/// `only_read`. The header of a `locked` disk records `keyboard` when that
+/// changes it, unless a TPM did not release the disk's secret or a later
+/// release opened the disk.
 ///
 /// Fails with [`Failure`].
 pub const START: u32 = 15;
@@ -1061,6 +928,7 @@ pub const START: u32 = 15;
 #[non_exhaustive]
 pub struct StartRequest<'a> {
     pub secret: wire::Text<'a, MAX_SECRET>,
+    pub keyboard: u16,
 }
 
 impl<'a> StartRequest<'a> {
@@ -1070,17 +938,26 @@ impl<'a> StartRequest<'a> {
         self.secret = secret;
         self
     }
+
+    /// Sets `keyboard`.
+    #[must_use]
+    pub const fn with_keyboard(mut self, keyboard: u16) -> Self {
+        self.keyboard = keyboard;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for StartRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.secret, encoder)?;
+        wire::Wire::encode(&self.keyboard, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             secret: wire::Wire::decode(decoder)?,
+            keyboard: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1088,9 +965,31 @@ impl<'a> wire::Wire<'a> for StartRequest<'a> {
 /// The response to [`START`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct StartResponse;
+pub struct StartResponse {
+    pub only_read: bool,
+}
 
-wire::empty!(StartResponse);
+impl StartResponse {
+    /// Sets `only_read`.
+    #[must_use]
+    pub const fn with_only_read(mut self, only_read: bool) -> Self {
+        self.only_read = only_read;
+        self
+    }
+}
+
+impl wire::Wire<'_> for StartResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.only_read, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            only_read: wire::Wire::decode(decoder)?,
+        })
+    }
+}
 
 /// Opens a locked disk that `start` answered `reseal`, after a new
 /// loader, firmware or TPM, or a boot counter the TPM lost, with its
@@ -1099,7 +998,7 @@ wire::empty!(StartResponse);
 /// personal machine: it becomes the disk password. With an empty one, a
 /// server: `users` makes a new disk secret and answers it, shown once. A
 /// locked disk whose password was forgotten takes it too, on the boot its
-/// header records.
+/// header records. The header records `keyboard`.
 ///
 /// Fails with [`Failure`].
 pub const RESEAL: u32 = 16;
@@ -1110,6 +1009,7 @@ pub const RESEAL: u32 = 16;
 pub struct ResealRequest<'a> {
     pub code: wire::Text<'a, DISK_CODE>,
     pub password: wire::Text<'a, MAX_SECRET>,
+    pub keyboard: u16,
 }
 
 impl<'a> ResealRequest<'a> {
@@ -1126,12 +1026,20 @@ impl<'a> ResealRequest<'a> {
         self.password = password;
         self
     }
+
+    /// Sets `keyboard`.
+    #[must_use]
+    pub const fn with_keyboard(mut self, keyboard: u16) -> Self {
+        self.keyboard = keyboard;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ResealRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.code, encoder)?;
         wire::Wire::encode(&self.password, encoder)?;
+        wire::Wire::encode(&self.keyboard, encoder)?;
         Ok(())
     }
 
@@ -1139,6 +1047,7 @@ impl<'a> wire::Wire<'a> for ResealRequest<'a> {
         Ok(Self {
             code: wire::Wire::decode(decoder)?,
             password: wire::Wire::decode(decoder)?,
+            keyboard: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1184,6 +1093,8 @@ pub const CLAIM: u32 = 17;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ClaimRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub code: wire::Text<'a, MAX_CODE>,
     pub password: wire::Text<'a, MAX_SECRET>,
@@ -1280,6 +1191,8 @@ pub const RENEW_RECOVERY: u32 = 18;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RenewRecoveryRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub name: wire::Text<'a, MAX_NAME>,
     pub password: wire::Text<'a, MAX_SECRET>,
 }
@@ -1416,6 +1329,7 @@ impl<'a> wire::Wire<'a> for ConfirmResponse<'a> {
 /// nor an older copy of it, with the one before; if it fails to forget it,
 /// the console says so and the next boot tries again. No account's password
 /// changes. After a failure to store it, `unavailable` until the next boot.
+/// The header records `keyboard`.
 ///
 /// Fails with [`Failure`].
 pub const RENEW_DISK: u32 = 20;
@@ -1426,6 +1340,7 @@ pub const RENEW_DISK: u32 = 20;
 pub struct RenewDiskRequest<'a> {
     pub proof: wire::Text<'a, MAX_SECRET>,
     pub password: wire::Text<'a, MAX_SECRET>,
+    pub keyboard: u16,
 }
 
 impl<'a> RenewDiskRequest<'a> {
@@ -1442,12 +1357,20 @@ impl<'a> RenewDiskRequest<'a> {
         self.password = password;
         self
     }
+
+    /// Sets `keyboard`.
+    #[must_use]
+    pub const fn with_keyboard(mut self, keyboard: u16) -> Self {
+        self.keyboard = keyboard;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for RenewDiskRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.proof, encoder)?;
         wire::Wire::encode(&self.password, encoder)?;
+        wire::Wire::encode(&self.keyboard, encoder)?;
         Ok(())
     }
 
@@ -1455,6 +1378,7 @@ impl<'a> wire::Wire<'a> for RenewDiskRequest<'a> {
         Ok(Self {
             proof: wire::Wire::decode(decoder)?,
             password: wire::Wire::decode(decoder)?,
+            keyboard: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1586,6 +1510,148 @@ pub struct ConfirmDiskCodeResponse;
 
 wire::empty!(ConfirmDiskCodeResponse);
 
+/// The accounts whose names come after `after`, or from the first if it is
+/// empty, in the order of the bytes of their names, and whether more
+/// follow. It takes no proof: whoever is at the shell of an open disk learns
+/// the names and states of the accounts, and nothing else.
+///
+/// Fails with [`Failure`].
+pub const LIST: u32 = 23;
+
+/// The request of [`LIST`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ListRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
+    pub after: wire::Text<'a, MAX_NAME>,
+}
+
+impl<'a> ListRequest<'a> {
+    /// Sets `after`.
+    #[must_use]
+    pub const fn with_after(mut self, after: wire::Text<'a, MAX_NAME>) -> Self {
+        self.after = after;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for ListRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.after, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            after: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`LIST`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ListResponse<'a> {
+    pub accounts: wire::List<Account<'a>, MAX_LISTED>,
+    pub more: bool,
+}
+
+impl<'a> ListResponse<'a> {
+    /// Sets `accounts`.
+    #[must_use]
+    pub const fn with_accounts(mut self, accounts: wire::List<Account<'a>, MAX_LISTED>) -> Self {
+        self.accounts = accounts;
+        self
+    }
+
+    /// Sets `more`.
+    #[must_use]
+    pub const fn with_more(mut self, more: bool) -> Self {
+        self.more = more;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for ListResponse<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.accounts, encoder)?;
+        wire::Wire::encode(&self.more, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            accounts: wire::Wire::decode(decoder)?,
+            more: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// Has the time service tell from now on that it was `nanoseconds` since
+/// 1970-01-01 in UTC when the `boot` clock was at `at`, until the machine
+/// stops. `proof` is the disk password or the disk recovery code: only the
+/// machine's owner sets the time.
+///
+/// Fails with [`Failure`].
+pub const SET_TIME: u32 = 24;
+
+/// The request of [`SET_TIME`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct SetTimeRequest<'a> {
+    pub proof: wire::Text<'a, MAX_SECRET>,
+    pub nanoseconds: u64,
+    pub at: u64,
+}
+
+impl<'a> SetTimeRequest<'a> {
+    /// Sets `proof`.
+    #[must_use]
+    pub const fn with_proof(mut self, proof: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.proof = proof;
+        self
+    }
+
+    /// Sets `nanoseconds`.
+    #[must_use]
+    pub const fn with_nanoseconds(mut self, nanoseconds: u64) -> Self {
+        self.nanoseconds = nanoseconds;
+        self
+    }
+
+    /// Sets `at`.
+    #[must_use]
+    pub const fn with_at(mut self, at: u64) -> Self {
+        self.at = at;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for SetTimeRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.proof, encoder)?;
+        wire::Wire::encode(&self.nanoseconds, encoder)?;
+        wire::Wire::encode(&self.at, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            proof: wire::Wire::decode(decoder)?,
+            nanoseconds: wire::Wire::decode(decoder)?,
+            at: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`SET_TIME`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct SetTimeResponse;
+
+wire::empty!(SetTimeResponse);
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1610,6 +1676,8 @@ pub enum Request<'a> {
     RenewDisk(RenewDiskRequest<'a>),
     NewDiskCode(NewDiskCodeRequest<'a>),
     ConfirmDiskCode(ConfirmDiskCodeRequest<'a>),
+    List(ListRequest<'a>),
+    SetTime(SetTimeRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -1637,6 +1705,8 @@ impl<'a> Request<'a> {
             Self::RenewDisk(_) => RENEW_DISK,
             Self::NewDiskCode(_) => NEW_DISK_CODE,
             Self::ConfirmDiskCode(_) => CONFIRM_DISK_CODE,
+            Self::List(_) => LIST,
+            Self::SetTime(_) => SET_TIME,
         }
     }
 
@@ -1671,6 +1741,8 @@ impl<'a> Request<'a> {
             RENEW_DISK => wire::decode(body, handles, level).map(Self::RenewDisk),
             NEW_DISK_CODE => wire::decode(body, handles, level).map(Self::NewDiskCode),
             CONFIRM_DISK_CODE => wire::decode(body, handles, level).map(Self::ConfirmDiskCode),
+            LIST => wire::decode(body, handles, level).map(Self::List),
+            SET_TIME => wire::decode(body, handles, level).map(Self::SetTime),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1710,6 +1782,8 @@ impl<'a> Request<'a> {
             Self::RenewDisk(body) => wire::message(header, body, level, bytes, handles),
             Self::NewDiskCode(body) => wire::message(header, body, level, bytes, handles),
             Self::ConfirmDiskCode(body) => wire::message(header, body, level, bytes, handles),
+            Self::List(body) => wire::message(header, body, level, bytes, handles),
+            Self::SetTime(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1788,6 +1862,12 @@ pub fn reply_again(
         CONFIRM_DISK_CODE => wire::arbitrary::reply_again::<ConfirmDiskCodeResponse>(
             header, body, handles, level, bytes, sent,
         ),
+        LIST => {
+            wire::arbitrary::reply_again::<ListResponse>(header, body, handles, level, bytes, sent)
+        }
+        SET_TIME => wire::arbitrary::reply_again::<SetTimeResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -1814,6 +1894,12 @@ mod tests {
     #[test]
     fn every_value_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
+            round_trip!(State::FirstUnlock, level);
+            round_trip!(State::Locked, level);
+            round_trip!(State::Unlocked, level);
+            round_trip!(State::Broken, level);
+            round_trip!(State::Unread, level);
+            round_trip!(Account::default(), level);
             round_trip!(Disk::Open, level);
             round_trip!(Disk::New, level);
             round_trip!(Disk::Locked, level);
@@ -1847,6 +1933,13 @@ mod tests {
             round_trip!(Failure::OpenedByCode, level);
             round_trip!(Failure::OnlyRead, level);
             round_trip!(Failure::ShortWithoutTpm, level);
+            round_trip!(Failure::BadTime, level);
+        }
+    }
+
+    #[test]
+    fn every_message_round_trips_at_the_first_and_latest_level() {
+        for level in [SINCE, LATEST] {
             round_trip!(CreateRequest::default(), level);
             round_trip!(CreateResponse::default(), level);
             round_trip!(UnlockRequest::default(), level);
@@ -1872,7 +1965,7 @@ mod tests {
             round_trip!(SetupRequest::default(), level);
             round_trip!(SetupResponse::default(), level);
             round_trip!(StartRequest::default(), level);
-            round_trip!(StartResponse, level);
+            round_trip!(StartResponse::default(), level);
             round_trip!(ResealRequest::default(), level);
             round_trip!(ResealResponse::default(), level);
             round_trip!(ClaimRequest::default(), level);
@@ -1887,11 +1980,20 @@ mod tests {
             round_trip!(NewDiskCodeResponse::default(), level);
             round_trip!(ConfirmDiskCodeRequest::default(), level);
             round_trip!(ConfirmDiskCodeResponse, level);
+            round_trip!(ListRequest::default(), level);
+            round_trip!(ListResponse::default(), level);
+            round_trip!(SetTimeRequest::default(), level);
+            round_trip!(SetTimeResponse, level);
         }
     }
 
     #[test]
     fn what_a_level_lacks_is_refused_there() {
+        assert_eq!(State::from_value(0), None);
+        assert_eq!(
+            wire::decode::<State>(&0_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
         assert_eq!(Disk::from_value(0), None);
         assert_eq!(
             wire::decode::<Disk>(&0_u8.to_le_bytes(), &[], LATEST),
@@ -1927,6 +2029,8 @@ mod tests {
             Request::RenewDisk(RenewDiskRequest::default()),
             Request::NewDiskCode(NewDiskCodeRequest::default()),
             Request::ConfirmDiskCode(ConfirmDiskCodeRequest::default()),
+            Request::List(ListRequest::default()),
+            Request::SetTime(SetTimeRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1957,6 +2061,12 @@ mod tests {
 
     #[test]
     fn setters_build_values_0() {
+        assert_eq!(
+            Account::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_state(<State>::default()),
+            Account::default()
+        );
         assert_eq!(
             CreateRequest::default()
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
@@ -1991,14 +2101,14 @@ mod tests {
                 .with_text(<wire::Text<'_, MAX_ITEM>>::default()),
             SetRequest::default()
         );
-        assert_eq!(
-            SetResponse::default().with_sealed(<u32>::default()),
-            SetResponse::default()
-        );
     }
 
     #[test]
     fn setters_build_values_1() {
+        assert_eq!(
+            SetResponse::default().with_sealed(<u32>::default()),
+            SetResponse::default()
+        );
         assert_eq!(
             PasswordRequest::default()
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
@@ -2037,6 +2147,10 @@ mod tests {
             RecoverResponse::default().with_session(<wire::Handle<Endpoint>>::default()),
             RecoverResponse::default()
         );
+    }
+
+    #[test]
+    fn setters_build_values_2() {
         assert_eq!(
             WriteRequest::default()
                 .with_item(<wire::Text<'_, MAX_NAME>>::default())
@@ -2044,22 +2158,21 @@ mod tests {
                 .with_text(<wire::Text<'_, MAX_ITEM>>::default()),
             WriteRequest::default()
         );
-    }
-
-    #[test]
-    fn setters_build_values_2() {
         assert_eq!(
             WriteResponse::default().with_sealed(<u32>::default()),
             WriteResponse::default()
         );
         assert_eq!(
-            DiskResponse::default().with_state(<Disk>::default()),
+            DiskResponse::default()
+                .with_state(<Disk>::default())
+                .with_keyboard(<u16>::default()),
             DiskResponse::default()
         );
         assert_eq!(
             SetupRequest::default()
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
-                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_keyboard(<u16>::default()),
             SetupRequest::default()
         );
         assert_eq!(
@@ -2069,15 +2182,26 @@ mod tests {
             SetupResponse::default()
         );
         assert_eq!(
-            StartRequest::default().with_secret(<wire::Text<'_, MAX_SECRET>>::default()),
             StartRequest::default()
+                .with_secret(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_keyboard(<u16>::default()),
+            StartRequest::default()
+        );
+        assert_eq!(
+            StartResponse::default().with_only_read(<bool>::default()),
+            StartResponse::default()
         );
         assert_eq!(
             ResealRequest::default()
                 .with_code(<wire::Text<'_, DISK_CODE>>::default())
-                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_keyboard(<u16>::default()),
             ResealRequest::default()
         );
+    }
+
+    #[test]
+    fn setters_build_values_3() {
         assert_eq!(
             ResealResponse::default().with_secret(<wire::Text<'_, DISK_CODE>>::default()),
             ResealResponse::default()
@@ -2089,10 +2213,6 @@ mod tests {
                 .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
             ClaimRequest::default()
         );
-    }
-
-    #[test]
-    fn setters_build_values_3() {
         assert_eq!(
             ClaimResponse::default()
                 .with_recovery(<wire::Text<'_, MAX_CODE>>::default())
@@ -2120,9 +2240,14 @@ mod tests {
         assert_eq!(
             RenewDiskRequest::default()
                 .with_proof(<wire::Text<'_, MAX_SECRET>>::default())
-                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_keyboard(<u16>::default()),
             RenewDiskRequest::default()
         );
+    }
+
+    #[test]
+    fn setters_build_values_4() {
         assert_eq!(
             NewDiskCodeRequest::default().with_proof(<wire::Text<'_, MAX_SECRET>>::default()),
             NewDiskCodeRequest::default()
@@ -2131,15 +2256,28 @@ mod tests {
             NewDiskCodeResponse::default().with_recovery(<wire::Text<'_, DISK_CODE>>::default()),
             NewDiskCodeResponse::default()
         );
-    }
-
-    #[test]
-    fn setters_build_values_4() {
         assert_eq!(
             ConfirmDiskCodeRequest::default()
                 .with_proof(<wire::Text<'_, MAX_SECRET>>::default())
                 .with_end(<wire::Text<'_, CODE_GROUP>>::default()),
             ConfirmDiskCodeRequest::default()
+        );
+        assert_eq!(
+            ListRequest::default().with_after(<wire::Text<'_, MAX_NAME>>::default()),
+            ListRequest::default()
+        );
+        assert_eq!(
+            ListResponse::default()
+                .with_accounts(<wire::List<Account<'_>, MAX_LISTED>>::default())
+                .with_more(<bool>::default()),
+            ListResponse::default()
+        );
+        assert_eq!(
+            SetTimeRequest::default()
+                .with_proof(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_nanoseconds(<u64>::default())
+                .with_at(<u64>::default()),
+            SetTimeRequest::default()
         );
     }
 }
@@ -2230,5 +2368,11 @@ mod proofs {
     #[kani::unwind(34)]
     fn confirm_disk_code_response() {
         wire::decodes_back!(ConfirmDiskCodeResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn set_time_response() {
+        wire::decodes_back!(SetTimeResponse, 32);
     }
 }
