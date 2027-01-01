@@ -1772,7 +1772,7 @@ fn whole_or_refused(said: &[&str], index: usize) -> Result {
 }
 
 /// Neither the shell nor `files` was killed, and nothing faulted.
-fn lives_on(session: &Session) -> Result {
+pub fn lives_on(session: &Session) -> Result {
     for service in ["adkos: process 9 killed", "adkos: process 14 killed"] {
         session.reject(service)?;
     }

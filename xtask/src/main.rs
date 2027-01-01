@@ -13,6 +13,7 @@ mod age;
 mod attack_map;
 mod bad_network;
 mod bench;
+mod broken_slots;
 mod build;
 mod build_time;
 mod chaos;
@@ -132,17 +133,17 @@ commands:
              `--boots` says how many: CPUs, threads per core, memory, CPU
              model and whether a reset, a power cut, a second cut while the
              disk recovers, a stop, a slow disk, a disk taken out, one that
-             fills up, rotten bits or a failing sector or flush on it, the
-             network cable out, a network that loses, doubles and reorders
-             packets, the TPM lost or answering errors while the disk is
-             made, or drawn power cuts interrupt a first boot, or the
-             machine has less memory than the system is built for;
-             ends with `chaos seed=<n> scenarios=<n> failed=<n>
-             skipped=<n>`, and a failed boot prints the command that boots
-             its machine again; `--kept` boots instead every seed kept in
-             xtask/chaos-seeds/, one file per seed that once failed and
-             at least one per kind of machine, and
-             ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`;
+             fills up, rotten bits or a failing sector or flush on it,
+             rotten bits in the system it boots, the network cable out, a
+             network that loses, doubles and reorders packets, the TPM
+             lost or answering errors while the disk is made, or drawn
+             power cuts interrupt a first boot, or the machine has less
+             memory than the system is built for; ends with `chaos seed=<n>
+             scenarios=<n> failed=<n> skipped=<n>`, and a failed boot prints
+             the command that boots its machine again; `--kept` boots
+             instead every seed kept in xtask/chaos-seeds/, one file per
+             seed that once failed and at least one per kind of machine,
+             and ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`;
              `--shrink` looks for a plainer machine that fails as the
              seed's does, booting each `--boots` times, and prints its line
              for that folder
