@@ -17,6 +17,7 @@ use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::ek::Issuer;
 use crate::faults::{self, Fault};
 use crate::firmware_keys;
+use crate::interrupts;
 use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_console::BootLog;
@@ -1508,27 +1509,34 @@ fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
     session.type_serial("run fault 5\r")?;
     session.expect("process 9 says > run fault 5")?;
     finds_no_registers(&session, true)?;
-    stops_in_user_mode(&session)?;
+    let stopped_at = stops_in_user_mode(&session)?;
     session.monitor("nmi")?;
     session.monitor("cont")?;
-    session.expect("killed non-maskable-interrupt")?;
+    session
+        .expect("killed non-maskable-interrupt")
+        .map_err(|error| format!("{error}\nthe NMI was raised at:\n{stopped_at}"))?;
     session.type_serial("get sys mem free\r")?;
     session.expect("process 9 says > get sys mem free")?;
     session.reject("adkos: exception")
 }
 
-/// Leaves the machine stopped with the CPU in user mode. An NMI raised while it
-/// runs may land in the kernel instead, which then fails, as it should.
-fn stops_in_user_mode(session: &Session) -> Result {
+/// Leaves the machine stopped with the CPU in user mode and no interrupt on its
+/// way in. An NMI raised while it runs, or while KVM still has to deliver an
+/// interrupt that the CPU took, may land in the kernel instead, which then
+/// fails, as it should. Returns the registers and the interrupts of the CPU as
+/// it stopped, for the message of a failure.
+fn stops_in_user_mode(session: &Session) -> Result<String> {
     for _ in 0..ENTRY_LOOKS {
         session.monitor("stop")?;
-        if session.registers_of_first_cpu()?.in_user_mode() {
-            return Ok(());
+        let registers = session.registers_of_first_cpu()?;
+        let printed = session.monitor(interrupts::ASK)?;
+        if registers.in_user_mode() && !interrupts::being_served(&printed)? {
+            return Ok(format!("{registers}{printed}"));
         }
         session.monitor("cont")?;
         thread::sleep(Duration::from_millis(37));
     }
-    Err(format!("{ENTRY_LOOKS} looks never found the CPU in user mode").into())
+    Err(format!("{ENTRY_LOOKS} looks never found the CPU in user mode with no interrupt").into())
 }
 
 /// Looks at the entry stack until enough looks found the CPU in user mode or
@@ -3158,6 +3166,11 @@ const FILES_SAY: &str = "adkos: process 14 says files ";
 /// What `files` says when it had no memory to open the channel to a disk, instead
 /// of that the disk holds nothing.
 const FILES_LACK_MEMORY: &str = "adkos: process 14 says files failed at memory: NoMemory";
+/// What `files` says before it looks at the disks when the time service, which
+/// may lack memory too, did not answer.
+const FILES_WITHOUT_TIME: &str = "files was not told the time, so no date is right until it is";
+/// What `files` says when no disk it could look at holds a file system.
+const FILES_FOUND_NOTHING: &str = "files found no file system";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is [`LEAST_MEMORY_HEADROOM_MIB`]
@@ -3359,11 +3372,21 @@ fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     }
     session.sees(&format!("{SHELL_SAYS}shell ready"))?;
     session.settle()?;
+    let driver_ended = session.saw(DISK_DRIVER_OUT_OF_MEMORY).is_some();
     let mut said = session.saw_all(FILES_SAY);
-    if let Some(line) = said.find(|line| !line.contains(FILES_LACK_MEMORY)) {
-        return Err(format!("files lacked memory and went on to {line:?}").into());
+    if let Some(line) = said.find(|line| goes_on(line, driver_ended)) {
+        return Err(format!("memory ran out, and files went on to {line:?}").into());
     }
     no_panic_or_exception(session)
+}
+
+/// Whether `line` shows that `files` went on without the volume: it says
+/// anything but that it lacks memory, that it was not told the time or, once
+/// the disk's driver ended for lack of memory, that it found no disk to serve.
+fn goes_on(line: &str, driver_ended: bool) -> bool {
+    let without_disk = driver_ended && line.contains(FILES_FOUND_NOTHING);
+    let without_memory = line.contains(FILES_LACK_MEMORY) || line.contains(FILES_WITHOUT_TIME);
+    !(without_disk || without_memory)
 }
 
 fn no_panic_or_exception(session: &Session) -> Result {
@@ -7063,6 +7086,20 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_without_memory_says_nothing_of_a_disk() {
+        const FILES: &str = include_str!("../../user/src/bin/files.rs");
+        for line in [FILES_WITHOUT_TIME, FILES_FOUND_NOTHING] {
+            assert!(FILES.contains(line));
+        }
+        for driver_ended in [false, true] {
+            assert!(!goes_on(FILES_LACK_MEMORY, driver_ended));
+            assert!(!goes_on(FILES_WITHOUT_TIME, driver_ended));
+            assert!(goes_on(MOUNTED, driver_ended));
+            assert_eq!(goes_on(FILES_FOUND_NOTHING, driver_ended), !driver_ended);
+        }
+    }
 
     #[test]
     fn only_qemu_from_10_2_until_11_1_repeats_large_amd_pages() {
