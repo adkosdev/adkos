@@ -33,6 +33,11 @@ const OUT_OF_STEP: &str = "this disk is not as this machine left it: it is an ol
 what was written, or the tpm was put back. Passwords changed and accounts removed since then are \
 back as they were. To go on with it, type the disk recovery code";
 
+/// What the shell says when the disk could not be opened, whatever was typed:
+/// the TPM may have failed.
+const TYPE_THE_CODE: &str = "type the disk recovery code, which opens the disk without the tpm, or \
+turn the machine off and on to try again";
+
 /// What the shell asks for when the disk takes no writes, or not its new seal.
 const ONLY_READ: &str = "this disk takes no writes, or refused its new seal: it may be worn out or \
 damaged, or a newer release changed it. What it has can be read, but nothing can be changed until \
@@ -556,6 +561,10 @@ impl<U: Users> Unlocked<U> {
             Ok(answer) if answer.only_read => writeln!(console, "{OPEN_TO_READ}"),
             Ok(_) => writeln!(console, "disk open"),
             Err(Fault::Failed(Failure::Reseal)) => self.reseal_disk(TPM_CHANGED, console),
+            Err(fault @ Fault::Failed(Failure::Unavailable)) => {
+                refused(fault, console)?;
+                writeln!(console, "{TYPE_THE_CODE}")
+            }
             Err(fault) => refused(fault, console),
         }
     }
