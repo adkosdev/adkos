@@ -297,6 +297,14 @@ pub fn discard(handle: u64) -> Result<u64, Error> {
     checked(call::DISCARD, [handle, 0, 0, 0])
 }
 
+/// Sets the most handles a message to this end of `channel` may bring; see
+/// `call::ADMIT`. A server sets what its protocol says
+/// (`MESSAGE_HANDLES`) before it serves, so a client that sends more keeps
+/// them and gets [`Error::AccessDenied`].
+pub fn limit_handles(channel: u64, most: usize) -> Result<u64, Error> {
+    checked(call::ADMIT, [channel, most as u64, 0, 0])
+}
+
 /// Receives a message that brings at most one handle: any other in it is
 /// closed, and `None` stands for one that expired on its way.
 pub fn receive(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {

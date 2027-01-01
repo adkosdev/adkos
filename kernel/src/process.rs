@@ -438,7 +438,7 @@ impl Drop for Message {
 
 /// Each queued message is a heap block of its own, so an inbox that drains
 /// keeps no buffer sized for the most it ever held.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Channel {
     inbox: [Inbox; 2],
     references: [usize; 2],
@@ -447,6 +447,8 @@ struct Channel {
     waiters: [Vec<u32>; 2],
     /// The registrations in wait sets that watch each end.
     watchers: [BTreeSet<Watcher>; 2],
+    /// The most handles a message to each end may bring.
+    most_handles: [usize; 2],
 }
 
 /// Puts `value` in the first empty slot of `slots`, or in a new one, and
@@ -471,6 +473,16 @@ const fn peer(end: usize) -> usize {
 
 #[expect(clippy::indexing_slicing, reason = "a channel end is 0 or 1")]
 impl Channel {
+    fn new() -> Self {
+        Self {
+            inbox: Default::default(),
+            references: [0; 2],
+            waiters: Default::default(),
+            most_handles: [MAX_MESSAGE_HANDLES; 2],
+            watchers: Default::default(),
+        }
+    }
+
     /// The soonest expiry of a handle travelling in either inbox.
     fn next_expiry(&self) -> Option<u64> {
         self.inbox
@@ -488,6 +500,15 @@ impl Channel {
 
     fn inbox_mut(&mut self, end: usize) -> &mut Inbox {
         &mut self.inbox[end]
+    }
+
+    /// The most handles a message to `end` may bring.
+    fn most_handles(&self, end: usize) -> usize {
+        self.most_handles[end]
+    }
+
+    fn set_most_handles(&mut self, end: usize, most: usize) {
+        self.most_handles[end] = most;
     }
 
     /// The handles that still name `end`.
@@ -846,7 +867,7 @@ impl<L: Locks> System<L> {
     pub fn channel(&mut self) -> [Object; 2] {
         let id = store(
             &mut self.channels,
-            Ranked::new(Rank::Channel, Channel::default()),
+            Ranked::new(Rank::Channel, Channel::new()),
         );
         [
             Object::Channel { id, end: 0 },

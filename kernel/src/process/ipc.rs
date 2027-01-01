@@ -72,13 +72,20 @@ impl<L: Locks> System<L> {
         };
         let sender = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let owner = (call.id, sender.serial);
-        let (closed, queued) = self
+        let (closed, queued, most) = self
             .with_channel(id, |channel| {
-                (channel.peer_closed(end), channel.queued(end, owner))
+                (
+                    channel.peer_closed(end),
+                    channel.queued(end, owner),
+                    channel.most_handles(peer(end)),
+                )
             })
             .ok_or(Error::BadHandle)?;
         if closed {
             return Err(Error::PeerClosed);
+        }
+        if count > most {
+            return Err(Error::AccessDenied);
         }
         let chunk;
         let listed = if count == 0 {
@@ -362,6 +369,26 @@ impl<L: Locks> System<L> {
             self.signal_room((id, peer(end)), sender);
         }
         Ok(result)
+    }
+
+    /// Sets the most handles a message sent to `handle`'s end may bring.
+    pub(super) fn limit_handles(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        most: u64,
+    ) -> Result<u64, Error> {
+        let most = usize::try_from(most)
+            .ok()
+            .filter(|&most| most <= MAX_MESSAGE_HANDLES)
+            .ok_or(Error::BadCall)?;
+        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::READ, "admit")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        self.with_channel(id, |channel| channel.set_most_handles(end, most))
+            .ok_or(Error::BadHandle)?;
+        Ok(0)
     }
 
     /// Drops the message `receive` would take next, and closes its handles.

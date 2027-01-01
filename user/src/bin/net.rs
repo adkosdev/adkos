@@ -164,15 +164,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
     let mut resolver = Resolver::new(&mut stack, &mut pool)?;
     let mut clients: Vec<Client> = (0..)
         .zip(FIXED)
-        .map(|(owner, channel)| Client {
-            channel,
-            owner,
-            pending: None,
-            lane: None,
-            session: protocol::Session::default(),
-            names: Names::new(),
-            heard: false,
-        })
+        .map(|(owner, channel)| Client::new(channel, owner))
         .collect();
     let mut issued = SHELL;
     let (mut incoming, mut outgoing) = ([0; FRAME], [0; FRAME]);
@@ -342,6 +334,19 @@ struct Client {
 }
 
 impl Client {
+    fn new(channel: u64, owner: Owner) -> Self {
+        protocol::limit(channel, socket::MESSAGE_HANDLES);
+        Self {
+            channel,
+            owner,
+            pending: None,
+            lane: None,
+            session: protocol::Session::default(),
+            names: Names::new(),
+            heard: false,
+        }
+    }
+
     /// What a message `net` cannot take does. A lent client that was sent
     /// nothing yet ends. One that may hold unread answers stays, and counts
     /// against [`LENT_CLIENTS`], until it closes its end: those answers are
@@ -398,15 +403,7 @@ fn open(
     }
     let child = fresh(clients, net.issued);
     net.stack.lend(owner, child, limit);
-    clients.push(Client {
-        channel,
-        owner: child,
-        pending: None,
-        lane: None,
-        session: protocol::Session::default(),
-        names: Names::new(),
-        heard: false,
-    });
+    clients.push(Client::new(channel, child));
     Ok(Outcome::Done)
 }
 

@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 37;
+pub const VERSION: u64 = 38;
 /// Memory is counted in bytes, always a multiple of this: another size is
 /// `BadAddress` as an argument and `BadCall` in options, and is never
 /// rounded, since a program that grows or frees a block computes where it
@@ -65,7 +65,7 @@ pub mod architecture {
 
 /// The numbers of the system calls: those every architecture has count from
 /// zero, and those only one has from [`own`](call::own). 10 and 11 are
-/// retired and never used again, and 33 to 38 are reserved.
+/// retired and never used again, and 34 to 38 are reserved.
 pub mod call {
     pub const EXIT: u64 = 0;
     pub const WRITE: u64 = 1;
@@ -155,6 +155,12 @@ pub mod call {
     /// Drops the next message of a channel unread and closes its handles, so
     /// one the receiver has no room for never holds back those behind it.
     pub const DISCARD: u64 = 32;
+    /// Sets the most handles a message to this end of a channel may bring,
+    /// up to `MAX_MESSAGE_HANDLES`, which is what a new channel takes: a
+    /// `SEND` with more fails with `AccessDenied` and keeps them all. It needs
+    /// the read right, so only who receives decides, stays when the end
+    /// changes hands, and leaves what was sent before as it was.
+    pub const ADMIT: u64 = 33;
     /// Makes a wait set, which remembers what its maker waits for, so that
     /// waiting costs by what happened and not by how much is watched
     /// ([`super::wait_set`]). Its handle is never copied or handed on.
@@ -200,7 +206,7 @@ pub mod call {
         match number {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT | WAIT_SET => 0,
             EXIT | CLOSE | DISCARD | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
-            DESCRIBE | ENTROPY | ALLOCATE | FREE | REGISTER | UNREGISTER => 2,
+            DESCRIBE | ADMIT | ENTROPY | ALLOCATE | FREE | REGISTER | UNREGISTER => 2,
             WRITE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
             _ => 4,
         }
@@ -334,8 +340,9 @@ pub enum Error {
     /// The handle is not one the caller holds.
     BadHandle = 2,
     /// The handle lacks a right the call needs, or the call is not allowed
-    /// on it, such as sending a channel through itself or launching an
-    /// image whose signature does not verify.
+    /// on it, such as sending a channel through itself, sending more handles
+    /// than the other end takes or launching an image whose signature does
+    /// not verify.
     AccessDenied = 3,
     /// An address, length or width lies outside what the call accepts.
     BadAddress = 4,

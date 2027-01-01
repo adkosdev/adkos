@@ -11,7 +11,7 @@ use core::cell::RefCell;
 use core::fmt;
 
 use adkos_crypto::{Cost, Secret};
-use adkos_protocols::account::{MAX_LISTED, Request, State};
+use adkos_protocols::account::{MAX_LISTED, MESSAGE_HANDLES, Request, State};
 use adkos_vault::Key;
 use adkos_vault::account::manage::{Accounts, Homes, Owner, Standing, owner_may_remove};
 use adkos_vault::account::{self as records, Attempt, NO_MEMORY, Record, Store, valid};
@@ -48,6 +48,8 @@ pub trait System {
     fn clock(&self) -> u64;
     /// The two ends of a new channel.
     fn channel(&self) -> Option<(u64, u64)>;
+    /// Lets a message to `channel` bring at most `most` handles.
+    fn limit(&self, channel: u64, most: usize);
     fn release(&self, handle: u64);
     fn say(&self, line: fmt::Arguments<'_>);
 }
@@ -458,6 +460,7 @@ impl<F: Files, S: System> Desk<F, S> {
             return Err(failure);
         }
         let (channel, far) = ends;
+        self.system.limit(channel, MESSAGE_HANDLES);
         self.sessions.push(UserSession {
             channel,
             name: String::from(name),
