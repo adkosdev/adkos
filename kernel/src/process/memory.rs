@@ -149,9 +149,7 @@ impl<L: Locks> System<L> {
 
     #[must_use]
     pub fn revoking(&self) -> bool {
-        self.processes
-            .values()
-            .any(|process| !process.revoked.is_empty())
+        !self.revoking.is_empty()
     }
 
     #[must_use]
@@ -169,6 +167,7 @@ impl<L: Locks> System<L> {
     }
 
     pub(super) fn unmap_revoked(&mut self, call: &mut Call<'_, impl UserAccess>) -> bool {
+        self.revoking.remove(&call.id);
         let Some(process) = self.processes.get_mut(call.id) else {
             return true;
         };

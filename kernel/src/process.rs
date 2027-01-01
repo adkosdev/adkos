@@ -656,6 +656,9 @@ pub struct System<L: Locks> {
     launched: BTreeMap<u32, Launched>,
     exits: Vec<Option<Exit>>,
     doomed: BTreeSet<u32>,
+    /// The processes with mappings in [`Process::revoked`]: every call asks
+    /// whether there are any, which must not take longer with more processes.
+    revoking: BTreeSet<u32>,
     serial: u64,
     testing: bool,
     expiry: u64,
@@ -731,6 +734,7 @@ impl<L: Locks> System<L> {
             launched: BTreeMap::new(),
             exits: Vec::new(),
             doomed: BTreeSet::new(),
+            revoking: BTreeSet::new(),
             serial: 0,
             testing: false,
             expiry: FOREVER,
@@ -849,6 +853,7 @@ impl<L: Locks> System<L> {
 
     pub fn remove(&mut self, id: u32) {
         self.stop_waiting(id);
+        self.revoking.remove(&id);
         if let Some(process) = self.processes.remove(id) {
             let objects: Vec<Object> = process.handles.with(|handles| handles.drain().collect());
             for object in objects {
@@ -898,6 +903,7 @@ impl<L: Locks> System<L> {
         self.doomed.remove(&id);
         let mut mapped = core::mem::take(&mut process.mapped);
         mapped.append(&mut process.revoked);
+        self.revoking.remove(&id);
         process.reserved.clear();
         supervision.left = supervision.left.saturating_sub(1);
         let attempt = supervision.attempts.saturating_sub(supervision.left);
@@ -1195,6 +1201,9 @@ impl<L: Locks> System<L> {
                 .mapped
                 .extract_if(.., |mapping| mapping.until <= now);
             process.revoked.extend(revoked);
+            if !process.revoked.is_empty() {
+                self.revoking.insert(id);
+            }
             let objects = process.handles.with(|handles| handles.expire(now));
             if !objects.is_empty() {
                 let quiet = (id, Some(&process.quiet));

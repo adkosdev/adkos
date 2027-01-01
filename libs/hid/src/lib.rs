@@ -6,6 +6,7 @@
 
 mod keys;
 mod layout;
+pub mod requests;
 pub mod xhci;
 
 use adkos_bytes::{Fields, be, le};
