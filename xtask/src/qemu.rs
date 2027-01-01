@@ -231,6 +231,8 @@ pub struct Machine {
     disk_error: Option<DiskError>,
     /// The UNIX socket of the NBD server that holds the scratch disk.
     served_disk: Option<PathBuf>,
+    /// The options that send its packets through a [`crate::bad_network`].
+    network_through: Vec<String>,
     /// The I/O port and PC-AT line of the UART the session reads, which the
     /// SPCR table names; with the second UART, the first goes nowhere.
     console: (u16, u8),
@@ -274,6 +276,7 @@ impl Machine {
             other_disk: None,
             disk_error: None,
             served_disk: None,
+            network_through: Vec::new(),
             console: FIRST_UART,
         }
     }
@@ -451,6 +454,14 @@ impl Machine {
     pub fn served_disk(self, socket: &Path) -> Self {
         Self {
             served_disk: Some(socket.to_owned()),
+            ..self
+        }
+    }
+
+    /// Sends the packets of its network through the one QEMU's `options` name.
+    pub fn network_through(self, options: Vec<String>) -> Self {
+        Self {
+            network_through: options,
             ..self
         }
     }
@@ -785,6 +796,7 @@ impl Machine {
                     self.virtio.properties()
                 ),
             ])
+            .args(&self.network_through)
             .args(self.iommu.map_or(Vec::new(), |device| {
                 vec!["-machine", "kernel-irqchip=split", "-device", device]
             }))
@@ -1102,7 +1114,7 @@ fn monitor_argument(path: &Path) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn escape(path: &Path) -> String {
+pub fn escape(path: &Path) -> String {
     path.display().to_string().replace(',', ",,")
 }
 

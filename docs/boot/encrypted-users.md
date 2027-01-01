@@ -452,8 +452,10 @@ While `files` waits for its answer, `users` serves the shell, which asks
   whose password or recovery key opens them unlock to read their items: `users` then keeps the counts of wrong passwords in
   memory, going on from those on the disk.
 - `failed`: the disk could not be set up or opened (a refused volume, a TPM
-  error); the shell goes on without it. When `files` refuses a volume that
-  `users` opened before the boot counter moves (not sealed, or with a header
+  error once the secret was right, or a TPM that does not start beside a new
+  disk or one it did not seal); the shell goes on without it. A disk it sealed
+  stays `locked` then, and only the recovery code opens it. When `files`
+  refuses a volume that `users` opened before the boot counter moves (not sealed, or with a header
   older than its file system), it ends without sending `advance`, which closes its channel and
   ends the wait of `users`, so neither waits for the other.
 

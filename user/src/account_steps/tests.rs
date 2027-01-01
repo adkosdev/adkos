@@ -656,6 +656,18 @@ fn only_a_reseal_may_have_changed_a_disk_only_read() {
 }
 
 #[test]
+fn a_reseal_the_tpm_fails_says_what_still_opens_the_disk() {
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::Unavailable),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["forgot", "yes", "code", "new", "new"]);
+    let told = format!("error: unavailable\n{OLD_OR_NEW}\n{TYPE_THE_CODE}\n");
+    assert!(person.seen.ends_with(&told), "{}", person.seen);
+}
+
+#[test]
 fn a_disk_out_of_step_says_what_going_on_with_it_means() {
     let users = scripted([
         disk(accounts::Disk::Locked),

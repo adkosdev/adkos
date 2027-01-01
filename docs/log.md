@@ -85,11 +85,48 @@ A program does not wait for the answer of `write`. If the channel is full it dro
 record and counts it, which the log then tells. A text that is too long is cut by the library,
 which says so with a `…` at the end.
 
+## The numbers
+
+Beside what they tell in words, programs tell numbers: how many requests, how long each
+took, how much waits. They go through the same service and are parted in the same way.
+Two protocols, defined and not served yet:
+
+- [`metrics`](../idl/metrics.adl): what a program tells. It declares each number once,
+  with its unit, keeps it itself and tells it only when it is asked, so to count costs
+  an addition.
+- [`metrics_reader`](../idl/metrics_reader.adl): the last reading of each, for whoever
+  may read the log.
+
+The service asks while somebody looks, no more often than each second, and otherwise now
+and then, when the machine is awake anyway.
+
+- **The base takes numbers of its own** of each run of a program: its time on the CPU,
+  memory and messages. They have room of their own, as how a program ended does. Those
+  of what runs for a person go only to that person.
+- **How a number moves tells what a person does**, such as how fast they type. So in the
+  log of the machine whatever moves with what people do is read again only once a minute:
+  all the numbers of a program that serves people, also those that the base takes, and
+  what all that runs for people takes together, which is one number. An owner still learns
+  from it how busy the machine is, and so the one person who uses it.
+- **A program that never answers holds nobody up**: the reader sees when each number is
+  from, and which are of a program that ended.
+- **A label never tells one person, file, address or request from another.** Each value
+  of a label is one more number to keep, and a capsule has a share of them however many
+  programs it starts.
+- **How long things take is told by how many fell in each step**, not by a mean, which
+  hides the slow ones. All programs share the same steps, so those of several can be added.
+
+| OpenTelemetry | Prometheus | Here |
+| --- | --- | --- |
+| Counter that only goes up | Counter | `total` |
+| UpDownCounter, gauge | Gauge | `level` |
+| Exponential histogram, scale 2: step 0 is its zero count, and any other step `n` its bucket `n - 2` | Native histogram, schema 2: step 0 is its zero bucket, and any other step `n` its bucket `n - 1` | `spread` |
+
 ## Left open
 
 Until it is served it may still change. It lacks:
 
-- Metrics.
+- The numbers of before, to draw them over time: the reader has only the last of each.
 - What the owner did to the machine (`log audit`), and which program used a right
   such as the camera, each a new kind of entry.
 - How the kernel tells who called the code that failed, which needs programs built

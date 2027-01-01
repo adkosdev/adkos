@@ -36,7 +36,8 @@ back as they were. To go on with it, type the disk recovery code";
 /// What the shell says when the disk could not be opened, whatever was typed:
 /// the TPM may have failed.
 const TYPE_THE_CODE: &str = "type the disk recovery code, which opens the disk without the tpm, or \
-turn the machine off and on to try again";
+turn the machine off and on to try again. Without the tpm nothing tells whether the disk is an \
+older copy";
 
 /// What the shell asks for when the disk takes no writes, or not its new seal.
 const ONLY_READ: &str = "this disk takes no writes, or refused its new seal: it may be worn out or \
@@ -603,6 +604,10 @@ impl<U: Users> Unlocked<U> {
             Err(fault @ Fault::Failed(Failure::OnlyRead)) => {
                 refused(fault, console)?;
                 writeln!(console, "{OLD_OR_NEW}")
+            }
+            Err(fault @ Fault::Failed(Failure::Unavailable)) => {
+                not_changed(fault, console)?;
+                writeln!(console, "{TYPE_THE_CODE}")
             }
             Err(fault) => not_changed(fault, console),
         }
