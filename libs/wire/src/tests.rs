@@ -255,7 +255,44 @@ fn hello_agrees_on_the_highest_common_level() {
     assert_eq!(decode(&bytes[..len], &[], 0), Ok(welcome));
 }
 
-const LEVELS: Speaks<'static> = Speaks::levels(1, 3);
+const LEVELS: Speaks<'static> = levels(1, 3);
+
+/// A protocol of the registry whose every level is safe.
+const fn levels(first: u32, max: u32) -> Speaks<'static> {
+    Speaks {
+        first,
+        floor: first,
+        max,
+        name: None,
+    }
+}
+
+#[test]
+fn a_level_below_the_floor_is_never_served() {
+    let speaks = Speaks {
+        floor: 2,
+        ..levels(1, 3)
+    };
+    let mut session = Session::default();
+    let unsupported = Accepted::Hello(Err(status::UNSUPPORTED));
+    assert_eq!(session.accept(7, &[], speaks), unsupported);
+    assert_eq!(session.speak(speaks), Err(status::UNSUPPORTED));
+    for (min, max, agreed) in [(1, 1, None), (0, 1, None), (1, 2, Some(2)), (1, 9, Some(3))] {
+        let mut session = session;
+        let hello = Hello {
+            min,
+            max,
+            name: None,
+        };
+        let (bytes, len, _, _) = bytes_of(&hello, 0);
+        assert_eq!(
+            session.accept(control::HELLO, &bytes[..len], speaks),
+            agreed.map_or(unsupported, |level| Accepted::Hello(Ok(Welcome { level })))
+        );
+        let next = agreed.map_or(unsupported, Accepted::Serve);
+        assert_eq!(session.accept(7, &[], speaks), next);
+    }
+}
 
 #[test]
 fn the_first_request_fixes_the_level_of_a_channel() {
@@ -281,15 +318,17 @@ fn the_first_request_fixes_the_level_of_a_channel() {
         session.accept(control::HELLO, &bytes[..len], LEVELS),
         Accepted::Hello(Err(status::LATE_HELLO))
     );
-    assert_eq!(session.speak(Speaks::levels(1, 1)), Some(3));
+    assert_eq!(session.speak(levels(1, 1)), Ok(3));
+    assert_eq!(session.level(), Some(3));
 
     let mut silent = Session::default();
+    assert_eq!(silent.level(), None);
     assert_eq!(silent.accept(7, &[], LEVELS), Accepted::Serve(1));
     assert_eq!(
         silent.accept(control::HELLO, &bytes[..len], LEVELS),
         Accepted::Hello(Err(status::LATE_HELLO))
     );
-    assert_eq!(silent.speak(Speaks::levels(2, 2)), Some(1));
+    assert_eq!(silent.speak(levels(2, 2)), Ok(1));
 
     let mut failed = Session::default();
     let (far, far_len) = hello(6, 9);
@@ -322,12 +361,12 @@ fn a_named_protocol_serves_only_after_a_hello_with_its_name() {
     };
     let greeter = Speaks {
         name: Some("dev.adkos.example.greeter"),
-        ..Speaks::levels(1, 1)
+        ..levels(1, 1)
     };
     let wrong = Accepted::Hello(Err(status::WRONG_PROTOCOL));
 
     let mut session = Session::default();
-    assert_eq!(session.speak(greeter), None);
+    assert_eq!(session.speak(greeter), Err(status::WRONG_PROTOCOL));
     assert_eq!(session.accept(7, &[], greeter), wrong);
     for name in [
         None,
@@ -346,7 +385,7 @@ fn a_named_protocol_serves_only_after_a_hello_with_its_name() {
         Accepted::Hello(Ok(Welcome { level: 1 }))
     );
     assert_eq!(session.accept(7, &[], greeter), Accepted::Serve(1));
-    assert_eq!(session.speak(greeter), Some(1));
+    assert_eq!(session.speak(greeter), Ok(1));
 
     let mut registry = Session::default();
     assert_eq!(
@@ -367,7 +406,7 @@ fn a_hello_takes_a_name_up_to_the_limit_and_refuses_longer_ones() {
     let name = "a".repeat(MAX_PROTOCOL_NAME);
     let speaks = Speaks {
         name: Some(&name),
-        ..Speaks::levels(1, 1)
+        ..levels(1, 1)
     };
     assert_eq!(
         Session::default().accept(control::HELLO, &named_hello(MAX_PROTOCOL_NAME), speaks),
@@ -485,4 +524,13 @@ fn a_typed_handle_keeps_its_number_whatever_its_kind() {
     assert_ne!(memory, Handle::new(8));
     assert_eq!(Handle::<kind::Channel>::default().raw(), 0);
     assert_eq!(std::format!("{memory:?}"), "Handle(7)");
+}
+
+#[test]
+fn a_restriction_is_left_out_only_while_it_says_nothing() {
+    let (mut bytes, mut handles) = ([0; 1], [0; 0]);
+    let encoder = Encoder::new(&mut bytes, &mut handles, 0);
+    assert_eq!(encoder.leave_out::<bool>(&None), Ok(()));
+    assert_eq!(encoder.leave_out(&Some(false)), Err(Error::Level));
+    assert_eq!(encoder.leave_out(&Some(true)), Err(Error::Level));
 }

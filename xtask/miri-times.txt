@@ -121,6 +121,7 @@
 86 adkos-kernel tests::the_image_that_ships_serves_no_echo_even_in_test_mode
 79 adkos-kernel tests::the_kernel_writes_a_message_table_only_on_the_device_own_pages
 154 adkos-kernel tests::the_keyboard_and_serial_lines_go_to_input_through_the_io_apic
+80 adkos-kernel tests::the_time_service_gets_the_clock_and_its_three_clients_a_channel_to_it
 33 adkos-kernel tests::the_usb_controller_the_iommu_isolates_is_driven_even_past_a_gap
 273 adkos-kernel tests::the_users_service_learns_whether_a_tpm_was_found
 107 adkos-kernel tests::too_little_memory_for_the_services_stops_the_machine
@@ -165,6 +166,7 @@
 360 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification_with_sha384
 83 adkos-user account_desk::tests::a_claim_without_a_channel_can_be_made_again
 64 adkos-user account_desk::tests::a_name_that_could_leave_its_home_is_refused
+113 adkos-user account_desk::tests::the_accounts_are_listed_by_name_each_with_what_it_waits_for
 81 adkos-user disk_parts::tests::a_disk_that_fails_while_a_slot_is_confirmed_keeps_both_slots
 31 adkos-user disk_parts::tests::a_long_transfer_goes_in_pieces_and_arrives_whole
 42 adkos-user disk_parts::tests::a_partition_missing_repeated_or_overlapped_is_not_used

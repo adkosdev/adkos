@@ -10,6 +10,7 @@
 //! Attack: none, declares the traits each architecture implements, with no
 //! logic
 
+use adkos_acpi::ResetRegister;
 use adkos_acpi::spcr::Uart;
 use adkos_kernel::Message;
 use adkos_kernel::process::{GrantedPort, Pci};
@@ -43,6 +44,11 @@ pub trait Timer {
     /// Milliseconds since the clock started, never going back, or `None`
     /// when the clock has not started or cannot keep the time.
     fn milliseconds() -> Option<u64>;
+
+    /// The milliseconds between two readings of [`Self::timestamp`] on one
+    /// CPU, 0 when `end` is not later, or `None` when the clock has not
+    /// started or cannot keep the time.
+    fn milliseconds_between(start: u64, end: u64) -> Option<u64>;
 
     /// The periodic ticks the boot CPU has taken.
     fn ticks() -> u64;
@@ -84,6 +90,16 @@ pub trait Cpu {
 
     /// Stops this CPU for good, with its interrupts masked.
     fn halt() -> !;
+
+    /// Interrupts every other CPU that has started, even one that masked its
+    /// interrupts, with the exception whose handler halts it when the
+    /// machine stops.
+    fn stop_others();
+
+    /// Restarts the machine through `register`, the firmware's reset
+    /// register, and without one, or when it does nothing, by a fault that
+    /// the CPU cannot report, on which every machine restarts.
+    fn restart(register: Option<ResetRegister>) -> !;
 }
 
 /// The console the kernel writes its log to from the first lines of boot,
@@ -103,6 +119,10 @@ pub trait EarlyConsole {
 
 /// Threads: the first frame of a new kernel thread, switching between
 /// kernel threads, and entering and leaving user mode.
+///
+/// An architecture that runs programs keeps one list, as the `state` module of
+/// `x86_64` does, of the state of a CPU that a program could use or read: set whole at boot, never from what
+/// the firmware left, then changed with the process or turned off.
 pub trait Context {
     /// The words a new thread's stack starts with, written from the stack
     /// pointer [`Context::initial_frame`] returns up to its `top`.
@@ -167,7 +187,8 @@ pub trait Paging {
     /// Loads the roots of a process on this CPU, or the kernel's for `None`,
     /// with interrupts masked. Loading a process's roots also keeps what
     /// the previous process taught the branch predictors from steering it,
-    /// and no translation of the previous space survives.
+    /// no translation of the previous space survives, and any register that
+    /// a program may load and the kernel does not save is cleared.
     fn set_root(roots: Option<Self::Roots>);
 
     /// Maps a frame of `allocate` at `virtual_address`, writable

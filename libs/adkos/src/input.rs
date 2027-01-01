@@ -9,37 +9,37 @@ use adkos_wire::{Header, MAX_MESSAGE};
 
 use super::{Error, FOREVER, protocol};
 
-/// Sends `key`, waiting while the channel is full for as long as its reader
+/// Sends `event`, waiting while the channel is full for as long as its reader
 /// takes, so keys typed ahead are kept.
-pub fn send(channel: u64, key: u8) -> Result<(), Error> {
-    send_within(channel, FOREVER, key)
+pub fn send(channel: u64, event: Event) -> Result<(), Error> {
+    send_within(channel, FOREVER, event)
 }
 
-/// Sends `key`, and drops it when the channel stays full for
+/// Sends `event`, and drops it when the channel stays full for
 /// [`KEYS`](protocol::patience::KEYS): for a driver that also serves a disk,
 /// which the reader of the keys may be waiting for.
-pub fn send_or_drop(channel: u64, key: u8) -> Result<(), Error> {
-    match send_within(channel, protocol::patience::KEYS, key) {
+pub fn send_or_drop(channel: u64, event: Event) -> Result<(), Error> {
+    match send_within(channel, protocol::patience::KEYS, event) {
         Err(Error::TimedOut) => Ok(()),
         sent => sent,
     }
 }
 
-fn send_within(channel: u64, limit: u64, key: u8) -> Result<(), Error> {
+fn send_within(channel: u64, limit: u64, event: Event) -> Result<(), Error> {
     protocol::send_waiting(channel, limit, |bytes, handles| {
-        Event::Key(KeyEvent::default().with_key(key)).encode(SINCE, bytes, handles)
+        event.encode(SINCE, bytes, handles)
     })
 }
 
 /// Waits for the next key. Any other message is [`Error::WrongObject`].
-pub fn receive(channel: u64) -> Result<u8, Error> {
+pub fn receive(channel: u64) -> Result<Event, Error> {
     super::wait_any(&[channel], FOREVER)?;
     take(channel)
 }
 
 /// The key that waits on `channel`, without waiting for one. Any other
 /// message is [`Error::WrongObject`].
-pub fn take(channel: u64) -> Result<u8, Error> {
+pub fn take(channel: u64) -> Result<Event, Error> {
     let mut buffer = [0; MAX_MESSAGE];
     let (len, handle) = super::receive(channel, &mut buffer)?;
     if let Some(handle) = handle {
@@ -48,10 +48,7 @@ pub fn take(channel: u64) -> Result<u8, Error> {
     }
     let message = buffer.get(..len).ok_or(Error::BadAddress)?;
     let (header, body) = Header::decode(message).map_err(|_| Error::BadAddress)?;
-    match Event::decode(&header, body, &[], SINCE) {
-        Ok(Event::Key(KeyEvent { key, .. })) => Ok(key),
-        Ok(_) | Err(_) => Err(Error::WrongObject),
-    }
+    Event::decode(&header, body, &[], SINCE).map_err(|_| Error::WrongObject)
 }
 
 /// The most messages [`drop_pending`] drops in one call, so a flood of

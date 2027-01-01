@@ -9,7 +9,8 @@ use core::fmt;
 use crate::{ARCH, Error, Text, clock, cycles, log, measure, sleep};
 
 /// What `selftest` sends on the reports channel to have `xhci` crash, so
-/// that the report shows the kernel starting it again. The driver serves
+/// that the report shows the kernel starting it again, and to `fault` for
+/// the same. The driver serves
 /// that channel only in test mode, and no request of the block protocol is
 /// this short.
 pub const CRASH: &[u8] = b"crash";

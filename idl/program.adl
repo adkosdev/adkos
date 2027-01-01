@@ -106,7 +106,7 @@ protocol program = 45 @since(0) {
     /// An object that the client of `launch` lent it under that name. It never
     /// is what the profile lets the program reach, such as the network, which
     /// that client could put something else in place of.
-    @5 lent(name: string<MAX_NAME>) -> (object: handle) ! Failure;
+    @5 lent(name: string<MAX_NAME> @name) -> (object: handle) ! Failure;
 
     @6 settings() -> (settings: Settings);
     /// Some setting changed. It is sent once until the next `settings`.

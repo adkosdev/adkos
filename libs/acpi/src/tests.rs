@@ -1,5 +1,7 @@
 extern crate std;
 
+mod fpdt;
+
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
@@ -291,24 +293,60 @@ fn finds_the_pm_timer_port_and_width() {
     assert_eq!(
         timer(fadt(0x608, None, TIMER_32_BITS)),
         Ok(Some(PmTimer {
-            port: 0x608,
+            port: FadtPort(0x608),
             wide: true
         }))
     );
     assert_eq!(
         timer(fadt(0x408, Some((SYSTEM_IO, 0x508)), 0)),
         Ok(Some(PmTimer {
-            port: 0x508,
+            port: FadtPort(0x508),
             wide: false
         }))
     );
     assert_eq!(
         timer(fadt(0x408, Some((0, 0xfed0_0000)), 0)),
         Ok(Some(PmTimer {
-            port: 0x408,
+            port: FadtPort(0x408),
             wide: false
         }))
     );
+}
+
+#[test]
+fn finds_the_register_that_restarts_the_machine() {
+    let register = |space: u8, port: u64, flags: u32| {
+        let mut table = fadt(0, None, flags);
+        table[RESET_REGISTER] = space;
+        table[RESET_REGISTER + 4..][..8].copy_from_slice(&port.to_le_bytes());
+        table[RESET_VALUE] = 6;
+        checksum(&mut table, 9);
+        table
+    };
+    let found = |table| reset_register(&with_fadt(table), RSDP);
+    let reset = ResetRegister {
+        port: FadtPort(0xcf9),
+        value: 6,
+    };
+    let there = register(SYSTEM_IO, 0xcf9, HAS_RESET_REGISTER);
+    assert_eq!(found(there.clone()), Ok(Some(reset)));
+    assert_eq!(reset.port.number(), 0xcf9);
+    let mut short = there;
+    short.truncate(RESET_VALUE);
+    short[4] = 128;
+    checksum(&mut short, 9);
+    for none in [
+        register(SYSTEM_IO, 0xcf9, !HAS_RESET_REGISTER),
+        register(SYSTEM_MEMORY, 0xcf9, HAS_RESET_REGISTER),
+        register(2, 0xcf9, HAS_RESET_REGISTER),
+        register(SYSTEM_IO, 0, HAS_RESET_REGISTER),
+        register(SYSTEM_IO, 0x1_0cf9, HAS_RESET_REGISTER),
+        short,
+    ] {
+        assert_eq!(found(none), Ok(None));
+    }
+    assert_eq!(reset_register(&machine(2, standard_madt()), RSDP), Ok(None));
+    assert!(reset_register(&machine(2, standard_madt()), 0).is_err());
 }
 
 #[test]

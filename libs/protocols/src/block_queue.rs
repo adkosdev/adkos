@@ -32,8 +32,17 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 34;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
 /// The most handles a message of this protocol brings, for `call::ADMIT`.
 pub const MESSAGE_HANDLES: usize = 1;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 /// The longest model name and serial number a disk reports.
 pub const MAX_MODEL: usize = 40;
@@ -243,6 +252,11 @@ pub enum Failure {
     ReadOnly,
     /// The disk has no more room, although it has the sectors.
     Full,
+    /// The disk refuses to empty its cache, and always will, so nobody can
+    /// tell how safe what was written is. Only for `flush`, and for a write
+    /// with `durable`, which was done. What may be lost is `failed`, also
+    /// on such a disk.
+    Unsure,
 }
 
 impl Failure {
@@ -255,6 +269,7 @@ impl Failure {
             Self::Unreadable => 3,
             Self::ReadOnly => 4,
             Self::Full => 5,
+            Self::Unsure => 6,
         }
     }
 
@@ -267,6 +282,7 @@ impl Failure {
             3 => Some(Self::Unreadable),
             4 => Some(Self::ReadOnly),
             5 => Some(Self::Full),
+            6 => Some(Self::Unsure),
             _ => None,
         }
     }
@@ -579,9 +595,9 @@ wire::empty!(ReadResponse);
 
 /// Writes `count` sectors at `sector` from `offset` of a region, in every
 /// copy that still works. With `durable`, it is answered once it can no
-/// longer be lost, as after a `flush` for these sectors alone. Writes with
-/// the same `stream`, from 1, are likely to be discarded together, so the
-/// disk may keep them together; 0 says nothing.
+/// longer be lost, as after a `flush` for these sectors alone, or with
+/// `unsure`. Writes with the same `stream`, from 1, are likely to be
+/// discarded together, so the disk may keep them together; 0 says nothing.
 ///
 /// Fails with [`Failure`].
 pub const WRITE: u32 = 7;
@@ -673,10 +689,10 @@ pub struct WriteResponse;
 wire::empty!(WriteResponse);
 
 /// Answered once no write, `zero` or `discard` answered before it was
-/// asked, on any queue, can be lost. If one fails, any of those since the
-/// last that went well may be lost, and the next `flush` of every other
-/// queue fails too, as does that of every queue once the disk may have lost
-/// some in a reset. A later one that goes well says nothing of them: the
+/// asked, on any queue, can be lost. If one fails, other than with
+/// `unsure`, any of those since the last that went well may be lost, and
+/// the next `flush` of every other queue fails too, as does that of every
+/// queue once the disk may have lost some in a reset. A later one that goes well says nothing of them: the
 /// client writes them again or stops. A queue that the driver closes counts
 /// as a `flush` that failed.
 ///
@@ -1017,6 +1033,7 @@ mod tests {
             round_trip!(Failure::Unreadable, level);
             round_trip!(Failure::ReadOnly, level);
             round_trip!(Failure::Full, level);
+            round_trip!(Failure::Unsure, level);
             round_trip!(DescribeRequest, level);
             round_trip!(DescribeResponse::default(), level);
             round_trip!(ChangedEvent, level);

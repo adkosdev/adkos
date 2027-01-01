@@ -21,18 +21,19 @@ pub mod lane;
 pub mod protocol;
 pub mod screen;
 pub mod socket;
+pub mod time;
 mod waiting;
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 #[cfg(target_os = "none")]
-use adkos_abi::MAX_ALLOCATION_PAGES;
+use adkos_abi::MAX_ALLOCATION;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    CHANNEL_DEPTH, Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_MESSAGE_HANDLES,
-    MAX_SHARED_PAGES, NO_HANDLE, Quota, SERVICE_MESSAGES, VERSION, call, display, message,
-    pressure, process, queue, rights,
+    CHANNEL_DEPTH, Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_MESSAGE_HANDLES, MAX_SHARED,
+    NO_HANDLE, PAGE, Quota, SERVICE_MESSAGES, VERSION, call, display, message, pressure, process,
+    queue, rights,
 };
 use adkos_abi::{DmaOptions, map};
 use adkos_bytes::le;
@@ -157,9 +158,17 @@ pub unsafe fn raw_call(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
     checked(number, arguments)
 }
 
-/// Creates `pages` of shared memory and returns its handle, unmapped.
-pub fn share(pages: u64) -> Result<u64, Error> {
-    checked(call::SHARE, [pages, 0, 0, 0])
+/// Creates shared memory of `bytes`, rounded up to whole pages, and returns
+/// its handle, unmapped.
+pub fn share(bytes: u64) -> Result<u64, Error> {
+    checked(call::SHARE, [whole_pages(bytes)?, 0, 0, 0])
+}
+
+/// The bytes of the pages that hold `bytes`.
+fn whole_pages(bytes: u64) -> Result<u64, Error> {
+    bytes
+        .checked_next_multiple_of(PAGE)
+        .ok_or(Error::BadAddress)
 }
 
 pub fn exit(code: u64) -> ! {
@@ -606,16 +615,19 @@ impl Dma {
             .ok_or(Error::BadAddress)
     }
 
-    /// `pages` of 4 KiB for a device that reaches every address.
-    pub fn allocate(handle: u64, pages: u64) -> Result<Self, Error> {
-        Self::allocate_within(handle, pages, 64)
+    /// `bytes`, rounded up to whole pages, for a device that reaches every
+    /// address.
+    pub fn allocate(handle: u64, bytes: u64) -> Result<Self, Error> {
+        Self::allocate_within(handle, bytes, 64)
     }
 
-    /// `pages` of 4 KiB for a device that reaches `address_bits` bits of
-    /// address, up to 64: `NoMemory` when none so low are left.
-    pub fn allocate_within(handle: u64, pages: u64, address_bits: u64) -> Result<Self, Error> {
+    /// `bytes`, rounded up to whole pages, for a device that reaches
+    /// `address_bits` bits of address, up to 64: `NoMemory` when none so low
+    /// are left.
+    pub fn allocate_within(handle: u64, bytes: u64, address_bits: u64) -> Result<Self, Error> {
+        let bytes = whole_pages(bytes)?;
         let asked = DmaOptions {
-            bytes: pages.checked_mul(4096).ok_or(Error::BadCall)?,
+            bytes,
             address_bits,
             subdomain: 0,
         };
@@ -630,10 +642,7 @@ impl Dma {
             base: core::ptr::with_exposed_provenance_mut(
                 usize::try_from(base).map_err(|_| Error::BadAddress)?,
             ),
-            len: pages
-                .checked_mul(4096)
-                .and_then(|len| usize::try_from(len).ok())
-                .ok_or(Error::BadAddress)?,
+            len: usize::try_from(bytes).map_err(|_| Error::BadAddress)?,
             address: bus,
         };
         memory.hand_over(0..memory.len)?;
@@ -745,8 +754,10 @@ impl Drop for Shared {
 }
 
 impl Shared {
-    pub fn create(pages: u64) -> Result<(u64, Self), Error> {
-        let handle = checked(call::SHARE, [pages, 0, 0, 0])?;
+    /// New shared memory of `bytes`, rounded up to whole pages, and its
+    /// handle.
+    pub fn create(bytes: u64) -> Result<(u64, Self), Error> {
+        let handle = share(bytes)?;
         let shared = Self::map(handle).inspect_err(|_| release(handle))?;
         Ok((handle, shared))
     }
@@ -763,16 +774,13 @@ impl Shared {
     }
 
     fn map_as(handle: u64, kind: u64) -> Result<Self, Error> {
-        let mut pages = 0_u64;
-        let address = checked(call::MAP, [handle, 0, (&raw mut pages).addr() as u64, kind])?;
+        let mut bytes = 0_u64;
+        let address = checked(call::MAP, [handle, 0, (&raw mut bytes).addr() as u64, kind])?;
         Ok(Self {
             base: core::ptr::with_exposed_provenance(
                 usize::try_from(address).map_err(|_| Error::BadAddress)?,
             ),
-            words: pages
-                .checked_mul(1024)
-                .and_then(|words| usize::try_from(words).ok())
-                .ok_or(Error::BadAddress)?,
+            words: usize::try_from(bytes).map_err(|_| Error::BadAddress)? / WORD,
         })
     }
 
@@ -925,16 +933,16 @@ impl<const N: usize> core::fmt::Write for Text<N> {
     }
 }
 
-/// A block of `count` pages, taken [`MAX_ALLOCATION_PAGES`] at a time, each
+/// A block of `bytes`, taken [`MAX_ALLOCATION`] at a time, each
 /// call growing what the ones before it gave.
 #[cfg(target_os = "none")]
-fn allocate(count: u64) -> Option<u64> {
-    let first = count.min(MAX_ALLOCATION_PAGES);
+fn allocate(bytes: u64) -> Option<u64> {
+    let first = bytes.min(MAX_ALLOCATION);
     let start = checked(call::ALLOCATE, [first, 0, 0, 0]).ok()?;
     let mut taken = first;
-    while taken < count {
-        let piece = count.saturating_sub(taken).min(MAX_ALLOCATION_PAGES);
-        let end = start.saturating_add(taken.saturating_mul(PAGE_BYTES));
+    while taken < bytes {
+        let piece = bytes.saturating_sub(taken).min(MAX_ALLOCATION);
+        let end = start.saturating_add(taken);
         if checked(call::ALLOCATE, [piece, end, 0, 0]).is_err() {
             free(start, taken);
             return None;
@@ -944,16 +952,16 @@ fn allocate(count: u64) -> Option<u64> {
     Some(start)
 }
 
-/// Gives back the `count` pages from `start` in the pieces [`allocate`] took;
-/// false when the kernel took none. Pages it refuses past the first piece are
+/// Gives back the `bytes` from `start` in the pieces [`allocate`] took;
+/// false when the kernel took none. Those it refuses past the first piece are
 /// never used again.
 #[cfg(target_os = "none")]
-fn free(start: u64, count: u64) -> bool {
+fn free(start: u64, bytes: u64) -> bool {
     let mut freed = false;
-    let mut left = count;
+    let mut left = bytes;
     while left != 0 {
-        let piece = left.min(MAX_ALLOCATION_PAGES);
-        let done = count.saturating_sub(left).saturating_mul(PAGE_BYTES);
+        let piece = left.min(MAX_ALLOCATION);
+        let done = bytes.saturating_sub(left);
         if checked(call::FREE, [start.saturating_add(done), piece, 0, 0]).is_err() {
             return freed;
         }
@@ -964,23 +972,26 @@ fn free(start: u64, count: u64) -> bool {
 }
 
 #[cfg(target_os = "none")]
-const PAGE_BYTES: u64 = 4096;
+struct Kernel;
 
 #[cfg(target_os = "none")]
-struct Kernel;
+const _: () = assert!(adkos_heap::PAGE as u64 == PAGE);
 
 #[cfg(target_os = "none")]
 // SAFETY: ALLOCATE maps `count` fresh, page-aligned, writable pages into this process alone, which stay until FREE.
 unsafe impl adkos_heap::Source for Kernel {
     fn pages(&mut self, count: usize) -> Option<core::ptr::NonNull<u8>> {
-        let address = allocate(count as u64)?;
+        let address = allocate((count as u64).checked_mul(PAGE)?)?;
         core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(
             usize::try_from(address).ok()?,
         ))
     }
 
     fn release(&mut self, block: core::ptr::NonNull<u8>, count: usize) -> bool {
-        free(block.addr().get() as u64, count as u64)
+        free(
+            block.addr().get() as u64,
+            (count as u64).saturating_mul(PAGE),
+        )
     }
 }
 

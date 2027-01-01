@@ -7,11 +7,13 @@
 pub const EXPECTED: &[&str] = &[
     "page-tables",
     "locks",
+    "cpu-state",
     "memory",
     "heap",
     "threads",
     "user-mode",
     "stress",
+    "wakes",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

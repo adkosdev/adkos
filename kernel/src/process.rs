@@ -9,12 +9,12 @@ use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
+use core::ops::Range;
 
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
-    Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS,
-    MAX_MESSAGE, MAX_MESSAGE_HANDLES, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION,
-    call, message, options_size, pressure, queue,
+    Error, FOREVER, MAX_ALLOCATION, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE, MAX_MESSAGE_HANDLES,
+    MAX_SHARED, NO_HANDLE, PROGRAM_DOMAIN, VERSION, call, message, options_size, pressure, queue,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};
@@ -107,8 +107,26 @@ pub const RESERVE_TABLES: u64 = 64;
 /// one and its first allocation can take, wherever they are placed.
 const LEAST_TABLES: u64 = start_tables(1) + tables_for(1);
 const LAUNCH_SHARE: u64 = 4;
-const PAGE_BYTES: u64 = 4096;
-/// One past the highest call number.
+const PAGE_BYTES: u64 = adkos_abi::PAGE;
+
+/// The pages that `bytes` of memory are, up to `most` bytes: the sizes of
+/// the ABI are whole pages, so that none is rounded without a word.
+fn pages_in(bytes: u64, most: u64) -> Result<u64, Error> {
+    ((1..=most).contains(&bytes) && bytes.is_multiple_of(PAGE_BYTES))
+        .then_some(bytes / PAGE_BYTES)
+        .ok_or(Error::BadAddress)
+}
+
+/// What a process may use, with its memory in pages.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Quota {
+    pub pages: u64,
+    pub handles: u64,
+    pub messages: u64,
+    pub programs: u64,
+}
+
+/// One past the highest number of the calls every architecture has.
 const CALLS: u64 = call::ADMIT + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
@@ -235,6 +253,7 @@ impl Rights {
     pub const TRANSFER: Self = Self(adkos_abi::rights::TRANSFER);
     pub const MAP: Self = Self(adkos_abi::rights::MAP);
     pub const ALL: Self = Self(adkos_abi::rights::ALL);
+    pub const DEBUG: Self = Self(adkos_abi::rights::DEBUG);
     pub const PROTOCOL: Self = Self(adkos_abi::rights::PROTOCOL);
 
     #[must_use]
@@ -252,6 +271,16 @@ impl Rights {
         self.0 & Self::PROTOCOL.0
     }
 
+    /// These rights as a handle holds them: what lets it debug a process
+    /// stays with who was given it.
+    const fn held(self) -> Self {
+        if self.contains(Self::DEBUG) {
+            self.without(Self::DUPLICATE.with(Self::TRANSFER))
+        } else {
+            self
+        }
+    }
+
     const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
@@ -263,6 +292,9 @@ pub trait UserAccess {
     /// One past the highest user address, which the architecture layer
     /// sets: no call places anything of a program's at or above it.
     const USER_END: u64;
+    /// The numbers of the calls only the CPU's architecture has
+    /// (`call::own`), which the architecture layer gives.
+    fn own_calls(&self) -> Range<u64>;
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>>;
     /// Fills `buffer` from user memory at `address`; false, with `buffer`
     /// in any state, if any of it is not readable user memory. Override it
@@ -521,6 +553,8 @@ struct Process<L: Locks> {
     overhead: u64,
     /// Messages it may still send.
     messages: u64,
+    /// Messages charged to it that wait to be received.
+    unread: u64,
     /// Slots of messages it sent that were received, kept for its next
     /// sends so that sending does not allocate; never more than `messages`.
     spare: Inbox,
@@ -542,6 +576,24 @@ impl<L: Locks> Process<L> {
         self.messages = self.messages.saturating_sub(count);
         let kept = usize::try_from(self.messages).unwrap_or(usize::MAX);
         let _freed = self.spare.split_off(kept.min(self.spare.len()));
+    }
+
+    /// Whether it may send on a channel where `queued` of its messages wait.
+    /// The first there needs only one left to send. More need more left than
+    /// wait on all its channels, so peers that read nothing take at most half
+    /// of its messages in depth and then one for each channel.
+    const fn may_queue(&self, queued: usize) -> bool {
+        match queued {
+            0 => self.messages > 0,
+            _ if queued < CHANNEL_DEPTH => self.messages > self.unread,
+            _ => false,
+        }
+    }
+
+    /// Counts one more of its messages as waiting to be received.
+    const fn charge_message(&mut self) {
+        self.messages = self.messages.saturating_sub(1);
+        self.unread = self.unread.saturating_add(1);
     }
 
     /// The page tables it may still take or lend.
@@ -709,6 +761,7 @@ impl<L: Locks> System<L> {
                 owned: 0,
                 overhead: 0,
                 messages: quota.messages,
+                unread: 0,
                 spare: Inbox::new(),
                 programs: quota.programs,
                 serial: self.serial,
@@ -776,6 +829,13 @@ impl<L: Locks> System<L> {
             Object::Channel { id, end: 0 },
             Object::Channel { id, end: 1 },
         ]
+    }
+
+    /// A new channel to process `id`, which gets one end; answers the other.
+    pub fn channel_to(&mut self, id: u32) -> Object {
+        let [served, client] = self.channel();
+        self.grant(id, served, Rights::READ.with(Rights::WRITE));
+        client
     }
 
     pub fn remove(&mut self, id: u32) {
@@ -946,6 +1006,7 @@ impl<L: Locks> System<L> {
             {
                 parent.used = parent.used.saturating_add(kept.pages);
                 parent.lent = parent.lent.saturating_add(kept.pages);
+                parent.unread = parent.unread.saturating_add(kept.messages);
             }
         }
         self.doomed.remove(&id);

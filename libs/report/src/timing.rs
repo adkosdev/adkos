@@ -1,7 +1,7 @@
 //! How long the boot stages took and how memory is spent, from the
 //! kernel's own lines in a boot log. Of the lines programs wrote, which
 //! start with `adkos: process <id> says`, only these are read: `ping`'s and
-//! `pong`'s, by the fixed process ids the kernel's user-mode check gives them, and what a page of DMA memory cost a driver, by the process id the
+//! `pong`'s, by the fixed process ids the kernel's user-mode check gives them, how late a program woke, by the one its `wakes` check gives it, and what a page of DMA memory cost a driver, by the process id the
 //! kernel says it started the driver as.
 //!
 //! Attack: none, formats values the system measured itself into the test-mode
@@ -24,6 +24,10 @@ pub const TIMING_KEYS: &[&str] = &[
     "tsc-reported",
     "tsc-measured",
     "tsc-difference-ppm",
+    "firmware-ms",
+    "loader-to-kernel-ms",
+    "loader-to-hardware-ms",
+    "loader-to-drivers-ms",
     "threads-ms",
     "user-mode-ms",
     "stress-ms",
@@ -40,9 +44,14 @@ pub const TIMING_KEYS: &[&str] = &[
     "cycles-per-us",
     "syscall-ns",
     "unlock-ns",
+    "disk-password-us",
+    "tpm-answer-ns",
+    "tpm-counter-ns",
     "memory-map-ns",
     "dma-map-cycles",
     "xhci-restart-ms",
+    "xhci-restarts-ms",
+    "service-restart-ns",
     "xts-4k-ns",
     "ipc-rtt-ns",
     "ipc-busy-rtt-ns",
@@ -54,6 +63,10 @@ pub const TIMING_KEYS: &[&str] = &[
     "user-mode-wake-elsewhere",
     "stress-wake-here",
     "stress-wake-elsewhere",
+    "wakes-ms",
+    "busy-wake-ns",
+    "busy-wake-slowest-ns",
+    "busy-wake-tries",
 ];
 
 /// How a `selftest` boot's log starts the line on which `ping`, process 5,
@@ -65,6 +78,11 @@ const ROUND_TRIPS: &str = "adkos: process 5 says ping rtt-ns=";
 /// `PONG`, gives its kernel entries for each ping it answered.
 const PONG_ENTRIES: &str = "adkos: process 6 says pong entries=";
 
+/// How the log starts the line on which the program of the kernel's `wakes`
+/// check that sleeps, process 20, the kernel's `SLEEPER`, says how late it
+/// woke while every CPU was busy.
+const WAKES: &str = "adkos: process 20 says stress wakes ";
+
 /// The keys of the memory section.
 pub const MEMORY_KEYS: &[&str] = &[
     "usable-kib",
@@ -72,6 +90,16 @@ pub const MEMORY_KEYS: &[&str] = &[
     "reclaimable-kib",
     "free-kib",
     "base-used-kib",
+    "ecc",
+    "ecc-modules",
+];
+
+/// Each mark of the boot the kernel times from the loader's start, as
+/// `adkos: loader to <mark> ms=<n>`, and its key.
+const MARKS: &[(&str, &str)] = &[
+    ("kernel", "loader-to-kernel-ms"),
+    ("hardware", "loader-to-hardware-ms"),
+    ("drivers", "loader-to-drivers-ms"),
 ];
 
 /// Each stage the kernel times, as `adkos: time <stage> ms=<n>`, and its key.
@@ -79,11 +107,14 @@ const STAGES: &[(&str, &str)] = &[
     ("threads", "threads-ms"),
     ("user-mode", "user-mode-ms"),
     ("stress", "stress-ms"),
+    ("wakes", "wakes-ms"),
     ("drivers", "drivers-ms"),
 ];
 
 /// The clock the kernel counts time with and its timer's rate, the TSC's
-/// rate with who reported and who measured it and how far apart they are, how many
+/// rate with who reported and who measured it and how far apart they are, how long
+/// the firmware took, how many
+/// milliseconds after the loader's start the boot reached each mark, how many
 /// milliseconds each stage after the timer started took, then, in a
 /// `selftest` boot, how many cycles each barrier against speculation takes
 /// and how many system calls the user-mode check made and how the cycles
@@ -107,6 +138,14 @@ pub fn timing(log: &str) -> Vec<(&'static str, String)> {
             ("difference-ppm=", "tsc-difference-ppm"),
         ],
     ));
+    if let Some(ms) = line_after(log, "adkos: firmware ms=") {
+        fields.push(("firmware-ms", String::from(ms)));
+    }
+    for (mark, key) in MARKS {
+        if let Some(ms) = line_after(log, &format!("adkos: loader to {mark} ms=")) {
+            fields.push((key, String::from(ms)));
+        }
+    }
     for (stage, key) in STAGES {
         if let Some(ms) = line_after(log, &format!("adkos: time {stage} ms=")) {
             fields.push((key, String::from(ms)));
@@ -171,6 +210,20 @@ pub fn round_trips(log: &str) -> Vec<(&'static str, String)> {
     fields
 }
 
+/// How late a program woke from its sleep while every CPU was busy, in
+/// nanoseconds: the spread, the slowest of all and how many there were.
+#[must_use]
+pub fn wakes(log: &str) -> Vec<(&'static str, String)> {
+    words(
+        line_after(log, WAKES).unwrap_or_default(),
+        &[
+            ("late-ns=", "busy-wake-ns"),
+            ("slowest-ns=", "busy-wake-slowest-ns"),
+            ("tries=", "busy-wake-tries"),
+        ],
+    )
+}
+
 /// The spread of the cycles the kernel took to give a driver one page its
 /// device may use, as the first driver that timed it says; `none`
 /// when none did.
@@ -194,6 +247,8 @@ pub fn dma_map(log: &str) -> (&'static str, String) {
 /// drivers start, and `base-used-kib`, the usable memory less the free: the
 /// frames the kernel took for its heap and tables, those the boot checks
 /// left in use, the frame map and the first MiB, which is never handed out.
+/// Then how the firmware says the memory corrects errors, and how many of its
+/// modules have the bits for it.
 #[must_use]
 pub fn memory(log: &str) -> Vec<(&'static str, String)> {
     let summary = log
@@ -213,6 +268,12 @@ pub fn memory(log: &str) -> Vec<(&'static str, String)> {
     let number = |text: Option<&str>| text?.parse::<u64>().ok();
     if let (Some(usable), Some(free)) = (number(word(summary, "usable=")), number(free)) {
         fields.push(("base-used-kib", format!("{}", usable.saturating_sub(free))));
+    }
+    let correction = line_after(log, "adkos: ecc ").unwrap_or_default();
+    fields.extend(words(correction, &[("array=", "ecc")]));
+    if let (Some(wider), Some(modules)) = (word(correction, "wider="), word(correction, "modules="))
+    {
+        fields.push(("ecc-modules", format!("{wider}/{modules}")));
     }
     fields
 }

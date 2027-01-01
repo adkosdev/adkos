@@ -27,8 +27,17 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 9;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 0;
 /// The most handles a message of this protocol brings, for `call::ADMIT`.
 pub const MESSAGE_HANDLES: usize = 1;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const KEY: usize = 64;
 
@@ -336,9 +345,10 @@ impl<'a> wire::Wire<'a> for OpenResponse<'a> {
 }
 
 /// Moves the boot counter on, once the opened volume records the next
-/// epoch, and answers its new value. With `kept` the disk refused the
-/// header `open` answered and may hold only the one before: `users` then
-/// counts on nothing the new one changed, or refuses.
+/// epoch, and answers its new value, or 0 when it is not checked.
+/// With `kept` the disk refused the header `open` answered and may hold
+/// only the one before: `users` then counts on nothing the new one
+/// changed, or refuses.
 ///
 /// Fails with [`Failure`].
 pub const ADVANCE: u32 = 3;
@@ -509,11 +519,11 @@ impl wire::Wire<'_> for ResealResponse {
 }
 
 /// Asks whether the opened volume may be served to be read only, since it
-/// cannot record the boot counter, as when the disk refuses writes or a newer
+/// cannot record this boot, as when the disk refuses writes or a newer
 /// release changed the volume, or the disk refuses the header it is sealed
 /// again with. `users` answers once the person at the shell
-/// typed the disk's recovery code, and then opens accounts to be read. The
-/// counter does not move, and `files` writes nothing more in the volume
+/// typed the disk's recovery code, at once when the boot counter is not
+/// checked, and then opens accounts to be read. The counter does not move, and `files` writes nothing more in the volume
 /// until the next boot. With `kept` the disk refused the header it was
 /// answered, or was not given it.
 ///

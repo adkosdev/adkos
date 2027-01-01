@@ -246,7 +246,7 @@ impl Mitigations {
     }
 
     /// The value to write to `IA32_SPEC_CTRL` while the kernel runs, or zero
-    /// to leave it alone.
+    /// for none.
     #[must_use]
     pub fn spec_ctrl(&self) -> u64 {
         let ibrs = if matches!(

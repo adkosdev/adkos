@@ -1,0 +1,3 @@
+cpus=2 online=1 memory=224 cpu=qemu64 slow-disk=file-2@88iops
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine that draws a slow disk.

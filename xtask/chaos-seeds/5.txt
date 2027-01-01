@@ -1,0 +1,3 @@
+cpus=3 online=3 memory=256 cpu=max rotten-bits=32@616f9630b0074044
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine that draws rotten bits.

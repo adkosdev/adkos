@@ -11,7 +11,7 @@ Rust and without a runtime of ours.
 already use this format, and every protocol served today runs on it. The
 others (`device`, the buses, the unserved device classes, `health`, `firmware`,
 `terminal`, `launch`, `byte_stream`, `internet` and its
-sockets, `time`, `surfaces`, `surface`, `window_input`, `pointer`, `accessibility`, `transfer` and `offer`) are defined in the IDL and are served on it when their servers come.
+sockets, `surfaces`, `surface`, `window_input`, `pointer`, `accessibility`, `transfer` and `offer`) are defined in the IDL and are served on it when their servers come.
 
 ## Messages
 
@@ -100,9 +100,29 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   `adkos_wire::control::Session`, which the `adkos` library's
   `protocol::accept` uses with the `Speaks` (levels and name) of the
   server.
+- **Security floor.** A level kept for old clients also keeps its old
+  mistakes, so a client could ask for one on purpose. When a level turns out
+  unsafe, `@floor(N)` after the `@since` of the protocol raises the lowest one
+  that servers answer: a `hello` that reaches no higher gets `0xFFFF_0002`,
+  and so does any request of a client that sent none, if the first level is
+  below the floor. A server takes its floor from the generated
+  `speaks::<HIGHEST>()`, with the highest level it knows. That does not
+  compile while the server knows none above the floor, and `Request::decode`
+  refuses a lower level by itself.
 - **Layout by level.** Fields are only ever added at the end of a struct or a
-  parameter list, with a higher `@since`. At level L a field from a later
-  level is left out when encoding and takes its default value when decoding.
+  parameter list, with a higher `@since`, and then `@restricts` or
+  `@droppable`, which the generator demands. At level L a field from a later
+  level takes its default value when decoding, so that value must mean what
+  messages meant without the field. A handle has no such value, so it is added
+  as optional. When encoding, one that is `@droppable` is left out. One that
+  `@restricts`, such as `read_only`, must be optional: `None` says that the
+  sender asks for no such limit, and any other value, `false` and `0` included,
+  is refused with `Level` where it cannot be sent, so nobody widens it unseen.
+  Only a request can restrict: the handles that an answer or an event brings
+  hold their own rights, and one that could not be sent would leave its caller
+  waiting. The level is all this checks: a service that decodes a message and
+  builds another names every field it knows, and offers no level whose fields
+  it does not handle.
   Values, bits, variants and methods from a later level are refused at L.
 - **Deprecation.** A method, event, field, value, bit or variant marked
   `@deprecated(N)` or `@deprecated(N, other)`, before or after its
@@ -147,11 +167,11 @@ protocol file = 5 @since(0) {
         name: string<MAX_NAME>;
         kind: Kind;
         size: u64;
-        modified: u64 @since(3);
+        modified: u64 @since(3) @droppable;
     }
 
     union Where {
-        @1 path: string<MAX_NAME>;
+        @1 path: string<MAX_NAME> @name;
         @2 handle: handle<file>;
     }
 
@@ -162,6 +182,14 @@ protocol file = 5 @since(0) {
     @3 event changed(name: string<MAX_NAME>);
 }
 ```
+
+A service that looks a name up with its own reach, not its client's, lends the
+client that reach. So every string that a request brings says, right after its
+type, `@name` when the server looks something up by it, and `@text` when it
+only keeps, shows or compares it; the generator refuses one that says neither.
+A name in `bytes` may say `@name` too. A name is looked up with only the reach
+that the channel gives, and what is outside it is refused alike, whether it is
+there or not.
 
 A protocol whose bulk calls travel on a lane (`idl/lane.adl`: two rings in
 shared memory, with `kick` on the channel as the doorbell) lists them in one

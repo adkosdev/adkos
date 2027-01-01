@@ -8,6 +8,10 @@
     clippy::large_enum_variant,
     reason = "messages are kept inline, so nothing allocates"
 )]
+#![allow(
+    clippy::deprecated_attributes_without_since,
+    reason = "the note names the protocol level, which is not a version of this crate"
+)]
 
 pub mod accessibility;
 pub mod account;

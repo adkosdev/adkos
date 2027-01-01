@@ -8,6 +8,7 @@ use core::fmt::{self, Write};
 
 use adkos_console::{Editor, MAX_LINE, Missed, printable};
 use adkos_crypto::Secret;
+use adkos_hid::Layout;
 use adkos_shell::Escaped;
 use adkos_shell::danger::{self, Care, Go, Level};
 use zeroize::Zeroize;
@@ -24,6 +25,10 @@ pub trait Console: Write {
     /// are dropped.
     fn ask<'l>(&mut self, line: &'l mut [u8; MAX_LINE], shown: bool)
     -> Result<&'l str, fmt::Error>;
+    /// The layout the keys are read in.
+    fn layout(&self) -> Layout;
+    /// Reads the keys as a keyboard with `layout` prints them from now on.
+    fn set_layout(&mut self, layout: Layout);
 }
 
 /// The most bytes of one line the console prints.
@@ -108,7 +113,12 @@ impl Printed {
 pub trait Keys {
     /// The next key; `None` once there are no more.
     fn next(&mut self) -> Option<u8>;
+    /// Whether the line that comes next was lost, with those after it, which
+    /// it tells once.
+    fn lost(&mut self) -> bool;
     fn echo(&mut self, bytes: &[u8]);
+    /// Reads the keys in the next layout, and shows which it is.
+    fn change_layout(&mut self);
 }
 
 /// Why a line that lost what `missed` tells is refused, which
@@ -117,24 +127,42 @@ pub trait Keys {
 pub const fn refusal(missed: Missed) -> &'static str {
     match missed {
         Missed::Character => {
-            "nothing was done: the line has a tab, a character that is not ASCII, such as an accented letter, or one typed after Escape or with Alt, and none of them can be typed here yet"
+            "nothing was done: the line has a tab, a character that is not in ASCII or Latin-1, or one typed after Escape or with Alt, and none of them can be typed here"
         }
-        Missed::End => "nothing was done: the line is longer than the 160 characters it can have",
+        Missed::End => {
+            "nothing was done: the line is longer than the 160 bytes it can have, one for a plain letter and two or three for others"
+        }
+        Missed::Ahead => {
+            "nothing was done: this line and what was typed after it were lost, since only 640 keys are kept while a program runs"
+        }
+        Missed::Secret => {
+            "nothing was done: a secret can only have plain characters, with no accents, so that every keyboard can type it"
+        }
     }
 }
 
 /// Waits for a line typed into `editor`, echoed when `shown`; `None` when the
 /// keys end first. A hidden line only moves the screen to the next row when
-/// it ends, and its echo is never kept. A line that lost something is
+/// it ends, and its echo is never kept; there, a tab changes the layout of the
+/// keyboard and starts the line again. A line that lost something is
 /// forgotten, since what is left may ask for something else.
 pub fn type_line(
     keys: &mut impl Keys,
     editor: &mut Editor,
     shown: bool,
 ) -> Option<Result<(), Missed>> {
+    if keys.lost() {
+        keys.echo(b"\n");
+        return Some(Err(Missed::Ahead));
+    }
     let mut echo = Secret::new(Vec::with_capacity(4 * MAX_LINE));
     loop {
         let key = keys.next()?;
+        if !shown && key == b'\t' {
+            editor.finish(false);
+            keys.change_layout();
+            continue;
+        }
         echo.expose_mut().clear();
         let done = editor.key(key, &mut |bytes| {
             if shown {

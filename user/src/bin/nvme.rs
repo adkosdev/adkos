@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use adkos_disk::nvme::{
-    COMPLETION, Capabilities, Completion, NAMESPACE_FIELDS, Position, namespace_sectors,
+    self, COMPLETION, Capabilities, Completion, NAMESPACE_FIELDS, Position, namespace_sectors,
     ready_timeout,
 };
 use adkos_user::protocol::patience;
@@ -49,7 +49,7 @@ const ADMIN_COMPLETION_AT: usize = PAGE;
 const SUBMISSION_AT: usize = 2 * PAGE;
 const COMPLETION_AT: usize = 3 * PAGE;
 const DATA: usize = 4 * PAGE;
-const PAGES: u64 = 5;
+const BYTES: u64 = 5 * PAGE as u64;
 const IDENTIFY: u8 = 0x06;
 const GET_FEATURES: u8 = 0x0a;
 /// The feature `GET_FEATURES` reads in test mode: arbitration, which every
@@ -105,6 +105,8 @@ struct Controller {
     next: u16,
     sectors: u64,
     identity: Identity,
+    /// Whether it has a volatile write cache, if it told.
+    cached: Option<bool>,
     /// A request timed out and the device may still own its buffers, so no
     /// other request is sent.
     stuck: bool,
@@ -123,7 +125,7 @@ impl Controller {
             .ok_or(Error::WrongObject)
             .step("capabilities")?;
         stop(&mut registers, timeout).step("reset")?;
-        let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
+        let memory = Dma::allocate(MEMORY, BYTES).step("memory")?;
         let (submissions, completions) = (
             memory.bus(ADMIN_SUBMISSION_AT).step("memory")?,
             memory.bus(ADMIN_COMPLETION_AT).step("memory")?,
@@ -151,6 +153,7 @@ impl Controller {
             next: 0,
             sectors: 0,
             identity: Identity::new(Bus::Nvme, &[], &[]),
+            cached: None,
             stuck: false,
         };
         controller.start().step("admin commands")?;
@@ -190,7 +193,8 @@ impl Controller {
         )
     }
 
-    /// The controller's model and serial numbers, from its `IDENTIFY` data.
+    /// The controller's model and serial numbers, from its `IDENTIFY` data,
+    /// which also tells of its write cache.
     fn identify_controller(&mut self) -> Result<Identity, Error> {
         let data = self.address(DATA)?;
         self.admin(IDENTIFY, 0, data, [IDENTIFY_CONTROLLER, 0])?;
@@ -199,6 +203,8 @@ impl Controller {
         let (Some(model), Some(serial)) = (model, serial) else {
             return Err(Error::BadAddress);
         };
+        let fields = self.memory.read(DATA);
+        self.cached = fields.as_ref().map(nvme::cached);
         Ok(Identity::new(Bus::Nvme, &model, &serial))
     }
 
@@ -317,6 +323,10 @@ impl block::Disk for Controller {
     fn identity(&self) -> Option<Identity> {
         Some(self.identity)
     }
+
+    fn cached(&self) -> Option<bool> {
+        self.cached
+    }
 }
 
 fn halves(value: u64) -> [u32; 2] {
@@ -366,7 +376,7 @@ impl Stray {
         let mut registers = Registers::map(REGISTERS).step("registers")?;
         let timeout = ready_timeout(u64::from(registers.read(CAPABILITIES)));
         stop(&mut registers, timeout).step("reset")?;
-        let memory = Dma::allocate(MEMORY, 1).step("memory")?;
+        let memory = Dma::allocate(MEMORY, PAGE as u64).step("memory")?;
         let submissions = memory.bus(0).step("memory")?;
         Ok(Self {
             registers,
@@ -447,7 +457,7 @@ fn prove_blocked_dma() -> u64 {
     };
     let blocked = driver::prove_blocked_dma(&mut stray);
     driver::say_disk_proof(CONSOLE, "nvme", blocked, || {
-        Dma::allocate(MEMORY, 1).is_ok()
+        Dma::allocate(MEMORY, PAGE as u64).is_ok()
     });
     0
 }

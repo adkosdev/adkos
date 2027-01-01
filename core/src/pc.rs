@@ -17,7 +17,7 @@ use crate::console::{self, Serial};
 #[cfg(kasan)]
 use crate::kasan;
 use crate::user::{self, System};
-use crate::{entropy, fadt, heap, iommu, log, pci, scheduler, screen, sync};
+use crate::{entropy, fadt, heap, iommu, log, pci, scheduler, screen, stop, sync};
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, Buses, MemoryRegion};
 use adkos_kernel::Message;
@@ -25,8 +25,8 @@ use adkos_kernel::clock::tsc::LogLine;
 use adkos_kernel::pci::Config;
 use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{
-    Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, FreeFrames, Hardware, Plan, Platform, Use,
-    Work, ZONE_MAPS, Zones, logged, say,
+    Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, FreeFrames, Hardware, MAX_LINE, Plan, Platform,
+    Use, Work, ZONE_MAPS, Zones, logged, say,
 };
 use adkos_report::records;
 use zeroize::Zeroize;
@@ -116,24 +116,24 @@ pub(crate) fn room_for(pages: u64, tables: u64) -> bool {
     free.program.saturating_add(free.guard) >= pages && free.tables >= tables
 }
 
-const LINE: usize = 256;
-
 pub(crate) struct Machine {
-    line: [u8; LINE],
+    line: [u8; MAX_LINE],
     len: usize,
     pub(crate) physical_offset: u64,
+    /// The CPU's counter when the loader started, if the loader said.
+    loader_started: Option<u64>,
 }
 
 impl Write for Machine {
     #[expect(
         clippy::indexing_slicing,
-        reason = "`len` goes back to 0 when it reaches `LINE`"
+        reason = "`len` goes back to 0 when it reaches `MAX_LINE`"
     )]
     fn write_str(&mut self, text: &str) -> fmt::Result {
         for byte in text.bytes() {
             self.line[self.len] = byte;
             self.len = self.len.saturating_add(1);
-            if byte == b'\n' || self.len == LINE {
+            if byte == b'\n' || self.len == MAX_LINE {
                 let _guard = user::OUTPUT.lock();
                 Serial::write_bytes(&self.line[..self.len]);
                 self.len = 0;
@@ -200,6 +200,10 @@ impl Platform for Machine {
 
     fn milliseconds(&self) -> u64 {
         clock()
+    }
+
+    fn since_loader(&self) -> Option<u64> {
+        Arch::milliseconds_between(self.loader_started?, Arch::timestamp())
     }
 
     fn switches(&self) -> Option<adkos_report::records::Switches> {
@@ -320,6 +324,10 @@ impl Platform for Machine {
         Arch::halt()
     }
 
+    fn restart(&mut self) {
+        stop::restart()
+    }
+
     fn interrupt(
         &mut self,
         table: u64,
@@ -355,6 +363,7 @@ const TIMER_HZ: u32 = 100;
 /// A tick in milliseconds; `TIMER_HZ` divides 1000.
 const MILLISECONDS_PER_TICK: u64 = 1000 / TIMER_HZ as u64;
 pub(crate) const PAGE: u64 = 4096;
+const NANOSECONDS_PER_MILLISECOND: u64 = 1_000_000;
 const REGISTERS_ROOM: u64 = 1 << 43;
 const REGISTERS_SIZE: u64 = 256 * PAGE;
 static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
@@ -561,11 +570,8 @@ fn discover(
             say!(machine, "adkos: no timer: {reason}");
         })
         .ok()?;
-    let online = arch::start_processors(machine.physical_offset, memory, &processors)
-        .unwrap_or_else(|reason| {
-            say!(machine, "adkos: cannot start other cpus: {reason}");
-            1
-        });
+    let online = start_processors(machine, memory, &processors);
+    log_state(machine);
     Some(Hardware {
         processors: topology.processors,
         online: online as u32,
@@ -576,6 +582,40 @@ fn discover(
         timer_input_hz: timer.input_hz,
         tpm,
     })
+}
+
+/// Starts the other CPUs among `processors`, says how many it asked for did not start, and
+/// returns how many run.
+fn start_processors(machine: &mut Machine, memory: &[MemoryRegion], processors: &[u32]) -> usize {
+    match arch::start_processors(machine.physical_offset, memory, processors) {
+        Ok(started) => {
+            if started.missing > 0 {
+                say!(
+                    machine,
+                    "adkos: cpus that did not start={}",
+                    started.missing
+                );
+            }
+            started.online
+        }
+        Err(reason) => {
+            say!(machine, "adkos: cannot start other cpus: {reason}");
+            1
+        }
+    }
+}
+
+/// Logs whether every CPU that started keeps the state the kernel set.
+fn log_state(machine: &mut Machine) {
+    if arch::state_left().next().is_none() {
+        say!(machine, "adkos: check cpu-state ok");
+        return;
+    }
+    logged(write!(machine, "adkos: check cpu-state failed:"));
+    for name in arch::state_left() {
+        logged(write!(machine, " {name}"));
+    }
+    say!(machine);
 }
 
 /// The TPM the firmware names, with a CRB's buffers read from its control
@@ -705,6 +745,41 @@ impl Machine {
     }
 }
 
+/// Logs how long the firmware took from the machine's reset to the loader's start, `none` when
+/// its tables do not tell it.
+fn log_firmware_time(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) {
+    let firmware = Firmware {
+        physical_offset: machine.physical_offset,
+        memory,
+    };
+    match adkos_acpi::fpdt::loader_started(&firmware, rsdp) {
+        Ok(Some(nanoseconds)) => {
+            let ms = nanoseconds / NANOSECONDS_PER_MILLISECOND;
+            say!(machine, "adkos: firmware ms={ms}");
+        }
+        _ => say!(machine, "adkos: firmware ms=none"),
+    }
+}
+
+/// Logs how the firmware says the memory corrects errors, `untold` when it does not.
+fn log_error_correction(machine: &mut Machine, memory: &[MemoryRegion], smbios: u64) {
+    let firmware = Firmware {
+        physical_offset: machine.physical_offset,
+        memory,
+    };
+    let found = (smbios != 0).then(|| smbios::error_correction(&firmware, smbios));
+    match found.flatten() {
+        Some(found) => say!(
+            machine,
+            "adkos: ecc array={} modules={} wider={}",
+            found.array,
+            found.modules,
+            found.wider
+        ),
+        None => say!(machine, "adkos: ecc array=untold"),
+    }
+}
+
 /// Logs the barrier costs and starts the lock, heap and scheduler timing that
 /// the self-test reports.
 fn start_measuring(machine: &mut Machine) {
@@ -720,6 +795,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
         say!(Serial::console(), "adkos: incompatible boot information");
         Arch::halt()
     };
+    let entered = Arch::timestamp();
     Arch::start_boot_cpu(info.physical_offset);
     let console = console::start(info);
     let loader_random = info.random().map(entropy::start).is_some();
@@ -729,9 +805,10 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     scheduler::place_stacks(entropy::layout_word());
     place_registers(entropy::layout_word());
     let mut machine = Machine {
-        line: [0; LINE],
+        line: [0; MAX_LINE],
         len: 0,
         physical_offset: info.physical_offset,
+        loader_started: info.loader_started(),
     };
     let given = if loader_random { "yes" } else { "no" };
     say!(machine, "adkos: random bytes from the loader={given}");
@@ -744,6 +821,9 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
         say!(machine, "adkos: boot options are not UTF-8, ignoring them");
         ""
     });
+    if adkos_kernel::selftest(command_line) {
+        stop::stay_stopped();
+    }
     if !start_frames(&mut machine, memory) {
         say!(
             machine,
@@ -776,6 +856,8 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     say!(machine, "{}", records::Version);
     log_protections(&mut machine);
     if adkos_kernel::selftest(command_line) {
+        log_firmware_time(&mut machine, memory, info.acpi_rsdp);
+        log_error_correction(&mut machine, memory, info.smbios());
         start_measuring(&mut machine);
     }
     if let Some(exposure) = arch::speculation_left_open() {
@@ -788,6 +870,12 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     }
     log_self_checks(&mut machine);
     let hardware = discover(&mut machine, memory, info, framebuffer);
+    if let Some(ms) = info
+        .loader_started()
+        .and_then(|started| Arch::milliseconds_between(started, entered))
+    {
+        say!(machine, "adkos: loader to kernel ms={ms}");
+    }
     log_hardware(&mut machine, memory, info.smbios());
     let name = machine.name(memory, info.smbios(), smbios::SYSTEM);
     let name = name.as_ref().map_or(&[][..], smbios::Name::as_bytes);
@@ -806,8 +894,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
-    say!(Serial::console(), "adkos: panic: {info}");
-    Arch::halt()
+    stop::after(|| say!(Serial::console(), "adkos: panic: {info}"))
 }
 
 /// Logs the kernel's checks of its own page tables, of its image and of its

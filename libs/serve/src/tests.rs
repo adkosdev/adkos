@@ -13,7 +13,7 @@ use adkos_fs::v7::memory::Memory as RamDisk;
 use adkos_fs::v7::volume::{Device, Identity, New, Volume};
 use adkos_net::{FRAME, Limit, Stack};
 use adkos_protocols::{block, socket};
-use adkos_wire::{Bytes, Handle, Header, decode};
+use adkos_wire::{Bytes, Handle, Header, Kind, decode};
 
 use crate::block::{Answer, Disk, MAX_BYTES, Page};
 use crate::socket::{Outcome, encode, handle, patience, ready};
@@ -296,9 +296,11 @@ fn every_socket_outcome_encodes() {
     ];
     let mut bytes = [0; adkos_wire::MAX_MESSAGE];
     for outcome in outcomes {
-        let len = encode(&header, outcome, &mut bytes).unwrap();
+        let len = encode(&header, outcome, (socket::SINCE, &mut bytes)).unwrap();
         let (replied, body) = Header::decode(&bytes[..len]).unwrap();
         assert_eq!(replied.transaction, 1);
+        let kind = outcome.map_or(Kind::Error, |_| Kind::Response);
+        assert_eq!(replied.kind, kind);
         if let Err(code) = outcome {
             assert_eq!(decode::<u32>(body, &[], socket::SINCE), Ok(code));
         }
@@ -329,6 +331,22 @@ fn a_window_reaches_only_its_own_sectors() {
     );
     window.first = u64::MAX;
     assert_eq!(window.transfer(false, 0, &mut data), Err(Error::BadAddress));
+}
+
+#[test]
+fn a_log_names_what_a_disk_tells_of_its_cache() {
+    use crate::block::{Disk, cache_name};
+    let names = [Some(true), Some(false), None].map(cache_name);
+    assert_eq!(names, ["volatile", "none", "unknown"]);
+    assert_eq!(Memory(Vec::new(), false).cached(), None);
+}
+
+#[test]
+fn a_disk_that_refuses_to_empty_its_cache_is_told_from_one_that_fails() {
+    use crate::block::flush_name;
+    assert_eq!(flush_name(Ok(())), "accepted");
+    assert_eq!(flush_name(Err(Error::AccessDenied)), "refused");
+    assert_eq!(flush_name(Err(Error::TimedOut)), "failed");
 }
 
 #[test]

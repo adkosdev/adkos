@@ -43,17 +43,25 @@
 //!   memory to check it, which counts as no attempt, and the shell asks
 //!   again; never a wrong password, never a wait, nothing faults.
 //!
+//! `--seed <n> --shrink` looks for a plainer machine that fails as the
+//! seed's does ([`shrink`]), booting each one `--boots` times, so that a
+//! failure that comes in some boots only is seen too.
+//!
 //! The run ends with one line a script can count, and a failed boot prints
 //! the command that boots its machine again and keeps what it printed in
 //! `target/chaos/failed-seed-<seed>.txt`, which stays until it is removed.
 //!
 //! A seed whose boot once failed is kept as a file of its own in
 //! `xtask/chaos-seeds/`, named `<seed>.txt`, whose first line is the machine
-//! the seed drew and whose rest says what it found. `--kept` boots the
+//! the seed drew, or a plainer one that fails alike, and whose rest says what it found.
+//! A kind of machine none of whose seeds failed has one kept too, so that a change that
+//! breaks its checks fails before it merges; a host test fails for a kind with none. `--kept` boots the
 //! machine each kept file names, which stays the same when later changes
 //! make the seed draw another; a host test fails if a file names a machine
 //! `--kept` cannot read. A run of the kept seeds ends with
 //! `chaos kept scenarios=<n> failed=<n> skipped=<n>`.
+
+mod shrink;
 
 use std::fmt;
 use std::fs;
@@ -70,7 +78,8 @@ use crate::scenarios;
 use crate::setup_cuts::{self, Stage};
 
 const DEFAULT_BOOTS: u64 = 8;
-/// Where the seeds whose boots once failed are kept, one file each.
+/// Where the seeds whose boots once failed, and one of each kind, are kept,
+/// one file each.
 const KEPT_SEEDS: &str = "xtask/chaos-seeds";
 
 /// How the CPUs of a machine are laid out.
@@ -453,12 +462,13 @@ fn pick<T: Copy>(choices: &[T], state: &mut u64) -> T {
 
 /// What the command line asks for: the seed of the first boot, if given, and
 /// how many boots; each later boot takes the next seed. With `kept`, the kept
-/// seeds instead.
+/// seeds instead; with `shrink`, only the first seed, and plainer machines.
 #[derive(Debug, PartialEq, Eq)]
 struct Request {
     seed: Option<u64>,
     boots: u64,
     kept: bool,
+    shrink: bool,
 }
 
 fn parse(options: &[String]) -> Result<Request> {
@@ -466,6 +476,7 @@ fn parse(options: &[String]) -> Result<Request> {
         seed: None,
         boots: DEFAULT_BOOTS,
         kept: false,
+        shrink: false,
     };
     let mut words = options.iter().map(String::as_str);
     while let Some(word) = words.next() {
@@ -479,9 +490,13 @@ fn parse(options: &[String]) -> Result<Request> {
             "--seed" => request.seed = Some(number()?),
             "--boots" => request.boots = number()?.max(1),
             "--kept" => request.kept = true,
+            "--shrink" => request.shrink = true,
             "--release" | "--kasan" => {}
             _ => return Err(format!("unknown option {word}\n\n{}", crate::USAGE).into()),
         }
+    }
+    if request.shrink && (request.seed.is_none() || request.kept) {
+        return Err(format!("--shrink takes a --seed\n\n{}", crate::USAGE).into());
     }
     let counted = request.seed.is_some() || request.boots != DEFAULT_BOOTS;
     if request.kept && counted {
@@ -532,6 +547,9 @@ fn kept_seeds(folder: &Path) -> Result<Vec<(u64, Draw)>> {
             .ok_or_else(|| format!("{} names no machine: {line:?}", path.display()))?;
         seeds.push((seed, machine));
     }
+    if seeds.is_empty() {
+        return Err(format!("no seeds kept in {}", folder.display()).into());
+    }
     seeds.sort_unstable_by_key(|(seed, _)| *seed);
     Ok(seeds)
 }
@@ -543,56 +561,49 @@ fn seed_named(name: &str) -> Option<u64> {
     (seed.to_string() == digits).then_some(seed)
 }
 
-/// Boots the drawn machines, several at once, and prints how each ended and
-/// the totals; fails if a boot failed.
+/// Boots the drawn machines, or shrinks one, as `options` ask.
 pub fn run(profile: Profile, options: &[String]) -> Result {
     let request = parse(options)?;
     scenarios::note_profile(profile);
-    let (from, seeds): (String, Vec<(u64, Draw)>) = if request.kept {
-        let kept = kept_seeds(&build::workspace().join(KEPT_SEEDS))?;
-        if kept.is_empty() {
-            return Err(format!("no seeds kept in {KEPT_SEEDS}").into());
-        }
-        ("kept".to_owned(), kept)
+    let first = request.seed.unwrap_or_else(seed_from_the_clock);
+    let (from, machines): (String, Vec<(u64, Draw)>) = if request.kept {
+        (
+            "kept".to_owned(),
+            kept_seeds(&build::workspace().join(KEPT_SEEDS))?,
+        )
     } else {
-        let first = request.seed.unwrap_or_else(seed_from_the_clock);
-        let seeds = (0..request.boots)
+        let machines = (0..request.boots)
             .map(|index| first.wrapping_add(index))
             .map(|seed| (seed, Draw::from_seed(seed)))
             .collect();
-        (format!("seed={first}"), seeds)
+        (format!("seed={first}"), machines)
     };
-
     let esp = build::system(profile, true)?;
-    let cores = thread::available_parallelism().map_or(1, usize::from);
-    let started = AtomicUsize::new(0);
-    let boots = |worker: usize| {
-        let mut ends = Vec::new();
-        while let Some(&(seed, draw)) = seeds.get(started.fetch_add(1, Ordering::Relaxed)) {
-            let again = if request.kept {
-                format!("cargo xtask chaos --kept{}", flag(profile))
-            } else {
-                format!("cargo xtask chaos --seed {seed} --boots 1{}", flag(profile))
-            };
-            ends.push(boot(&esp, worker, seed, draw, &again));
-        }
-        ends
-    };
-    let ends: Vec<End> = thread::scope(|scope| {
-        let workers: Vec<_> = (0..boots_at_once(cores, qemu::has_kvm()))
-            .map(|worker| scope.spawn(move || boots(worker)))
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().unwrap_or_else(|_| vec![End::Failed]))
-            .collect()
+    if request.shrink {
+        return shrink::run(first, request.boots, |machines| {
+            boot_all(&esp, machines, |seed, draw| {
+                (draw == Draw::from_seed(seed)).then(|| repeat_seed(seed, profile))
+            })
+        });
+    }
+    let ends = boot_all(&esp, &machines, |seed, _| {
+        Some(if request.kept {
+            format!("cargo xtask chaos --kept{}", flag(profile))
+        } else {
+            repeat_seed(seed, profile)
+        })
     });
-    let count = |end: End| ends.iter().filter(|other| **other == end).count();
-    let failed = count(End::Failed);
+    let failed = ends
+        .iter()
+        .filter(|end| matches!(end, End::Failed(_)))
+        .count();
+    let skipped = ends
+        .iter()
+        .filter(|end| matches!(end, End::Skipped))
+        .count();
     println!(
-        "chaos {from} scenarios={} failed={failed} skipped={}",
-        seeds.len(),
-        count(End::Skipped)
+        "chaos {from} scenarios={} failed={failed} skipped={skipped}",
+        machines.len()
     );
     if failed == 0 {
         Ok(())
@@ -601,15 +612,66 @@ pub fn run(profile: Profile, options: &[String]) -> Result {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The command that boots the machine of `seed` again.
+fn repeat_seed(seed: u64, profile: Profile) -> String {
+    format!("cargo xtask chaos --seed {seed} --boots 1{}", flag(profile))
+}
+
+/// Boots `machines`, several at once, and prints how each ended; `again`
+/// gives the command that repeats a boot, whose output is then kept if it fails.
+fn boot_all(
+    esp: &Path,
+    machines: &[(u64, Draw)],
+    again: impl Fn(u64, Draw) -> Option<String> + Sync,
+) -> Vec<End> {
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let started = AtomicUsize::new(0);
+    let boots = |worker: usize| {
+        let mut ends = Vec::new();
+        while let Some(&(seed, draw)) = machines.get(started.fetch_add(1, Ordering::Relaxed)) {
+            ends.push(boot(esp, worker, seed, draw, again(seed, draw)));
+        }
+        ends
+    };
+    thread::scope(|scope| {
+        let workers: Vec<_> = (0..boots_at_once(cores, qemu::has_kvm()))
+            .map(|worker| {
+                scope.spawn({
+                    let boots = &boots;
+                    move || boots(worker)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                let ends = worker.join();
+                ends.unwrap_or_else(|_| vec![End::Failed("the boot's thread panicked".to_owned())])
+            })
+            .collect()
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum End {
     Passed,
     Skipped,
-    Failed,
+    /// With the error it ended with.
+    Failed(String),
 }
 
-/// Boots the machine `seed` draws and prints how it ended.
-fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: &str) -> End {
+impl End {
+    fn error(&self) -> Option<&str> {
+        match self {
+            Self::Failed(error) => Some(error),
+            Self::Passed | Self::Skipped => None,
+        }
+    }
+}
+
+/// Boots the machine `seed` draws and prints how it ended; keeps the output
+/// of a failed boot that `again` repeats.
+fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>) -> End {
     let result = scenarios::prepare(esp, &format!("chaos-{worker}")).and_then(|copy| {
         let machine = draw.machine(copy);
         match draw.interruption {
@@ -661,14 +723,16 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: &str) -> End {
             End::Skipped
         }
         Err(error) => {
-            let failure = format!(
-                "chaos boot seed={seed} {draw} ... FAILED\n{error}\nrepeat it with: {again}"
-            );
-            println!(
-                "{failure}\n{}",
-                keep_failure(&build::target_directory(), seed, &failure)
-            );
-            End::Failed
+            let failure = format!("chaos boot seed={seed} {draw} ... FAILED\n{error}");
+            match again {
+                Some(again) => {
+                    let failure = format!("{failure}\nrepeat it with: {again}");
+                    let kept = keep_failure(&build::target_directory(), seed, &failure);
+                    println!("{failure}\n{kept}");
+                }
+                None => println!("{failure}"),
+            }
+            End::Failed(error.to_string())
         }
     }
 }
@@ -701,6 +765,8 @@ fn keep_failure(target: &Path, seed: u64, failure: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::mem::{Discriminant, discriminant};
+
     use super::*;
 
     #[test]
@@ -792,6 +858,46 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// `draw` without what only says when or where, so that two draws of a
+    /// kind are equal: the kind of its interruption, the stage of sealing the
+    /// disk that a cut comes in, and which accesses a disk fails and whether
+    /// each time.
+    type Kind = (
+        Option<Discriminant<Interruption>>,
+        Option<Stage>,
+        Option<(bool, bool)>,
+    );
+
+    fn kind(draw: &Draw) -> Kind {
+        let interruption = draw.interruption.as_ref().map(discriminant);
+        match draw.interruption {
+            Some(Interruption::SealCut(stage, _)) => (interruption, Some(stage), None),
+            Some(Interruption::DiskError(write, once, _)) => {
+                (interruption, None, Some((write, once)))
+            }
+            _ => (interruption, None, None),
+        }
+    }
+
+    #[test]
+    fn every_kind_a_seed_draws_has_a_kept_machine() {
+        let kept = kept_seeds(&build::workspace().join(KEPT_SEEDS)).unwrap();
+        for seed in 0..1000 {
+            let draw = Draw::from_seed(seed);
+            assert!(
+                kept.iter().any(|(_, machine)| kind(machine) == kind(&draw)),
+                "no file in {KEPT_SEEDS} has the kind of `{draw}`, so `--kept` boots none: \
+                 keep it as {seed}.txt"
+            );
+            assert!(
+                kept.iter()
+                    .any(|(_, machine)| machine.topology == draw.topology)
+                    && kept.iter().any(|(_, machine)| machine.cpu == draw.cpu),
+                "no file in {KEPT_SEEDS} has the CPUs of `{draw}`: keep it as {seed}.txt"
+            );
+        }
     }
 
     #[test]
@@ -906,6 +1012,7 @@ mod tests {
                 seed,
                 boots,
                 kept: false,
+                shrink: false,
             })
         };
         assert_eq!(parsed(&[]), request(None, DEFAULT_BOOTS));
@@ -929,7 +1036,19 @@ mod tests {
                 seed: None,
                 boots: DEFAULT_BOOTS,
                 kept: true,
+                shrink: false,
             })
         );
+        assert_eq!(
+            parsed(&["--shrink", "--seed", "9", "--boots", "4"]),
+            Some(Request {
+                seed: Some(9),
+                boots: 4,
+                kept: false,
+                shrink: true,
+            })
+        );
+        assert_eq!(parsed(&["--shrink"]), None);
+        assert_eq!(parsed(&["--shrink", "--kept"]), None);
     }
 }

@@ -16,8 +16,17 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 0xf000_0000;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 1;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 2;
 /// The most handles a message of this protocol brings, for `call::ADMIT`.
 pub const MESSAGE_HANDLES: usize = 3;
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(None)
+}
 
 pub const MAX_NAME: usize = 8;
 
@@ -299,6 +308,8 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
 #[non_exhaustive]
 pub enum Target<'a> {
     Point(Point),
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     #[deprecated(note = "since level 2: use `Raw` instead")]
     Name(wire::Text<'a, MAX_NAME>),
     Raw(wire::Bytes<'a, 4>),
@@ -377,6 +388,8 @@ pub const LIST: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ListRequest<'a> {
+    /// A name, looked up with only the reach this channel gives: what is
+    /// outside it is refused alike, whether it is there or not.
     pub path: wire::Text<'a, MAX_NAME>,
     pub limit: u8,
 }
@@ -520,6 +533,7 @@ pub struct AimRequest<'a> {
     pub big: i64,
     #[deprecated(note = "since level 3: kept only for older programs")]
     pub tiny: u16,
+    pub only: Option<bool>,
 }
 
 impl<'a> AimRequest<'a> {
@@ -579,6 +593,13 @@ impl<'a> AimRequest<'a> {
         self.tiny = tiny;
         self
     }
+
+    /// Sets `only`.
+    #[must_use]
+    pub const fn with_only(mut self, only: Option<bool>) -> Self {
+        self.only = only;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for AimRequest<'a> {
@@ -591,6 +612,11 @@ impl<'a> wire::Wire<'a> for AimRequest<'a> {
         wire::Wire::encode(&self.mid, encoder)?;
         wire::Wire::encode(&self.big, encoder)?;
         wire::Wire::encode(&self.tiny, encoder)?;
+        if encoder.level() >= 3 {
+            wire::Wire::encode(&self.only, encoder)?;
+        } else {
+            encoder.leave_out(&self.only)?;
+        }
         Ok(())
     }
 
@@ -604,6 +630,11 @@ impl<'a> wire::Wire<'a> for AimRequest<'a> {
             mid: wire::Wire::decode(decoder)?,
             big: wire::Wire::decode(decoder)?,
             tiny: wire::Wire::decode(decoder)?,
+            only: if decoder.level() >= 3 {
+                wire::Wire::decode(decoder)?
+            } else {
+                <Option<bool>>::default()
+            },
         })
     }
 }
@@ -713,6 +744,9 @@ impl<'a> Request<'a> {
     ) -> Result<Self, wire::Error> {
         if header.protocol != PROTOCOL || header.kind != wire::Kind::Request {
             return Err(wire::Error::Header);
+        }
+        if level < FLOOR {
+            return Err(wire::Error::Level);
         }
         match header.method {
             LIST => wire::decode(body, handles, level).map(Self::List),
@@ -993,7 +1027,7 @@ mod tests {
             let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
             assert_eq!(
                 Request::decode(&header, body, &handles[..count], SINCE),
-                Err(wire::Error::Method)
+                Err(wire::Error::Level)
             );
         }
     }
@@ -1089,7 +1123,8 @@ mod tests {
                 .with_small(<i8>::default())
                 .with_mid(<i16>::default())
                 .with_big(<i64>::default())
-                .with_tiny(<u16>::default()),
+                .with_tiny(<u16>::default())
+                .with_only(<Option<bool>>::default()),
             AimRequest::default()
         );
         assert_eq!(

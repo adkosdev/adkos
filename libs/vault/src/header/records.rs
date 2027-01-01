@@ -47,10 +47,12 @@ pub enum Kind {
     ReleaseSeen = 13,
     /// The device phrase, which wraps the machine secret.
     Phrase = 14,
+    /// The number of the keyboard layout the owner types secrets with.
+    Keyboard = 15,
 }
 
 impl Kind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::TpmPassword,
         Self::Password,
         Self::Recovery,
@@ -65,6 +67,7 @@ impl Kind {
         Self::TpmProfile,
         Self::ReleaseSeen,
         Self::Phrase,
+        Self::Keyboard,
     ];
 
     /// Whether this is a slot, with an id of its own, and not a record.
@@ -153,9 +156,16 @@ fn holds(kind: Kind, body: &[u8]) -> bool {
         Kind::ReleaseSeen => ReleaseSeen::decode(body).is_some(),
         Kind::TpmProfile => TpmProfile::decode(body).is_some(),
         Kind::SlotAuth | Kind::LockoutAuth => slots::is_kept(body),
+        Kind::Keyboard => keyboard(body).is_some(),
         Kind::Boot | Kind::Writer | Kind::Mode | Kind::WriterKey => true,
         slot => slots::Body::decode(slot, body).is_some(),
     }
+}
+
+/// The number of a keyboard layout that `body` holds.
+pub(super) fn keyboard(body: &[u8]) -> Option<u16> {
+    let number = Fields::new(body).u16_le(0)?;
+    (body.len() == 2).then_some(number)
 }
 
 /// The `count` slots and records that fill `area` exactly.

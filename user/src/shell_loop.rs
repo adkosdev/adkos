@@ -12,6 +12,7 @@ use adkos_console::Editor;
 use adkos_crypto::Secret;
 use adkos_shell::Echo;
 use adkos_shell::asked::{Asked, asked};
+use adkos_shell::clock;
 use adkos_shell::disk;
 use adkos_shell::files::Place;
 use adkos_shell::run::Launch;
@@ -19,11 +20,11 @@ use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, deliver, on_file};
 use adkos_shell::system::Query;
 use zeroize::Zeroize;
 
-use crate::account_steps::{Unlocked, Users};
+use crate::account_steps::{self, Unlocked, Users};
 use crate::install_steps::{self, Installer};
 use crate::lending::Lent;
 use crate::net_steps::{self, Network};
-use crate::prompt;
+use crate::prompt::{self, Console as _};
 use crate::protocol::{self, patience};
 use crate::run_steps::{self, Program, Programs};
 use crate::terminal::{Device, Terminal};
@@ -49,6 +50,10 @@ pub trait Machine: Device + Programs {
     /// Waits until the checks of test mode have shown their results and saved
     /// their report, or have stopped.
     fn wait_for_checks(&self);
+    /// The time of day in nanoseconds since 1970, if there is a time service.
+    fn now(&self) -> Option<u64>;
+    /// Nanoseconds since the start.
+    fn clock(&self) -> u64;
     /// The kernel's records at `path`.
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error>;
 }
@@ -85,8 +90,8 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
     let mut here = Place::root();
     let mut editor = Editor::new();
     loop {
-        let shown = shell.prompt();
-        match prompt::type_line(shell, &mut editor, shown) {
+        shell.prompt();
+        match prompt::type_line(shell, &mut editor, true) {
             None => return Stopped::Keys,
             Some(Ok(())) => {}
             Some(Err(missed)) => {
@@ -148,9 +153,24 @@ fn execute(
         Asked::Disk(disk::Ask::Install(install)) => {
             install_steps::install_disk(&shell.device.installer(), &install, shell)
         }
+        Asked::Disk(disk::Ask::Erase(erase)) => {
+            install_steps::erase_disk(&shell.device.installer(), erase, shell)
+        }
+        Asked::Layout(layout) => {
+            shell.set_layout(layout);
+            writeln!(
+                shell,
+                "the keyboard layout is {} until the machine stops",
+                layout.name()
+            )
+        }
+        Asked::Time(nanoseconds) => {
+            let at = shell.device.clock();
+            session.set_time((nanoseconds, at), shell)
+        }
         Asked::Run(launch) => run(&launch, session.of_grant(launch.grant), reply, shell),
         Asked::Help(help) => write!(shell, "{help}"),
-        Asked::Records(query) => show_records(&query, here, reply, shell),
+        Asked::Records(query) => show_records(&query, session, here, reply, shell),
         Asked::File(request) => on_file(&shell.device.files(), &request, here, shell),
     }
 }
@@ -187,21 +207,36 @@ fn run(
 /// Runs `ls`, `get` or `help` on a kind with records.
 fn show_records(
     asked: &Query<'_>,
+    session: &Unlocked<impl Users>,
     here: &Place,
     reply: &mut [u8; MAX_MESSAGE],
     shell: &mut Terminal<impl Machine>,
 ) -> fmt::Result {
-    let disks;
+    let (held, listed, told);
     let records = if asked.on_disks() {
-        disks = install_steps::disks(&shell.device.installer());
-        match &disks {
+        held = install_steps::disks(&shell.device.installer());
+        match &held {
             Ok(records) => records.as_str(),
             Err(_) => return writeln!(shell, "error: {}", install_steps::UNLISTED),
+        }
+    } else if asked.on_users() {
+        listed = session.accounts();
+        match &listed {
+            Ok(records) => records.as_str(),
+            Err(fault) => return account_steps::refused(*fault, shell),
         }
     } else {
         let path = format!("{}", asked.path());
         match shell.device.query(&path, reply) {
-            Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
+            Ok(records) => {
+                let records = core::str::from_utf8(records).unwrap_or_default();
+                if asked.on_sys() {
+                    told = clock::with_now(records, || shell.device.now());
+                    &told
+                } else {
+                    records
+                }
+            }
             Err(error) => return writeln!(shell, "error: {}", unanswered(error)),
         }
     };
@@ -226,6 +261,7 @@ pub fn entry<'a>(name: &'a str, about: &files::About) -> Entry<'a> {
             Kind::File
         },
         size: about.size,
+        modified: about.modified,
     }
 }
 

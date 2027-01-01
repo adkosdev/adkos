@@ -17,12 +17,21 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 0xe000_0000;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 1;
+/// The lowest API level still safe to serve.
+pub const FLOOR: u32 = 1;
 /// The most handles a message of this protocol brings, for `call::ADMIT`.
 pub const MESSAGE_HANDLES: usize = 0;
 
 /// The name a `hello` on this protocol carries, which servers check
 /// before they serve anything.
 pub const NAME: &str = "dev.adkos.example.greeter";
+
+/// What a server of this protocol speaks that knows its levels up to `MAX`,
+/// which does not compile below the floor.
+#[must_use]
+pub const fn speaks<const MAX: u32>() -> wire::control::Speaks<'static> {
+    wire::control::Speaks::levels::<SINCE, FLOOR, MAX>(Some(NAME))
+}
 
 /// Says hello back.
 pub const GREET: u32 = 1;

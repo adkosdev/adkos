@@ -8,7 +8,7 @@ extern crate alloc;
 use core::sync::atomic::Ordering;
 
 use adkos_user::{
-    Cause, Ended, Error, FOREVER, Options, Shared, VERSION, call, clock, close, deadline,
+    Cause, Ended, Error, FOREVER, Options, PAGE, Shared, VERSION, call, clock, close, deadline,
     duplicate, duplicate_until, entropy, pressure, pressure_level, raw_call, rights, share, sleep,
     spawn, version, wait_any, write,
 };
@@ -21,6 +21,13 @@ const LAUNCHER: u64 = 1;
 /// The argument of the copy that [`killed_before_it_exits`] kills.
 const TO_BE_KILLED: &str = "1";
 const MESSAGE: &[u8] = b"hello from user mode";
+/// Milliseconds of the pauses below, which every boot waits for: each no longer
+/// than a check of a sleep, or of a handle that expires, needs.
+const SLEPT: u64 = 10;
+const BRIEF: u64 = 20;
+const PAST_BRIEF: u64 = 25;
+const BRIEF_MAPPING: u64 = 40;
+const PAST_BRIEF_MAPPING: u64 = 45;
 /// An hour, in the clock's milliseconds: longer than any run of this program.
 const LASTING: u64 = 3_600_000;
 /// What the word shared with the copy says.
@@ -95,7 +102,7 @@ fn raw(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
 /// when it is killed never gets to exit, and the check passes without having
 /// tried anything.
 fn killed_before_it_exits() -> bool {
-    let Ok((memory, shared)) = Shared::create(1) else {
+    let Ok((memory, shared)) = Shared::create(PAGE) else {
         return false;
     };
     let Ok(lent) = duplicate(memory, rights::MAP | rights::WRITE | rights::TRANSFER) else {
@@ -190,8 +197,8 @@ fn own_pressure() -> bool {
 
 fn slept() -> bool {
     let start = clock();
-    sleep(50);
-    clock() >= start.saturating_add(50)
+    sleep(SLEPT);
+    clock() >= start.saturating_add(SLEPT)
 }
 
 /// A handle lent until a moment is there before the moment and gone once it
@@ -200,14 +207,14 @@ fn slept() -> bool {
 /// only if the clock says it came in time, and the lasting handle is lent
 /// first so that it cannot take the place of the brief one.
 fn expires() -> bool {
-    let until = deadline(20);
+    let until = deadline(BRIEF);
     let lend = |until| duplicate_until(CONSOLE, rights::READ, until);
     let (Ok(lasting), Ok(brief)) = (lend(deadline(LASTING)), lend(until)) else {
         return false;
     };
     let first_look = wait_any(&[brief], 0);
     let in_time = clock() < until;
-    sleep(30);
+    sleep(PAST_BRIEF);
     (!in_time || first_look == Err(Error::WrongObject))
         && wait_any(&[brief], 0) == Err(Error::BadHandle)
         && wait_any(&[lasting], 0) == Err(Error::WrongObject)
@@ -220,22 +227,22 @@ fn expires() -> bool {
 /// may be gone before it is mapped on a machine that stalls, so it gets a
 /// few tries.
 fn mapping_expires() -> bool {
-    let Ok(memory) = share(1) else {
+    let Ok(memory) = share(PAGE) else {
         return false;
     };
     let map_until = |after| {
         let lent = duplicate_until(memory, rights::MAP | rights::WRITE, deadline(after))?;
-        let mut pages = 0_u64;
-        let pages_at = (&raw mut pages).addr() as u64;
-        raw(call::MAP, [lent, 0, pages_at, 0])
+        let mut bytes = 0_u64;
+        let bytes_at = (&raw mut bytes).addr() as u64;
+        raw(call::MAP, [lent, 0, bytes_at, 0])
     };
     let lasting = map_until(LASTING);
-    let brief = (0..BRIEF_TRIES).find_map(|_| map_until(200).ok());
+    let brief = (0..BRIEF_TRIES).find_map(|_| map_until(BRIEF_MAPPING).ok());
     let (Ok(lasting), Some(brief)) = (lasting, brief) else {
         return false;
     };
     let fill = |address| raw(call::ENTROPY, [address, 8, 0, 0]);
-    sleep(250);
+    sleep(PAST_BRIEF_MAPPING);
     fill(brief) == Err(Error::BadAddress)
         && fill(lasting) == Ok(8)
         && raw(call::UNMAP, [lasting, 0, 0, 0]) == Ok(0)

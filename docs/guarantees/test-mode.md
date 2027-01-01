@@ -9,7 +9,7 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/lib.rs::a_closed_boot_leaves_every_disk_off_and_test_mode_serves_none`,
   `scenario shows_every_check_in_selftest`.
 - Test mode sends the TPM only commands that read, the reads of the EK
-  certificate included, and reports whether that certificate chains to
+  certificate and of the boot counter, only timed, included, and reports whether that certificate chains to
   the manufacturers' CAs and which CA issued one that does not, never the
   certificate itself:
   `libs/tpm/src/tests.rs::a_report_asks_only_questions_that_read`,
@@ -41,10 +41,11 @@ Part of the [guarantees](../guarantees.md).
   `scenario leaves_virtio_disks_around_the_iommu_off_in_test_mode`.
 - Test mode shows that a crashed driver comes back: the `xhci` that serves
   the stick crashes when `selftest` asks for it, and the report says so only
-  when it crashed once, the kernel started it again, its stick still held the
-  header of the report saved before and no other process was killed; a driver whose stray DMA no IOMMU was seen to
+  when it crashed ten times, the kernel started it again after each, its stick
+  still held the header of the report saved before every time and no other process was killed; a driver whose stray DMA no IOMMU was seen to
   block is never crashed:
   `libs/report/src/tests.rs::a_crashed_driver_counts_only_once_it_is_back_with_its_stick_and_alone`,
+  `libs/report/src/tests.rs::a_driver_crashed_over_and_over_must_come_back_from_every_crash`,
   `libs/report/src/tests.rs::only_a_driver_whose_stray_dma_was_blocked_is_crashed`,
   `scenario shows_every_check_in_selftest`,
   `scenario saves_the_report_without_an_iommu_in_test_mode`.
@@ -67,6 +68,14 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/soak.rs::only_a_heap_that_grows_in_every_part_after_the_first_leaks`,
   `kernel/src/lib.rs::a_long_test_that_fails_says_in_which_round_and_keeps_the_log_again`,
   `scenario repeats_the_checks_without_losing_memory_in_a_long_test`.
+- A run of boots restarts the machine by itself only in test mode, only with
+  the `loop=` option and at most 5,000 times on a stick that keeps what it is
+  given, ends when a report cannot be saved and read again, and tells the TPM of
+  each restart, so that none counts towards its lockout, or ends when it cannot:
+  `kernel/src/lib.rs::a_boot_of_a_run_restarts_the_machine_only_when_selftest_asks`,
+  `kernel/src/tpm.rs::only_a_machine_without_a_table_lists_no_tpm`,
+  `libs/report/src/boots.rs::a_report_with_absurd_numbers_or_cut_short_never_adds_boots`,
+  `scenario boots_over_and_over_in_test_mode`.
 - Apart from the `no-iommu` install mode ([Install modes](install-modes.md)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its

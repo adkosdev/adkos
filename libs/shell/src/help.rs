@@ -104,7 +104,8 @@ pub const HOME: [Step; 3] = [
 ];
 
 /// The steps on `user`.
-pub const USERS: [Step; 7] = [
+pub const USERS: [Step; 8] = [
+    step("ls user", "lists the accounts: name state", Level::Normal),
     step(
         "new user <name>",
         "creates an encrypted account",
@@ -143,7 +144,7 @@ pub const USERS: [Step; 7] = [
 ];
 
 /// The steps on `disk`.
-pub const DISKS: [Step; 4] = [
+pub const DISKS: [Step; 5] = [
     step(
         "ls disk",
         "lists the disks: name size serial own model",
@@ -152,6 +153,11 @@ pub const DISKS: [Step; 4] = [
     step(
         "install disk <name> [mode=no-iommu|unproven-tpm] [--dry]",
         "installs adkos on it, from the install image",
+        Level::Irreversible,
+    ),
+    step(
+        "erase disk <name> [--dry]",
+        "from the install image, destroys the key of the volume on it and empties its table",
         Level::Irreversible,
     ),
     step(
@@ -167,7 +173,7 @@ pub const DISKS: [Step; 4] = [
 ];
 
 /// The steps on `proc`, `sys` and `dev`.
-pub const QUERIES: [Step; 3] = [
+pub const QUERIES: [Step; 5] = [
     step("ls <kind> [| filters]", "lists its records", Level::Normal),
     step(
         "get <kind> <name> [field]",
@@ -177,6 +183,16 @@ pub const QUERIES: [Step; 3] = [
     step(
         "help <kind>",
         "names the fields of its records",
+        Level::Normal,
+    ),
+    step(
+        "set dev input layout=us|es",
+        "changes the keyboard layout until the machine stops",
+        Level::Normal,
+    ),
+    step(
+        "set sys time now=<yyyy-mm-dd>T<hh:mm>",
+        "asks for the disk password and sets the time of day, in UTC, until the machine stops",
         Level::Normal,
     ),
 ];
@@ -280,7 +296,7 @@ fn of_word(word: &str) -> Option<Help> {
 }
 
 /// Every step built.
-fn steps() -> impl Iterator<Item = &'static Step> {
+pub fn steps() -> impl Iterator<Item = &'static Step> {
     let files = FILES.iter().chain(&HOME);
     let kinds = files
         .chain(&USERS)
