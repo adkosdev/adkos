@@ -732,3 +732,123 @@ fn an_upstream_port_without_acs_isolates_only_when_alone_in_its_device() {
     let beside = devices(&bridges, &[0x0300, 0x0107], &ports);
     assert_eq!(beside.group(0x0300), Some(0x0100));
 }
+
+fn enable_acs(config: impl FnMut(u16) -> u32, write: impl FnMut(u16, u32)) -> bool {
+    super::enable_acs(&mut Budget(usize::MAX), config, write)
+}
+
+const OTHER_PORT: u16 = 0x0008;
+const CROWDED_PORT: u16 = 0x0010;
+/// Two functions below the other port and two on a second root bus.
+const OTHER_FUNCTIONS: [u16; 4] = [0xf000, 0xf001, 0xf800, 0xf801];
+
+/// Scans a machine with two root ports and [`OTHER_FUNCTIONS`], all with ACS. The crowded port
+/// claims every bus, even the second root bus, and has `buses` full of functions below it whose
+/// extended lists read `list(offset)`. Returns also how many dwords of those lists were read.
+fn scan_crowded(buses: RangeInclusive<u8>, list: impl Fn(u16) -> u32) -> (Topology, usize) {
+    let walked = std::cell::Cell::new(0_usize);
+    let acs = |offset| if offset == EXTENDED { ACS } else { 0x001f_001f };
+    let read = |source: u16, offset: u16| {
+        let port = [CROWDED_PORT, OTHER_PORT].contains(&source);
+        let crowd = source > 0xff && buses.contains(&((source >> 8) as u8));
+        if !port && !crowd && !OTHER_FUNCTIONS.contains(&source) {
+            return u32::MAX;
+        }
+        match offset {
+            0x00 => 0x1234_8086,
+            0x04 => CAPABILITIES,
+            0x0c if port => 1 << 16,
+            0x0c => 1 << 23,
+            0x18 if source == CROWDED_PORT => 0x00ff_0100,
+            0x18 => 0x00f0_f000,
+            0x34 => 0x40,
+            0x40 => EXPRESS | 4 << 20,
+            _ if crowd => {
+                walked.set(walked.get().saturating_add(1));
+                list(offset)
+            }
+            _ => acs(offset),
+        }
+    };
+    let topology = Topology::scan(Some(root_buses(&[0, 0xf8])), read, |_, _, _| {});
+    (topology, walked.get())
+}
+
+/// Whether the function at `source` was found to isolate.
+fn isolates(topology: &Topology, source: u16) -> bool {
+    topology.functions.contains(&Function { source, acs: true })
+}
+
+#[test]
+fn lists_that_loop_on_every_function_of_a_switch_are_walked_at_most_the_port_s_limit() {
+    let last = if cfg!(miri) { 2 } else { u8::MAX - 16 };
+    let (topology, walked) = scan_crowded(1..=last, |_| u32::from(EXTENDED) << 20 | 1);
+    assert_eq!(walked, MAX_WALKED);
+    assert_eq!(topology.functions.len(), usize::from(last) * 256 + 6);
+    assert_eq!(topology.isolating(), 6);
+    assert!(
+        OTHER_FUNCTIONS
+            .iter()
+            .all(|&other| isolates(&topology, other))
+    );
+}
+
+/// 16 capabilities on each function, the last of them ACS, use up the limit of a port with exactly
+/// one bus full of functions.
+#[test]
+fn functions_past_the_port_s_limit_do_not_isolate_and_those_within_it_do() {
+    const LAST: u16 = EXTENDED + 15 * 8;
+    let list = |offset| match offset {
+        LAST => ACS,
+        0x17c => 0x001f_001f,
+        _ => u32::from(offset + 8) << 20 | 1,
+    };
+    let (past, _) = scan_crowded(1..=if cfg!(miri) { 2 } else { 10 }, list);
+    assert!((0x0100..=0x01ff).all(|source| isolates(&past, source)));
+    assert_eq!(past.isolating(), MAX_WALKED / 16 + 6);
+    assert!(OTHER_FUNCTIONS.iter().all(|&other| isolates(&past, other)));
+}
+
+#[test]
+fn a_bridge_past_the_port_s_limit_counts_as_conventional() {
+    let read = |budget| {
+        let config = config(1, 0x0002_0200, Some(4));
+        Bridge::read_within(&mut Budget(budget), 0x0008, config).map(|found| found.link)
+    };
+    assert_eq!(read(2), Some(Link::Express));
+    assert_eq!(read(1), Some(Link::Conventional));
+    assert_eq!(read(0), Some(Link::Conventional));
+}
+
+/// A port above a bus full of bridges that each claim bus 2, also full, whose lists all loop.
+#[test]
+fn a_bridge_below_a_port_spends_its_limit_and_gets_none_of_its_own() {
+    let walked = std::cell::Cell::new(0_usize);
+    let read = |source: u16, offset: u16| {
+        let bridge = source == CROWDED_PORT || source >> 8 == 1;
+        if !bridge && source >> 8 != 2 {
+            return u32::MAX;
+        }
+        match offset {
+            0x00 => 0x1234_8086,
+            0x04 => CAPABILITIES,
+            0x0c => u32::from(bridge) << 16 | 1 << 23,
+            0x18 if source == CROWDED_PORT => 0x00ef_0100,
+            0x18 => 0x00ef_0200,
+            0x34 => 0x40,
+            0x40 if source == CROWDED_PORT => EXPRESS | 4 << 20,
+            _ if source == CROWDED_PORT => 0,
+            _ => {
+                walked.set(walked.get().saturating_add(1));
+                if offset < EXTENDED {
+                    0x40 << 8 | 1
+                } else {
+                    u32::from(EXTENDED) << 20 | 1
+                }
+            }
+        }
+    };
+    let topology = Topology::scan(None, read, |_, _, _| {});
+    assert_eq!(topology.isolating(), 0);
+    assert_eq!(walked.get(), MAX_WALKED);
+}
