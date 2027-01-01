@@ -3256,8 +3256,7 @@ const fn least_memory_booted(profile: Profile, in_merge_queue: bool) -> u32 {
 /// With the least memory its build needs, less what must be spare of it,
 /// the disk opens on the first right password and the shell answers.
 fn opens_the_disk_with_the_least_memory(esp: &Path) -> Result {
-    let in_merge_queue = env::var_os("ADKOS_MERGE_QUEUE").is_some_and(|value| value == "true");
-    let mib = least_memory_booted(profile(), in_merge_queue);
+    let mib = least_memory_booted(profile(), crate::in_merge_queue());
     opens_the_disk_with(esp, mib).map_err(|error| {
         format!("{error}; if the programs grew, measure again what LEAST_MEMORY_MIB declares")
             .into()

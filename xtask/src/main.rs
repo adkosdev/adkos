@@ -1482,6 +1482,12 @@ fn fuzz_figures() -> String {
     nightly::figures::fuzz(&fuzz, &targets)
 }
 
+/// Whether the CI runs this on an entry of the merge queue, where what a pull
+/// request must spare is there to be used.
+fn in_merge_queue() -> bool {
+    std::env::var_os("ADKOS_MERGE_QUEUE").is_some_and(|value| value == "true")
+}
+
 fn run(command: &mut Command) -> Result {
     let status = command.status()?;
     if status.success() {
