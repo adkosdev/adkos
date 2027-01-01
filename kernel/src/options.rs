@@ -42,7 +42,7 @@ pub enum Mode {
 /// when the disk's `install_mode` is unknown, else a normal boot.
 #[must_use]
 pub fn mode(command_line: &str, install_image: bool, install_mode: Option<u32>) -> Mode {
-    if has_option(command_line, SELFTEST_OPTION) {
+    if selftest(command_line) {
         Mode::SelfTest
     } else if install_image {
         Mode::Install
@@ -151,6 +151,14 @@ mod tests {
         assert!(!serves_echo(false, true, "selftest echo"));
         assert!(!serves_echo(true, false, "selftest echo"));
         assert!(!serves_echo(true, true, "selftest"));
+    }
+
+    #[test]
+    fn the_self_test_starts_only_when_asked_by_its_name() {
+        assert!(selftest("stress selftest"));
+        for line in ["", "stress", "selftests"] {
+            assert!(!selftest(line), "{line}");
+        }
     }
 
     #[test]

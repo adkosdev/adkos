@@ -7,6 +7,8 @@
 //!
 //! The three records that wrap the key start with a format version byte,
 //! [`RECORD_VERSION`], then hold the wrapped key ([`crate::RECORD`] bytes).
+//! A `recovery` record of [`WORDS_VERSION`] is wrapped under the 32 bytes that 24
+//! words say, and not under the text of a code.
 //! A record of any other version or size is refused, and one made before
 //! records had a version answers [`OLDER`]: such an account is made again,
 //! as no volume made then holds real data (see docs/naming.md).
@@ -28,6 +30,7 @@ use adkos_bytes::le;
 use adkos_crypto::{Cost, Secret};
 
 use crate::attempts::{self, Attempts};
+use crate::phrase::{self, Kind, Misread, PHRASE};
 use crate::{Key, WRAP_RANDOM};
 
 /// Why a check failed: the users service's reason, which it maps to a code.
@@ -43,6 +46,11 @@ pub const WAIT: Failure = "too many attempts, wait";
 /// There was no memory to check the password, so it was neither right nor
 /// wrong and did not count as an attempt.
 pub const NO_MEMORY: Failure = "no memory";
+/// What was typed is not the words of a recovery key: a mistake that tells nothing of the
+/// right one and is no attempt.
+pub const MISTYPED: Failure = "mistyped recovery key";
+/// The words typed are a device phrase, which is no attempt either.
+pub const DEVICE_PHRASE: Failure = "device phrase";
 /// A file that holds a value of the wrong size or version.
 pub const TAMPERED: Failure = "tampered";
 /// A record made before records had a version.
@@ -56,6 +64,10 @@ pub const NOT_FOUND: Failure = "not found";
 
 /// The format of the records that wrap an account's key.
 pub const RECORD_VERSION: u8 = 1;
+/// The format of a `recovery` record whose secret is written as words. It is a prototype:
+/// it is read here, and nothing makes one yet (`docs/authority.md`, A user's recovery
+/// key).
+pub const WORDS_VERSION: u8 = 2;
 /// The size of such a record on disk: its version, then the wrapped key.
 pub const RECORD_SIZE: usize = 1 + crate::RECORD;
 
@@ -115,7 +127,11 @@ impl Record {
 /// version byte, opens nothing.
 #[must_use]
 pub fn wrap_context(name: &str, record: Record) -> String {
-    format!("{name}/{}/{RECORD_VERSION}", record.file())
+    context(name, record, RECORD_VERSION)
+}
+
+fn context(name: &str, record: Record, version: u8) -> String {
+    format!("{name}/{}/{version}", record.file())
 }
 
 /// The wrapped key a record on disk holds: [`OLDER`] for a record made
@@ -125,6 +141,46 @@ pub fn wrapped(record: &[u8]) -> Result<&[u8], Failure> {
         Some((&RECORD_VERSION, wrapped)) if wrapped.len() == crate::RECORD => Ok(wrapped),
         _ if record.len() == crate::RECORD => Err(OLDER),
         _ => Err(TAMPERED),
+    }
+}
+
+/// What opens a record on disk.
+struct Opening<'a> {
+    context: String,
+    /// The bytes that were typed, or that the words typed say.
+    secret: Secret<Vec<u8>>,
+    /// The machine secret, or nothing.
+    machine: &'a [u8],
+    wrapped: &'a [u8],
+}
+
+fn opened_with<'a>(
+    name: &str,
+    record: Record,
+    typed: &[u8],
+    machine: &'a [u8],
+    sealed: &'a [u8],
+) -> Result<Opening<'a>, Failure> {
+    match (record, sealed.split_first()) {
+        (Record::Recovery, Some((&WORDS_VERSION, sealed))) if sealed.len() == crate::RECORD => {
+            let words = str::from_utf8(typed).map_err(|_| MISTYPED)?;
+            let secret = phrase::read(words, Kind::User).map_err(|misread| match misread {
+                Misread::Other(_) => DEVICE_PHRASE,
+                _ => MISTYPED,
+            })?;
+            Ok(Opening {
+                context: context(name, record, WORDS_VERSION),
+                secret: Secret::new(secret.expose().to_vec()),
+                machine: &[],
+                wrapped: sealed,
+            })
+        }
+        _ => Ok(Opening {
+            context: wrap_context(name, record),
+            secret: Secret::new(typed.to_vec()),
+            machine,
+            wrapped: wrapped(sealed)?,
+        }),
     }
 }
 
@@ -210,12 +266,18 @@ pub fn check(
         _ => machine,
     };
     let sealed = store.read(&path(name, record.file()))?;
-    let sealed = wrapped(&sealed)?;
+    let opening = opened_with(name, record, password, machine, &sealed)?;
     store
         .write(&counter, &failures.saturating_add(1).to_le_bytes())
         .map_err(|_| WAIT)?;
-    let context = wrap_context(name, record);
-    let key = match crate::unlock(&context, password, machine, sealed, cost) {
+    let opened = crate::unlock(
+        &opening.context,
+        opening.secret.expose(),
+        opening.machine,
+        opening.wrapped,
+        cost,
+    );
+    let key = match opened {
         Ok(key) => key,
         Err(crate::Refused::NoMemory) => {
             #[expect(
@@ -273,6 +335,26 @@ pub fn rewrap(
     data[0] = RECORD_VERSION;
     data[1..].copy_from_slice(&sealed);
     store.write(&path(name, record.file()), &data)
+}
+
+/// Wraps `key` under the recovery key `secret` of account `name`, in place of the one it
+/// had, with `random` for its salt and nonce. The user keeps `secret` as the words of
+/// [`Kind::User`]. It opens the account on any machine.
+pub fn set_recovery_words(
+    store: &impl Store,
+    name: &str,
+    secret: &[u8; PHRASE],
+    key: &Key,
+    random: &[u8; WRAP_RANDOM],
+    cost: Cost,
+) -> Result<(), Failure> {
+    if !valid(name) {
+        return Err(BAD_NAME);
+    }
+    let context = context(name, Record::Recovery, WORDS_VERSION);
+    let sealed = crate::wrap(&context, secret, &[], random, key, cost).ok_or(NO_MEMORY)?;
+    let record = [&[WORDS_VERSION][..], &sealed].concat();
+    store.write(&path(name, Record::Recovery.file()), &record)
 }
 
 /// The wait the disk prompt and the owner's proofs share: wrong attempts in
