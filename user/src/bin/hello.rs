@@ -25,6 +25,8 @@ const TO_BE_KILLED: &str = "1";
 const SLEEPS_LATE: u64 = 2;
 /// How long that run is busy, in milliseconds: several ticks of the kernel's timer.
 const BUSY: u64 = 60;
+/// How long its sleep of [`SLEPT`] may take, in milliseconds, on a busy host.
+const TOO_LATE: u64 = 2_000;
 const MESSAGE: &[u8] = b"hello from user mode";
 /// Milliseconds of the pauses below, which every boot waits for: each no longer
 /// than a check of a sleep, or of a handle that expires, needs.
@@ -217,7 +219,8 @@ fn sleeps_late() -> bool {
     while clock() < end {
         core::hint::spin_loop();
     }
-    slept()
+    let start = clock();
+    slept() && clock() < start.saturating_add(TOO_LATE)
 }
 
 /// A handle lent until a moment is there before the moment and gone once it

@@ -1,4 +1,4 @@
-//! How long each CPU was busy and idle, counted on each timer tick by the time-stamp counter,
+//! How long each CPU was busy and idle, counted by the time-stamp counter on each timer tick and around each rest,
 //! less the time KVM stole from it (see [`super::steal`]).
 //!
 //! Attack: none, counts the time of the CPU's own timer ticks
@@ -83,7 +83,8 @@ pub fn rest(resting: bool) {
     RESTING[cpu()].store(resting, Ordering::Relaxed);
 }
 
-/// The milliseconds all CPUs were busy and idle, those that rest up to now.
+/// The milliseconds all CPUs were busy and idle, those that rest up to now. A reading taken just
+/// as a CPU ends its rest may leave that rest out; the next one has it.
 pub fn usage() -> (u64, u64) {
     let total = |times: &[AtomicU64]| {
         times.iter().fold(0u64, |sum, time| {

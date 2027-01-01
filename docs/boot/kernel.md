@@ -220,7 +220,8 @@ next tick, until each CPU has its own queue.
 
 Once the boot is done, a CPU that was idle from one tick to the next stops its
 tick and rests, and ticks again when it runs a thread, so a short wait for work
-costs nothing more and an idle machine is woken by its work alone. The
+costs nothing more and an idle machine is woken by its work alone (and by
+`net`, [for now](../debt/net-wakes-100-times-a-second.md)). The
 bootstrap CPU, which ends the timed waits, rests until the next of them, and a
 CPU that adds a sooner one interrupts it. A rest lasts a minute at most. Without
 a clock that runs on its own the ticks go on, since they are the clock. `get sys

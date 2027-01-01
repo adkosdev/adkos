@@ -97,10 +97,13 @@ pub extern "sysv64" fn tick(frame: *const u64) {
     if cpu() == 0 {
         crate::scheduler::expire(crate::clock());
     }
+    let idle = crate::scheduler::rest::was_idle();
     if before >= READY_TICKS {
         crate::scheduler::preempt();
     }
-    crate::scheduler::rest::after_tick();
+    if idle {
+        crate::scheduler::rest::rest();
+    }
     // SAFETY: the timer stub passes the stack pointer below the nine registers it saved, so the code segment the CPU pushed is ten words above it.
     if unsafe { frame.add(10).read() } & 3 == 3 {
         crate::user::unmap_expired();
@@ -283,7 +286,7 @@ pub fn send(destination: u32, command: u32) {
 }
 
 /// Interrupts `cpu` with the reschedule vector, so that a halted CPU looks
-/// for a ready thread now instead of at its next timer tick. Does nothing
+/// for a ready thread now instead of at its next timer tick or the end of its rest. Does nothing
 /// for a CPU whose local APIC the layer has not prepared.
 pub fn kick(cpu: usize) {
     if let Some(id) = IDS

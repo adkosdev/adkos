@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::Result;
 use crate::qemu::{Machine, Session};
@@ -18,10 +18,6 @@ const WINDOWS: u32 = 4;
 /// How many times `hello 2` runs, which keeps one CPU busy and then sleeps for some milliseconds.
 /// Only on a CPU other than the one that ends the sleeps can it find that one at rest.
 const RUNS: u32 = 12;
-/// The most such a run may take on a busy host; a CPU that missed the end of the sleep would rest
-/// for up to a minute.
-const ON_TIME: Duration = Duration::from_secs(10);
-
 /// With the disk open and nothing running, four CPUs wake at most [`MOST_WAKES`] times a second,
 /// and a program that sleeps then still wakes on time.
 pub fn rests_when_idle(esp: &Path) -> Result {
@@ -33,12 +29,10 @@ pub fn rests_when_idle(esp: &Path) -> Result {
     }
     settles(&mut session)?;
     for _ in 0..RUNS {
-        let asked = Instant::now();
         session.type_serial("run hello 2\r")?;
-        session.expect(&format!("{SHELL_SAYS}exited code=0"))?;
-        let took = asked.elapsed();
-        if took > ON_TIME {
-            return Err(format!("a sleep of some milliseconds took {took:?}").into());
+        let ended = session.expect(&format!("{SHELL_SAYS}exited code="))?;
+        if !ended.trim_end().ends_with("code=0") {
+            return Err(format!("a program's sleep ended late: {ended:?}").into());
         }
     }
     no_panic_or_exception(&session)

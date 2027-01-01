@@ -36,6 +36,10 @@ impl Timer for Arch {
         apic::tick_again();
     }
 
+    fn count_busy() {
+        usage::tick(false);
+    }
+
     fn usage() -> (u64, u64) {
         usage::usage()
     }

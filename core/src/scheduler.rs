@@ -107,10 +107,6 @@ struct PerCpu {
     /// System calls the running thread returned from since one of them
     /// made a thread ready, that one included; zero if none did.
     returns_since_wake: u8,
-    /// Whether the CPU ran a thread since its last tick.
-    ran: bool,
-    /// Whether its periodic tick is stopped (see [`rest`]).
-    resting: bool,
 }
 
 struct Cpus([UnsafeCell<PerCpu>; MAX_CPUS]);
@@ -131,8 +127,6 @@ static CPUS: Cpus = Cpus(
             previous: null_mut(),
             after: After::Keep,
             returns_since_wake: 0,
-            ran: false,
-            resting: false,
         })
     }; MAX_CPUS],
 );
@@ -280,7 +274,7 @@ pub fn returning(woke: bool) {
 
 /// Interrupts one halted CPU if a thread is ready to run and this CPU will
 /// not run it soon itself, so the thread does not wait for that CPU's next
-/// timer tick. Call it without the queue's lock, after making a thread
+/// timer tick, or its rest. Call it without the queue's lock, after making a thread
 /// ready, from a thread that goes on running.
 pub fn kick_halted() {
     if !idle() && !QUEUE.lock().ready.is_empty() {
@@ -399,8 +393,9 @@ fn schedule(after: After) {
     };
     if current == home {
         halted::clear(&HALTED, Arch::cpu());
-        // SAFETY: interrupts are disabled and only this CPU touches its entry.
-        rest::end(unsafe { &mut *cpu });
+        rest::end();
+    } else if next == home {
+        rest::no_work();
     }
     // SAFETY: interrupts are disabled, `current` is running here and `next` was taken off the queue, so no other CPU uses either, and `next` keeps the kernel stack top its `enter_user` saved, or zero.
     unsafe {

@@ -142,11 +142,13 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    nor under a hypervisor it counts 10 ms timer ticks instead and prints
    `clock counts timer ticks and loses time a cpu does not run: <reason>`.
    Each timer tick adds the time since the CPU's last tick to its busy or
-   idle time, as the tick finds it; under KVM, which reports the time it ran
+   idle time, as the tick finds it, and the time a CPU rests without ticks
+   ([threads and scheduling](kernel.md#threads-and-scheduling)) is idle; under KVM, which reports the time it ran
    other work while a CPU was ready to run (its steal time), the busy part
    leaves that out and the kernel prints `stolen time left
    out of the cpu time`. `/sys` reports the sums, in milliseconds, as `cpu`
-   (`busy`, `idle` and the CPUs that tick).
+   (`busy`, `idle`, the CPUs that tick and, in `wakes`, how many times idle
+   CPUs woke).
 
 ## Signed images
 

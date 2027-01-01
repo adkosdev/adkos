@@ -33,6 +33,16 @@ const ALLOWED: &[Listed] = &[
         "checks a lend before its own expiry, which the kernel counts on the same clock",
     ),
     (
+        "user/src/bin/hello.rs",
+        "while clock() < end {",
+        "keeps a CPU busy for a while in a test program; a jump of the clock only shortens it",
+    ),
+    (
+        "user/src/bin/hello.rs",
+        "slept() && clock() < start.saturating_add(TOO_LATE)",
+        "checks that a sleep did not end late",
+    ),
+    (
         "user/src/bin/net.rs",
         "clock() >= wait.deadline",
         "a client's own deadline for a socket call, which a jump of the clock did pass",

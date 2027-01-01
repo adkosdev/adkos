@@ -253,7 +253,6 @@ extern "sysv64" fn wipe_handler_stack() {
 extern "sysv64" fn device(vector: u32) {
     if vector == u32::from(RESCHEDULE_VECTOR) {
         super::apic::end_of_interrupt();
-        crate::scheduler::run_if_idle();
         crate::scheduler::rest::interrupted();
         return;
     }
