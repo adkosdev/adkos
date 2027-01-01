@@ -168,8 +168,9 @@ impl Drafts {
 
     /// As [`Self::content`], to change it.
     pub(super) fn content_mut(&mut self, owner: Owner) -> Option<&mut Content> {
+        self.content(owner)?;
         match self.all.get_mut(&owner.inode) {
-            Some(Draft::InMemory(content)) if owner.generation == GENERATION => Some(content),
+            Some(Draft::InMemory(content)) => Some(content),
             _ => None,
         }
     }
