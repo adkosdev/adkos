@@ -23,6 +23,32 @@ pub trait Disk {
     fn identity(&self) -> Option<Identity> {
         None
     }
+    /// Whether a write answered can still be lost with the power, until
+    /// `flush`; `None` if the disk does not tell.
+    fn cached(&self) -> Option<bool> {
+        None
+    }
+}
+
+/// What a log says of [`Disk::cached`].
+#[must_use]
+pub const fn cache_name(cached: Option<bool>) -> &'static str {
+    match cached {
+        Some(true) => "volatile",
+        Some(false) => "none",
+        None => "unknown",
+    }
+}
+
+/// What a log says of a disk asked to empty its cache, which answers
+/// `AccessDenied` if it refuses.
+#[must_use]
+pub const fn flush_name(answer: Result<(), Error>) -> &'static str {
+    match answer {
+        Ok(()) => "accepted",
+        Err(Error::AccessDenied) => "refused",
+        Err(_) => "failed",
+    }
 }
 
 /// How many final characters of a serial number a log or console line may

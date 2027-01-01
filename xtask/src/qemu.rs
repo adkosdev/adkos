@@ -34,7 +34,7 @@ pub const SCRATCH_SECTORS: usize = 20480;
 const INSTALLED_SECTORS: usize = 12288;
 const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
-pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
+pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1,addr=0x1c";
 /// A second PCI root bus, which the firmware sees by the port on it.
 pub const SECOND_ROOT: &str = "pxb-pcie,id=root2,bus=pcie.0,bus_nr=64";
 /// The password that opens the scratch disk's encrypted volume, and that
@@ -800,26 +800,49 @@ impl Machine {
     }
 }
 
-/// An input/output error a disk returns for every read or every write, or only
-/// for those that touch one sector: once, as a disk that recovers on a retry, or every
+/// What a disk refuses with an input/output error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The reads that touch this sector, or all of them.
+    Read(Option<u64>),
+    /// The writes that touch this sector, or all of them.
+    Write(Option<u64>),
+    /// The flush of this number, from 1, and those after it.
+    Flush(u32),
+}
+
+/// An error a disk returns: once, as a disk that recovers on a retry, or every
 /// time, as a bad sector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskError {
-    pub write: bool,
-    pub sector: Option<u64>,
+    pub refused: Refused,
     pub once: bool,
 }
 
 impl DiskError {
-    /// The `blkdebug` rules that make the error.
+    /// The `blkdebug` rules that make the error. Those of a flush count the
+    /// flushes before it in its states, which start at 1.
     fn rules(self) -> String {
-        let sector = self
-            .sector
-            .map_or_else(String::new, |sector| format!("sector = \"{sector}\"\n"));
+        let once = if self.once { "on" } else { "off" };
+        let (operation, sector) = match self.refused {
+            Refused::Read(sector) => ("read", sector),
+            Refused::Write(sector) => ("write", sector),
+            Refused::Flush(number) => {
+                let counts = (1..number).map(|state| {
+                    let after = state + 1;
+                    format!(
+                        "[set-state]\nevent = \"flush_to_disk\"\nstate = \"{state}\"\nnew_state = \"{after}\"\n"
+                    )
+                });
+                let fails = format!(
+                    "[inject-error]\nevent = \"flush_to_disk\"\niotype = \"flush\"\nstate = \"{number}\"\nerrno = \"5\"\nonce = \"{once}\"\n"
+                );
+                return counts.chain([fails]).collect();
+            }
+        };
+        let sector = sector.map_or_else(String::new, |sector| format!("sector = \"{sector}\"\n"));
         format!(
-            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\n{sector}errno = \"5\"\nonce = \"{}\"\n",
-            if self.write { "write" } else { "read" },
-            if self.once { "on" } else { "off" },
+            "[inject-error]\nevent = \"none\"\niotype = \"{operation}\"\n{sector}errno = \"5\"\nonce = \"{once}\"\n"
         )
     }
 }
@@ -1590,6 +1613,21 @@ impl Session {
         read_to_prompt(&mut monitor)
     }
 
+    /// Takes the disk of [`Machine::nvme_behind_a_root_port`] out with no
+    /// warning to the system: turns the power of its slot off, in the Slot
+    /// Control register of its root port, through the I/O ports, which the
+    /// system leaves alone. QEMU still lists the disk, but it answers nothing.
+    pub fn pull_the_disk(&self) -> Result {
+        const SLOT_CONTROL: u32 = 0x8000_0000 | 0x1c << 11 | 0x6c;
+        const POWER_AND_ITS_LIGHT_OFF: u32 = 0x700;
+        self.monitor(&format!("o /w 0xcf8 {SLOT_CONTROL:#x}"))?;
+        self.monitor(&format!("o /h 0xcfc {POWER_AND_ITS_LIGHT_OFF:#x}"))?;
+        if !self.monitor("i /h 0xcfc")?.contains("= 0x0700") {
+            return Err("the slot of the disk kept its power".into());
+        }
+        Ok(())
+    }
+
     /// Stops QEMU for `pause`, as a busy host does when it runs other work
     /// instead; the machine's counters keep counting the host's time.
     pub fn freeze(&self, pause: Duration) -> Result {
@@ -2073,6 +2111,24 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    #[test]
+    fn the_rules_of_a_failing_flush_count_those_before_it() {
+        let rules = |number| {
+            let refused = Refused::Flush(number);
+            DiskError {
+                refused,
+                once: false,
+            }
+            .rules()
+        };
+        assert_eq!(rules(1).matches("[set-state]").count(), 0);
+        let third = rules(3);
+        assert!(third.contains("state = \"1\"\nnew_state = \"2\""));
+        assert!(third.contains("state = \"2\"\nnew_state = \"3\""));
+        assert!(third.contains("iotype = \"flush\"\nstate = \"3\""));
+        assert_eq!(third.matches("state = ").count(), 5);
+    }
 
     /// Of two waits whose line comes, the nearer to its limit counts, and one
     /// that runs out had no time left, however much an earlier one had.

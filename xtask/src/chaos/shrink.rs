@@ -156,6 +156,11 @@ impl Interruption {
                 Self::PowerCut(file, Duration::ZERO),
                 Self::PowerCut(file, half(after)),
             ],
+            Self::DiskLost(file, after) => vec![
+                Self::DiskLost(0, after),
+                Self::DiskLost(file, Duration::ZERO),
+                Self::DiskLost(file, half(after)),
+            ],
             Self::CutWhileRecovering(file, after, recovering) => vec![
                 Self::PowerCut(file, after),
                 Self::CutWhileRecovering(0, after, recovering),
@@ -175,7 +180,7 @@ impl Interruption {
                 Self::RottenBits(1, places),
                 Self::RottenBits((flips / 2).max(1), places),
             ],
-            Self::DiskError(write, _, pick) => vec![Self::DiskError(write, true, pick)],
+            Self::DiskError(failing, _, pick) => vec![Self::DiskError(failing, true, pick)],
             Self::LinkDown(down) => {
                 vec![
                     Self::LinkDown(SECOND),

@@ -28,6 +28,14 @@ impl<L: Locks> System<L> {
         if !is_kind(&object, kind) {
             return Err(Error::WrongObject);
         }
+        let unread = match object {
+            Object::Display(_) => options | physical,
+            Object::Registers { .. } | Object::Memory { .. } => options,
+            _ => 0,
+        };
+        if unread != 0 {
+            return Err(Error::BadCall);
+        }
         let until = self
             .processes
             .get(call.id)

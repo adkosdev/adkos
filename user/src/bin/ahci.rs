@@ -105,6 +105,8 @@ struct Port {
     index: u32,
     sectors: u64,
     identity: Identity,
+    /// Whether it writes to a volatile cache first, if it tells.
+    cached: Option<bool>,
     line: Option<u64>,
     /// A request timed out and the device may still own its buffers, so no
     /// other request is sent.
@@ -125,6 +127,7 @@ impl Port {
             index: 0,
             sectors: 0,
             identity: Identity::new(Bus::Sata, &[], &[]),
+            cached: None,
             line: None,
             stuck: false,
         };
@@ -177,6 +180,7 @@ impl Port {
             .read::<{ ahci::IDENTIFY }>(DATA)
             .ok_or(Error::BadAddress)?;
         self.sectors = ahci::sectors(&identify).ok_or(Error::WrongObject)?;
+        self.cached = ahci::cached(&identify);
         self.identity = self.read_identity();
         Ok(())
     }
@@ -271,6 +275,10 @@ impl block::Disk for Port {
 
     fn identity(&self) -> Option<Identity> {
         Some(self.identity)
+    }
+
+    fn cached(&self) -> Option<bool> {
+        self.cached
     }
 }
 

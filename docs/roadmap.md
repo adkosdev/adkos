@@ -202,7 +202,8 @@ gets its final header of eight words, each index written by one side only (done:
 `queue`);
 errors take the range −4095 to −1 (done: `MAX_ERROR_CODE`, with
 `NO_HANDLE` just below it); reserved fields must be zero (done for the
-argument words a call does not read: `call::arguments`) and every
+argument words a call does not read: `call::arguments`, and those `MAP` and
+`READ` do not read for the object they are given) and every
 structure passed by pointer carries its size and is little-endian, as the
 wire format is (done for `Launch`: its first word is its size, up to
 `MAX_OPTIONS`, missing fields read as zero and unknown ones must be zero);

@@ -17,6 +17,7 @@ use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::ek::Issuer;
 use crate::faults::{self, Fault};
 use crate::firmware_keys;
+use crate::interrupts;
 use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_console::BootLog;
@@ -1508,27 +1509,34 @@ fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
     session.type_serial("run fault 5\r")?;
     session.expect("process 9 says > run fault 5")?;
     finds_no_registers(&session, true)?;
-    stops_in_user_mode(&session)?;
+    let stopped_at = stops_in_user_mode(&session)?;
     session.monitor("nmi")?;
     session.monitor("cont")?;
-    session.expect("killed non-maskable-interrupt")?;
+    session
+        .expect("killed non-maskable-interrupt")
+        .map_err(|error| format!("{error}\nthe NMI was raised at:\n{stopped_at}"))?;
     session.type_serial("get sys mem free\r")?;
     session.expect("process 9 says > get sys mem free")?;
     session.reject("adkos: exception")
 }
 
-/// Leaves the machine stopped with the CPU in user mode. An NMI raised while it
-/// runs may land in the kernel instead, which then fails, as it should.
-fn stops_in_user_mode(session: &Session) -> Result {
+/// Leaves the machine stopped with the CPU in user mode and no interrupt on its
+/// way in. An NMI raised while it runs, or while KVM still has to deliver an
+/// interrupt that the CPU took, may land in the kernel instead, which then
+/// fails, as it should. Returns the registers and the interrupts of the CPU as
+/// it stopped, for the message of a failure.
+fn stops_in_user_mode(session: &Session) -> Result<String> {
     for _ in 0..ENTRY_LOOKS {
         session.monitor("stop")?;
-        if session.registers_of_first_cpu()?.in_user_mode() {
-            return Ok(());
+        let registers = session.registers_of_first_cpu()?;
+        let printed = session.monitor(interrupts::ASK)?;
+        if registers.in_user_mode() && !interrupts::being_served(&printed)? {
+            return Ok(format!("{registers}{printed}"));
         }
         session.monitor("cont")?;
         thread::sleep(Duration::from_millis(37));
     }
-    Err(format!("{ENTRY_LOOKS} looks never found the CPU in user mode").into())
+    Err(format!("{ENTRY_LOOKS} looks never found the CPU in user mode with no interrupt").into())
 }
 
 /// Looks at the entry stack until enough looks found the CPU in user mode or
@@ -1794,8 +1802,7 @@ fn opens_a_disk_with_a_worn_header_copy(esp: &Path) -> Result {
             .fill(0);
         fs::write(&disk, image)?;
         let error = qemu::DiskError {
-            write: true,
-            sector: Some(sector),
+            refused: qemu::Refused::Write(Some(sector)),
             once: false,
         };
         let machine = Machine::new(esp.to_path_buf()).kept_disk();
@@ -1819,25 +1826,57 @@ const BLOCK_SECTORS: usize = adkos_fs::v7::BLOCK / adkos_gpt::BLOCK;
 const FIRST_HELD_SECTORS: usize = 128;
 
 /// Opens the disk, then writes and reads every cut file while the disk
-/// fails every read or every write of one sector, once or every time
-/// ([`qemu::DiskError`]). `pick` picks the sector among the first ones the
-/// volume holds or among the free ones just past them, which the new files
-/// take. Each write answers `ok` or an error; each file reads back whole or
-/// as an error, never as other content; neither the shell nor `files` is
-/// killed and nothing faults. The next boot, from a disk that no longer
-/// fails, mounts the same volume and holds whole every file whose write
-/// answered `ok`, and every other one whole or not at all.
-pub fn survives_a_disk_error(machine: Machine, write: bool, once: bool, pick: u64) -> Result {
+/// fails every read or every write of one sector, or a flush, once or every
+/// time ([`qemu::DiskError`]). `pick` picks the flush, or the sector among the
+/// first ones the volume holds or among the free ones just past them, which
+/// the new files take. Each write answers `ok` or an error, and only an error
+/// after one whose flush the disk refuses for good; each file reads back whole
+/// or as an error, never as other content; neither the shell nor `files` is
+/// killed and nothing faults. The next boot, from a disk that no longer fails,
+/// mounts the same volume and holds whole every file whose write answered
+/// `ok`, and every other one whole or not at all. QEMU loses nothing in a flush
+/// it refuses: the tests of `adkos-fs` check what a disk may lose then.
+pub fn survives_a_disk_error(machine: Machine, failing: Failing, once: bool, pick: u64) -> Result {
     let image = qemu::scratch_disk(machine.esp(), false)?;
     let sector = failing_sector(&fs::read(image)?, pick)?;
-    let error = qemu::DiskError {
-        write,
-        sector: Some(sector),
-        once,
+    let refused = match failing {
+        Failing::Read => qemu::Refused::Read(Some(sector)),
+        Failing::Write => qemu::Refused::Write(Some(sector)),
+        Failing::Flush => qemu::Refused::Flush(1 + u32::try_from(pick % DRAWN_FLUSHES)?),
     };
+    let error = qemu::DiskError { refused, once };
     writes_and_reads_through(machine.clone().kept_disk().disk_error(error))
-        .and_then(|written| holds_what_was_written(machine, &written))
-        .map_err(|error| format!("with sector {sector} failing: {error}").into())
+        .and_then(|written| {
+            if failing == Failing::Flush && !once {
+                only_the_first(&written)?;
+                if written.len() == CUT_FILES {
+                    return Err("the disk refused no flush of a write".into());
+                }
+            }
+            holds_what_was_written(machine, &written)
+        })
+        .map_err(|error| format!("with {refused:?} failing: {error}").into())
+}
+
+/// What a disk fails to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failing {
+    Read,
+    Write,
+    Flush,
+}
+
+/// Which flush fails is drawn among this many: the few that opening the volume
+/// takes and most of those of the cut files, which take one each.
+const DRAWN_FLUSHES: u64 = 24;
+
+/// Checks that the cut files whose write answered `ok` are those before the
+/// first one refused, on a disk that refuses each from some moment on.
+fn only_the_first(written: &[usize]) -> Result {
+    if !written.iter().copied().eq(0..written.len()) {
+        return Err(format!("only the writes {written:?} answered ok").into());
+    }
+    Ok(())
 }
 
 /// Boots from the disk a previous boot left, which mounts as the same
@@ -1875,15 +1914,21 @@ fn writes_and_reads_through(machine: Machine) -> Result<Vec<usize>> {
     let mut session = machine.boot()?;
     opens_the_scratch_disk(&mut session)?;
     session.expect(&format!("{SHELL_SAYS}shell ready"))?;
-    session.allow(2 * READ_TIME * u32::try_from(CUT_FILES)?);
     for index in 0..CUT_FILES {
         let (name, text) = cut_file(index);
         session.type_serial(&format!("set /{name} text={text}\r"))?;
     }
+    answers_each_file(&mut session)
+}
+
+/// Reads every cut file, whose writes were typed, and checks the answers to
+/// both; returns the files whose write answered `ok`.
+fn answers_each_file(session: &mut Session) -> Result<Vec<usize>> {
+    session.allow(2 * READ_TIME * u32::try_from(CUT_FILES)?);
     for index in 0..CUT_FILES {
         session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
     }
-    let said = shell_said(&mut session)?;
+    let said = shell_said(session)?;
     let mut written = Vec::new();
     for index in 0..CUT_FILES {
         let (name, text) = cut_file(index);
@@ -1898,7 +1943,7 @@ fn writes_and_reads_through(machine: Machine) -> Result<Vec<usize>> {
         }
         whole_or_refused(&said, index)?;
     }
-    lives_on(&session)?;
+    lives_on(session)?;
     Ok(written)
 }
 
@@ -2069,6 +2114,24 @@ pub fn writes_through(
     }
     session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
     holds_every_file_whole(&mut session)
+}
+
+/// Takes the disk out `after` the shell starts the write of file number
+/// `file`. Each write answers `ok` or an error, and only an error from the
+/// first one refused on, as does one more after them all; each file reads back
+/// whole or as an error, neither the shell nor `files` is killed and nothing
+/// faults. The next boot, with the disk back, holds whole every file whose
+/// write answered `ok`, and every other one whole or not at all.
+pub fn survives_losing_the_disk(machine: Machine, file: usize, after: Duration) -> Result {
+    let (mut session, _) = writes_up_to(machine.clone().nvme_behind_a_root_port(), file)?;
+    thread::sleep(after);
+    session.pull_the_disk()?;
+    let written = answers_each_file(&mut session)?;
+    session.type_serial("set /after-the-loss text=lost\r")?;
+    session.expect(&format!("{SHELL_SAYS}error: "))?;
+    drop(session);
+    only_the_first(&written)?;
+    holds_what_was_written(machine, &written)
 }
 
 /// How many lines say that a process was killed or restarted.
@@ -2409,7 +2472,7 @@ fn starts_drivers(
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
     session.sees(&format!(
-        "{disk} ok sectors=20480 first=adkos-crypt5 serial=dkos model={model}"
+        "{disk} ok sectors=20480 first=adkos-crypt5 serial=dkos cache=volatile model={model}"
     ))?;
     opens_the_scratch_disk(session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
@@ -3127,6 +3190,11 @@ const FILES_SAY: &str = "adkos: process 14 says files ";
 /// What `files` says when it had no memory to open the channel to a disk, instead
 /// of that the disk holds nothing.
 const FILES_LACK_MEMORY: &str = "adkos: process 14 says files failed at memory: NoMemory";
+/// What `files` says before it looks at the disks when the time service, which
+/// may lack memory too, did not answer.
+const FILES_WITHOUT_TIME: &str = "files was not told the time, so no date is right until it is";
+/// What `files` says when no disk it could look at holds a file system.
+const FILES_FOUND_NOTHING: &str = "files found no file system";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is [`LEAST_MEMORY_HEADROOM_MIB`]
@@ -3188,8 +3256,7 @@ const fn least_memory_booted(profile: Profile, in_merge_queue: bool) -> u32 {
 /// With the least memory its build needs, less what must be spare of it,
 /// the disk opens on the first right password and the shell answers.
 fn opens_the_disk_with_the_least_memory(esp: &Path) -> Result {
-    let in_merge_queue = env::var_os("ADKOS_MERGE_QUEUE").is_some_and(|value| value == "true");
-    let mib = least_memory_booted(profile(), in_merge_queue);
+    let mib = least_memory_booted(profile(), crate::in_merge_queue());
     opens_the_disk_with(esp, mib).map_err(|error| {
         format!("{error}; if the programs grew, measure again what LEAST_MEMORY_MIB declares")
             .into()
@@ -3328,11 +3395,21 @@ fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     }
     session.sees(&format!("{SHELL_SAYS}shell ready"))?;
     session.settle()?;
+    let driver_ended = session.saw(DISK_DRIVER_OUT_OF_MEMORY).is_some();
     let mut said = session.saw_all(FILES_SAY);
-    if let Some(line) = said.find(|line| !line.contains(FILES_LACK_MEMORY)) {
-        return Err(format!("files lacked memory and went on to {line:?}").into());
+    if let Some(line) = said.find(|line| goes_on(line, driver_ended)) {
+        return Err(format!("memory ran out, and files went on to {line:?}").into());
     }
     no_panic_or_exception(session)
+}
+
+/// Whether `line` shows that `files` went on without the volume: it says
+/// anything but that it lacks memory, that it was not told the time or, once
+/// the disk's driver ended for lack of memory, that it found no disk to serve.
+fn goes_on(line: &str, driver_ended: bool) -> bool {
+    let without_disk = driver_ended && line.contains(FILES_FOUND_NOTHING);
+    let without_memory = line.contains(FILES_LACK_MEMORY) || line.contains(FILES_WITHOUT_TIME);
+    !(without_disk || without_memory)
 }
 
 fn no_panic_or_exception(session: &Session) -> Result {
@@ -4349,7 +4426,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         })
         && field("usb", "00:05.0/5").is_some_and(|hub| hub.ends_with("use=hub ports=8"))
         && field("usb", "00:05.0/5.2")
-            .is_some_and(|stick| stick.ends_with("interfaces=08.06.50 use=storage"))
+            .is_some_and(|stick| stick.ends_with("interfaces=08.06.50 use=storage flush=accepted"))
         && field("display", "text").is_some_and(|text| text.contains('x'))
         && field("display", "scroll-16-ms").is_some()
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
@@ -4764,7 +4841,7 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
     session.sees("adkos: process 17 says xhci hub port=5 ports=8")?;
     session.sees("adkos: process 17 says xhci keyboard port=5.1")?;
     session.sees(&format!(
-        "adkos: process 17 says xhci storage port=5.2 blocks={} first=adkos.cr",
+        "adkos: process 17 says xhci storage port=5.2 blocks={} flush=accepted first=adkos.cr",
         qemu::SCRATCH_SECTORS
     ))?;
     session.sees("adkos: process 9 says shell ready")?;
@@ -5005,8 +5082,7 @@ fn raises_no_release_a_worn_header_copy_does_not_take(esp: &Path) -> Result {
     let disk = machine().disk();
     slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
     let worn = qemu::DiskError {
-        write: true,
-        sector: Some(slots::header_sector(&disk, 1)?),
+        refused: qemu::Refused::Write(Some(slots::header_sector(&disk, 1)?)),
         once: false,
     };
     let mut session = machine().kept_disk().disk_error(worn).boot()?;
@@ -5684,8 +5760,7 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     first.expect(&format!("{SHELL_SAYS}hers"))?;
     drop(first);
     let error = qemu::DiskError {
-        write: true,
-        sector: None,
+        refused: qemu::Refused::Write(None),
         once: false,
     };
     let mut worn = machine.clone().disk_error(error).boot()?;
@@ -5741,8 +5816,7 @@ fn reads_a_disk_that_takes_no_writes_without_a_tpm(esp: &Path) -> Result {
     first.expect(&format!("{SHELL_SAYS}theirs"))?;
     drop(first);
     let error = qemu::DiskError {
-        write: true,
-        sector: None,
+        refused: qemu::Refused::Write(None),
         once: false,
     };
     let mut worn = machine.disk_error(error).boot()?;
@@ -5785,8 +5859,7 @@ fn reads_a_disk_that_refuses_its_new_seal_with_a_tpm(esp: &Path) -> Result {
     fs::remove_dir_all(machine.tpm_state())?;
     let reseal = format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r");
     let error = qemu::DiskError {
-        write: true,
-        sector: Some(slots::header_sector(&machine.disk(), 1)?),
+        refused: qemu::Refused::Write(Some(slots::header_sector(&machine.disk(), 1)?)),
         once: false,
     };
     let mut worn = machine.clone().disk_error(error).boot()?;
@@ -7036,6 +7109,20 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_without_memory_says_nothing_of_a_disk() {
+        const FILES: &str = include_str!("../../user/src/bin/files.rs");
+        for line in [FILES_WITHOUT_TIME, FILES_FOUND_NOTHING] {
+            assert!(FILES.contains(line));
+        }
+        for driver_ended in [false, true] {
+            assert!(!goes_on(FILES_LACK_MEMORY, driver_ended));
+            assert!(!goes_on(FILES_WITHOUT_TIME, driver_ended));
+            assert!(goes_on(MOUNTED, driver_ended));
+            assert_eq!(goes_on(FILES_FOUND_NOTHING, driver_ended), !driver_ended);
+        }
+    }
 
     #[test]
     fn only_qemu_from_10_2_until_11_1_repeats_large_amd_pages() {
