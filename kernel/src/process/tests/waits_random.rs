@@ -128,7 +128,7 @@ impl Watched {
     }
 
     fn send(&mut self, handle: u64) {
-        let sent = self.b(call::SEND, [handle, 0x2000, 1, NO_HANDLE]);
+        let sent = self.b(call::SEND, [handle, 0x2000, 1, 0]);
         if sent == Error::WouldBlock.code() {
             let object = self.object(handle);
             let watching = self.followed.iter_mut();
@@ -224,17 +224,17 @@ impl Watched {
     }
 
     fn step(&mut self) {
-        let send = [1, 0x2000, 1, NO_HANDLE];
-        match self.below(if self.asleep { 11 } else { 20 }) {
+        let send = [1, 0x2000, 1, 0];
+        match self.below(if self.asleep { 12 } else { 21 }) {
             0 | 1 => drop(self.waiting.call(A, call::SEND, send)),
             2 => {
                 if let Some(child) = self.child {
-                    let send = [0, 0x2000, 1, NO_HANDLE];
+                    let send = [0, 0x2000, 1, 0];
                     self.waiting.call(child, call::SEND, send);
                 }
             }
             3 | 4 => {
-                let receive = [1, 0x3000, 64, 0x3100];
+                let receive = [1, 0x3000, 64, 0];
                 self.waiting.call(A, call::RECEIVE, receive);
             }
             5 | 6 => self.allocate(),
@@ -246,21 +246,24 @@ impl Watched {
             }
             8 => self.hang_up(),
             9 => self.end_child(),
-            10 if self.asleep => {
+            10 => {
+                self.waiting.call(A, call::DISCARD, [1, 0, 0, 0]);
+            }
+            11 if self.asleep => {
                 self.waiting.system.stop_waiting(B);
                 self.asleep = false;
             }
-            10 => self.relaunch(),
-            11 => self.reconnect(),
-            12 => {
+            11 => self.relaunch(),
+            12 => self.reconnect(),
+            13 => {
                 let index = self.below(self.handles.len());
-                let receive = [self.handles[index], 0x3000, 64, 0x3100];
+                let receive = [self.handles[index], 0x3000, 64, 0];
                 self.b(call::RECEIVE, receive);
             }
-            13 => (0..17).for_each(|_| self.send(0)),
-            14 => self.send(self.handles[3]),
-            15 | 16 => self.register(),
-            17 => self.unregister(),
+            14 => (0..17).for_each(|_| self.send(0)),
+            15 => self.send(self.handles[3]),
+            16 | 17 => self.register(),
+            18 => self.unregister(),
             _ => self.collect(),
         }
     }
