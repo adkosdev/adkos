@@ -115,7 +115,7 @@ Part of the [guarantees](../guarantees.md).
 - The image that ships opens no `echo` port, test mode included: it does not
   carry `echo`, and its kernel takes the option only in the `scenarios` build:
   `kernel/src/lib.rs::the_image_that_ships_serves_no_echo_even_in_test_mode`,
-  `kernel/src/lib.rs::only_the_scenarios_build_serves_echo`.
+  `kernel/src/options.rs::only_the_scenarios_build_serves_echo`.
 - Outside test mode the launcher starts none of the test programs of the
   boot archive, only signed programs from disk; the image that ships leaves
   `shout`, `fetch`, `crowd` and `echo` out of the archive:
