@@ -6,10 +6,10 @@ use core::fmt;
 
 use crate::{Fault, Platform, soak};
 
-/// The boot option that runs [`stress::check`] while [`testing`]; the boot
+/// The boot option that runs [`crate::stress::check`] while [`testing`]; the boot
 /// scenarios set it.
 const STRESS_OPTION: &str = "stress";
-/// The boot option that runs every check, [`stress::check`] among them, keeps
+/// The boot option that runs every check, [`crate::stress::check`] among them, keeps
 /// the boot log and starts `selftest`, which shows the results.
 const SELFTEST_OPTION: &str = "selftest";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a

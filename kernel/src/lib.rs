@@ -68,7 +68,7 @@ const HEAP_CHECK_ITEMS: u64 = if cfg!(miri) { 4_096 } else { 65_536 };
 const IMPOSSIBLE_ALLOCATION: usize = 1 << 43;
 const THREADS: usize = 16;
 const THREAD_CHECK_SECONDS: u64 = 10;
-/// How long a boot with [`STRESS_OPTION`] or in test mode sleeps, which the
+/// How long a boot with the `stress` option or in test mode sleeps, which the
 /// boot scenarios time against the host's clock.
 const SLEEP_MS: u64 = 1000;
 
