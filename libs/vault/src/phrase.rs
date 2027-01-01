@@ -1,5 +1,5 @@
-//! The device phrase: 256 random bits as 24 words that a person writes down
-//! (`docs/authority.md`, The phrase), and the key of the machine that they give.
+//! 256 random bits as 24 words that a person writes down (`docs/authority.md`, The phrase
+//! and A user's recovery key), and the key of the machine that the device phrase gives.
 //!
 //! `phrase_words.txt` is the English list of BIP39 (MIT, `LICENSES/MIT-bip39.txt`). Only the list is of BIP39: the
 //! checksum is another, so a phrase of adkos and one of a wallet are not taken for
@@ -34,6 +34,16 @@ const GROUP: usize = 11;
 const PLACES: [u32; 8] = [77, 66, 55, 44, 33, 22, 11, 0];
 const WORD: u128 = 0x7ff;
 
+/// What 24 words are for. Each has a checksum of its own, so that whoever types one in
+/// the place of the other is told so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The phrase of the machine.
+    Device,
+    /// The recovery key of one user.
+    User,
+}
+
 /// Why a text is not a phrase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Misread {
@@ -44,16 +54,18 @@ pub enum Misread {
     /// Every word is in the list, but some is not the one that was written, or two are
     /// not in their place.
     Mistaken,
+    /// They are words of this other kind.
+    Other(Kind),
 }
 
 /// The words of a phrase, in small letters, with a space between each two.
 #[must_use]
-pub fn write(phrase: &[u8; PHRASE]) -> Secret<String> {
+pub fn write(phrase: &[u8; PHRASE], kind: Kind) -> Secret<String> {
     let mut said = Secret::<[u8; SAID]>::unfilled();
     for (to, from) in said
         .expose_mut()
         .iter_mut()
-        .zip(phrase.iter().chain(&[check(phrase)]))
+        .zip(phrase.iter().chain(&[check(phrase, kind)]))
     {
         *to = *from;
     }
@@ -79,7 +91,7 @@ pub fn write(phrase: &[u8; PHRASE]) -> Secret<String> {
 ///
 /// [`Misread`] tells the person where to look, and nothing of the phrase to anybody who
 /// does not know what was typed.
-pub fn read(text: &str) -> Result<Secret<[u8; PHRASE]>, Misread> {
+pub fn read(text: &str, kind: Kind) -> Result<Secret<[u8; PHRASE]>, Misread> {
     let count = pieces(text).count();
     if count != WORDS {
         return Err(Misread::Words(count));
@@ -103,8 +115,15 @@ pub fn read(text: &str) -> Result<Secret<[u8; PHRASE]>, Misread> {
     for (to, from) in phrase.expose_mut().iter_mut().zip(said.expose()) {
         *to = *from;
     }
-    if said.expose().last() == Some(&check(phrase.expose())) {
+    let is = |kind| said.expose().last() == Some(&check(phrase.expose(), kind));
+    let other = match kind {
+        Kind::Device => Kind::User,
+        Kind::User => Kind::Device,
+    };
+    if is(kind) {
         Ok(phrase)
+    } else if is(other) {
+        Err(Misread::Other(other))
     } else {
         Err(Misread::Mistaken)
     }
@@ -135,8 +154,12 @@ fn pieces(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The byte that catches a mistake in the words.
-fn check(phrase: &[u8; PHRASE]) -> u8 {
-    let [first, ..] = sha384(phrase);
+fn check(phrase: &[u8; PHRASE], kind: Kind) -> u8 {
+    let domain: &[u8] = match kind {
+        Kind::Device => b"",
+        Kind::User => b"adkos-crypt5 user key\0",
+    };
+    let [first, ..] = sha384(Secret::new([domain, phrase].concat()).expose());
     first
 }
 
