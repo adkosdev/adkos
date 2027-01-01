@@ -48,7 +48,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
         ]) {
             1 => Self::BadName,
             2 => Self::Exists,
@@ -76,6 +76,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             24 => Self::OpenedByCode,
             25 => Self::OnlyRead,
             26 => Self::ShortWithoutTpm,
+            27 => Self::BadTime,
             _ => Self::BadRequest,
         }
     }
@@ -431,11 +432,27 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ListResponse<'a> {
     }
 }
 
+impl<'a> wire::arbitrary::Arbitrary<'a> for SetTimeRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            proof: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            at: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for SetTimeResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true,
         ]) {
             1 => Self::Unlock(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Get(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -457,6 +474,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             18 => Self::NewDiskCode(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             19 => Self::ConfirmDiskCode(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             20 => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            21 => Self::SetTime(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Create(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

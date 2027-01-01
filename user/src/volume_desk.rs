@@ -104,6 +104,9 @@ pub trait Machine: Boot + Clone {
     fn enforced_release(&self) -> Option<(u64, u64)>;
     /// The number of the mode the kernel says the loader named.
     fn named_mode(&self) -> Option<u64>;
+    /// Has the time service tell that it was so many `nanoseconds` since 1970
+    /// when the kernel's clock was `at` its own.
+    fn set_time(&self, nanoseconds: u64, at: u64) -> Result<(), Failure>;
 }
 
 /// What the encrypted disk waits for; `New` and `Locked` keep the request
@@ -1217,6 +1220,11 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             Request::RenewDisk(renew) => self.renew_disk(renew.proof.0, renew.password.0),
             Request::NewDiskCode(new) => self.new_disk_code(new.proof.0),
             Request::ConfirmDiskCode(typed) => self.confirm_disk_code(typed.proof.0, typed.end.0),
+            Request::SetTime(set) => {
+                self.prove_open(set.proof.0)?;
+                self.desk.system.set_time(set.nanoseconds, set.at)?;
+                Ok(Answer::Done)
+            }
             Request::List(list) => match self.disk {
                 Disk::Open(_) => self.desk.list(list.after.0),
                 _ => Err(NO_STORAGE),

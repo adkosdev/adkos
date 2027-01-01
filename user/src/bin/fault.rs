@@ -15,9 +15,9 @@ extern crate alloc;
 
 use alloc::{format, vec, vec::Vec};
 
-use adkos_abi::LARGE_DMA_PAGES;
+use adkos_abi::LARGE_DMA;
 use adkos_user::{
-    Dma, Error, FOREVER, Fault, MAX_MESSAGE, Registers, driver, log, send, sleep, wait_any,
+    Dma, Error, FOREVER, Fault, MAX_MESSAGE, PAGE, Registers, driver, log, send, sleep, wait_any,
 };
 
 adkos_user::entry!(main);
@@ -53,7 +53,7 @@ const PAGES: usize = 12;
 /// How many large buffers are refused before one is given: more than the
 /// memory of the scenario holds, so a refusal that kept one would show.
 const REFUSALS: usize = 300;
-/// Where in a buffer of [`LARGE_DMA_PAGES`] the new packet is to land: past
+/// Where in a buffer of [`LARGE_DMA`] the new packet is to land: past
 /// its middle, so in no page that one entry for 4 KiB would map.
 const NEW_AT: usize = 0x12_3000;
 
@@ -121,17 +121,17 @@ fn late_dma() -> Result<bool, Error> {
     let mut card = Registers::map(REGISTERS)?;
     let old = u64::from(card.read(BUFFER));
     if old == 0 {
-        receive(&mut card, Dma::allocate(MEMORY, 1)?.address())?;
+        receive(&mut card, Dma::allocate(MEMORY, PAGE)?.address())?;
         return Ok(true);
     }
     log(CONSOLE, b"ready for an early packet");
     wait_for_a_packet(&card, 0);
     let filled = card.read_u16(FILLED_UP_TO);
-    let mut own = Dma::allocate(MEMORY, 1)?;
+    let mut own = Dma::allocate(MEMORY, PAGE)?;
     let mut pages = Vec::new();
     for _ in 0..PAGES {
         pages.push(own);
-        own = Dma::allocate(MEMORY, 1)?;
+        own = Dma::allocate(MEMORY, PAGE)?;
     }
     log(CONSOLE, b"ready for a late packet");
     wait_for_a_packet(&card, filled);
@@ -142,11 +142,11 @@ fn late_dma() -> Result<bool, Error> {
         .any(|page| page.address() == old || landed(page));
     card.write_byte(COMMAND, RESET);
     for _ in 0..REFUSALS {
-        if Dma::allocate_within(MEMORY, LARGE_DMA_PAGES, 20).err() != Some(Error::NoMemory) {
+        if Dma::allocate_within(MEMORY, LARGE_DMA, 20).err() != Some(Error::NoMemory) {
             return Err(Error::BadAddress);
         }
     }
-    let mut large = Dma::allocate_within(MEMORY, LARGE_DMA_PAGES, 32)?;
+    let mut large = Dma::allocate_within(MEMORY, LARGE_DMA, 32)?;
     receive(&mut card, large.bus(NEW_AT)?)?;
     log(CONSOLE, b"ready for a new packet");
     wait_for_a_packet(&card, 0);

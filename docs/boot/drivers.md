@@ -402,7 +402,7 @@ claim it as a BAR.
   the kernel counts it as isolated from the feature word it offers at boot,
   and trusts the hypervisor to keep its DMA behind the IOMMU whatever its
   driver then accepts, as QEMU does ([Known debt](../debt.md#known-debt)).
-- **DMA memory.** `map` on a DMA handle allocates 1 to 16 frames, clears
+- **DMA memory.** `map` on a DMA handle allocates up to 64 KiB of frames, clears
   them, maps them writable and never executable at a random address, and
   returns the address the device uses for them too: one of the device's own
   domain, below 4 GiB on a machine with 64 MiB of memory in a row there, that
@@ -422,7 +422,7 @@ claim it as a BAR.
   for none. When any byte of the buffer would lie past those bits, `map` fails
   with `NoMemory` and keeps nothing. `ahci` and `xhci` ask for 32 bits when
   their controller says it takes no more.
-- **Large DMA buffers.** `map` also takes 512 pages, 2 MiB, for a pool that a
+- **Large DMA buffers.** `map` also takes 2 MiB, for a pool that a
   driver keeps for its life. While the kernel has a free run of memory that
   size, aligned to it, the pool takes one large page in the program's tables
   and one in the domain's, on every AMD-Vi unit and on a VT-d unit that says
@@ -432,8 +432,9 @@ claim it as a BAR.
   AMD-Vi twin, `…_behind_an_amd_iommu`, have a card write into one. No driver of the base asks for one yet.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
-  size, the start of sector 0, the disk's model and the last four characters
-  of its serial number (`block ok sectors=… first=… serial=… model=…`, the model last so text in it cannot stand for another field; the
+  size, the start of sector 0, the disk's model, whether it keeps writes in a cache
+  that the power takes with it (`cache=volatile|none|unknown`), and the last four characters
+  of its serial number (`block ok sectors=… first=… serial=… cache=… model=…`, the model last so text in it cannot stand for another field; the
   whole serial never goes to the log), then serves the `block` protocol of
   `idl/block.adl` (`adkos_user::block`): `size`, `read`, `write` and
   `flush` travel on a lane (`user::lane`, the `lane` protocol of

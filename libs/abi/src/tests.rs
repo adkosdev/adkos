@@ -4,7 +4,20 @@ use std::string::ToString;
 use std::vec;
 use std::vec::Vec;
 
-use super::{DmaOptions, Error, LARGE_DMA, MAX_DMA, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE, rights};
+use super::{
+    DmaOptions, Error, LARGE_DMA, MAX_DMA, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE, PAGE, rights,
+};
+
+#[test]
+fn the_largest_sizes_are_what_the_abi_says() {
+    use super::{LARGE_DMA, MAX_ALLOCATION, MAX_DMA, MAX_SHARED, PAGE};
+    assert_eq!(MAX_DMA, 0x1_0000);
+    assert_eq!([MAX_SHARED, LARGE_DMA], [0x20_0000; 2]);
+    assert_eq!(MAX_ALLOCATION, 0x40_0000);
+    for size in [MAX_DMA, MAX_SHARED, LARGE_DMA, MAX_ALLOCATION] {
+        assert!(size.is_multiple_of(PAGE));
+    }
+}
 
 #[test]
 fn errors_are_small_negative_codes_that_decode_back() {
@@ -64,7 +77,7 @@ fn launch_options_and_start_words_round_trip() {
         arguments: (0x1000, 3),
         handles: (0x2000, 2),
         quota: Quota {
-            pages: 4,
+            memory: 4 * PAGE,
             handles: 5,
             messages: 6,
             programs: 7,

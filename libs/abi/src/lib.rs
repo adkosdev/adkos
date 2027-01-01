@@ -3,8 +3,16 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 32;
-pub const MAX_SHARED_PAGES: u64 = 512;
+pub const VERSION: u64 = 34;
+/// Memory is counted in bytes, always a multiple of this: another size is
+/// `BadAddress` as an argument and `BadCall` in options, and is never
+/// rounded, since a program that grows or frees a block computes where it
+/// ends. Only [`DmaOptions`] take any size. It is the page of an `x86_64`
+/// CPU; those of other architectures may be larger, so no program may take it
+/// for 4 KiB.
+pub const PAGE: u64 = 4096;
+/// The most bytes of one shared memory object.
+pub const MAX_SHARED: u64 = 2 << 20;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
 /// channel. A peer that reads slowly then holds at most this many of the
@@ -22,16 +30,13 @@ pub const SERVICE_MESSAGES: usize = 256;
 /// The handles each service the kernel starts may hold at once.
 pub const SERVICE_HANDLES: usize = 1024;
 pub const FOREVER: u64 = u64::MAX;
-pub const MAX_DMA_PAGES: u64 = 16;
-/// The one size of DMA buffer past [`MAX_DMA_PAGES`]: 2 MiB, for a pool a
-/// driver keeps, which the kernel maps with one entry where it can.
-pub const LARGE_DMA_PAGES: u64 = 512;
 /// The most bytes of a DMA buffer, but for one of [`LARGE_DMA`].
 pub const MAX_DMA: u64 = 64 << 10;
 /// The one size of DMA buffer past [`MAX_DMA`], for a pool a driver keeps,
 /// which the kernel maps with one entry where it can.
 pub const LARGE_DMA: u64 = 2 << 20;
-pub const MAX_ALLOCATION_PAGES: u64 = 1024;
+/// The most bytes one `ALLOCATE` maps or one `FREE` gives back.
+pub const MAX_ALLOCATION: u64 = 4 << 20;
 pub const MAX_MESSAGE: usize = 4096;
 /// Stands where a handle may be absent. It lies just below the error
 /// range, so that it is never taken for an error, and no handle ever has
@@ -76,20 +81,28 @@ pub mod call {
     pub const RECEIVE: u64 = 6;
     pub const YIELD: u64 = 7;
     /// Maps the object behind a handle; the fourth argument names the kind
-    /// expected there (`map`), and another kind is `WrongObject`.
+    /// expected there (`map`), and another kind is `WrongObject`. The second
+    /// is the address of the options of DMA memory (`DmaOptions`), and the
+    /// third is where the size of registers or of shared memory goes, in
+    /// bytes, or the address a device uses for DMA memory. Where the object
+    /// needs neither, it must be zero, or the call fails with `BadCall`.
     pub const MAP: u64 = 8;
     pub const DESCRIBE: u64 = 9;
     pub const QUERY: u64 = 12;
     pub const CLOCK: u64 = 13;
     pub const ENTROPY: u64 = 14;
-    /// Maps as many zeroed pages as the first argument says and returns their
+    /// Maps as many zeroed bytes as the first argument says and returns their
     /// address. The second is 0 for a place of its own, or the address where
-    /// memory of an earlier call ends, to grow it: the pages go right after
+    /// memory of an earlier call ends, to grow it: the bytes go right after
     /// it, or the call fails with `NoMemory` when that place is taken. A block
-    /// of more than `MAX_ALLOCATION_PAGES` is made this way, one bounded call
+    /// of more than `MAX_ALLOCATION` is made this way, one bounded call
     /// at a time.
     pub const ALLOCATE: u64 = 15;
+    /// Waits on the handles listed at the first argument, as many as the second
+    /// says, until the time of the third. With none, the address is not read.
     pub const WAIT: u64 = 16;
+    /// Makes shared memory of as many zeroed bytes as the argument says, up
+    /// to `MAX_SHARED`, and returns its handle.
     pub const SHARE: u64 = 17;
     pub const SPAWN: u64 = 18;
     pub const LOAD: u64 = 19;
@@ -98,10 +111,13 @@ pub mod call {
     pub const QUEUE: u64 = 22;
     pub const SUBMIT: u64 = 23;
     pub const PRESSURE: u64 = 24;
+    /// Gives back memory of one `ALLOCATE`, all or a piece: its address, then
+    /// its bytes.
     pub const FREE: u64 = 25;
     pub const FILL: u64 = 26;
     /// Copies bytes of a boot record from an offset, or through a DMA handle the
-    /// address of a blocked DMA (at least 8 bytes, the offset ignored); see
+    /// address of a blocked DMA, into at least 8 bytes; the offset is not read
+    /// there and must be zero, or the call fails with `BadCall`. See
     /// `adkos::read_record` and `adkos::blocked_dma`.
     pub const READ: u64 = 27;
     /// Unmaps the shared memory the caller mapped at an address (the start
@@ -324,7 +340,8 @@ impl core::fmt::Display for Error {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Quota {
-    pub pages: u64,
+    /// Bytes, a multiple of [`PAGE`]; 0 for the kernel's choice.
+    pub memory: u64,
     pub handles: u64,
     pub messages: u64,
     pub programs: u64,
@@ -418,7 +435,8 @@ pub mod process {
     use super::{Error, Quota};
 
     /// The options of a launch, passed by pointer as [`super::MAX_OPTIONS`]
-    /// says, with the fields in the order below.
+    /// says, with the fields in the order below. The address of a list of
+    /// length zero is not read.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Launch {
         pub arguments: (u64, u64),
@@ -433,7 +451,7 @@ pub mod process {
         #[must_use]
         pub fn encode(self) -> [u8; Self::SIZE] {
             let Quota {
-                pages,
+                memory,
                 handles,
                 messages,
                 programs,
@@ -444,7 +462,7 @@ pub mod process {
                 self.arguments.1,
                 self.handles.0,
                 self.handles.1,
-                pages,
+                memory,
                 handles,
                 messages,
                 programs,
@@ -456,14 +474,18 @@ pub mod process {
             bytes
         }
 
-        /// Reads options as [`options_size`](super::options_size) says, all of them.
+        /// Reads options as [`options_size`](super::options_size) says, all of
+        /// them, and refuses with `BadCall` memory that is not whole pages.
         pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
             let word = super::options(bytes, Self::SIZE)?;
+            if !word(40).is_multiple_of(super::PAGE) {
+                return Err(Error::BadCall);
+            }
             Ok(Self {
                 arguments: (word(8), word(16)),
                 handles: (word(24), word(32)),
                 quota: Quota {
-                    pages: word(40),
+                    memory: word(40),
                     handles: word(48),
                     messages: word(56),
                     programs: word(64),
@@ -499,19 +521,19 @@ pub mod process {
 /// The kind of object `MAP`'s fourth argument expects behind its handle;
 /// the call fails with `WrongObject` when the handle holds another kind, so
 /// a caller that trusts what `MAP` reports about the object cannot be handed
-/// a different one. `ANY` maps whatever the handle holds.
+/// a different one. `ANY` maps whatever the handle holds but DMA memory,
+/// whose size only `DMA_WITHIN` brings.
 pub mod map {
     pub const ANY: u64 = 0;
     pub const DISPLAY: u64 = 1;
     pub const REGISTERS: u64 = 2;
-    pub const DMA: u64 = 3;
     pub const MEMORY: u64 = 4;
     /// Shared memory a peer lent, to read and write for as long as it stays
     /// mapped: a handle without the write right, or that expires, is
     /// `AccessDenied`, as using that mapping would later end the caller.
     pub const LENT: u64 = 5;
     /// DMA memory as [`super::DmaOptions`] ask, at the address the second
-    /// argument gives. 6 and 7 are reserved.
+    /// argument gives. 3, 6 and 7 are reserved.
     pub const DMA_WITHIN: u64 = 8;
 }
 

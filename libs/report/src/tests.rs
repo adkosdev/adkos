@@ -409,7 +409,7 @@ const USB_LOG: &str = "adkos: driver xhci for 03:00.3 process=17 isolated=yes\n\
     adkos: driver xhci for 03:00.4 process=26 isolated=no\n\
     adkos: process 17 says xhci ok ports=8 version=1.10 scratchpad=2 interrupts=yes\n\
     adkos: process 17 says xhci device port=3 speed=high id=0781:5581 class=00 interfaces=08.06.50\n\
-    adkos: process 17 says xhci storage port=3 blocks=31260672 first=MYLABEL1\n\
+    adkos: process 17 says xhci storage port=3 blocks=31260672 flush=refused first=MYLABEL1\n\
     adkos: process 17 says xhci device port=4 speed=full id=046d:c52b class=00 interfaces=03.01.01\n\
     adkos: process 17 says xhci keyboard port=4 slot=2\n\
     adkos: process 17 says xhci device port=5 speed=high id=05e3:0610 class=09 interfaces=09.00.01\n\
@@ -441,7 +441,7 @@ fn describes_each_usb_controller_and_device_from_its_drivers_lines_alone() {
             ),
             (
                 "03:00.3/3",
-                "speed=high id=0781:5581 class=00 interfaces=08.06.50 use=storage"
+                "speed=high id=0781:5581 class=00 interfaces=08.06.50 use=storage flush=refused"
             ),
             (
                 "03:00.3/4",
