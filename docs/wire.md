@@ -9,10 +9,22 @@ Rust and without a runtime of ours.
 `echo`, `directory`, `open_file`, `program`, `sealed`, `account`, `volume`, `install`, `screen`, `input`,
 `socket`, `block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format, and every protocol served today runs on it. The
-others (`device`, the buses, the unserved device classes, `health`, `firmware`,
-`terminal`, `launch`, `byte_stream`, `internet` and its
-sockets, `surfaces`, `surface`, `window_input`, `pointer`, `accessibility`, `transfer`, `offer`, `log`, `log_reader`, `metrics`
-and `metrics_reader`) are defined in the IDL and are served on it when their servers come.
+others are defined in the IDL and are served on it when their servers come;
+`cargo xtask idl-unused` lists them.
+
+Nobody has tried the design of a protocol that no program uses, so there may
+only be fewer of them. A change that adds one, or that removes the last use of
+one, either uses it or says in its `.adl` file which row of the work queue,
+being built now, needs it:
+
+```
+// Unused: unblocks <row>, <what will use it>
+```
+
+The line goes when the protocol gets its first use. `ci-fast` checks this
+against the base of the change, and it also keeps an unused protocol at level
+0, so a release that freezes its levels freezes only protocols that a
+program has used.
 
 ## Messages
 

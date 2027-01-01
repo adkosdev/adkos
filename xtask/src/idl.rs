@@ -4,6 +4,7 @@
 mod check;
 mod parse;
 mod rust;
+pub mod unused;
 
 #[cfg(test)]
 mod tests;
