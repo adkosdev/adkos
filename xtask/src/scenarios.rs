@@ -48,6 +48,10 @@ type Check = fn(&Path) -> Result;
 /// The boot scenarios, in name order, so that two new scenarios land in
 /// different places of the list.
 const SCENARIOS: &[(&str, Check)] = &[
+    (
+        "answers_a_message_in_few_instructions",
+        crate::message_cost::answers_a_message_in_few_instructions,
+    ),
     ("answers_what_a_day_asks", answers_what_a_day_asks),
     (
         "asks_for_the_password_with_little_memory",
