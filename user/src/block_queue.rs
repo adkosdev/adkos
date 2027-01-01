@@ -13,8 +13,8 @@ use adkos_protocols::block_queue::{
 use adkos_wire::{Handle, MAX_MESSAGE, Wire};
 
 use super::{
-    Error, PAGE, Shared,
-    block::{MAX_BYTES, SECTOR},
+    Error, Shared,
+    block::{MAX_BYTES, MAX_TRANSFER, SECTOR},
     lane::{Lane, MESSAGE},
     protocol::{self, patience},
 };
@@ -29,6 +29,8 @@ pub struct Client {
     memory: Shared,
     region: u32,
     sectors: u64,
+    /// The bytes of `memory`, the most one request moves.
+    most: usize,
     /// A `flush` failed, so writes of any holder of this client may be lost:
     /// it takes no more.
     lost: Cell<bool>,
@@ -48,8 +50,8 @@ impl Client {
         let describe = Request::Describe(DescribeRequest::default());
         let answer: DescribeResponse = ask(channel, describe, (&mut reply, &mut slot))
             .map_err(|fault| reason(&fault, Error::WrongObject))?;
-        let sectors = usable(&answer.description).ok_or(Error::WrongObject)?;
-        let (handle, memory) = Shared::create(PAGE)?;
+        let (sectors, most) = usable(&answer.description).ok_or(Error::WrongObject)?;
+        let (handle, memory) = Shared::create(most as u64)?;
         let lend = Request::Lend(LendRequest::default().with_memory(Handle::new(handle)));
         let answer: LendResponse = ask(channel, lend, (&mut reply, &mut slot))
             .map_err(|fault| reason(&fault, Error::NoMemory))?;
@@ -59,6 +61,7 @@ impl Client {
             memory,
             region: answer.region,
             sectors,
+            most,
             lost: Cell::new(false),
         })
     }
@@ -83,11 +86,15 @@ impl Client {
 }
 
 impl crate::disk_parts::Driver for Client {
+    fn most(&self) -> usize {
+        self.most
+    }
+
     fn transfer(&self, write: bool, sector: u64, data: &mut [u8]) -> bool {
         let Ok(count) = u32::try_from(data.len() / SECTOR) else {
             return false;
         };
-        if data.len() > MAX_BYTES || !data.len().is_multiple_of(SECTOR) {
+        if data.len() > self.most || !data.len().is_multiple_of(SECTOR) {
             return false;
         }
         if write {
@@ -141,21 +148,25 @@ const fn reason(fault: &Fault, refused: Error) -> Error {
     }
 }
 
-/// The sectors of a disk this client can use: of [`SECTOR`] bytes, at least
-/// one, and with room in the queue for its one region and its largest request.
-fn usable(disk: &Description) -> Option<u64> {
+/// The sectors of a disk this client can use and the most bytes it moves at
+/// once, in whole pages: the sectors are of [`SECTOR`] bytes, at least one, and
+/// the queue has room for a region of that many bytes.
+fn usable(disk: &Description) -> Option<(u64, usize)> {
+    let most = (disk.most as usize).min(MAX_TRANSFER);
+    let most = (most / MAX_BYTES).saturating_mul(MAX_BYTES);
     let fits = disk.sector as usize == SECTOR
-        && disk.most as usize >= MAX_BYTES
+        && most >= MAX_BYTES
         && disk.in_flight > 0
         && disk.regions > 0
-        && disk.lent >= PAGE
+        && disk.lent >= most as u64
         && disk.sectors.checked_mul(SECTOR as u64).is_some();
-    (fits && disk.sectors > 0).then_some(disk.sectors)
+    (fits && disk.sectors > 0).then_some((disk.sectors, most))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PAGE;
 
     #[test]
     fn a_disk_this_client_cannot_use_is_refused() {
@@ -166,7 +177,16 @@ mod tests {
             .with_in_flight(1)
             .with_regions(1)
             .with_lent(PAGE);
-        assert_eq!(usable(&disk), Some(9));
+        for (most, used) in [
+            (4096, 4096),
+            (8191, 4096),
+            (8192, 8192),
+            (32 << 10, 32 << 10),
+            (u32::MAX, MAX_TRANSFER),
+        ] {
+            let disk = disk.with_most(most).with_lent(u64::from(most));
+            assert_eq!(usable(&disk), Some((9, used)), "{most}");
+        }
         for refused in [
             Description::default(),
             disk.with_sector(4096),
@@ -177,6 +197,7 @@ mod tests {
             disk.with_in_flight(0),
             disk.with_regions(0),
             disk.with_lent(PAGE - 1),
+            disk.with_most(8192).with_lent(8191),
         ] {
             assert_eq!(usable(&refused), None, "{refused:?}");
         }
