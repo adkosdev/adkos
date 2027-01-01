@@ -17,8 +17,8 @@ use adkos_iommu::faults::Faults;
 use adkos_iommu::{DmaRules, Hardware};
 use adkos_kernel::Use;
 use adkos_kernel::process::{Error, Pci};
-use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
-use adkos_pci::registers::{class, multifunction};
+use adkos_kernel::topology::{self, Bridge, Lost, Scope, Topology};
+use adkos_pci::registers::class;
 
 use crate::arch::{self, Arch, Chipset, Cpu, DeviceIsolation, IommuEngine as Engine, Timer};
 use crate::registers;
@@ -41,7 +41,6 @@ const BUS_MASTER: u32 = 1 << 2;
 
 const PAGE: u64 = 0x1000;
 const CLASS: u8 = 0x08;
-const HEADER_TYPE: u8 = 0x0c;
 
 /// The registers of one IOMMU unit and the frames it has taken.
 pub struct Unit {
@@ -119,37 +118,6 @@ fn config(source: u16, offset: u8) -> u32 {
 
 pub(crate) fn bridge(source: u16) -> Option<Bridge> {
     Bridge::read(source, |offset| config(source, offset))
-}
-
-/// Reads every bridge and function of segment 0, whose root buses are `roots`, turning on the ACS
-/// isolation each offers.
-fn topology(roots: Option<Buses>) -> Topology {
-    let (mut bridges, mut functions) = (Vec::new(), Vec::new());
-    for bus in 0..=u16::from(u8::MAX) {
-        for device in 0..32 {
-            let first = bus << 8 | device << 3;
-            if config(first, 0) & 0xffff == 0xffff {
-                continue;
-            }
-            let last = if multifunction(config(first, HEADER_TYPE)) {
-                first | 7
-            } else {
-                first
-            };
-            for source in first..=last {
-                if config(source, 0) & 0xffff == 0xffff {
-                    continue;
-                }
-                bridges.extend(bridge(source));
-                let acs = topology::enable_acs(
-                    |offset| crate::pci::read(source, offset),
-                    |offset, value| crate::pci::write(source, offset, value),
-                );
-                functions.push(Function { source, acs });
-            }
-        }
-    }
-    Topology::new(roots, bridges, functions)
 }
 
 fn owner<'a>(units: &'a mut [Remapper], lost: &Lost, source: u16) -> Option<&'a mut Remapper> {
@@ -391,7 +359,10 @@ pub fn isolate(pci: &Pci) -> bool {
 /// isolated before this has run.
 pub fn read_topology(roots: Option<Buses>) -> (usize, usize) {
     let mut state = IOMMU.lock();
-    let topology = state.topology.insert(topology(roots));
+    let topology =
+        state
+            .topology
+            .insert(Topology::scan(roots, crate::pci::read, crate::pci::write));
     (topology.isolating(), topology.groups())
 }
 

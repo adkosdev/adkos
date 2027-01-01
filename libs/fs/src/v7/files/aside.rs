@@ -5,12 +5,15 @@
 //! Attack: `fuzz fs_v7_files`,
 //! `libs/fs/src/v7/files/aside_props.rs::what_is_aside_is_never_seen_half_placed`
 
+use alloc::vec::Vec;
+use core::ops::Range;
+
 use super::super::BLOCK;
 use super::super::extents::Owner;
 use super::super::inode::Kind;
 use super::super::volume::{Device, Error};
 use super::Files;
-use super::drafts::Content;
+use super::drafts::{Before, Content};
 use super::operations::{Place, new_inode};
 use super::unfinished::Freed;
 
@@ -26,10 +29,10 @@ pub(super) struct Aside {
 
 impl<D: Device> Files<D> {
     /// Makes an empty file without a name, which every call for a file in clear
-    /// takes until [`Files::place`] or [`Files::drop_aside`]. While it holds up
-    /// to [`MAX_DRAFT`](super::MAX_DRAFT) bytes it may be in memory, and the room
-    /// that its bytes need on the disk is kept for it, not that of a new name. The next mount frees it, and its
-    /// handle is not to be used after that.
+    /// takes until [`Files::place`] or [`Files::drop_aside`]. Up to
+    /// [`MAX_DRAFT`](super::MAX_DRAFT) bytes at its end may be in memory, and the
+    /// room that they need on the disk is kept for them, not that of a new name.
+    /// The next mount frees it, and its handle is not to be used after that.
     ///
     /// # Errors
     ///
@@ -67,38 +70,91 @@ impl<D: Device> Files<D> {
         }
     }
 
-    /// Runs `change` on the file of `owner` and answers true, if it is in memory
-    /// and may have `size` bytes there.
+    /// Runs `change` on the file of `owner` and answers true, if `bytes`, all
+    /// that it touches, are in memory or may be: none for a change of the dates.
+    /// A file that is on the disk but for its end may still fit there when this
+    /// finds no room, and the answer is false.
     pub(super) fn change_draft(
         &mut self,
         owner: Owner,
-        size: u64,
+        bytes: Option<Range<u64>>,
         change: impl FnOnce(&mut Content),
     ) -> Result<bool, Error> {
-        if !self.drafts.may_hold(owner, size) {
+        let may_hold = match &bytes {
+            Some(bytes) => self.drafts.may_hold(owner, bytes),
+            None => self.drafts.content(owner).is_some(),
+        };
+        if !may_hold {
             return Ok(false);
         }
         self.ready()?;
         self.volume.check_writable()?;
         let before = self.drafts.reserved();
-        let len = self.drafts.grow(owner, size);
+        let len = self.drafts.grow(owner, bytes.map_or(0, |bytes| bytes.end));
         if self.drafts.reserved() != before
             && let Err(error) = self.find_room()
         {
             self.drafts.cut(owner, len);
-            return Err(error);
+            let has_end = self.drafts.on_disk(owner).is_ok();
+            return if has_end && error == Error::Full {
+                Ok(false)
+            } else {
+                Err(error)
+            };
         }
         self.drafts.content_mut(owner).map(change);
         Ok(true)
     }
 
-    /// The handle on the disk of the file of `owner`, which goes there first if
-    /// it was made aside and is in memory.
+    /// Writes `data` at the end of the file of `owner`, all of it on the disk as
+    /// `there`, and answers true, if it may be in memory until more comes.
+    pub(super) fn write_end(
+        &mut self,
+        owner: Owner,
+        there: Owner,
+        (offset, data): (u64, &[u8]),
+        now: u64,
+    ) -> Result<bool, Error> {
+        if owner == there || offset == 0 || data.is_empty() {
+            return Ok(false);
+        }
+        let inode = self.open_to_write(there)?;
+        if inode.size != offset {
+            return Ok(false);
+        }
+        let before = Before {
+            there,
+            size: offset,
+            levels: self.levels(&inode)?,
+        };
+        let content = Content {
+            before: Some(before),
+            bytes: Vec::new(),
+            created: inode.created,
+            modified: now,
+            changed: now,
+        };
+        self.drafts.keep(owner, content);
+        let end = offset.saturating_add(data.len() as u64);
+        let change = |content: &mut Content| content.write(offset, data, now);
+        let done = self.change_draft(owner, Some(offset..end), change);
+        if done != Ok(true) {
+            self.drafts.move_to(owner, there);
+        }
+        done
+    }
+
+    /// The handle on the disk of the file of `owner`, which goes there first, or
+    /// its end, if it was made aside and is in memory.
     pub(super) fn moved_to_disk(&mut self, owner: Owner) -> Result<Owner, Error> {
         let Some(content) = self.drafts.take(owner) else {
             return self.drafts.on_disk(owner);
         };
-        match self.write_orphan(&content) {
+        let written = match &content.before {
+            None => self.write_orphan(&content),
+            Some(before) => self.write_after(before, &content),
+        };
+        match written {
             Ok(there) => {
                 self.drafts.move_to(owner, there);
                 Ok(there)
@@ -110,6 +166,18 @@ impl<D: Device> Files<D> {
         }
     }
 
+    /// Writes `content` after what the disk has of its file, without what an
+    /// earlier try that failed may have left there.
+    fn write_after(&mut self, before: &Before, content: &Content) -> Result<Owner, Error> {
+        self.finish()?;
+        let (there, dates) = (before.there, (content.modified, content.changed));
+        if self.open_to_write(there)?.size > before.size {
+            self.cut_aside(there, before.size, content.changed)?;
+        }
+        self.write_parts(there, before.size, &content.bytes, dates)?;
+        Ok(there)
+    }
+
     /// Makes a file aside on the disk with `content`.
     fn write_orphan(&mut self, content: &Content) -> Result<Owner, Error> {
         self.finish()?;
@@ -119,7 +187,8 @@ impl<D: Device> Files<D> {
             is_dropped: false,
         };
         self.aside.insert(there.inode, aside);
-        let written = self.write_parts(there, 0, &content.bytes, content.modified);
+        let dates = (content.modified, content.changed);
+        let written = self.write_parts(there, 0, &content.bytes, dates);
         if written.is_err() {
             self.drop_orphan(there);
         }
@@ -182,6 +251,14 @@ impl<D: Device> Files<D> {
         whole: impl Fn(&mut Self, &[u8]) -> Result<Owner, Error>,
         to: impl Fn(&mut Self) -> Result<Owner, Error>,
     ) -> Result<Owner, Error> {
+        if self.drafts.on_disk(aside).is_ok()
+            && let Err(error) = self.moved_to_disk(aside)
+        {
+            if error == Error::Device {
+                self.drop_aside(aside);
+            }
+            return Err(error);
+        }
         if let Some(content) = self.drafts.take(aside) {
             let placed = whole(self, &content.bytes);
             if !matches!(placed, Ok(_) | Err(Error::Device)) {
