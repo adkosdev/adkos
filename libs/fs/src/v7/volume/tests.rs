@@ -43,6 +43,7 @@ pub(in crate::v7) struct Disk {
     pub refused_read: Option<usize>,
     pub operations: usize,
     pub reads: usize,
+    pub flushes: usize,
     pub discarded: Vec<(u64, u64)>,
 }
 
@@ -53,6 +54,11 @@ impl Disk {
                 self.blocks.insert(number, block);
             }
         }
+    }
+
+    /// How many writes no flush has made safe.
+    pub fn pending(&self) -> usize {
+        self.unsafe_writes.len()
     }
 
     /// Makes every write safe, the last of a commit included.
@@ -118,6 +124,7 @@ impl Device for &mut Disk {
             }
             return false;
         }
+        self.flushes += 1;
         self.blocks.extend(self.unsafe_writes.drain(..));
         true
     }
