@@ -115,6 +115,63 @@ fn reads_writes_and_closes_after_the_peer() {
 }
 
 #[test]
+fn data_that_arrives_late_with_an_old_acknowledgement_is_taken() {
+    let mut stack = bound();
+    stack.seed(u32::MAX - 2);
+    let mut out = [0; FRAME];
+    let (handle, next) = open(&mut stack);
+    assert_eq!(stack.write(0, handle, b"hello", &mut out).0, Ok(5));
+    let acked = next.wrapping_add(5);
+    assert_eq!(
+        send(&mut stack, &segment(7, 101, acked, ACK, &[])),
+        (None, None)
+    );
+    let taken = |ack| Some((acked, ack, ACK, Vec::new()));
+    let late = |seq, ack| segment(7, seq, ack, ACK, b"abc");
+    assert_eq!(send(&mut stack, &late(101, next)).0, taken(104));
+    let oldest = acked.wrapping_sub(WINDOW + 1);
+    assert_eq!(send(&mut stack, &late(104, oldest)).0, taken(107));
+    assert_eq!(
+        send(&mut stack, &late(107, oldest.wrapping_sub(1))).0,
+        taken(107)
+    );
+    assert_eq!(
+        send(&mut stack, &late(107, acked.wrapping_add(1))).0,
+        taken(107)
+    );
+    let mut read = [0; 16];
+    assert_eq!(stack.read(0, handle, &mut read, &mut out).0, Ok(6));
+    assert_eq!(&read[..6], b"abcabc");
+    assert_eq!(tick(&mut stack, 2 * RETRANSMIT), (None, None));
+}
+
+#[test]
+fn a_peer_that_closes_at_once_still_gets_what_it_lacks() {
+    for is_late in [true, false] {
+        let mut stack = bound();
+        let mut out = [0; FRAME];
+        let (handle, next) = open(&mut stack);
+        stack.write(0, handle, b"hello", &mut out).0.unwrap();
+        let acked = next.wrapping_add(5);
+        send(&mut stack, &segment(7, 101, acked, ACK, &[]));
+        stack.write(0, handle, b"lost", &mut out).0.unwrap();
+        stack.close(0, handle, &mut out);
+        let end = acked.wrapping_add(5);
+        let old = if is_late { next } else { acked };
+        assert_eq!(
+            send(&mut stack, &segment(7, 101, old, ACK | FIN, &[])),
+            (Some((end, 102, ACK, Vec::new())), None)
+        );
+        let again = Some((acked, 102, ACK | FIN, b"lost".to_vec()));
+        assert_eq!(tick(&mut stack, RETRANSMIT), (again, None));
+        assert_eq!(
+            send(&mut stack, &segment(7, 102, end, ACK, &[])),
+            (None, Some(Event::Closed(SERVER, PEER, 0)))
+        );
+    }
+}
+
+#[test]
 fn closes_first_and_fills_the_window() {
     assert_eq!(usize::try_from(WINDOW), Ok(BUFFER));
     let mut stack = bound();
