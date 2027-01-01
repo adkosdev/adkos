@@ -555,7 +555,6 @@ impl Controller {
     fn settle(&mut self) -> Result<(), Error> {
         if self.command_stuck {
             self.abort()?;
-            self.command_stuck = false;
         }
         Ok(())
     }
@@ -573,6 +572,7 @@ impl Controller {
         let told = self.expect(Wanted::RingStopped).is_ok();
         put(&mut self.memory, COMMANDS_AT, &[0; PAGE])?;
         self.start_commands()?;
+        self.command_stuck = false;
         Ok(told)
     }
 
