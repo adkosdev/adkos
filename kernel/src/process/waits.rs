@@ -138,9 +138,6 @@ impl<L: Locks> System<L> {
         if !process.handles.with(|handles| handles.lend(1)) {
             return Err(Error::NoMemory);
         }
-        if let Object::Pressure { id, .. } = object {
-            self.pressure_changed(id);
-        }
         let watch = Watch {
             object,
             asked,
@@ -149,6 +146,9 @@ impl<L: Locks> System<L> {
         };
         let number = self.set(id).ok_or(Error::BadHandle)?.add(watch);
         self.with_watchers(object, |watchers| watchers.insert((id, number)));
+        if let Object::Pressure { id, .. } = object {
+            self.pressure_changed(id);
+        }
         if let Some(process) = self.processes.get_mut(call.id) {
             process.registered.insert((asked.handle, id, number));
         }
@@ -439,9 +439,14 @@ impl<L: Locks> System<L> {
 
     /// Notes the memory pressure of process `id`, whose use or budget may
     /// have changed, and if it is higher than before signals it to those
-    /// that watch it and last read a lower one.
+    /// that watch it and last read a lower one. Nothing is noted while none
+    /// watches it, so a registration asks for this once it is listed.
     pub(super) fn pressure_changed(&mut self, id: u32) {
-        let Some(serial) = self.processes.get(id).map(|process| process.serial) else {
+        let watched = self
+            .processes
+            .get(id)
+            .filter(|process| !process.watchers.is_empty());
+        let Some(serial) = watched.map(|process| process.serial) else {
             return;
         };
         let target = (id, serial);
