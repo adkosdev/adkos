@@ -16,6 +16,7 @@ mod limits;
 mod logs;
 mod networks;
 mod sealed;
+mod services;
 mod surfaces;
 mod terminals;
 mod time;
