@@ -441,11 +441,15 @@ claim it as a BAR.
   `flush` travel on a lane (`user::lane`, the `lane` protocol of
   `idl/lane.adl`: two 8 KiB shared-memory rings per client with `kick` on the
   channel as the doorbell). Sectors travel inside the messages, up to 7 per call, so the
-  protocol works with copies alone; a local client such as `files` lends one
+  protocol works with copies alone; a local client such as `install` lends one
   shared page with `buffer` on the channel, and then up to 8 sectors per call
   move through that page instead. The driver answers `hello` too. A client that sends what does not
   decode gets an error, and one that stops reading its answers only loses
-  them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
+  them: the driver keeps serving. On the same channel it also serves `block_queue`
+  (`idl/block_queue.adl`), which `files` uses for the volume: sectors move to
+  and from any place of up to two regions of memory the client lent, and a
+  `flush` that the disk refuses is told apart from one that failed. `nvme` and
+  `ahci` serve the same protocols
   and move each request in one command. What their controllers and disks
   report is read in `libs/disk`, tested and fuzzed on the host: `nvme`
   takes a namespace only in an LBA format it lists with 512-byte sectors

@@ -1538,12 +1538,9 @@ impl Disk for StickDisk<'_> {
     }
 
     /// Many sticks refuse to write out their cache, some because they have
-    /// none, so writing goes on: the line of the stick in the log says it.
+    /// none: the line of the stick in the log says it.
     fn flush(&mut self) -> Result<(), Error> {
-        match self.controller.empty_cache(self.stick) {
-            Err(Error::AccessDenied) => Ok(()),
-            done => done,
-        }
+        self.controller.empty_cache(self.stick)
     }
 }
 
