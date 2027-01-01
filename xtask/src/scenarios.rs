@@ -1509,10 +1509,12 @@ fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
     session.type_serial("run fault 5\r")?;
     session.expect("process 9 says > run fault 5")?;
     finds_no_registers(&session, true)?;
-    stops_in_user_mode(&session)?;
+    let stopped_at = stops_in_user_mode(&session)?;
     session.monitor("nmi")?;
     session.monitor("cont")?;
-    session.expect("killed non-maskable-interrupt")?;
+    session
+        .expect("killed non-maskable-interrupt")
+        .map_err(|error| format!("{error}\nthe NMI was raised at:\n{stopped_at}"))?;
     session.type_serial("get sys mem free\r")?;
     session.expect("process 9 says > get sys mem free")?;
     session.reject("adkos: exception")
@@ -1521,14 +1523,15 @@ fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
 /// Leaves the machine stopped with the CPU in user mode and no interrupt on its
 /// way in. An NMI raised while it runs, or while KVM still has to deliver an
 /// interrupt that the CPU took, may land in the kernel instead, which then
-/// fails, as it should.
-fn stops_in_user_mode(session: &Session) -> Result {
+/// fails, as it should. Returns the registers and the interrupts of the CPU, which
+/// tell that from a fault of the kernel's entry.
+fn stops_in_user_mode(session: &Session) -> Result<String> {
     for _ in 0..ENTRY_LOOKS {
         session.monitor("stop")?;
-        if session.registers_of_first_cpu()?.in_user_mode()
-            && !interrupts::being_served(&session.monitor(interrupts::ASK)?)?
-        {
-            return Ok(());
+        let registers = session.registers_of_first_cpu()?;
+        let interrupts = session.monitor(interrupts::ASK)?;
+        if registers.in_user_mode() && !interrupts::being_served(&interrupts)? {
+            return Ok(format!("{registers}{interrupts}"));
         }
         session.monitor("cont")?;
         thread::sleep(Duration::from_millis(37));
