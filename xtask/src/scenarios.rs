@@ -57,6 +57,7 @@ const SCENARIOS: &[(&str, Check)] = &[
         "boots_after_an_interrupted_variable_write",
         boots_after_an_interrupted_variable_write,
     ),
+    ("boots_on_one_cpu_when_asked", boots_on_one_cpu_when_asked),
     (
         "boots_over_and_over_in_test_mode",
         boots_over_and_over_in_test_mode,
@@ -1270,6 +1271,21 @@ fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
 
 pub fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
+}
+
+/// With the `one-cpu` option the other CPUs never start, and the system does all with one.
+fn boots_on_one_cpu_when_asked(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "one-cpu\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).cpus(4).boot()?;
+    expect_hardware(
+        &mut session,
+        "cpus=4 online=1 io-apics=1 apic=any clock=acpi-pm",
+    )?;
+    session.expect("adkos: check threads ok count=16 cpus=1")?;
+    session.expect(LOCKED_PROMPT)?;
+    session.settle()?;
+    session.reject("adkos: cpus that did not start")?;
+    no_panic_or_exception(&session)
 }
 
 /// An options file emptied rather than removed is a boot without options, not a file the loader
