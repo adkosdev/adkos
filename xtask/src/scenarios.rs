@@ -245,6 +245,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         opens_a_disk_with_a_worn_header_copy,
     ),
     (
+        "opens_by_the_recovery_code_when_the_tpm_fails",
+        opens_by_the_recovery_code_when_the_tpm_fails,
+    ),
+    (
         "opens_the_disk_after_a_firmware_update",
         crate::firmware_update::opens_the_disk_after_a_firmware_update,
     ),
@@ -855,7 +859,9 @@ pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
         fs::remove_dir_all(&copy)?;
     }
     let _ = fs::remove_file(copy.with_extension("ovmf-vars.fd"));
-    let _ = fs::remove_dir_all(copy.with_extension("tpm"));
+    for state in ["tpm", qemu::TAKEN_TPM] {
+        let _ = fs::remove_dir_all(copy.with_extension(state));
+    }
     copy_tree(esp, &copy)?;
     Ok(copy)
 }
@@ -1903,33 +1909,43 @@ fn only_the_first(written: &[usize]) -> Result {
     Ok(())
 }
 
-/// Boots from the disk a previous boot left, which mounts as the same
-/// volume: every cut file in `written` reads back whole, and every other one
-/// whole or as an error.
+/// Boots from the disk a previous boot left: every cut file in `written` reads
+/// back whole, and every other one whole or as an error.
 fn holds_what_was_written(machine: Machine, written: &[usize]) -> Result {
+    reads_back(&mut boots_with_the_volume(machine)?, written)
+}
+
+/// Boots from the disk a previous boot left, which mounts as the same volume.
+fn boots_with_the_volume(machine: Machine) -> Result<Session> {
     let mut session = machine.kept_disk().boot()?;
     opens_the_scratch_disk(&mut session)?;
     let mounted = session.sees(MOUNTED)?;
     if !mounted.ends_with(" formatted=no") {
         return Err(format!("the next boot lost the volume: {mounted:?}").into());
     }
+    Ok(session)
+}
+
+/// Every cut file in `written` reads back whole, and every other one whole or
+/// as an error.
+fn reads_back(session: &mut Session, written: &[usize]) -> Result {
     session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
     for index in 0..CUT_FILES {
         session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
     }
-    let said = shell_said(&mut session)?;
+    let said = shell_said(session)?;
     for index in 0..CUT_FILES {
         let (name, text) = cut_file(index);
         let answer = only_answer(&said, &format!("> get /{name}"));
         if written.contains(&index) && answer != Some(text.as_str()) {
             return Err(format!(
-                "{name}'s write answered ok, and the next boot lost it: the shell said {said:?}"
+                "{name}'s write answered ok, and it does not read back: the shell said {said:?}"
             )
             .into());
         }
         whole_or_refused(&said, index)?;
     }
-    lives_on(&session)
+    lives_on(session)
 }
 
 /// Boots `machine`, opens its disk, writes and reads every cut file and
@@ -2156,6 +2172,56 @@ pub fn survives_losing_the_disk(machine: Machine, file: usize, after: Duration) 
     drop(session);
     only_the_first(&written)?;
     holds_what_was_written(machine, &written)
+}
+
+/// Fills the disk once the cut file number `file` is written. Each one after
+/// it then finds no room, nor does a new content for the first one, and the
+/// small files there read back whole. Once one of the largest files is
+/// removed, those refused are written, and the next boot holds them all.
+pub fn survives_a_full_disk(machine: Machine, file: usize) -> Result {
+    let mut session = machine.clone().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.expect(&format!("{SHELL_SAYS}shell ready"))?;
+    writes_every_one(&mut session, 0..=file)?;
+    fills_the_volume(&mut session)?;
+    let replacing = format!("set /{} text=new", cut_file(0).0);
+    if is_forced(&mut session, &replacing)? {
+        return Err("a file was replaced on a full disk".into());
+    }
+    let refused = file + 1..CUT_FILES;
+    for index in refused.clone() {
+        if writes_cut_file(&mut session, index)? {
+            return Err(format!("cut-{index} had room on a full disk").into());
+        }
+    }
+    let written: Vec<usize> = (0..=file).collect();
+    reads_back(&mut session, &written)?;
+    holds_what_filled_it(&mut session)?;
+    if !is_forced(&mut session, &format!("rm /f{}", FILLING_FILES - 1))? {
+        return Err("a full disk had no room to remove a file".into());
+    }
+    writes_every_one(&mut session, refused)?;
+    drop(session);
+    let mut session = boots_with_the_volume(machine)?;
+    reads_back(&mut session, &(0..CUT_FILES).collect::<Vec<_>>())?;
+    holds_what_filled_it(&mut session)
+}
+
+/// Writes the cut files `indexes`, for which there is room.
+fn writes_every_one(session: &mut Session, indexes: impl IntoIterator<Item = usize>) -> Result {
+    for index in indexes {
+        if !writes_cut_file(session, index)? {
+            return Err(format!("cut-{index} had no room").into());
+        }
+    }
+    Ok(())
+}
+
+/// Writes the cut file `index`, and says whether there was room for it.
+fn writes_cut_file(session: &mut Session, index: usize) -> Result<bool> {
+    let (name, text) = cut_file(index);
+    session.allow(READ_TIME);
+    is_done(session, &format!("set /{name} text={text}"))
 }
 
 /// How many lines say that a process was killed or restarted.
@@ -3069,26 +3135,44 @@ fn no_echo(session: &Session) -> Result {
 /// machine, so that a draw loses it before, during or after them.
 pub const LATEST_TPM_LOSS: Duration = Duration::from_secs(8);
 
+/// What fails in a TPM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Broken {
+    /// It answers nothing.
+    Chip,
+    /// It answers errors.
+    Storage,
+}
+
 /// The TPM fails as soon as the first user's passwords are typed.
 fn survives_losing_the_tpm_in_the_first_setup(esp: &Path) -> Result {
-    survives_losing_the_tpm(Machine::new(esp.to_path_buf()), Duration::ZERO)
+    survives_losing_the_tpm(
+        Machine::new(esp.to_path_buf()),
+        Broken::Chip,
+        Duration::ZERO,
+    )
 }
 
 /// The TPM fails [`LATEST_TPM_LOSS`] after the first user's passwords are
 /// typed, when the disk is set up unless the host is slow.
 fn survives_losing_the_tpm_after_the_first_setup(esp: &Path) -> Result {
-    survives_losing_the_tpm(Machine::new(esp.to_path_buf()), LATEST_TPM_LOSS)
+    survives_losing_the_tpm(
+        Machine::new(esp.to_path_buf()),
+        Broken::Chip,
+        LATEST_TPM_LOSS,
+    )
 }
 
 /// Boots a new machine with a TPM, types the first user's name and
-/// passwords, and `after` that the TPM fails, as a chip that breaks: swtpm
-/// is killed and QEMU fails every later TPM command. The shell gets ready
-/// and answers a command, with what it lists or an error, nothing faults
-/// and no process is killed or restarted from the passwords on. On the next
+/// passwords, and `after` that the TPM fails: as a chip that breaks, when
+/// swtpm is killed and QEMU fails every later TPM command, or as one that can
+/// store nothing ([`Machine::take_the_tpm_storage`]). The shell gets ready and
+/// answers a command, with what it lists or an error, nothing faults and no
+/// process is killed or restarted from the passwords on. On the next
 /// boot, with the TPM back, the machine either asks for a new disk again,
 /// since nothing was sealed, or opens the disk it sealed with the password;
 /// either way the TPM is then used again and the shell answers.
-pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
+pub fn survives_losing_the_tpm(machine: Machine, broken: Broken, after: Duration) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
     }
@@ -3103,7 +3187,10 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
         types_the_end_back(&mut session, line)?;
         thread::sleep(lost_at.saturating_duration_since(Instant::now()));
     }
-    session.pull_the_tpm()?;
+    match broken {
+        Broken::Chip => session.pull_the_tpm()?,
+        Broken::Storage => machine.take_the_tpm_storage()?,
+    }
     session.allow(after);
     if shown.is_none() {
         let line = first_of(&mut session, &[RECOVERY_CODE, SHELL_READY])?;
@@ -3120,6 +3207,9 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
     session.reject("panic")?;
     session.reject("exception")?;
     drop(session);
+    if broken == Broken::Storage {
+        machine.return_the_tpm_storage()?;
+    }
     let mut session = machine.kept_disk().boot()?;
     opens_or_makes_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
@@ -3130,6 +3220,43 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
     session.settle()?;
     session.reject("panic")?;
     session.reject("exception")
+}
+
+/// A TPM that answers errors since its storage failed keeps the disk locked
+/// though the password is right, says what to do, and lets the recovery code
+/// open it. The next boot, with the TPM as it was, opens it with the password.
+fn opens_by_the_recovery_code_when_the_tpm_fails(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let machine = Machine::new(esp.to_path_buf()).tpm();
+    let mut session = machine.clone().boot()?;
+    session.expect(NEW_DISK_PROMPT)?;
+    let code = makes_the_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.settle()?;
+    drop(session);
+    let machine = machine.kept_disk();
+    let mut session = machine.clone().boot()?;
+    session.expect(LOCKED_PROMPT)?;
+    machine.take_the_tpm_storage()?;
+    session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says error: unavailable")?;
+    session.expect("adkos: process 9 says type the disk recovery code, ")?;
+    opens_the_disk(&mut session, &code)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    if answers_a_command(&mut session)?.is_none() {
+        return Err("the shell lists nothing of the disk the recovery code opened".into());
+    }
+    lives_on(&session)?;
+    drop(session);
+    machine.return_the_tpm_storage()?;
+    let mut session = machine.boot()?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees("adkos: process 18 says users ok tpm=yes")?;
+    lives_on(&session)
 }
 
 /// Answers the boot's first question: a new disk is made for ana with
@@ -6297,20 +6424,56 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     waits_after_three_wrong_passwords(&mut session)
 }
 
+/// How many files [`fills_the_volume`] makes before their copies.
+const FILLING_FILES: usize = 13;
+
+/// The smallest files that [`fills_the_volume`] made hold the first one over and
+/// over, twice as many times as the one before.
+fn holds_what_filled_it(session: &mut Session) -> Result {
+    const READ: usize = 8;
+    for file in 0..READ {
+        session.type_serial(&format!("get /f{file}\r"))?;
+    }
+    let said = shell_said(session)?;
+    let read = |file: usize| -> String {
+        let echo = format!("> get /f{file}");
+        let answer = said.iter().skip_while(|said| **said != echo).skip(1);
+        answer
+            .take_while(|said| !said.starts_with("> "))
+            .copied()
+            .collect()
+    };
+    let first = read(0);
+    for file in 0..READ {
+        let found = read(file);
+        if !first.contains("handles") || found != first.repeat(1 << file) {
+            return Err(format!("/f{file} came back as {found:?}").into());
+        }
+    }
+    Ok(())
+}
+
+/// As [`is_done`], of a `command` that only changes a file that is there with
+/// `--force`.
+fn is_forced(session: &mut Session, command: &str) -> Result<bool> {
+    session.type_serial(&format!("{command} --force\r"))?;
+    session.expect(&format!("{SHELL_SAYS}audit: --force"))?;
+    had_room(session, command)
+}
+
 /// Makes files, each of twice the size of the one before, and copies them
 /// from the largest down until none fits, then directories until there is no
 /// room for one.
 fn fills_the_volume(session: &mut Session) -> Result {
-    const FILES: usize = 13;
     session.allow(TIME_TO_FILL);
     is_done(session, "ls proc > /f0")?;
-    for file in 1..FILES {
+    for file in 1..FILLING_FILES {
         let half = file - 1;
         for _ in 0..2 {
             is_done(session, &format!("get /f{half} --append > /f{file}"))?;
         }
     }
-    for file in (0..FILES).rev() {
+    for file in (0..FILLING_FILES).rev() {
         repeats_until_full(session, |copy| format!("cp /f{file} /c{file}-{copy}"))?;
     }
     repeats_until_full(session, |index| format!("new /d{index} kind=dir"))
@@ -6329,6 +6492,12 @@ fn repeats_until_full(session: &mut Session, command: impl Fn(usize) -> String) 
 fn is_done(session: &mut Session, command: &str) -> Result<bool> {
     session.type_serial(&format!("{command}\r"))?;
     session.expect(&format!("{SHELL_SAYS}> {command}"))?;
+    had_room(session, command)
+}
+
+/// Whether the answer to `command` is that it was done, and not that there is
+/// no room.
+fn had_room(session: &mut Session, command: &str) -> Result<bool> {
     let answer = session.expect(SHELL_SAYS)?;
     if answer.contains("error: no room is left on the volume or in that directory") {
         return Ok(false);

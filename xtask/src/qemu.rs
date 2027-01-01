@@ -251,6 +251,9 @@ impl Tpm {
     }
 }
 
+/// The extension of a TPM's state while [`Machine::take_the_tpm_storage`] has it.
+pub const TAKEN_TPM: &str = "tpm-taken";
+
 impl Machine {
     pub fn new(esp: PathBuf) -> Self {
         Self {
@@ -404,6 +407,18 @@ impl Machine {
     /// Where swtpm keeps the TPM's state between boots.
     pub fn tpm_state(&self) -> PathBuf {
         sibling(&self.esp, "tpm")
+    }
+
+    /// Takes the TPM's storage away while the machine runs: from the next
+    /// command that stores something on, the TPM answers each with an error,
+    /// as a chip whose memory wore out.
+    pub fn take_the_tpm_storage(&self) -> Result {
+        Ok(fs::rename(self.tpm_state(), sibling(&self.esp, TAKEN_TPM))?)
+    }
+
+    /// Gives the storage of [`Self::take_the_tpm_storage`] back to the next boot.
+    pub fn return_the_tpm_storage(&self) -> Result {
+        Ok(fs::rename(sibling(&self.esp, TAKEN_TPM), self.tpm_state())?)
     }
 
     /// Attaches the disk image at `path`, with the serial number `target01`,

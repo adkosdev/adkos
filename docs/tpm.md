@@ -183,7 +183,9 @@ sealed from now on, as far as the TPM allows:
    hierarchy has no auth value, and the volume header then keeps the value
    it gives the hierarchy (item 7 below).
    The recovery slot does not use the machine secret, so the recovery code
-   still opens the disk, without releasing the secret that boot. A disk
+   still opens the disk, without releasing the secret that boot. When the
+   TPM fails after the disk is found, the right password does not open it,
+   and the shell asks for the recovery code. A disk
    sealed before seals had an auth value is refused and installed again
    ([installer](installer.md#disks-made-before-the-installer)).
 3. **The boot counter was read without a session,** so a device answering for

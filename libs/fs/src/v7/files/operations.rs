@@ -16,7 +16,7 @@ use super::super::volume::{Device, Error, Volume};
 use super::super::{BLOCK, MAX_FILE, Refused, zeros};
 use super::Files;
 use super::content::place;
-use super::drafts::is_draft;
+use super::drafts::{Content, is_draft};
 
 const CORRUPT: Error = Error::Refused(Refused::Corrupt);
 /// The bytes a commit writes at most.
@@ -270,12 +270,24 @@ impl<D: Device> Files<D> {
     /// [`Error::IsDirectory`], [`Error::WrongContent`] for a file with a key of
     /// its own, and those of [`Files::open`].
     pub fn read(&mut self, owner: Owner, offset: u64, buffer: &mut [u8]) -> Result<usize, Error> {
-        if let Some(content) = self.drafts.content(owner) {
-            return Ok(content.read(offset, buffer));
+        let start = self.drafts.content(owner).map(Content::start);
+        let mut count = 0;
+        let is_past = start.is_some_and(|start| offset >= start);
+        if !is_past {
+            let on_disk = self.drafts.on_disk(owner)?;
+            let inode = self.open_file(on_disk)?;
+            let left = start.map_or(u64::MAX, |start| start.saturating_sub(offset));
+            let len = usize::try_from(left).unwrap_or(usize::MAX);
+            let len = len.min(buffer.len());
+            let part = buffer.get_mut(..len).unwrap_or_default();
+            count = self.read_content(&inode, offset, part)?;
         }
-        let owner = self.drafts.on_disk(owner)?;
-        let inode = self.open_file(owner)?;
-        self.read_content(&inode, offset, buffer)
+        let rest = buffer.get_mut(count..).unwrap_or_default();
+        let content = self.drafts.content(owner);
+        let offset = offset.saturating_add(count as u64);
+        Ok(content.map_or(count, |content| {
+            count.saturating_add(content.read(offset, rest))
+        }))
     }
 
     /// Writes in a file from `offset` on, in as many commits as it needs, each
@@ -286,17 +298,19 @@ impl<D: Device> Files<D> {
     /// [`Error::Full`], [`Error::TooLarge`] past the longest file, and those of
     /// [`Files::read`].
     pub fn write(&mut self, owner: Owner, offset: u64, data: &[u8], now: u64) -> Result<(), Error> {
-        let end = match data.len() {
-            0 => 0,
-            len => offset.saturating_add(len as u64),
-        };
-        if self.change_draft(owner, end, |content| content.write(offset, data, now))? {
+        let end = offset.saturating_add(data.len() as u64);
+        let bytes = (!data.is_empty()).then_some(offset..end);
+        let change = |content: &mut Content| content.write(offset, data, now);
+        if self.change_draft(owner, bytes, change)? {
             return Ok(());
         }
-        let owner = self.moved_to_disk(owner)?;
+        let there = self.moved_to_disk(owner)?;
+        if self.write_end(owner, there, (offset, data), now)? {
+            return Ok(());
+        }
         self.finish()?;
-        self.open_to_write(owner)?;
-        self.write_parts(owner, offset, data, now)
+        self.open_to_write(there)?;
+        self.write_parts(there, offset, data, (now, now))
     }
 
     /// Replaces the content of a file, all or nothing, also when what it had is
@@ -307,7 +321,7 @@ impl<D: Device> Files<D> {
     /// Those of [`Files::write`].
     pub fn replace(&mut self, owner: Owner, data: &[u8], now: u64) -> Result<(), Error> {
         let len = data.len() as u64;
-        let is_done = self.change_draft(owner, len, |content| {
+        let is_done = self.change_draft(owner, Some(0..len), |content| {
             content.resize(len, now);
             content.write(0, data, now);
         })?;
@@ -394,7 +408,8 @@ impl<D: Device> Files<D> {
         if size > MAX_FILE {
             return Err(Error::TooLarge);
         }
-        if self.change_draft(owner, size, |content| content.resize(size, now))? {
+        let last = size.saturating_sub(1)..size;
+        if self.change_draft(owner, Some(last), |content| content.resize(size, now))? {
             return Ok(());
         }
         let owner = self.moved_to_disk(owner)?;
@@ -420,7 +435,7 @@ impl<D: Device> Files<D> {
     /// [`Error::IsDirectory`], [`Error::ReadOnly`] for a guest's link, and those
     /// of [`Files::open`].
     pub fn set_date(&mut self, owner: Owner, modified: u64, now: u64) -> Result<(), Error> {
-        let is_done = self.change_draft(owner, 0, |content| {
+        let is_done = self.change_draft(owner, None, |content| {
             (content.modified, content.changed) = (modified, now);
         })?;
         if is_done {
@@ -711,7 +726,7 @@ impl<D: Device> Files<D> {
     ) -> Result<T, Error> {
         self.finish()?;
         let spare = self.new_orphan(now)?;
-        let taken = self.write_parts(spare, 0, data, now).and_then(|()| {
+        let taken = self.write_parts(spare, 0, data, (now, now)).and_then(|()| {
             self.transaction(|files| {
                 let inode = files.load(spare.inode)?;
                 take(files, spare, inode)
@@ -736,7 +751,7 @@ impl<D: Device> Files<D> {
         owner: Owner,
         offset: u64,
         data: &[u8],
-        now: u64,
+        (modified, changed): (u64, u64),
     ) -> Result<(), Error> {
         if offset.saturating_add(data.len() as u64) > MAX_FILE {
             return Err(Error::TooLarge);
@@ -751,7 +766,7 @@ impl<D: Device> Files<D> {
             let written = self.transaction(|files| {
                 let mut inode = files.load(owner.inode)?;
                 files.write_content(owner, &mut inode, at, now_written)?;
-                (inode.content_changed, inode.inode_changed) = (now, now);
+                (inode.content_changed, inode.inode_changed) = (modified, changed);
                 files.store(owner.inode, &inode)
             });
             match written {
