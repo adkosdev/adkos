@@ -1794,8 +1794,7 @@ fn opens_a_disk_with_a_worn_header_copy(esp: &Path) -> Result {
             .fill(0);
         fs::write(&disk, image)?;
         let error = qemu::DiskError {
-            write: true,
-            sector: Some(sector),
+            refused: qemu::Refused::Write(Some(sector)),
             once: false,
         };
         let machine = Machine::new(esp.to_path_buf()).kept_disk();
@@ -1819,25 +1818,57 @@ const BLOCK_SECTORS: usize = adkos_fs::v7::BLOCK / adkos_gpt::BLOCK;
 const FIRST_HELD_SECTORS: usize = 128;
 
 /// Opens the disk, then writes and reads every cut file while the disk
-/// fails every read or every write of one sector, once or every time
-/// ([`qemu::DiskError`]). `pick` picks the sector among the first ones the
-/// volume holds or among the free ones just past them, which the new files
-/// take. Each write answers `ok` or an error; each file reads back whole or
-/// as an error, never as other content; neither the shell nor `files` is
-/// killed and nothing faults. The next boot, from a disk that no longer
-/// fails, mounts the same volume and holds whole every file whose write
-/// answered `ok`, and every other one whole or not at all.
-pub fn survives_a_disk_error(machine: Machine, write: bool, once: bool, pick: u64) -> Result {
+/// fails every read or every write of one sector, or a flush, once or every
+/// time ([`qemu::DiskError`]). `pick` picks the flush, or the sector among the
+/// first ones the volume holds or among the free ones just past them, which
+/// the new files take. Each write answers `ok` or an error, and only an error
+/// after one whose flush the disk refuses for good; each file reads back whole
+/// or as an error, never as other content; neither the shell nor `files` is
+/// killed and nothing faults. The next boot, from a disk that no longer fails,
+/// mounts the same volume and holds whole every file whose write answered
+/// `ok`, and every other one whole or not at all. QEMU loses nothing in a flush
+/// it refuses: the tests of `adkos-fs` check what a disk may lose then.
+pub fn survives_a_disk_error(machine: Machine, failing: Failing, once: bool, pick: u64) -> Result {
     let image = qemu::scratch_disk(machine.esp(), false)?;
     let sector = failing_sector(&fs::read(image)?, pick)?;
-    let error = qemu::DiskError {
-        write,
-        sector: Some(sector),
-        once,
+    let refused = match failing {
+        Failing::Read => qemu::Refused::Read(Some(sector)),
+        Failing::Write => qemu::Refused::Write(Some(sector)),
+        Failing::Flush => qemu::Refused::Flush(1 + u32::try_from(pick % DRAWN_FLUSHES)?),
     };
+    let error = qemu::DiskError { refused, once };
     writes_and_reads_through(machine.clone().kept_disk().disk_error(error))
-        .and_then(|written| holds_what_was_written(machine, &written))
-        .map_err(|error| format!("with sector {sector} failing: {error}").into())
+        .and_then(|written| {
+            if failing == Failing::Flush && !once {
+                only_the_first(&written)?;
+            }
+            holds_what_was_written(machine, &written)
+        })
+        .map_err(|error| format!("with {refused:?} failing: {error}").into())
+}
+
+/// What a disk fails to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failing {
+    Read,
+    Write,
+    Flush,
+}
+
+/// Which flush fails is drawn among this many: about half of those that the
+/// writes of the cut files take, at some twelve each.
+const DRAWN_FLUSHES: u64 = 150;
+
+/// Checks that the cut files whose write answered `ok` are those before the
+/// first one refused, on a disk that refuses every flush from some moment on.
+fn only_the_first(written: &[usize]) -> Result {
+    if written.len() == CUT_FILES {
+        return Err("the disk refused no flush of a write".into());
+    }
+    if !written.iter().copied().eq(0..written.len()) {
+        return Err(format!("only the writes {written:?} answered ok").into());
+    }
+    Ok(())
 }
 
 /// Boots from the disk a previous boot left, which mounts as the same
@@ -5005,8 +5036,7 @@ fn raises_no_release_a_worn_header_copy_does_not_take(esp: &Path) -> Result {
     let disk = machine().disk();
     slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
     let worn = qemu::DiskError {
-        write: true,
-        sector: Some(slots::header_sector(&disk, 1)?),
+        refused: qemu::Refused::Write(Some(slots::header_sector(&disk, 1)?)),
         once: false,
     };
     let mut session = machine().kept_disk().disk_error(worn).boot()?;
@@ -5684,8 +5714,7 @@ fn reads_a_disk_that_takes_no_writes_with_a_tpm(esp: &Path) -> Result {
     first.expect(&format!("{SHELL_SAYS}hers"))?;
     drop(first);
     let error = qemu::DiskError {
-        write: true,
-        sector: None,
+        refused: qemu::Refused::Write(None),
         once: false,
     };
     let mut worn = machine.clone().disk_error(error).boot()?;
@@ -5741,8 +5770,7 @@ fn reads_a_disk_that_takes_no_writes_without_a_tpm(esp: &Path) -> Result {
     first.expect(&format!("{SHELL_SAYS}theirs"))?;
     drop(first);
     let error = qemu::DiskError {
-        write: true,
-        sector: None,
+        refused: qemu::Refused::Write(None),
         once: false,
     };
     let mut worn = machine.disk_error(error).boot()?;
@@ -5785,8 +5813,7 @@ fn reads_a_disk_that_refuses_its_new_seal_with_a_tpm(esp: &Path) -> Result {
     fs::remove_dir_all(machine.tpm_state())?;
     let reseal = format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r");
     let error = qemu::DiskError {
-        write: true,
-        sector: Some(slots::header_sector(&machine.disk(), 1)?),
+        refused: qemu::Refused::Write(Some(slots::header_sector(&machine.disk(), 1)?)),
         once: false,
     };
     let mut worn = machine.clone().disk_error(error).boot()?;

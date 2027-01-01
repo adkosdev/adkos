@@ -175,7 +175,7 @@ impl Interruption {
                 Self::RottenBits(1, places),
                 Self::RottenBits((flips / 2).max(1), places),
             ],
-            Self::DiskError(write, _, pick) => vec![Self::DiskError(write, true, pick)],
+            Self::DiskError(failing, _, pick) => vec![Self::DiskError(failing, true, pick)],
             Self::LinkDown(down) => {
                 vec![
                     Self::LinkDown(SECOND),

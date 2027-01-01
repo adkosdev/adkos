@@ -800,26 +800,49 @@ impl Machine {
     }
 }
 
-/// An input/output error a disk returns for every read or every write, or only
-/// for those that touch one sector: once, as a disk that recovers on a retry, or every
+/// What a disk refuses with an input/output error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The reads that touch this sector, or all of them.
+    Read(Option<u64>),
+    /// The writes that touch this sector, or all of them.
+    Write(Option<u64>),
+    /// The flush of this number, from 1, and those after it.
+    Flush(u32),
+}
+
+/// An error a disk returns: once, as a disk that recovers on a retry, or every
 /// time, as a bad sector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskError {
-    pub write: bool,
-    pub sector: Option<u64>,
+    pub refused: Refused,
     pub once: bool,
 }
 
 impl DiskError {
-    /// The `blkdebug` rules that make the error.
+    /// The `blkdebug` rules that make the error. Those of a flush count the
+    /// flushes before it in its states, which start at 1.
     fn rules(self) -> String {
-        let sector = self
-            .sector
-            .map_or_else(String::new, |sector| format!("sector = \"{sector}\"\n"));
+        let once = if self.once { "on" } else { "off" };
+        let (operation, sector) = match self.refused {
+            Refused::Read(sector) => ("read", sector),
+            Refused::Write(sector) => ("write", sector),
+            Refused::Flush(number) => {
+                let counts = (1..number).map(|state| {
+                    let after = state + 1;
+                    format!(
+                        "[set-state]\nevent = \"flush_to_disk\"\nstate = \"{state}\"\nnew_state = \"{after}\"\n"
+                    )
+                });
+                let fails = format!(
+                    "[inject-error]\nevent = \"flush_to_disk\"\niotype = \"flush\"\nstate = \"{number}\"\nerrno = \"5\"\nonce = \"{once}\"\n"
+                );
+                return counts.chain([fails]).collect();
+            }
+        };
+        let sector = sector.map_or_else(String::new, |sector| format!("sector = \"{sector}\"\n"));
         format!(
-            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\n{sector}errno = \"5\"\nonce = \"{}\"\n",
-            if self.write { "write" } else { "read" },
-            if self.once { "on" } else { "off" },
+            "[inject-error]\nevent = \"none\"\niotype = \"{operation}\"\n{sector}errno = \"5\"\nonce = \"{once}\"\n"
         )
     }
 }
@@ -2073,6 +2096,24 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    #[test]
+    fn the_rules_of_a_failing_flush_count_those_before_it() {
+        let rules = |number| {
+            let refused = Refused::Flush(number);
+            DiskError {
+                refused,
+                once: false,
+            }
+            .rules()
+        };
+        assert_eq!(rules(1).matches("[set-state]").count(), 0);
+        let third = rules(3);
+        assert!(third.contains("state = \"1\"\nnew_state = \"2\""));
+        assert!(third.contains("state = \"2\"\nnew_state = \"3\""));
+        assert!(third.contains("iotype = \"flush\"\nstate = \"3\""));
+        assert_eq!(third.matches("state = ").count(), 5);
+    }
 
     /// Of two waits whose line comes, the nearer to its limit counts, and one
     /// that runs out had no time left, however much an earlier one had.

@@ -237,6 +237,8 @@ mod props;
 #[cfg(test)]
 mod recorded;
 #[cfg(test)]
+mod refusal_props;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tree_props;
