@@ -319,8 +319,11 @@ fn refuse_slow(
     measured: &[(Test, f64)],
     functions: &Functions,
 ) -> Result {
-    refuse_drift(times, measured, &functions.changed)?;
-    refuse_unlisted(times, measured, &functions.added)
+    let drift = refuse_drift(times, measured, &functions.changed);
+    match (drift, refuse_unlisted(times, measured, &functions.added)) {
+        (Err(drift), Err(unlisted)) => Err(format!("{drift}\n{unlisted}").into()),
+        (drift, unlisted) => drift.and(unlisted),
+    }
 }
 
 /// Fails if a test whose function is one of `changed` took more than
@@ -341,7 +344,7 @@ fn refuse_drift(
         return Ok(());
     }
     Err(format!(
-        "tests this change reaches took over {DRIFT_FACTOR} times their time in {TIMES}; shrink them under cfg(miri), or list their new time:\n{}",
+        "tests this change edits took over {DRIFT_FACTOR} times their time in {TIMES}; shrink them under cfg(miri), or list their new time:\n{}",
         slow.join("\n")
     )
     .into())
@@ -394,41 +397,62 @@ struct Functions {
     changed: BTreeSet<String>,
 }
 
-/// The functions that the commits from `since` to `HEAD` touch. Git shows the
-/// whole of each, as it knows where a function of Rust starts.
+/// The functions that the commits from `since` to `HEAD` touch. A function
+/// that only calls a changed one is not among them.
 fn functions_since(since: &str) -> Result<Functions> {
-    let attributes = build::target_directory().join("rust.gitattributes");
-    std::fs::create_dir_all(build::target_directory())?;
-    std::fs::write(&attributes, "*.rs diff=rust\n")?;
-    let attributes = format!("core.attributesFile={}", attributes.display());
-    let diff = size::git(
-        &build::workspace(),
-        &[
-            "-c",
-            &attributes,
-            "diff",
-            "--no-renames",
-            "--function-context",
-            since,
-            "HEAD",
-            "--",
-            "*.rs",
-        ],
-    )?;
-    Ok(functions_in(&diff))
+    let workspace = build::workspace();
+    let range = ["--no-renames", "--unified=0", since, "HEAD", "--", "*.rs"];
+    let diff = size::git(&workspace, &[&["diff"], &range[..]].concat())?;
+    Ok(functions_in(&diff, |path| {
+        std::fs::read_to_string(workspace.join(path)).unwrap_or_default()
+    }))
 }
 
-/// The functions declared on the lines of `diff` that the new files have.
-fn functions_in(diff: &str) -> Functions {
-    let declared = |kinds: &[char]| {
-        diff.lines()
-            .filter_map(|line| function_name(line.strip_prefix(kinds)?))
-            .collect()
-    };
-    Functions {
-        added: declared(&['+']),
-        changed: declared(&['+', ' ']),
+/// The functions that `diff`, without context, touches in the new files, whose text `read`
+/// gives by their path.
+fn functions_in(diff: &str, read: impl Fn(&str) -> String) -> Functions {
+    let added: BTreeSet<String> = diff
+        .lines()
+        .filter_map(|line| function_name(line.strip_prefix('+')?))
+        .collect();
+    let (mut changed, mut text) = (added.clone(), String::new());
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            text = read(path);
+        } else if let Some(touched) = touched_lines(line) {
+            let lines: Vec<&str> = text.lines().collect();
+            changed.extend(touched.filter_map(|index| function_around(&lines, index)));
+        }
     }
+    Functions { added, changed }
+}
+
+/// The lines of the new file, from 0, that the hunk `header` starts adds,
+/// or the one before those it only deletes.
+fn touched_lines(header: &str) -> Option<std::ops::Range<usize>> {
+    let (_, new) = header.strip_prefix("@@ -")?.split_once(" +")?;
+    let (new, _) = new.split_once(" @@")?;
+    let (start, count) = new.split_once(',').unwrap_or((new, "1"));
+    let first = start.parse::<usize>().ok()?.saturating_sub(1);
+    Some(first..first + count.parse::<usize>().ok()?.max(1))
+}
+
+/// The function that line `index` of `lines` declares or is in, which the
+/// indentation that rustfmt gives every line tells.
+fn function_around(lines: &[&str], index: usize) -> Option<String> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let line = lines.get(index)?;
+    let mut inside = indent(line);
+    function_name(line).or_else(|| {
+        lines[..index].iter().rev().find_map(|line| {
+            let ends_signature = line.trim_start().starts_with([')', '{']);
+            if line.is_empty() || ends_signature || indent(line) >= inside {
+                return None;
+            }
+            inside = indent(line);
+            function_name(line)
+        })
+    })
 }
 
 /// The name of the function a line of Rust declares.
@@ -863,30 +887,71 @@ mod tests {
 
     #[test]
     fn functions_with_an_added_or_a_changed_line_are_found() {
+        let file = "\
+impl Disk {
+    fn before() {}
+
+    /// A comment added with the next test.
+    #[test]
+    fn new_test() -> Result {
+        often(1)
+    }
+
+    fn kept(
+        value: u8,
+    ) -> Result {
+        fn inner() {
+            often(3);
+        }
+
+        if value > 1 {
+            often(2);
+        }
+    }
+
+    fn shorter() {
+        often(1);
+    }
+}
+";
         let diff = "\
 --- a/libs/fs/src/lib.rs
 +++ b/libs/fs/src/lib.rs
-@@ -1,2 +1,5 @@
--    fn moved() {
--pub fn removed() {}
+@@ -3,0 +4,6 @@ impl Disk {
++    /// A comment added with the next test.
++    #[test]
 +    fn new_test() -> Result {
-+    fn moved() -> Result {
-+pub const fn generic<T>(value: T) {}
-+    let call: fn (u8) = often(1);
-+    // no declaration
-@@ -9,3 +12,3 @@
-     fn kept() {
--        often(1);
-+        often(2);
++        often(1)
++    }
++
+-pub fn removed() {}
+@@ -20 +18 @@ impl Disk {
+-            often(1);
++            often(2);
+@@ -25 +22,0 @@ impl Disk {
+-        often(2);
 ";
         let named = |names: &[&str]| names.iter().copied().map(str::to_owned).collect();
+        let read = |path: &str| {
+            assert_eq!(path, "libs/fs/src/lib.rs");
+            file.to_owned()
+        };
         assert_eq!(
-            functions_in(diff),
+            functions_in(diff, read),
             Functions {
-                added: named(&["generic", "moved", "new_test"]),
-                changed: named(&["generic", "kept", "moved", "new_test"]),
+                added: named(&["new_test"]),
+                changed: named(&["kept", "new_test", "shorter"]),
             }
         );
+    }
+
+    #[test]
+    fn functions_are_told_from_what_looks_like_them() {
+        let declared = ["fn a() {", "pub const fn b<T>(value: T) {}"].map(function_name);
+        assert_eq!(declared, ["a", "b"].map(|name| Some(name.to_owned())));
+        for line in ["let call: fn (u8) = often(1);", "// no declaration"] {
+            assert_eq!(function_name(line), None);
+        }
     }
 
     #[test]
