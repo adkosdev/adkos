@@ -170,8 +170,12 @@ proptest! {
             (prop::collection::vec(change(), 1..5), prop::option::of(0..25_usize)),
             1..7,
         ),
+        forgets in any::<bool>(),
+        lands in any::<u64>(),
     ) {
         let mut disk = new_disk();
+        disk.forgets = forgets;
+        disk.lands = lands;
         let mut volume = mounted(&mut disk, BLOCKS);
         let mut state = read(&mut volume);
         for (changes, left) in commits {

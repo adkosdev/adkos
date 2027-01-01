@@ -509,7 +509,7 @@ impl<D: Device> Volume<D> {
 
     /// Whether the volume can take changes now. A replay changes only what is in
     /// memory.
-    fn check_writable(&mut self) -> Result<(), Error> {
+    pub(super) fn check_writable(&mut self) -> Result<(), Error> {
         self.recover()?;
         if self.state == State::Replaying {
             return Ok(());

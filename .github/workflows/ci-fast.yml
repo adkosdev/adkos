@@ -82,6 +82,7 @@ jobs:
       # relies on squash merging: each queue entry is one commit.
       - run: .github/scripts/offline.sh cargo xtask ci-fast
         env:
+          ADKOS_MERGE_QUEUE: ${{ github.event_name == 'merge_group' }}
           ADKOS_SIZE_SINCE: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 'HEAD^1' || '' }}
       - name: vet from an empty crate cache
         env:

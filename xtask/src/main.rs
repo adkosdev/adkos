@@ -37,6 +37,7 @@ mod handwritten;
 mod hidden_chars;
 mod idl;
 mod included_code;
+mod interrupts;
 mod jump_tables;
 mod kani;
 mod limit_mutants;
@@ -79,6 +80,7 @@ mod waits;
 mod workflows;
 
 use std::error::Error;
+use std::ffi::OsStr;
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -373,7 +375,22 @@ fn check_options(command: Option<&str>, options: &[String]) -> Result {
     Ok(())
 }
 
+/// Refuses to work on the workspace this was built in when Cargo runs it from
+/// `running`, another: two that share a target directory take each other's builds.
+fn check_workspace(running: Option<&OsStr>) -> Result {
+    let built = env!("CARGO_MANIFEST_DIR");
+    match running {
+        Some(running) if running != built => Err(format!(
+            "built in {built}, run in {}: give each worktree its own CARGO_TARGET_DIR",
+            running.display()
+        )
+        .into()),
+        _ => Ok(()),
+    }
+}
+
 fn execute(args: &[String]) -> Result {
+    check_workspace(std::env::var_os("CARGO_MANIFEST_DIR").as_deref())?;
     let profile = if args.iter().any(|arg| arg == "--kasan") {
         Profile::Kasan
     } else {
@@ -1465,6 +1482,12 @@ fn fuzz_figures() -> String {
     nightly::figures::fuzz(&fuzz, &targets)
 }
 
+/// Whether the CI runs this on an entry of the merge queue, where what a pull
+/// request must spare is there to be used.
+fn in_merge_queue() -> bool {
+    std::env::var_os("ADKOS_MERGE_QUEUE").is_some_and(|value| value == "true")
+}
+
 fn run(command: &mut Command) -> Result {
     let status = command.status()?;
     if status.success() {
@@ -1477,6 +1500,14 @@ fn run(command: &mut Command) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_only_on_the_workspace_it_was_built_in() {
+        let running = std::env::var_os("CARGO_MANIFEST_DIR");
+        assert!(check_workspace(running.as_deref()).is_ok());
+        assert!(check_workspace(None).is_ok());
+        assert!(check_workspace(Some(OsStr::new("elsewhere/xtask"))).is_err());
+    }
 
     #[test]
     fn a_fuzz_run_gives_the_edges_of_its_last_report_and_fails_when_it_fails() {

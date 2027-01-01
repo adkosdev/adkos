@@ -29,6 +29,20 @@ const MAX_FORMATS: u8 = 64;
 /// [`namespace_sectors`] reads: up to the last LBA format.
 pub const NAMESPACE_FIELDS: usize = FORMAT_LIST_AT + 4 * MAX_FORMATS as usize;
 
+/// Where `IDENTIFY` controller data tells of a volatile write cache (`VWC`).
+const CACHE_AT: usize = 525;
+/// The bytes at the start of `IDENTIFY` controller data that [`cached`] reads.
+pub const CONTROLLER_FIELDS: usize = CACHE_AT + 1;
+
+/// Whether what the controller says is written may still be lost with the
+/// power, until a flush, from its `IDENTIFY` data: it has a volatile write
+/// cache, even if turned off.
+#[must_use]
+pub fn cached(identify: &[u8; CONTROLLER_FIELDS]) -> bool {
+    let [.., cache] = *identify;
+    cache & 1 != 0
+}
+
 /// What the driver needs from the capabilities register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
