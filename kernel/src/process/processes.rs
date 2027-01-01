@@ -159,4 +159,17 @@ mod tests {
         assert_eq!(table.insert(MAX_PROCESSES - 1, 'b'), Ok(None));
         assert_eq!(table.len(), 1);
     }
+
+    /// Under Miri one id in 4096, as it takes minutes for all.
+    #[test]
+    fn a_full_table_refuses_ten_times_as_many_and_takes_a_freed_id() {
+        let step = if cfg!(miri) { 4096 } else { 1 };
+        let mut table = Processes::new();
+        let ids = (0..MAX_PROCESSES * 10).step_by(step).chain([u32::MAX]);
+        let taken = ids.filter(|&id| table.insert(id, ()).is_ok()).count();
+        assert_eq!((taken, table.len()), (65_536 / step, 65_536 / step));
+        assert_eq!(table.remove(4096), Some(()));
+        assert_eq!(table.insert(MAX_PROCESSES, ()), Err(()));
+        assert_eq!(table.insert(4096, ()), Ok(None));
+    }
 }

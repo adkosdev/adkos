@@ -328,11 +328,18 @@ fn accepts_exactly_the_bound_of_program_headers() {
     let at_bound = with_program_headers(MAX_PROGRAM_HEADERS);
     let executable = Executable::parse(&at_bound, Machine::X86_64).unwrap();
     assert_eq!(executable.segments().count(), 2);
-    let past_bound = with_program_headers(MAX_PROGRAM_HEADERS + 1);
-    assert_eq!(
-        Executable::parse(&past_bound, Machine::X86_64).unwrap_err(),
-        Error::TooManyProgramHeaders
-    );
+    assert_eq!(MAX_PROGRAM_HEADERS, 64);
+    for count in [
+        MAX_PROGRAM_HEADERS + 1,
+        MAX_PROGRAM_HEADERS * 10,
+        usize::from(u16::MAX),
+    ] {
+        let past_bound = with_program_headers(count);
+        assert_eq!(
+            Executable::parse(&past_bound, Machine::X86_64).unwrap_err(),
+            Error::TooManyProgramHeaders
+        );
+    }
 }
 
 #[test]
