@@ -48,8 +48,18 @@ without a limit, or open an account with its recovery key.
   BIP39 word list, whose first four letters tell each word apart. Only the
   word list is used: the checksum is taken from SHA-384 rather than SHA-256 and
   only catches typing errors, and neither the BIP39 seed derivation nor BIP32,
-  which rests on classical elliptic curves, is used.
-- It is typed whole, and only on the trusted path, on the machine itself.
+  which rests on classical elliptic curves, is used. The first word is the 11
+  highest bits of the first byte and the next, and so on; the first byte of the
+  SHA-384 of the 32 bytes follows them. So 32 zeros are 23 times `abandon` and then
+  `behave`. What is on paper cannot change, so 24 words of this list with this
+  checksum always mean this, and another scheme would have another number of words.
+  In `libs/vault/src/phrase.rs`, which nothing shows yet: the code is still in
+  hexadecimal.
+- It is typed whole, and only on the trusted path, on the machine itself. Capitals, numbers
+  and signs between words do not matter, and four letters of a word are enough. A word
+  that is not in the list is told by its place. One mistaken for another of the list
+  is only told by the checksum, which misses one in 256: then the phrase opens
+  nothing.
   Setup asks for three words at random to check that it was written down, as it
   asks today for the end of the hexadecimal code; no
   later step accepts part of it, since a few words carry too few bits and
@@ -59,7 +69,12 @@ without a limit, or open an account with its recovery key.
   HKDF-SHA-512 derives the rest, each under its own domain string:
   1. the **device key**, ML-DSA-65 + Ed25519 + SLH-DSA-SHAKE-192s generated
      from seeds (FIPS 204 and 205), of which the machine keeps only the public
-     half;
+     half. The seeds are the 32 bytes of Ed25519, then ξ of ML-DSA, 32, then
+     `SK.seed`, `SK.prf` and `PK.seed` of SLH-DSA, 24 each: the first 136 of three
+     times 64, HKDF-SHA-512 of the 256 bits, no
+     salt, with info `adkos-crypt5 device key ‖ volume id ‖ n`, `n` a byte of 0, 1
+     and 2. The label ends in a zero byte and stays the same
+     whatever the format of the volume;
   2. a slot that wraps the TPM's machine secret, so that after a board or TPM
      change each user recovers their account with the phrase and their own
      password. Someone who holds both the disk and the phrase can try weak
