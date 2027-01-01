@@ -1,3 +1,7 @@
+//! Without Miri: this code has no `unsafe`, and each word reads the whole list,
+//! which takes Miri minutes.
+#![cfg(not(miri))]
+
 extern crate std;
 
 use std::collections::BTreeSet;
