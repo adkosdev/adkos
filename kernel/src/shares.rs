@@ -46,12 +46,12 @@ const fn stretches(id: u32) -> bool {
     matches!(id, USERS | SELFTEST)
 }
 
-/// The part of the `spare` pages kept for the service that [`stretches`]: [`PASSWORD_PAGES`],
-/// but never over three quarters, so a machine too small to open its disk
-/// still starts the services that say so.
+/// The part of the `spare` pages kept for the service that [`stretches`]: [`PASSWORD_PAGES`], or
+/// none where that is over four fifths of them. Such a machine is too small to open its disk,
+/// whatever that service gets, so the pages go to starting the services that say so.
 fn for_passwords(spare: u64, ids: &[u32]) -> u64 {
-    if ids.iter().any(|&id| stretches(id)) {
-        PASSWORD_PAGES.min(spare.saturating_sub(spare / 4))
+    if spare >= PASSWORD_PAGES / 4 * 5 && ids.iter().any(|&id| stretches(id)) {
+        PASSWORD_PAGES
     } else {
         0
     }
@@ -223,7 +223,7 @@ mod tests {
         let free = frames(kernel + 2304 + records);
         let quota = |free, id| service(free, &ids, id).0;
         let pages = ids.map(|id| quota(free, id).pages);
-        assert_eq!(pages, [256, 128, 1856, 32, 32]);
+        assert_eq!(pages, [1024, 512, 512, 128, 128]);
         assert_eq!(pages.iter().sum::<u64>(), 2304);
         assert_eq!(quota(free, SHELL).handles, SERVICE.handles);
         assert_eq!(quota(free, SHELL).programs, SERVICE.programs);
@@ -258,11 +258,20 @@ mod tests {
         let shared = plenty[2] - PASSWORD_PAGES;
         assert_eq!([shared, plenty[0]], [plenty[1], 2 * plenty[1]]);
         let mut last = [0; 4];
-        for free in (0..200_000).step_by(997) {
+        let mut openings = 0;
+        for free in (0..200_000).step_by(97) {
             let now = pages(free);
-            assert!(now.iter().zip(last).all(|(now, last)| *now >= last));
+            assert!(now.iter().sum::<u64>() <= free);
+            if now[2] >= PASSWORD_PAGES && last[2] < PASSWORD_PAGES {
+                let rest = now.iter().sum::<u64>() - PASSWORD_PAGES;
+                assert!(rest.abs_diff(PASSWORD_PAGES / 4) < 97 + 17, "{now:?}");
+                openings += 1;
+            } else {
+                assert!(now.iter().zip(last).all(|(now, last)| *now >= last));
+            }
             last = now;
         }
+        assert_eq!(openings, 1);
         let ids = [SHELL, INPUT, SELFTEST];
         let quota = |id| service(frames(1 << 16), &ids, id).0.pages;
         assert_eq!(quota(SELFTEST), quota(INPUT) + PASSWORD_PAGES);
@@ -304,11 +313,11 @@ mod tests {
 
     #[test]
     fn a_service_is_short_only_when_its_share_may_not_start_its_image() {
-        let drivers = [(SHELL, "shell"), (USERS, "users")];
+        let drivers = [(SHELL, "shell"), (FILES, "files")];
         let images = [1, 8192];
         let pages = |program| shortfall(&drivers, &images, frames(program));
         let short = pages(8000).unwrap();
-        assert_eq!(short.name, "users");
+        assert_eq!(short.name, "files");
         assert_eq!(short.needed, process::start_pages(8192));
         assert!(short.share < short.needed);
         assert!(pages(0).is_some_and(|short| short.name == "shell"));
@@ -319,9 +328,9 @@ mod tests {
             .unwrap();
         assert_eq!(shortfall(&alone, &[1], frames(exact)), None);
         assert!(shortfall(&alone, &[1], frames(exact - 1)).is_some());
-        let users = service(frames(enough), &[SHELL, USERS], USERS).0.pages;
-        assert!(users >= process::start_pages(8192));
-        assert!(users < process::start_pages(8192) + 4);
+        let files = service(frames(enough), &[SHELL, FILES], FILES).0.pages;
+        assert!(files >= process::start_pages(8192));
+        assert!(files < process::start_pages(8192) + 4);
     }
 
     #[test]
