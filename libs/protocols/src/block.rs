@@ -360,7 +360,9 @@ pub struct WriteResponse;
 wire::empty!(WriteResponse);
 
 /// Returns once every write answered before this call is on stable
-/// storage, past any volatile write cache of the disk.
+/// storage, past any volatile write cache of the disk. A USB stick may
+/// refuse the order, with a cache or without one: the call succeeds, and
+/// the driver says `flush=refused` in the log.
 ///
 /// Fails with [`Failure`].
 pub const FLUSH: u32 = 4;

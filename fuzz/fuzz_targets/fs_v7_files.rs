@@ -11,7 +11,7 @@ use adkos_crypto::{Secret, Xts};
 use adkos_fs::v7::crypt::Keys;
 use adkos_fs::v7::directory::Entry as Name;
 use adkos_fs::v7::extents::Owner;
-use adkos_fs::v7::files::{Files, Listed, ROOT};
+use adkos_fs::v7::files::{Files, Listed, MAX_DRAFT, ROOT};
 use adkos_fs::v7::groups::GROUP;
 use adkos_fs::v7::inode::{Extent, FILE_KEY, Kind};
 use adkos_fs::v7::log::Entry;
@@ -325,13 +325,10 @@ fn change(files: &mut Files<&mut Disk>, model: &mut Model, step: &Step, is_forge
     }
 }
 
-/// Replaces a file with one made aside, cut after it was longer, and leaves
-/// another aside until the volume is mounted again.
-fn place(
-    files: &mut Files<&mut Disk>,
-    path: &str,
-    data: &[u8],
-) -> std::result::Result<(), Error> {
+/// Replaces a file with one made aside, cut after it was longer, which is on the
+/// disk by then when `data` is odd, and leaves another aside until the volume is
+/// mounted again.
+fn place(files: &mut Files<&mut Disk>, path: &str, data: &[u8]) -> std::result::Result<(), Error> {
     let named = files.lookup(path);
     let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
     let (directory, _) = files.lookup(above)?;
@@ -339,10 +336,16 @@ fn place(
     let placed = files
         .write(aside, 0, data, 3)
         .and_then(|()| files.write(aside, data.len() as u64, data, 3))
+        .and_then(|()| match data.len() % 2 {
+            1 => files.resize(aside, MAX_DRAFT as u64 + 1, 3),
+            _ => Ok(()),
+        })
         .and_then(|()| files.resize(aside, data.len() as u64, 3))
         .and_then(|()| match named {
             Ok((owner, _)) => files.place(aside, owner, 3),
-            Err(_) => files.place_in(aside, directory, name.as_bytes(), 3).map(drop),
+            Err(_) => files
+                .place_in(aside, directory, name.as_bytes(), 3)
+                .map(drop),
         });
     if placed.is_err() {
         files.drop_aside(aside);

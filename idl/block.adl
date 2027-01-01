@@ -43,7 +43,9 @@ protocol block = 4 @since(0) {
     /// from it, with `data` empty.
     @3 write(sector: u64, count: u8, data: bytes<MAX_DATA>) -> () ! Failure;
     /// Returns once every write answered before this call is on stable
-    /// storage, past any volatile write cache of the disk.
+    /// storage, past any volatile write cache of the disk. A USB stick may
+    /// refuse the order, with a cache or without one: the call succeeds, and
+    /// the driver says `flush=refused` in the log.
     @4 flush() -> () ! Failure;
     /// The disk's model name and serial number, as the disk reports them in
     /// its own identify data: ASCII, without trailing spaces or NULs, and

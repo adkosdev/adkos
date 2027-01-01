@@ -27,7 +27,9 @@ There is no owner, group or mode to check: who holds the channel may.
 | Anything to a file made with `aside`, also `sync` | Nothing of it is there until `place` |
 
 A service may put more on the disk than it promises, and today's does: each call
-that it answers is there. A `write` over all that a small file holds goes on when
+that it answers is there, but for those to a file made with `aside`, which may
+be in memory until `place`, with the room of its bytes on the disk kept,
+though not that of a new name. A `write` over all that a small file holds goes on when
 the disk has no room left. A disk that says that it
 wrote and did not is out of what the base can promise
 ([known debt](debt.md#known-debt)).

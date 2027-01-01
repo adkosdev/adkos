@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 33;
+pub const VERSION: u64 = 34;
 /// Memory is counted in bytes, always a multiple of this: another size is
 /// `BadAddress` as an argument and `BadCall` in options, and is never
 /// rounded, since a program that grows or frees a block computes where it
@@ -81,9 +81,11 @@ pub mod call {
     pub const RECEIVE: u64 = 6;
     pub const YIELD: u64 = 7;
     /// Maps the object behind a handle; the fourth argument names the kind
-    /// expected there (`map`), and another kind is `WrongObject`. The third
-    /// is where the size of registers or of shared memory goes, in bytes, or
-    /// the address a device uses for DMA memory.
+    /// expected there (`map`), and another kind is `WrongObject`. The second
+    /// is the address of the options of DMA memory (`DmaOptions`), and the
+    /// third is where the size of registers or of shared memory goes, in
+    /// bytes, or the address a device uses for DMA memory. Where the object
+    /// needs neither, it must be zero, or the call fails with `BadCall`.
     pub const MAP: u64 = 8;
     pub const DESCRIBE: u64 = 9;
     pub const QUERY: u64 = 12;
@@ -96,6 +98,8 @@ pub mod call {
     /// of more than `MAX_ALLOCATION` is made this way, one bounded call
     /// at a time.
     pub const ALLOCATE: u64 = 15;
+    /// Waits on the handles listed at the first argument, as many as the second
+    /// says, until the time of the third. With none, the address is not read.
     pub const WAIT: u64 = 16;
     /// Makes shared memory of as many zeroed bytes as the argument says, up
     /// to `MAX_SHARED`, and returns its handle.
@@ -112,7 +116,8 @@ pub mod call {
     pub const FREE: u64 = 25;
     pub const FILL: u64 = 26;
     /// Copies bytes of a boot record from an offset, or through a DMA handle the
-    /// address of a blocked DMA (at least 8 bytes, the offset ignored); see
+    /// address of a blocked DMA, into at least 8 bytes; the offset is not read
+    /// there and must be zero, or the call fails with `BadCall`. See
     /// `adkos::read_record` and `adkos::blocked_dma`.
     pub const READ: u64 = 27;
     /// Unmaps the shared memory the caller mapped at an address (the start
@@ -430,7 +435,8 @@ pub mod process {
     use super::{Error, Quota};
 
     /// The options of a launch, passed by pointer as [`super::MAX_OPTIONS`]
-    /// says, with the fields in the order below.
+    /// says, with the fields in the order below. The address of a list of
+    /// length zero is not read.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Launch {
         pub arguments: (u64, u64),

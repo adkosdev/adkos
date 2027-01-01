@@ -13,13 +13,15 @@ pub const IDENTIFY: usize = 512;
 pub const MAX_SECTORS: u64 = (1 << 48) - 1;
 /// The only sector size the driver uses.
 const SECTOR_BYTES: u64 = 512;
-/// Words 83 and 106: bits 15:14 are 01 when the word is valid.
+/// Words 83, 87 and 106: bits 15:14 are 01 when the word is valid.
 const VALID: u16 = 0x4000;
 const VALIDITY: u16 = 0xc000;
 /// Word 83 bit 10: the disk takes 48-bit addresses.
 const WIDE: u16 = 1 << 10;
 /// Word 106 bit 12: words 117 and 118 give the logical sector size.
 const SIZED_SECTORS: u16 = 1 << 12;
+/// Word 85 bit 5: the disk writes to a volatile cache first.
+const WRITE_CACHE: u16 = 1 << 5;
 
 /// Whether a port's link is up, from its `PxSSTS`: `DET`, bits 3:0, is 3 once
 /// a device is there and communication with it is established.
@@ -49,6 +51,15 @@ pub fn sectors(identify: &[u8]) -> Option<u64> {
     let sectors = Fields::new(identify).u64_le(2 * 100)?;
     let valid = (1..=MAX_SECTORS).contains(&sectors);
     (valid && sector_bytes(identify) == SECTOR_BYTES).then_some(sectors)
+}
+
+/// Whether what the disk says is written can still be lost with the power,
+/// until its cache is emptied. `None` unless a valid word 87 says that it
+/// tells.
+#[must_use]
+pub fn cached(identify: &[u8]) -> Option<bool> {
+    let tells = word(identify, 87) & VALIDITY == VALID;
+    tells.then(|| word(identify, 85) & WRITE_CACHE != 0)
 }
 
 /// The logical sector size in bytes: words 117 and 118, one little-endian

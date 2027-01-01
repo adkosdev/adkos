@@ -16,10 +16,13 @@
 //! - 1 to 2048 bits of the volume flipped after the files are written and
 //!   before the next boot: each file must then read back whole or be
 //!   refused, never with other content;
-//! - a disk that fails every read or every write of one sector, once or
-//!   every time, while the files are written and read: each write answers
-//!   `ok` or an error, each file reads back whole or as an error, and the
-//!   next boot holds every file whose write answered `ok`;
+//! - a disk that fails every read or every write of one sector, or its
+//!   flushes from a drawn one on, once or every time, while the files are
+//!   written and read: each write answers `ok` or an error, and none
+//!   `ok` after one whose flush a disk refuses for good; each file reads back whole or as an error, and
+//!   the next boot holds every file whose write answered `ok`;
+//! - the disk taken out at a drawn moment of those writes: the same holds,
+//!   and no write answers `ok` after the first refused;
 //! - the network cable pulled for 1 to 20 seconds: the echo is silent
 //!   meanwhile, answers again after, and a TCP connection opened before
 //!   echoes what it sent while the cable was out or ends with an error,
@@ -74,7 +77,7 @@ use crate::Result;
 use crate::build::{self, Profile};
 use crate::flush_cuts;
 use crate::qemu::{self, Machine, Session};
-use crate::scenarios;
+use crate::scenarios::{self, Failing};
 use crate::setup_cuts::{self, Stage};
 
 const DEFAULT_BOOTS: u64 = 8;
@@ -117,7 +120,8 @@ const CPU_MODELS: &[&str] = &["qemu64", scenarios::PROTECTED_CPU, "max"];
 /// second: from inside the firmware to, on a fast host, a kernel that waits
 /// for the disk's password.
 const LATEST_RESET_TENTHS: u64 = 300;
-/// A power cut comes within this many milliseconds of the start of a write.
+/// A power cut or the loss of the disk comes within this many milliseconds of
+/// the start of a write.
 const LATEST_CUT_MS: u64 = 100;
 /// A second cut comes within this many thousandths, after the disk's
 /// password on the boot that recovers from a first, of the time the first
@@ -137,6 +141,12 @@ const STAGES: &[(&str, Stage)] = &[
     ("boot", Stage::Boot),
     ("seal", Stage::Seal),
     ("renew", Stage::Renew),
+];
+/// What a disk may fail to do, as a line names it.
+const FAILING: &[(&str, Failing)] = &[
+    ("read", Failing::Read),
+    ("write", Failing::Write),
+    ("flush", Failing::Flush),
 ];
 /// The longest the network cable stays out, in seconds.
 const LONGEST_LINK_DOWN_SECONDS: u64 = 20;
@@ -168,10 +178,13 @@ enum Interruption {
     /// After the files are written, this many bits of the volume rot before
     /// the next boot, at places this number picks.
     RottenBits(usize, u64),
-    /// The disk fails every write (`true`) or every read that touches one
-    /// sector, which this number picks, once (`true`) or every time, while
-    /// the files are written and read.
-    DiskError(bool, bool, u64),
+    /// The disk fails the reads or the writes that touch one sector, or a
+    /// flush, once (`true`) or every time, while the files are written and
+    /// read. This number picks the sector or the flush.
+    DiskError(Failing, bool, u64),
+    /// The disk is taken out this long into the write of the file of this
+    /// number.
+    DiskLost(usize, Duration),
     /// The network cable is out for this long once the echo answers.
     LinkDown(Duration),
     /// The TPM fails this long after the first user's passwords are typed.
@@ -195,7 +208,7 @@ impl Interruption {
         let file = usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES;
         let (slowest, fastest) = SLOW_DISK_IOPS;
         let latest_tpm_loss_ms = u64::try_from(scenarios::LATEST_TPM_LOSS.as_millis()).unwrap_or(0);
-        match next(state) % 13 {
+        match next(state) % 14 {
             0 => None,
             1 => Some(Self::Reset(Duration::from_millis(
                 100 * (moment % LATEST_RESET_TENTHS),
@@ -217,8 +230,8 @@ impl Interruption {
                 next(state),
             )),
             6 => Some(Self::DiskError(
+                pick(FAILING, state).1,
                 moment & 1 == 1,
-                moment & 2 == 2,
                 next(state),
             )),
             7 => Some(Self::LinkDown(Duration::from_secs(
@@ -230,6 +243,10 @@ impl Interruption {
             9 => Some(Self::LowMemory(pick(&LOW_MEMORY_MIB, state))),
             10 => Some(Self::FlushCuts(moment)),
             11 => Some(Self::SealCut(pick(STAGES, state).1, moment)),
+            12 => Some(Self::DiskLost(
+                file,
+                Duration::from_millis(moment % LATEST_CUT_MS),
+            )),
             _ => Some(Self::CutWhileRecovering(
                 file,
                 Duration::from_millis(moment % LATEST_CUT_MS),
@@ -301,6 +318,9 @@ impl fmt::Display for Draw {
             Some(Interruption::PowerCut(file, after)) => {
                 write!(formatter, " power-cut=file-{file}+{}ms", after.as_millis())
             }
+            Some(Interruption::DiskLost(file, after)) => {
+                write!(formatter, " disk-lost=file-{file}+{}ms", after.as_millis())
+            }
             Some(Interruption::CutWhileRecovering(file, after, recovering)) => write!(
                 formatter,
                 " power-cut=file-{file}+{}ms recovery-cut={recovering}permille-of-mount",
@@ -312,10 +332,10 @@ impl fmt::Display for Draw {
             Some(Interruption::LinkDown(down)) => {
                 write!(formatter, " link-down={}s", down.as_secs())
             }
-            Some(Interruption::DiskError(write, once, pick)) => write!(
+            Some(Interruption::DiskError(failing, once, pick)) => write!(
                 formatter,
                 " disk-error={}-{}@{pick:x}",
-                if write { "write" } else { "read" },
+                name_of(FAILING, failing),
                 if once { "once" } else { "always" }
             ),
             Some(Interruption::Freeze(file, pause)) => {
@@ -329,9 +349,7 @@ impl fmt::Display for Draw {
             }
             Some(Interruption::FlushCuts(draw)) => write!(formatter, " flush-cuts={draw:x}"),
             Some(Interruption::SealCut(stage, draw)) => {
-                let named = STAGES.iter().find(|(_, listed)| *listed == stage);
-                let name = named.map_or("", |(name, _)| name);
-                write!(formatter, " seal-cut={name}@{draw:x}")
+                write!(formatter, " seal-cut={}@{draw:x}", name_of(STAGES, stage))
             }
             Some(Interruption::LowMemory(_)) => write!(formatter, " low-memory"),
             None => Ok(()),
@@ -382,6 +400,10 @@ impl Interruption {
                 let (file, after) = in_file(text, '+', "ms")?;
                 Self::PowerCut(file, Duration::from_millis(after))
             }
+            ("disk-lost", None) => {
+                let (file, after) = in_file(text, '+', "ms")?;
+                Self::DiskLost(file, Duration::from_millis(after))
+            }
             ("power-cut", Some(recovery)) => {
                 let (file, after) = in_file(text, '+', "ms")?;
                 let permille = number(value(recovery, "recovery-cut")?, "permille-of-mount")?;
@@ -395,16 +417,15 @@ impl Interruption {
             ("flush-cuts", None) => Self::FlushCuts(u64::from_str_radix(text, 16).ok()?),
             ("seal-cut", None) => {
                 let (name, draw) = text.split_once('@')?;
-                let (_, stage) = *STAGES.iter().find(|(listed, _)| *listed == name)?;
-                Self::SealCut(stage, u64::from_str_radix(draw, 16).ok()?)
+                Self::SealCut(named(STAGES, name)?, u64::from_str_radix(draw, 16).ok()?)
             }
             ("link-down", None) => Self::LinkDown(Duration::from_secs(number(text, "s")?)),
             ("disk-error", None) => {
                 let (kind, pick) = text.split_once('@')?;
                 let (operation, times) = kind.split_once('-')?;
-                let write = choice(operation, "write", "read")?;
+                let failing = named(FAILING, operation)?;
                 let once = choice(times, "once", "always")?;
-                Self::DiskError(write, once, u64::from_str_radix(pick, 16).ok()?)
+                Self::DiskError(failing, once, u64::from_str_radix(pick, 16).ok()?)
             }
             ("freeze", None) => {
                 let (file, pause) = in_file(text, '+', "s")?;
@@ -418,6 +439,18 @@ impl Interruption {
         };
         Some(interruption)
     }
+}
+
+/// The name `list` gives `wanted`.
+fn name_of<T: Copy + PartialEq>(list: &[(&'static str, T)], wanted: T) -> &'static str {
+    let named = list.iter().find(|(_, listed)| *listed == wanted);
+    named.map_or("", |(name, _)| name)
+}
+
+/// What `list` names `name`.
+fn named<T: Copy>(list: &[(&str, T)], name: &str) -> Option<T> {
+    let (_, found) = list.iter().find(|(listed, _)| *listed == name)?;
+    Some(*found)
 }
 
 /// Whether `word` is `yes` rather than `no`; `None` when it is neither.
@@ -681,6 +714,9 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
             Some(Interruption::PowerCut(file, after)) => {
                 scenarios::survives_a_power_cut(machine, file, after)
             }
+            Some(Interruption::DiskLost(file, after)) => {
+                scenarios::survives_losing_the_disk(machine, file, after)
+            }
             Some(Interruption::CutWhileRecovering(file, after, recovering)) => {
                 scenarios::survives_a_cut_while_it_recovers(machine, file, after, recovering)
             }
@@ -698,8 +734,8 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
                 setup_cuts::survives_a_drawn_cut(machine, stage, draw)
             }
             Some(Interruption::LowMemory(_)) => scenarios::opens_or_lacks_memory(machine),
-            Some(Interruption::DiskError(write, once, pick)) => {
-                scenarios::survives_a_disk_error(machine, write, once, pick)
+            Some(Interruption::DiskError(failing, once, pick)) => {
+                scenarios::survives_a_disk_error(machine, failing, once, pick)
             }
             Some(Interruption::Freeze(file, pause)) => {
                 scenarios::writes_through(machine, file, |session| {
@@ -785,66 +821,63 @@ mod tests {
     #[test]
     fn a_seed_keeps_drawing_the_machine_it_drew() {
         for (seed, machine) in [
-            (26, "cpus=3 online=3 memory=224 cpu=max"),
-            (
-                12,
-                "cpus=2 online=1 memory=512 cpu=qemu64 reset-after=23700ms",
-            ),
-            (
-                14,
-                "cpus=3 online=3 memory=224 cpu=qemu64 power-cut=file-1+14ms",
-            ),
-            (
-                29,
-                "cpus=4 online=2 memory=1024 cpu=qemu64 power-cut=file-4+12ms recovery-cut=287permille-of-mount",
-            ),
-            (
-                16,
-                "cpus=1 online=1 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand freeze=file-6+17s",
-            ),
             (
                 0,
-                "cpus=4 online=4 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand slow-disk=file-16@35iops",
+                "cpus=4 online=4 memory=64 cpu=qemu64,+smep,+smap,+umip,+rdrand low-memory",
             ),
             (
                 1,
                 "cpus=2 online=1 memory=256 cpu=qemu64 rotten-bits=2048@c34d0bff90150280",
             ),
-            (
-                4,
-                "cpus=3 online=3 memory=512 cpu=qemu64 disk-error=read-once@96332c607774e5e1",
-            ),
-            (
-                30,
-                "cpus=1 online=1 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand link-down=20s",
-            ),
+            (2, "cpus=2 online=1 memory=224 cpu=qemu64 freeze=file-2+7s"),
             (
                 3,
-                "cpus=1 online=1 memory=512 cpu=qemu64 tpm-lost-after=6188ms",
+                "cpus=1 online=1 memory=512 cpu=qemu64 flush-cuts=12a764fb66abc9cf",
             ),
             (
-                6,
-                "cpus=4 online=2 memory=112 cpu=qemu64,+smep,+smap,+umip,+rdrand low-memory",
+                4,
+                "cpus=3 online=3 memory=512 cpu=qemu64 power-cut=file-12+82ms recovery-cut=145permille-of-mount",
             ),
             (
                 7,
-                "cpus=3 online=3 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand flush-cuts=953aeb70673e29cb",
+                "cpus=3 online=3 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand disk-lost=file-8+3ms",
             ),
             (
-                10,
-                "cpus=1 online=1 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=seal@d77e91a249eb9308",
+                12,
+                "cpus=2 online=1 memory=512 cpu=qemu64 power-cut=file-10+37ms",
+            ),
+            (13, "cpus=4 online=4 memory=512 cpu=qemu64 link-down=8s"),
+            (
+                15,
+                "cpus=4 online=2 memory=1024 cpu=qemu64 tpm-lost-after=3269ms",
             ),
             (
-                24,
-                "cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=renew@90de9a11db7fe1f7",
+                18,
+                "cpus=2 online=1 memory=224 cpu=qemu64 disk-error=flush-always@fad804b05f044112",
             ),
             (
-                73,
-                "cpus=3 online=3 memory=512 cpu=qemu64 seal-cut=setup@ad7b921889ecd613",
+                20,
+                "cpus=1 online=1 memory=224 cpu=qemu64 reset-after=7600ms",
             ),
             (
-                116,
-                "cpus=3 online=3 memory=512 cpu=max seal-cut=boot@25c0789b21764d18",
+                22,
+                "cpus=4 online=2 memory=1024 cpu=max slow-disk=file-15@12iops",
+            ),
+            (
+                28,
+                "cpus=1 online=1 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=renew@751cc222b4083479",
+            ),
+            (
+                43,
+                "cpus=3 online=3 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=boot@d49ffe504bfdab7f",
+            ),
+            (
+                76,
+                "cpus=3 online=3 memory=224 cpu=max seal-cut=setup@55eaface3eba982b",
+            ),
+            (
+                100,
+                "cpus=1 online=1 memory=512 cpu=qemu64 seal-cut=seal@40dbd7e668859a70",
             ),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
@@ -867,15 +900,15 @@ mod tests {
     type Kind = (
         Option<Discriminant<Interruption>>,
         Option<Stage>,
-        Option<(bool, bool)>,
+        Option<(Failing, bool)>,
     );
 
     fn kind(draw: &Draw) -> Kind {
         let interruption = draw.interruption.as_ref().map(discriminant);
         match draw.interruption {
             Some(Interruption::SealCut(stage, _)) => (interruption, Some(stage), None),
-            Some(Interruption::DiskError(write, once, _)) => {
-                (interruption, None, Some((write, once)))
+            Some(Interruption::DiskError(failing, once, _)) => {
+                (interruption, None, Some((failing, once)))
             }
             _ => (interruption, None, None),
         }
@@ -973,6 +1006,7 @@ mod tests {
             count(|draw| matches!(draw.interruption, Some(Interruption::SlowDisk(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::RottenBits(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskError(..)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::DiskLost(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::TpmLost(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::LowMemory(_)))),
