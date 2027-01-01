@@ -222,6 +222,11 @@ pub enum Failure {
     ShortWithoutTpm,
     /// `set_time` got a date before 2026.
     BadTime,
+    /// `recover` got something that is no recovery key, or has a mistake in a
+    /// word, for an account whose key is in words. It counts as no attempt.
+    MistypedKey,
+    /// `recover` got the device phrase for an account whose key is in words.
+    DevicePhrase,
 }
 
 impl Failure {
@@ -257,6 +262,8 @@ impl Failure {
             Self::OnlyRead => 27,
             Self::ShortWithoutTpm => 28,
             Self::BadTime => 29,
+            Self::MistypedKey => 30,
+            Self::DevicePhrase => 31,
         }
     }
 
@@ -292,6 +299,8 @@ impl Failure {
             27 => Some(Self::OnlyRead),
             28 => Some(Self::ShortWithoutTpm),
             29 => Some(Self::BadTime),
+            30 => Some(Self::MistypedKey),
+            31 => Some(Self::DevicePhrase),
             _ => None,
         }
     }

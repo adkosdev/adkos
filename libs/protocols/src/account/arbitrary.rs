@@ -49,6 +49,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+            true, true,
         ]) {
             1 => Self::BadName,
             2 => Self::Exists,
@@ -77,6 +78,8 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             25 => Self::OnlyRead,
             26 => Self::ShortWithoutTpm,
             27 => Self::BadTime,
+            28 => Self::MistypedKey,
+            29 => Self::DevicePhrase,
             _ => Self::BadRequest,
         }
     }

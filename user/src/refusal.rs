@@ -4,6 +4,7 @@
 //! Attack: `mutants user/src/refusal.rs`
 
 use adkos_protocols::{account, clock};
+use adkos_vault::account::{DEVICE_PHRASE, MISTYPED};
 
 use crate::protocol::Fault;
 use crate::time::NotSet;
@@ -60,6 +61,8 @@ pub fn code(failure: Failure) -> account::Failure {
         "wrong code" => Code::WrongCode,
         "opened by recovery code" => Code::OpenedByCode,
         "bad time" => Code::BadTime,
+        MISTYPED => Code::MistypedKey,
+        DEVICE_PHRASE => Code::DevicePhrase,
         _ => Code::Unavailable,
     }
 }
@@ -143,6 +146,8 @@ mod tests {
             ("first unlock", Code::FirstUnlock),
             ("out of step", Code::OutOfStep),
             ("bad time", Code::BadTime),
+            ("mistyped recovery key", Code::MistypedKey),
+            ("device phrase", Code::DevicePhrase),
             ("only read", Code::OnlyRead),
             ("wrong code", Code::WrongCode),
             ("opened by recovery code", Code::OpenedByCode),

@@ -105,7 +105,7 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   home and end. A line can have printable ASCII, the letters and signs of
   Latin-1, such as `ñ` and `é`, and `€`, so it is always in Unicode normalization
   form C, as the names of new files are. One that reached the shell with a tab,
-  another character or one after Escape, or that went past 160 bytes, does nothing
+  another character or one after Escape, or that went past 256 bytes, does nothing
   and is not kept, and the shell says why: what is left of it could name another
   file. The keys typed after it with no pause are dropped, since they may be
   a password that it would have asked for. Secrets typed at a prompt are not
