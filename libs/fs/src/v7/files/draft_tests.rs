@@ -134,27 +134,22 @@ fn a_small_file_made_aside_takes_one_flush() {
 
 #[test]
 fn extreme_past_max_draft_or_max_drafts_a_file_aside_goes_to_the_disk() {
+    const WHOLE: usize = 64 << 10;
     let mut disk = Disk::default();
     let mut files = fresh(&mut disk, BLOCKS);
     let before = files.volume.device().operations;
-    let whole = vec![5; MAX_DRAFT];
-    let in_memory: Vec<_> = (0..MAX_DRAFTS / MAX_DRAFT)
-        .map(|_| aside(&mut files, &whole))
-        .collect();
+    let whole = vec![5; WHOLE];
+    let in_memory: Vec<_> = (0..4).map(|_| aside(&mut files, &whole)).collect();
     assert_eq!(files.volume.device().operations, before);
     assert_eq!(files.aside.len(), 0);
     let none_left = aside(&mut files, &[6]);
     assert_eq!(files.aside.len(), 1);
     files.write(in_memory[0], 9, &[4; 9], 1).unwrap();
     assert_eq!(files.aside.len(), 1);
-    files
-        .write(in_memory[0], MAX_DRAFT as u64, &[4], 1)
-        .unwrap();
+    files.write(in_memory[0], WHOLE as u64, &[4], 1).unwrap();
     assert_eq!(files.aside.len(), 2);
     files.resize(in_memory[1], u64::MAX / 2, 1).unwrap_err();
-    files
-        .resize(in_memory[2], MAX_DRAFT as u64 * 10, 1)
-        .unwrap();
+    files.resize(in_memory[2], WHOLE as u64 * 10, 1).unwrap();
     assert!(files.aside.len() > 2);
     assert_eq!(
         files.write(none_left, u64::MAX, &[1], 1),
@@ -165,7 +160,7 @@ fn extreme_past_max_draft_or_max_drafts_a_file_aside_goes_to_the_disk() {
     expected.push(4);
     assert!(all(&mut files, in_memory[0]) == expected);
     let mut expected = whole.clone();
-    expected.resize(MAX_DRAFT * 10, 0);
+    expected.resize(WHOLE * 10, 0);
     assert!(all(&mut files, in_memory[2]) == expected);
     assert!(all(&mut files, in_memory[3]) == whole);
     assert_eq!(all(&mut files, none_left), [6]);
