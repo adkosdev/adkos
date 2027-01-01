@@ -11,11 +11,11 @@ extern crate std;
 use std::vec;
 use std::vec::Vec;
 
-use super::super::BLOCK;
 use super::super::extents::Owner;
 use super::super::groups::MIN_BLOCKS;
 use super::super::inode::Kind;
 use super::super::volume::tests::{Disk, identity, keys, mounted};
+use super::super::{BLOCK, MAX_FILE};
 use super::tree_props::{BLOCKS, check_whole, fresh, read_all};
 use super::*;
 
@@ -36,10 +36,22 @@ fn all(files: &mut Files<&mut Disk>, owner: Owner) -> Vec<u8> {
     bytes
 }
 
+/// A file aside with `bytes`, written in small pieces.
+fn aside_in_pieces(files: &mut Files<&mut Disk>, bytes: &[u8]) -> Owner {
+    let aside = files.make_aside(1).unwrap();
+    for (at, piece) in bytes.chunks(BLOCK).enumerate() {
+        files.write(aside, (at * BLOCK) as u64, piece, 1).unwrap();
+    }
+    aside
+}
+
 /// Gives a new file `new`, made aside, the name `name`, in the place of the one
 /// that has it, if any does.
 fn put(files: &mut Files<&mut Disk>, name: &str, new: &[u8]) -> Result<(), Error> {
-    let aside = aside(files, new);
+    let aside = files.make_aside(1)?;
+    for (at, piece) in new.chunks(MAX_DRAFT).enumerate() {
+        files.write(aside, (at * MAX_DRAFT) as u64, piece, 1)?;
+    }
     match files.lookup(name) {
         Ok((owner, _)) => files.place(aside, owner, 2),
         Err(_) => files.place_in(aside, ROOT, name.as_bytes(), 2).map(|_| ()),
@@ -105,7 +117,7 @@ fn cut_at_each_step(name: &str, old: Option<&[u8]>, new: &[u8]) -> usize {
 
 #[test]
 fn a_power_cut_at_each_step_of_placing_keeps_the_old_file_or_the_new() {
-    for len in [0, 1, 3 * BLOCK + 5, MAX_DRAFT] {
+    for len in [0, 1, 3 * BLOCK + 5, MAX_DRAFT, MAX_DRAFT + 5] {
         let new = vec![7; len];
         let steps = cut_at_each_step("old", Some(OLD), &new);
         assert!(steps > len / BLOCK, "{steps}");
@@ -387,4 +399,321 @@ fn a_volume_only_read_takes_no_file_aside() {
     assert_eq!(files.set_date(aside, 2, 1), Err(Error::ReadOnly));
     assert_eq!(files.place_in(aside, ROOT, b"a", 1), Err(Error::ReadOnly));
     assert_eq!(all(&mut files, aside), [1]);
+}
+
+#[test]
+fn a_large_file_aside_goes_to_the_disk_by_max_draft_bytes() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    let bytes: Vec<u8> = (0..=250).cycle().take(4 * MAX_DRAFT + 9).collect();
+    let before = files.volume.device().flushes;
+    let aside = aside_in_pieces(&mut files, &bytes);
+    let flushes = files.volume.device().flushes - before;
+    assert!((4..=16).contains(&flushes), "{flushes}");
+    assert_eq!(files.drafts.content(aside).unwrap().bytes.len(), 9);
+    assert!(all(&mut files, aside) == bytes);
+    let placed = files.place_in(aside, ROOT, b"a", 2).unwrap();
+    assert!(all(&mut files, placed) == bytes);
+    check_whole(&mut files);
+}
+
+/// The same changes to a file aside and to bytes in memory give the same.
+#[test]
+fn a_file_aside_with_its_end_in_memory_reads_as_one() {
+    const WHOLE: u64 = MAX_DRAFT as u64;
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    for is_odd in [0, 5] {
+        let start = WHOLE + is_odd;
+        let mut expected = vec![1; usize::try_from(start).unwrap()];
+        let aside = aside(&mut files, &expected);
+        let changes = [
+            (start, 9, true),
+            (start + 20, 2 * BLOCK, true),
+            (start, 1, true),
+            (start - 1, 2, false),
+            (0, 1, false),
+        ];
+        for (byte, (at, len, is_held)) in (2..).zip(changes) {
+            files
+                .write(aside, at, &vec![byte; len], byte.into())
+                .unwrap();
+            assert_eq!(files.drafts.content(aside).is_some(), is_held, "{at}");
+            let at = usize::try_from(at).unwrap();
+            expected.resize(expected.len().max(at + len), 0);
+            expected[at..at + len].fill(byte);
+            assert!(all(&mut files, aside) == expected);
+            let inode = files.open(aside).unwrap();
+            assert_eq!((inode.created, inode.content_changed), (1, byte.into()));
+            let mut few = [0; 9];
+            assert_eq!(files.read(aside, start - 4, &mut few), Ok(9));
+            let from = usize::try_from(start - 4).unwrap();
+            assert_eq!(few, expected[from..from + 9]);
+        }
+        let len = expected.len() as u64;
+        for (size, is_held) in [
+            (len + 2, true),
+            (len + 1, true),
+            (len, true),
+            (len - 1, false),
+        ] {
+            if is_held {
+                let end = files.open(aside).unwrap().size;
+                files.write(aside, end, &[9], 7).unwrap();
+            }
+            files.resize(aside, size, 8).unwrap();
+            assert_eq!(files.open(aside).unwrap().size, size);
+            assert_eq!(files.drafts.content(aside).is_some(), size > len, "{size}");
+        }
+        files.drop_aside(aside);
+        assert_eq!(files.open(aside), Err(Error::NotFound));
+        assert_eq!(files.aside.len(), 0);
+    }
+    check_whole(&mut files);
+}
+
+#[test]
+fn a_file_aside_with_its_end_in_memory_keeps_its_room_on_a_full_volume() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let bytes = vec![6; 2 * MAX_DRAFT];
+    let before = files.drafts.reserved();
+    let held = [
+        aside(&mut files, &bytes),
+        aside_in_pieces(&mut files, &bytes),
+    ];
+    let end = bytes.len() as u64;
+    files.write(held[0], end, &[6; BLOCK + 1], 3).unwrap();
+    assert_eq!(files.drafts.reserved() - before, (2 + 1) + (16 + 1));
+    fill(&mut files);
+    let error = files.write(held[0], end + 9, &bytes[..MAX_DRAFT - 9], 3);
+    assert_eq!(error, Err(Error::Full));
+    files.write(held[1], end, &[6], 3).unwrap();
+    for (owner, name, len) in [(held[1], b"b", 1), (held[0], b"a", BLOCK + 1)] {
+        let placed = files.place_in(owner, ROOT, name, 2).unwrap();
+        let found = all(&mut files, placed);
+        assert!(found.len() == bytes.len() + len && found.iter().all(|byte| *byte == 6));
+    }
+    check_whole(&mut files);
+}
+
+#[test]
+fn the_end_of_a_file_aside_counts_the_levels_of_its_tree() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    for (extents, nodes) in [(2, 1), (3, 2), (200, 3)] {
+        let aside = files.make_aside(1).unwrap();
+        files.moved_to_disk(aside).unwrap();
+        for at in 1..=extents {
+            files
+                .write(aside, 2 * at * BLOCK as u64, &[1; BLOCK], 1)
+                .unwrap();
+            files.moved_to_disk(aside).unwrap();
+        }
+        let end = files.open(aside).unwrap().size;
+        files.write(aside, end, &[1], 1).unwrap();
+        assert_eq!(files.drafts.reserved(), 1 + nodes, "{extents}");
+        files.drop_aside(aside);
+    }
+}
+
+#[test]
+fn a_disk_that_fails_to_take_the_end_of_a_file_aside_leaves_it_in_memory() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    let mut bytes = vec![5; 2 * MAX_DRAFT];
+    let aside = aside_in_pieces(&mut files, &bytes);
+    let end = bytes.len() as u64;
+    for left in 0..200 {
+        files.volume.device().left = Some(left);
+        let moved = files.write(aside, end, &[6], 1);
+        files.volume.device().left = None;
+        files.finish().unwrap();
+        check_whole(&mut files);
+        if moved.is_ok() {
+            bytes.push(6);
+        } else {
+            assert_eq!(moved, Err(Error::Device));
+        }
+        assert!(all(&mut files, aside) == bytes);
+        if moved.is_ok() {
+            assert!(left > 15, "{left}");
+            return;
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn a_date_set_with_the_end_in_memory_stays_on_the_disk() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    let aside = aside(&mut files, &vec![1; MAX_DRAFT]);
+    files.write(aside, MAX_DRAFT as u64, &[2], 5).unwrap();
+    files.set_date(aside, 3, 9).unwrap();
+    assert!(files.drafts.content(aside).is_some());
+    files.moved_to_disk(aside).unwrap();
+    let inode = files.open(aside).unwrap();
+    let dates = (inode.created, inode.content_changed, inode.inode_changed);
+    assert_eq!(dates, (1, 3, 9));
+}
+
+#[test]
+fn extreme_the_end_of_a_file_aside_stays_within_max_file() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    let aside = aside(&mut files, &vec![1; MAX_DRAFT]);
+    files.resize(aside, MAX_FILE - 2, 1).unwrap();
+    files.write(aside, MAX_FILE - 2, &[1], 1).unwrap();
+    assert!(files.drafts.content(aside).is_some());
+    let error = Err(Error::TooLarge);
+    assert_eq!(files.write(aside, MAX_FILE - 1, &[1; 2], 1), error);
+    assert_eq!(files.write(aside, MAX_FILE - 1, &[1], 1), Ok(()));
+    assert_eq!(files.write(aside, MAX_FILE, &[1], 1), error);
+    assert_eq!(files.open(aside).unwrap().size, MAX_FILE);
+}
+
+#[test]
+fn what_a_failed_write_left_on_the_disk_does_not_come_back_after_a_cut() {
+    let start = MAX_DRAFT as u64;
+    let mut failed = 0;
+    for left in 0.. {
+        let mut disk = Disk::default();
+        let mut files = fresh(&mut disk, BLOCKS);
+        let aside = aside(&mut files, &vec![1; MAX_DRAFT]);
+        files.write(aside, start, &vec![2; MAX_DRAFT], 1).unwrap();
+        files.volume.device().left = Some(left);
+        let written = files.write(aside, 0, &[3], 1);
+        files.volume.device().left = None;
+        if written.is_ok() {
+            break;
+        }
+        failed += 1;
+        files.resize(aside, start + 1, 2).unwrap();
+        let placed = files.place_in(aside, ROOT, b"a", 3).unwrap();
+        let bytes = all(&mut files, placed);
+        assert_eq!((bytes.len(), bytes[MAX_DRAFT]), (MAX_DRAFT + 1, 2));
+    }
+    assert!(failed > 15, "{failed}");
+}
+
+#[test]
+fn a_disk_that_fails_to_take_the_end_in_place_ends_the_handle() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    let aside = aside(&mut files, &vec![1; MAX_DRAFT]);
+    files.write(aside, MAX_DRAFT as u64, &[2], 1).unwrap();
+    files.volume.device().left = Some(0);
+    let placed = files.place_in(aside, ROOT, b"a", 2);
+    assert_eq!(placed, Err(Error::Device));
+    files.volume.device().left = None;
+    assert_eq!(files.open(aside), Err(Error::NotFound));
+    files.finish().unwrap();
+    assert!(files.aside.is_empty());
+    check_whole(&mut files);
+}
+
+#[test]
+fn a_file_aside_empty_on_the_disk_is_written_there() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    let aside = files.make_aside(1).unwrap();
+    files.moved_to_disk(aside).unwrap();
+    files.write(aside, 0, &[1], 1).unwrap();
+    assert!(files.drafts.content(aside).is_none());
+    files.write(aside, 1, &[2], 1).unwrap();
+    let before = files.volume.device().operations;
+    files.write(aside, 0, &[], 1).unwrap();
+    assert_eq!(files.volume.device().operations, before);
+    assert_eq!(all(&mut files, aside), [1, 2]);
+}
+
+#[test]
+fn the_end_of_a_file_aside_is_not_taken_without_room_for_it() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let aside = aside(&mut files, &[1; 9]);
+    files.moved_to_disk(aside).unwrap();
+    while files.allocate(0, 1).is_ok() {}
+    files.volume.commit().unwrap();
+    assert_eq!(files.write(aside, 9, &[2], 1), Err(Error::Full));
+    files.moved_to_disk(aside).unwrap();
+    assert_eq!(all(&mut files, aside), [1; 9]);
+}
+
+/// Changes one of `files` at random, and `bytes` as it should.
+fn change(
+    files: &mut Files<&mut Disk>,
+    owner: Owner,
+    bytes: &mut Vec<u8>,
+    next: &mut impl FnMut(usize) -> usize,
+) -> Result<(), Error> {
+    let size = bytes.len();
+    let byte = u8::try_from(next(256)).unwrap();
+    let len = [1, 9, BLOCK, 9000, MAX_DRAFT, 100_000][next(6)];
+    match next(10) {
+        0 => {
+            bytes.truncate(size.saturating_sub(next(70_000)));
+            files.resize(owner, bytes.len() as u64, 1)
+        }
+        1 => {
+            bytes.resize(size + next(70_000), 0);
+            files.resize(owner, bytes.len() as u64, 1)
+        }
+        2 => {
+            *bytes = vec![byte; len];
+            files.replace(owner, bytes, 1)
+        }
+        kind => {
+            let at = match kind {
+                3 => next(size + 1),
+                4 => size + next(9000),
+                _ => size,
+            };
+            bytes.resize(size.max(at + len), 0);
+            bytes[at..at + len].fill(byte);
+            files.write(owner, at as u64, &vec![byte; len], 1)
+        }
+    }
+}
+
+#[test]
+fn files_aside_changed_at_random_hold_what_they_should_also_when_the_disk_fails() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |most: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % most as u64).unwrap()
+    };
+    for round in 0..40 {
+        let mut disk = Disk::default();
+        let mut files = fresh(&mut disk, MIN_BLOCKS);
+        let mut model: Vec<_> = (0..5)
+            .map(|_| (files.make_aside(1).unwrap(), Vec::new()))
+            .collect();
+        for step in 0..60 {
+            let (owner, mut bytes) = model.swap_remove(next(5));
+            let fails = round % 2 == 1 && next(4) == 0;
+            files.volume.device().left = fails.then(|| next(40));
+            let done = change(&mut files, owner, &mut bytes, &mut next);
+            files.volume.device().left = None;
+            if done.is_err() {
+                bytes = all(&mut files, owner);
+            }
+            if next(8) == 0 {
+                files.moved_to_disk(owner).unwrap();
+            }
+            model.push((owner, bytes));
+            for (owner, bytes) in &model {
+                assert!(all(&mut files, *owner) == *bytes, "{round} {step} {done:?}");
+            }
+        }
+        for (owner, bytes) in &model {
+            files.moved_to_disk(*owner).unwrap();
+            assert!(all(&mut files, *owner) == *bytes, "{round}");
+        }
+        files.finish().unwrap();
+        check_whole(&mut files);
+    }
 }

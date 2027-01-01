@@ -337,7 +337,7 @@ fn place(files: &mut Files<&mut Disk>, path: &str, data: &[u8]) -> std::result::
         .write(aside, 0, data, 3)
         .and_then(|()| files.write(aside, data.len() as u64, data, 3))
         .and_then(|()| match data.len() % 2 {
-            1 => files.resize(aside, MAX_DRAFT as u64 + 1, 3),
+            1 => lengthen(files, aside, data),
             _ => Ok(()),
         })
         .and_then(|()| files.resize(aside, data.len() as u64, 3))
@@ -352,8 +352,22 @@ fn place(files: &mut Files<&mut Disk>, path: &str, data: &[u8]) -> std::result::
     }
     if let Ok(left) = files.make_aside(3) {
         drop(files.write(left, 0, &[1], 3));
+        if data.len() % 4 == 3 {
+            drop(lengthen(files, left, data));
+        }
     }
     placed
+}
+
+/// Has the file `aside` be on the disk but for `data` at its end.
+fn lengthen(
+    files: &mut Files<&mut Disk>,
+    aside: Owner,
+    data: &[u8],
+) -> std::result::Result<(), Error> {
+    let end = MAX_DRAFT as u64 + 1;
+    files.resize(aside, end, 3)?;
+    files.write(aside, end, data, 3)
 }
 
 /// Writes in the file with a key, which is made the first time. Its model holds
