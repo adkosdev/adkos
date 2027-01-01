@@ -211,15 +211,30 @@ impl wire::arbitrary::Arbitrary<'_> for TimeResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for LogRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for LogResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            log: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true, true, true]) {
             1 => Self::Variables(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Directory(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Stream(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             4 => Self::Lent(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             5 => Self::Settings(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             6 => Self::Time(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            7 => Self::Log(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Arguments(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

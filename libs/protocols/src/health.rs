@@ -92,8 +92,8 @@ impl wire::Wire<'_> for State {
 }
 
 /// `detail` says why, naming no person and no file. It is the program's
-/// own word: the supervisor writes it to the log of the machine escaped,
-/// under the name of the program and only so often, and sends it nowhere.
+/// own word: the supervisor writes it to the log (`log_reader`) under the name
+/// of the program and only so often, and sends it nowhere.
 pub const CHECK: u32 = 1;
 
 /// The request of [`CHECK`].
