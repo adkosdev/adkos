@@ -50,6 +50,10 @@ type Check = fn(&Path) -> Result;
 const SCENARIOS: &[(&str, Check)] = &[
     ("answers_what_a_day_asks", answers_what_a_day_asks),
     (
+        "asks_for_the_password_with_little_memory",
+        crate::little_memory::asks_for_the_password_with_little_memory,
+    ),
+    (
         "boots_after_an_interrupted_variable_write",
         boots_after_an_interrupted_variable_write,
     ),
@@ -357,6 +361,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         restarts_once_the_kernel_fails,
     ),
     (
+        "rests_in_little_memory",
+        crate::little_memory::rests_in_little_memory,
+    ),
+    (
         "rotates_and_revokes_signing_keys",
         rotates_and_revokes_signing_keys,
     ),
@@ -585,7 +593,7 @@ pub fn note_profile(profile: Profile) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = profile;
 }
 
-fn profile() -> Profile {
+pub fn profile() -> Profile {
     *PROFILE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3339,10 +3347,10 @@ const FILES_FOUND_NOTHING: &str = "files found no file system";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is [`LEAST_MEMORY_HEADROOM_MIB`]
-/// above what was measured (147, 138 and 180 MiB). `users` keeps up to
-/// three quarters of the memory the services share, and stretching a disk
-/// password takes 64 MiB of it.
-const LEAST_MEMORY_MIB: [u32; 3] = [151, 142, 184];
+/// above what was measured (142, 133 and 175 MiB). Stretching a disk
+/// password takes 64 MiB, which `users` gets where it is at most four fifths of
+/// the memory the services share.
+const LEAST_MEMORY_MIB: [u32; 3] = [146, 137, 179];
 /// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
 const LEAST_MEMORY_HEADROOM_MIB: u32 = 4;
 /// How much of that headroom must be left everywhere but in the merge
@@ -3350,14 +3358,18 @@ const LEAST_MEMORY_HEADROOM_MIB: u32 = 4;
 /// grows with the programs, so the change that uses the headroom up fails
 /// on its own, before the queue fails at random for the others.
 const LEAST_MEMORY_SPARE_MIB: u32 = 2;
-/// Sizes around the one, about 98 MiB, where the shares of a KASAN build,
+/// Sizes around the one, about 90 MiB, where the shares of a KASAN build,
 /// whose shadow takes about 11.5 MiB, begin to be enough to start every
 /// service, though not to open the disk.
-const KASAN_STARTS_MIB: [u32; 2] = [97, 100];
+const KASAN_STARTS_MIB: [u32; 2] = [89, 92];
 
 /// The least memory on which `profile` opens the disk and answers.
 const fn least_memory_mib(profile: Profile) -> u32 {
-    let [debug, release, kasan] = LEAST_MEMORY_MIB;
+    of_build(LEAST_MEMORY_MIB, profile)
+}
+
+/// The value for `profile` of a list for the debug, release and KASAN builds.
+pub const fn of_build([debug, release, kasan]: [u32; 3], profile: Profile) -> u32 {
     match profile {
         Profile::Debug => debug,
         Profile::Release => release,
@@ -3428,8 +3440,7 @@ fn opens_the_disk_with(esp: &Path, mib: u32) -> Result {
         return Err(format!("with {mib} MiB the shell does not list what the disk holds").into());
     }
     session.settle()?;
-    session.reject("panic")?;
-    session.reject("exception")
+    no_panic_or_exception(&session)
 }
 
 /// Below the least memory its build needs, every boot fails cleanly or
@@ -3444,7 +3455,7 @@ fn lacks_memory_cleanly_below_the_least(esp: &Path) -> Result {
 }
 
 /// The lines that end a low-memory boot's wait for the disk's prompt.
-const LOW_MEMORY_OUTCOMES: &[&str] = &[
+pub const LOW_MEMORY_OUTCOMES: &[&str] = &[
     LOCKED_PROMPT,
     LOADER_STOPPED,
     KERNEL_STOPPED_FOR_MEMORY,
@@ -3553,14 +3564,14 @@ fn goes_on(line: &str, driver_ended: bool) -> bool {
     !(without_disk || without_memory)
 }
 
-fn no_panic_or_exception(session: &Session) -> Result {
+pub fn no_panic_or_exception(session: &Session) -> Result {
     session.reject("panic")?;
     session.reject("exception")
 }
 
 /// How the shell answered the right password on a machine low on memory.
 #[derive(Debug, PartialEq, Eq)]
-enum Answer {
+pub enum Answer {
     /// The disk is mounted and the shell ready.
     Opened,
     /// `users` had no memory for it, and the shell said so and asked again.
@@ -3571,7 +3582,7 @@ enum Answer {
 
 /// Types [`DISK_PASSWORD`] at the locked disk's prompt and reads how the
 /// shell answered; any answer but those of [`Answer`] fails.
-fn opens_with_the_password(session: &mut Session) -> Result<Answer> {
+pub fn opens_with_the_password(session: &mut Session) -> Result<Answer> {
     session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
     let shell_error = format!("{SHELL_SAYS}error: ");
     let answer = first_of(
@@ -6809,8 +6820,8 @@ fn reports_an_nmi_in_an_entry(esp: &Path) -> Result {
 /// stack on each run.
 ///
 /// Under KASAN the loader slides the physical window in 1 GiB steps through
-/// about 15 TiB (16 TiB less QEMU's 1 TiB of physical addresses), so two
-/// honest boots share it once in about 15 000 runs. A repeat sends a third
+/// almost 16 TiB (less the 4 GiB of the window), so two honest boots
+/// share it once in about 16 000 runs. A repeat sends a third
 /// boot, and the test fails only on an address all of them shared: once in
 /// about 2^28 runs.
 fn moves_programs_on_every_boot(esp: &Path) -> Result {
@@ -7358,9 +7369,9 @@ mod tests {
                     .all(|&mib| may_fall_short(profile, mib))
             );
         }
-        assert_eq!(below_the_least(Profile::Kasan), [179, 97, 100]);
-        assert_eq!(below_the_least(Profile::Release), [137]);
-        assert_eq!(below_the_least(Profile::Debug), [146]);
+        assert_eq!(below_the_least(Profile::Kasan), [174, 89, 92]);
+        assert_eq!(below_the_least(Profile::Release), [132]);
+        assert_eq!(below_the_least(Profile::Debug), [141]);
     }
 
     #[test]
