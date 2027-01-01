@@ -160,11 +160,11 @@ impl Scan {
         write: &impl Fn(u16, u16, u32),
     ) {
         let bus = (source >> 8) as u8;
+        let listed_root = self.roots.is_some_and(|roots| roots.contains(bus));
         let root_port = self
             .root_ports
             .iter_mut()
-            .find(|(port, _)| port.sources().contains(&source))
-            .filter(|_| self.roots.is_none_or(|roots| !roots.contains(bus)));
+            .find(|(port, _)| !listed_root && port.sources().contains(&source));
         let on_root_bus = root_port.is_none();
         let mut own = Budget(MAX_WALKED);
         let budget = root_port.map_or(&mut own, |(_, budget)| budget);
