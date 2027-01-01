@@ -58,8 +58,9 @@ const UNSAFE: Budget = Budget {
 pub(crate) const FILE_LINES: usize = 1_500;
 
 /// Code lines a pull request may grow a file to. The rest up to [`FILE_LINES`] is
-/// for two that grow the same file at once: each passes alone, and the merge
-/// queue, which checks only that limit, would refuse the second.
+/// for others that grow the same file at once: each passes alone, and the merge
+/// queue, which checks only that limit, refuses the one that goes past it. Two
+/// that each add many lines still can.
 const FILE_ROOM: usize = 1_480;
 
 /// Fails on a file past its line limit, then prints the kernel's and the
@@ -214,7 +215,7 @@ fn crowded(before: &BTreeMap<String, usize>, now: &BTreeMap<String, usize>) -> V
         .filter(|(file, lines)| before.get(*file).is_none_or(|before| before < lines))
         .map(|(file, lines)| {
             format!(
-                "{file}: grew to {lines} code lines, and a change may grow a file to {FILE_ROOM}, so that two at once stay within {FILE_LINES}; split it into modules with their own tests"
+                "{file}: grew to {lines} code lines, and a change may grow a file to {FILE_ROOM}, to leave room under {FILE_LINES} for others at once; split it into modules with their own tests"
             )
         })
         .collect()
