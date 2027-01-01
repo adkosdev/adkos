@@ -376,12 +376,12 @@ fn check_options(command: Option<&str>, options: &[String]) -> Result {
 }
 
 /// Refuses to work on the workspace this was built in when Cargo runs it from
-/// `running`, another: two that share a target directory run the same file.
+/// `running`, another: two that share a target directory take each other's builds.
 fn check_workspace(running: Option<&OsStr>) -> Result {
     let built = env!("CARGO_MANIFEST_DIR");
     match running {
         Some(running) if running != built => Err(format!(
-            "built in {built}, run in {}: touch xtask/src/main.rs to build it here",
+            "built in {built}, run in {}: give each worktree its own CARGO_TARGET_DIR",
             running.display()
         )
         .into()),
@@ -1497,8 +1497,8 @@ mod tests {
 
     #[test]
     fn runs_only_on_the_workspace_it_was_built_in() {
-        let here = OsStr::new(env!("CARGO_MANIFEST_DIR"));
-        assert!(check_workspace(Some(here)).is_ok());
+        let running = std::env::var_os("CARGO_MANIFEST_DIR");
+        assert!(check_workspace(running.as_deref()).is_ok());
         assert!(check_workspace(None).is_ok());
         assert!(check_workspace(Some(OsStr::new("elsewhere/xtask"))).is_err());
     }

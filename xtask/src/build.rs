@@ -569,20 +569,24 @@ fn stored_profile() -> Option<PathBuf> {
 
 /// The flag with which `rustc` optimises with the profile in `file`, none
 /// without one; fails if an empty crate shows that `rustc` cannot read it,
-/// which it only warns of. What `rustc` leaves when it fails stays among what is
-/// built.
+/// which it only warns of. It writes in a directory of its own, since it leaves files
+/// behind when it fails.
 fn profile_use(file: Option<&Path>) -> Result<Option<String>> {
     let Some(file) = file else {
         return Ok(None);
     };
     let flag = format!("-Cprofile-use={}", file.display());
+    let built = target_directory().join(format!("profile-{}", std::process::id()));
+    fs::create_dir_all(&built)?;
     let tried = Command::new("rustc")
         .current_dir(workspace())
         .args(["-O", "--crate-type=lib", "--emit=obj", &flag, "-"])
         .arg("--out-dir")
-        .arg(target_directory().join("profile"))
+        .arg(&built)
         .stdin(Stdio::null())
-        .output()?;
+        .output();
+    fs::remove_dir_all(&built)?;
+    let tried = tried?;
     if !tried.status.success() || !tried.stderr.is_empty() {
         let said = String::from_utf8_lossy(&tried.stderr);
         return Err(format!("rustc cannot use the profile {}:\n{said}", file.display()).into());
