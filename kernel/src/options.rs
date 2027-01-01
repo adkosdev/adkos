@@ -16,8 +16,8 @@ const SELFTEST_OPTION: &str = "selftest";
 /// network card, in an image built for the boot scenarios
 /// ([`serves_echo`]); they set it to test the network.
 const ECHO_OPTION: &str = "echo";
-/// The boot option that leaves the other CPUs stopped while [`testing`], to measure what one CPU does
-/// alone.
+/// The boot option that leaves the other CPUs stopped while [`testing`], to measure what one CPU
+/// does alone.
 const ONE_CPU_OPTION: &str = "one-cpu";
 
 /// What a boot starts besides the drivers, chosen by its boot options.
@@ -82,7 +82,7 @@ pub(crate) fn serves_echo(scenarios: bool, net: bool, command_line: &str) -> boo
 /// `scenarios` feature, which boot scenarios drive. Only then is the serial
 /// port a full console, showing what programs write and taking keys, can
 /// the shell run the test programs of the boot archive, and are the test
-/// options (`stress`, `fault=`) taken; `echo` only in the scenarios build
+/// options (`stress`, `one-cpu`, `fault=`) taken; `echo` only in the scenarios build
 /// ([`serves_echo`]). Otherwise the
 /// serial port shows the kernel's own messages alone, so no secret, account
 /// or file a program shows leaves the machine through it, and no one types
