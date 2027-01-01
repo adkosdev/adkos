@@ -467,7 +467,7 @@ fn the_words_of_a_key_typed_as_a_command_are_neither_run_nor_kept() {
         format!("run hello with ~/a text={}", words(".")),
         format!("unlock user ana recovery {}", words(" ")),
         ["abstract"; 6].join(" "),
-        format!("set notes.txt text=\"{}\"", ["abstract"; 12].join(" ")),
+        format!("set notes.txt text=\"{}\"", ["abstract"; 20].join(" ")),
         ["1. Abst 2. ZOO"; 3].join("\t").replace('\t', " "),
     ] {
         let desk = desk(&[&line, "\x1b[A"]);
@@ -483,7 +483,7 @@ fn the_words_of_a_key_typed_as_a_command_are_neither_run_nor_kept() {
     }
     for line in [
         "ls | where name like *.conf* | sort name | pick name",
-        "ls | where name like *.conf | sort size desc | first 3 | pick name size kind",
+        "ls | where name like *note* | where kind = file | where size > 3 | sort size desc | first 3",
     ] {
         let desk = desk(&[line]);
         desk.typed();

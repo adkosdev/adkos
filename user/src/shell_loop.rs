@@ -129,11 +129,11 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
     }
 }
 
-/// Words in a row of the list of the recovery keys that no command is likely
-/// to have.
-const KEY_ROW: usize = 12;
-/// The same in a line that the shell does not take, which loses nothing when
-/// it is refused for them.
+/// Words in a row of the list of the recovery keys, which have 24, for which a
+/// line that the shell takes is refused: one with three filters may have 13,
+/// as `where`, `name`, `like` and `sort` are in the list.
+const KEY_ROW: usize = 20;
+/// The same for a line that the shell does not take, and so never runs.
 const STRAY_ROW: usize = 6;
 
 /// Whether `line` may hold the words of a recovery key or of the device
