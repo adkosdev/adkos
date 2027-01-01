@@ -231,6 +231,14 @@ fn fresh(top: u64) -> u64 {
     top
 }
 
+/// The boot CPU's idle loop once the boot is done, from which on idle CPUs rest.
+pub fn run() -> ! {
+    rest::allow();
+    loop {
+        yield_now();
+    }
+}
+
 pub fn yield_now() {
     let interrupts = Arch::disable_interrupts();
     if idle() {

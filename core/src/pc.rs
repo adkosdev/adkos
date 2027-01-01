@@ -894,10 +894,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     if hardware.is_none() {
         Arch::halt()
     }
-    scheduler::rest::allow();
-    loop {
-        scheduler::yield_now();
-    }
+    scheduler::run()
 }
 
 #[panic_handler]
