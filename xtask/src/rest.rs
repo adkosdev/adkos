@@ -5,10 +5,9 @@ use std::thread;
 use std::time::Duration;
 
 use crate::Result;
+use crate::little_memory::{Answer, opens_with_the_password};
 use crate::qemu::{Machine, Session};
-use crate::scenarios::{
-    Answer, LOCKED_PROMPT, SHELL_SAYS, no_panic_or_exception, opens_with_the_password,
-};
+use crate::scenarios::{LOCKED_PROMPT, SHELL_SAYS, no_panic_or_exception};
 
 /// How many times a second the CPUs of an idle machine may wake, all together.
 const MOST_WAKES: u64 = 10;
