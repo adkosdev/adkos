@@ -1,0 +1,120 @@
+/// Where a program tells the numbers of its work: how many requests, how long each
+/// took, how much waits. The log service of the base serves it, and keeps what it
+/// takes on this machine alone. A program gets it from `program`. `docs/log.md` says
+/// what does not belong here.
+///
+/// The program keeps the numbers itself and tells them only when it is asked, so
+/// counting costs it an addition and no message.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol metrics = 65 @since(0) {
+    const MAX_METRIC = 128;
+    const MAX_ABOUT = 256;
+    const MAX_NAME = 48;
+    const MAX_LABEL = 128;
+    const MAX_LABELS = 12;
+    const MAX_READINGS = 64;
+    const MAX_BUCKETS = 258;
+
+    /// What one unit of a value is. Every value is a whole number.
+    enum Unit : u8 {
+        /// Things, such as requests.
+        things = 0,
+        bytes = 1,
+        nanoseconds = 2,
+        /// A part of a whole, where 1,000,000 is all of it.
+        millionths = 3,
+        microjoules = 4,
+        microwatts = 5,
+        /// Above the absolute zero.
+        millikelvin = 6,
+        hertz = 7,
+    }
+
+    enum Kind : u8 {
+        /// How many or how much since the program started, which only goes up.
+        total = 0,
+        /// What there is now, which goes up and down.
+        level = 1,
+        /// How many of each size since the program started.
+        spread = 2,
+    }
+
+    /// Tells apart two of one name, such as the requests that went well from those that
+    /// did not.
+    struct Label {
+        name: string<MAX_NAME> @name;
+        value: string<MAX_LABEL> @text;
+    }
+
+    struct Metric {
+        /// Words of `a` to `z`, `0` to `9` and `_`, with a dot between each two, such as
+        /// `http.requests`. Those that start with `adkos.` are of the base.
+        name: string<MAX_METRIC> @name;
+        kind: Kind;
+        unit: Unit;
+        /// What it counts, for a person.
+        about: string<MAX_ABOUT> @text;
+        /// In the order of the bytes of their names, each once.
+        labels: vec<Label, MAX_LABELS>;
+    }
+
+    union Value {
+        @1 total: u64;
+        @2 level: i64;
+    }
+
+    struct Reading {
+        /// What `declare` answered.
+        id: u32;
+        value: Value;
+    }
+
+    /// How many fell in one step. Four steps double the size, as in the exponential
+    /// histograms of OpenTelemetry at scale 2 and in those of Prometheus at schema 2.
+    struct Bucket {
+        /// 0 is for zeros. Any other `step` is for those over 2^((step - 2) / 4) and up to
+        /// 2^((step - 1) / 4), so 1 falls in step 1, 2 in step 5 and the highest `u64` in
+        /// step 257, the last.
+        step: u16;
+        /// Not 0.
+        count: u64;
+    }
+
+    struct Spread {
+        /// All of them added up, or the highest `u64` if it is more.
+        sum: u64;
+        /// The highest one, which falls in the last of `buckets`, or 0 if there is none.
+        highest: u64;
+        /// From the lowest step up, each once.
+        buckets: vec<Bucket, MAX_BUCKETS>;
+    }
+
+    enum Failure : u32 {
+        /// It breaks what is said here, such as an `id` that is not there, a value that
+        /// is not of its kind, a total or a count of a step lower than before, steps out
+        /// of order, counts that add up to more than a `u64`, a name of the base from
+        /// another, or a name and labels declared before as something else. Nothing of
+        /// that message is kept.
+        refused = 1,
+        /// The share of the capsule has no room for more.
+        full = 2,
+    }
+
+    /// Says what a number is before it is told, once on each channel. The same again
+    /// answers the same `id`.
+    @1 declare(metric: Metric) -> (id: u32) ! Failure;
+    /// Somebody looks, or it is time to keep them: the program answers with all that
+    /// changed since it last told them on this channel, in one or more of `tell` and
+    /// `tell_spread`, or in an empty `tell` if none did. It is sent again only after the
+    /// last of them, also if that one was refused.
+    @2 event asked();
+    /// `more` is that others follow. The program reads the numbers of one answer as near
+    /// together as it can. It may also give one answer that nobody asked for as it ends,
+    /// as nobody else has its last numbers. Of any other that was not asked for nothing
+    /// is kept, and it is `refused`.
+    @3 tell(readings: vec<Reading, MAX_READINGS>, more: bool) -> () ! Failure;
+    @4 tell_spread(id: u32, spread: Spread, more: bool) -> () ! Failure;
+
+    lane { tell, tell_spread }
+}

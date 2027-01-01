@@ -124,4 +124,7 @@ protocol program = 45 @since(0) {
     /// Where it tells of its work. What it wrote to a log before it closed the
     /// channel stays there. It may be asked again, as when that channel closed.
     @10 log() -> (log: handle<log>) ! Failure;
+    /// Where it tells the numbers of its work. It may be asked again, as when that
+    /// channel closed, and then it declares them again.
+    @11 metrics() -> (metrics: handle<metrics>) ! Failure;
 }
