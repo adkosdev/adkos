@@ -130,10 +130,11 @@ commands:
   chaos      boot machines drawn from a seed (default: the clock), 8 unless
              `--boots` says how many: CPUs, threads per core, memory, CPU
              model and whether a reset, a power cut, a second cut while the
-             disk recovers, a stop, a slow disk, rotten bits or a failing
-             sector on the disk, the network cable out, or the TPM lost
-             while the disk is made interrupt a first boot, or the machine
-             has less memory than the system is built for;
+             disk recovers, a stop, a slow disk, a disk taken out, one that
+             fills up, rotten bits or a failing sector or flush on it, the
+             network cable out, the TPM lost or answering errors while the
+             disk is made, or drawn power cuts interrupt a first boot, or
+             the machine has less memory than the system is built for;
              ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
              its machine again; `--kept` boots instead every seed kept in
