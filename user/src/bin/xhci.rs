@@ -147,7 +147,7 @@ const HUB_CONNECTED: u16 = 1;
 const HUB_ENABLED: u16 = 1 << 1;
 const HUB_RESETTING: u16 = 1 << 4;
 /// The bytes of a configuration asked for at once, as many as Windows asks
-/// for: some devices answer no other length.
+/// for: some devices fail other lengths.
 const DESCRIPTORS: u16 = 255;
 /// The conditions a stick may report once each before its first command
 /// runs: the unit attentions of a reset and of a new medium, and one more.
@@ -961,7 +961,7 @@ impl Controller {
         if place.speed == FULL_SPEED {
             self.learn_packet_size(device).at("packet size")?;
         }
-        let identity = self.identity(device).at("descriptors")?;
+        let identity = self.identity(device).at("identity")?;
         let configuration = self.configuration(device).at("configuration")?;
         Ok(Some(Identified {
             device,

@@ -549,7 +549,7 @@ every keyboard without knowing where they come from. The driver:
   free its slot or stop a command it does not answer, nor 10 seconds after
   the ports got power (`adkos_hid::xhci::identify`, tested on the host);
 - reads the configuration descriptor, asking for 255 bytes as Windows does,
-  since some devices answer no other length, and looks for a HID boot keyboard
+  since some devices fail other lengths, and looks for a HID boot keyboard
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
   sets the configuration, the boot protocol and idle rate 0, and configures
   that endpoint;
@@ -581,7 +581,8 @@ interfaces (each one's first alternate setting, as many as fit the line), the po
 `5.2`; then what it made of it, `xhci hub`, `xhci keyboard`, `xhci storage`
 or `xhci unused port=<port>`; and for a device it could not set up, `xhci
 port=<port> skipped at <stage>: <error> code=<completion code>`, the stage
-being `reset`, `address`, `packet size`, `descriptors`, `configuration`, `hub`, `keyboard`,
+being `reset`, `address`, `packet size`, `identity` (its device
+descriptor), `configuration`, `hub`, `keyboard`,
 `storage` or, for a hub's port, `hub port`, and the code that of the last
 transfer or command the controller failed for that device (0 for none). Each
 attempt after which the device could be tried again is logged the same way,
