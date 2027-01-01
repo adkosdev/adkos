@@ -69,6 +69,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "device_phrase"
+path = "fuzz_targets/device_phrase.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "devicetree_blob"
 path = "fuzz_targets/devicetree_blob.rs"
 test = false
@@ -176,6 +183,13 @@ bench = false
 [[bin]]
 name = "ring_ops"
 path = "fuzz_targets/ring_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sealed_phrase"
+path = "fuzz_targets/sealed_phrase.rs"
 test = false
 doc = false
 bench = false

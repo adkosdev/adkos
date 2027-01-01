@@ -7,6 +7,7 @@ use adkos_vault::account::Store;
 use adkos_vault::attempts::delay;
 use adkos_vault::home::memory;
 use adkos_vault::keyring::MAX_UNLOCKED;
+use adkos_vault::phrase::{self, Kind};
 use adkos_wire::Text;
 
 use super::*;
@@ -513,6 +514,31 @@ fn a_recovery_code_gives_the_account_back_until_it_is_renewed() {
     assert_eq!(office.get("ana", "note").as_deref(), Ok(&b"kept"[..]));
     let again = office.ask_with(&unlock("ana", NEW), &[4; 32]);
     assert!(session(again).is_ok());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn words_recover_an_account_again_when_typed_in_another_way() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", PASSWORD);
+    let own = Owner {
+        name: "ana",
+        password: PASSWORD,
+        machine: &MACHINE,
+    };
+    let key = office.desk.check(own, Record::Key).ok().unwrap();
+    let words = phrase::write(&[5; 32], Kind::User).expose().clone();
+    let files = &office.desk.files;
+    records::set_recovery_words(files, "ana", &[5; 32], key.expose(), &[9; 32], CHEAP).unwrap();
+    let short: Vec<_> = words
+        .split(' ')
+        .map(|word| word.get(..4).unwrap_or(word))
+        .collect();
+    for typed in [short.join(" "), words.to_uppercase(), words] {
+        let recovered = office.ask(&recover("ana", &typed, NEW));
+        assert!(session(recovered).is_ok());
+    }
 }
 
 #[test]

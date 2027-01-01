@@ -365,6 +365,21 @@ impl Device for Tpm {
     }
 }
 
+/// A TPM that may not have opened: each command then answers why.
+impl<D: Device> Device for Result<D, Failure> {
+    fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
+        self.as_mut()
+            .map_err(|failure| *failure)?
+            .call_within(command, patience)
+    }
+
+    fn flush(&mut self, handle: u32) {
+        if let Ok(device) = self {
+            device.flush(handle);
+        }
+    }
+}
+
 /// A TPM that only reads: it sends only the commands
 /// `adkos_tpm::probe::reads_only` allows and, last, the one that announces a
 /// restart, so its holder cannot change the TPM, as test mode requires.

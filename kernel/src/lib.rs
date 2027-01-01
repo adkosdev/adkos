@@ -50,6 +50,8 @@ use lock::Locks;
 pub use lock_times::{LockCycles, LockTimes};
 pub use log::logged;
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary, wipe_stack};
+pub use options::{Mode, mode, one_cpu, selftest};
+use options::{checks_under_load, serves_echo, testing};
 use stage::{Stage, log_since_loader};
 use terminal::KEYBOARD_LINE;
 pub use zones::{FreeFrames, Plan, Use, ZONE_MAPS, Zones};
@@ -66,7 +68,7 @@ const HEAP_CHECK_ITEMS: u64 = if cfg!(miri) { 4_096 } else { 65_536 };
 const IMPOSSIBLE_ALLOCATION: usize = 1 << 43;
 const THREADS: usize = 16;
 const THREAD_CHECK_SECONDS: u64 = 10;
-/// How long a boot with [`STRESS_OPTION`] or in test mode sleeps, which the
+/// How long a boot with the `stress` option or in test mode sleeps, which the
 /// boot scenarios time against the host's clock.
 const SLEEP_MS: u64 = 1000;
 
@@ -166,6 +168,10 @@ pub trait Platform: Write + pci::Config {
     /// and the screen always show it.
     fn keep_log(&mut self, keep: bool);
     fn inject(&mut self, fault: Fault) -> !;
+    /// Refuses the allocation of this number from now on, from 1, once: a page
+    /// or a page table of a program, or the stack of its thread. Only a build
+    /// for the boot scenarios does.
+    fn refuse_frame(&mut self, _number: u64) {}
     fn ticks(&self) -> u64;
     /// Milliseconds of the kernel's clock.
     fn milliseconds(&self) -> u64;
@@ -443,23 +449,6 @@ fn log_origin(platform: &mut impl Platform, boot: &Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: secure-boot {secure_boot}")
 }
 
-/// What a boot starts besides the drivers, chosen by its boot options.
-/// Its value is the shell's argument, which tells the shell what to wait for
-/// before it is ready.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// `files` and `users`, which open the disk and the accounts.
-    Normal = 0,
-    /// `selftest`, which shows every check; no disk is driven.
-    SelfTest = 1,
-    /// `install`, on an install image: no volume is opened and no account
-    /// exists ([installer](../../docs/installer.md)).
-    Install = 2,
-    /// A disk installed in a mode this kernel does not know: no volume is
-    /// opened and no account exists.
-    Closed = 3,
-}
-
 /// Warns that a boot in test mode, of a disk installed in an unknown mode,
 /// or with DMA without an IOMMU is not a normal one. A disk installed in
 /// `no-iommu` mode and an install image get DMA without an IOMMU, on a
@@ -484,32 +473,6 @@ fn apply_mode(platform: &mut impl Platform, mode: Mode, install_mode: Option<u32
         platform.allow_dma_without_iommu();
     }
     Ok(())
-}
-
-/// The self-test when the boot options in `command_line` ask for it, else
-/// install mode when the loader booted an install image, else a closed boot
-/// when the disk's `install_mode` is unknown, else a normal boot.
-#[must_use]
-pub fn mode(command_line: &str, install_image: bool, install_mode: Option<u32>) -> Mode {
-    if has_option(command_line, SELFTEST_OPTION) {
-        Mode::SelfTest
-    } else if install_image {
-        Mode::Install
-    } else if install_mode.is_none() {
-        Mode::Closed
-    } else {
-        Mode::Normal
-    }
-}
-
-/// Whether the boot options in `command_line` ask for the self-test.
-#[must_use]
-pub fn selftest(command_line: &str) -> bool {
-    has_option(command_line, SELFTEST_OPTION)
-}
-
-fn has_option(command_line: &str, option: &str) -> bool {
-    command_line.split_whitespace().any(|given| given == option)
 }
 
 /// Up to `len` bytes of `log` from `offset`; none past its end.
@@ -706,16 +669,6 @@ const PROCESSES: &[(u32, &str, u64, Expected)] = &[
         Expected::Fault("general-protection", 0, None),
     ),
 ];
-/// The boot option that runs [`stress::check`] while [`testing`]; the boot
-/// scenarios set it.
-const STRESS_OPTION: &str = "stress";
-/// The boot option that runs every check, [`stress::check`] among them, keeps
-/// the boot log and starts `selftest`, which shows the results.
-const SELFTEST_OPTION: &str = "selftest";
-/// The boot option that starts `echo` on TCP and UDP port 7 when there is a
-/// network card, in an image built for the boot scenarios
-/// ([`serves_echo`]); they set it to test the network.
-const ECHO_OPTION: &str = "echo";
 const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
 const SERVICE: process::Quota = process::Quota {
@@ -1053,8 +1006,7 @@ fn start_drivers(
     ]);
     arguments.extend(hardware.iter().map(|entry| (entry.0, driver(entry.0))));
     arguments.push((SELFTEST, selftest_argument(usb.len(), tpm.ok())));
-    let free = platform.free_frames().kib();
-    say!(platform, "adkos: memory free={free} KiB before drivers");
+    options::count_the_memory(platform, boot.command_line);
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     if display.is_some() {
         say!(platform, "adkos: driver display process={DISPLAY}");
@@ -1197,33 +1149,6 @@ fn grant_selftest<L: Locks>(
         system.grant(SELFTEST, text, Rights::WRITE);
     }
     zones
-}
-
-/// Whether `echo` starts: only in an image built for the boot scenarios
-/// (`scenarios`), whose boot archive alone carries it, on a machine with a
-/// network card and with the option. The image that ships opens no network
-/// port, test mode included.
-fn serves_echo(scenarios: bool, net: bool, command_line: &str) -> bool {
-    scenarios && net && has_option(command_line, ECHO_OPTION)
-}
-
-/// Whether this boot is for testing: test mode, or an image built with the
-/// `scenarios` feature, which boot scenarios drive. Only then is the serial
-/// port a full console, showing what programs write and taking keys, can
-/// the shell run the test programs of the boot archive, and are the test
-/// options (`stress`, `fault=`) taken; `echo` only in the scenarios build
-/// ([`serves_echo`]). Otherwise the
-/// serial port shows the kernel's own messages alone, so no secret, account
-/// or file a program shows leaves the machine through it, and no one types
-/// through it.
-fn testing(mode: Mode) -> bool {
-    mode == Mode::SelfTest || cfg!(feature = "scenarios")
-}
-
-/// Whether the kernel sleeps and checks itself under load before the drivers
-/// start.
-fn checks_under_load(mode: Mode, command_line: &str) -> bool {
-    mode == Mode::SelfTest || (testing(mode) && has_option(command_line, STRESS_OPTION))
 }
 
 /// Grants `users` its handles and the shell its channels to `users` and to the
@@ -2595,7 +2520,7 @@ mod tests {
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
-            command_line: SELFTEST_OPTION,
+            command_line: "selftest",
             initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
@@ -2896,7 +2821,7 @@ mod tests {
             tpm: Ok(crb),
             ..HARDWARE
         };
-        boot_with(&mut platform, SELFTEST_OPTION, Some(hardware)).unwrap();
+        boot_with(&mut platform, "selftest", Some(hardware)).unwrap();
         let argument = platform.launched.iter().find(|entry| entry.0 == SELFTEST);
         assert_eq!(
             argument.map(|entry| entry.1 >> SELFTEST_TPM),
@@ -3228,25 +3153,21 @@ mod tests {
     }
 
     #[test]
-    fn only_the_scenarios_build_serves_echo() {
-        assert!(serves_echo(true, true, "selftest echo"));
-        assert!(serves_echo(true, true, "echo"));
-        assert!(!serves_echo(false, true, "selftest echo"));
-        assert!(!serves_echo(true, false, "selftest echo"));
-        assert!(!serves_echo(true, true, "selftest"));
-    }
-
-    #[test]
     #[cfg(not(feature = "scenarios"))]
     fn test_options_need_test_mode() {
         let mut platform = FakePlatform::new();
-        boot(&mut platform, "stress echo fault=null-deref").unwrap();
+        boot(&mut platform, "stress echo one-cpu fault=null-deref").unwrap();
         assert_eq!(platform.injected, None);
         assert!(!platform.console.contains("check stress"));
         assert!(
             platform
                 .console
                 .contains("adkos: fault=null-deref needs test mode\n")
+        );
+        assert!(
+            platform
+                .console
+                .contains("adkos: one-cpu needs test mode\n")
         );
         assert!(platform.launched.iter().all(|entry| entry.0 != ECHO));
     }
@@ -3778,7 +3699,7 @@ mod tests {
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
-            command_line: SELFTEST_OPTION,
+            command_line: "selftest",
             initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
@@ -3847,7 +3768,7 @@ mod tests {
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
-            command_line: SELFTEST_OPTION,
+            command_line: "selftest",
             initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
@@ -3892,7 +3813,7 @@ mod tests {
             .insert(0x8000_0008 | 3 << 11 | 3 << 8, 0x0c03_3001);
         let boot = Boot {
             memory: &MEMORY,
-            command_line: SELFTEST_OPTION,
+            command_line: "selftest",
             initrd: keep(adkos_initrd::archive(&[]).unwrap()),
             program_keys: &[],
             base_slot: 0,
@@ -4327,7 +4248,7 @@ mod tests {
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
-            command_line: SELFTEST_OPTION,
+            command_line: "selftest",
             initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
