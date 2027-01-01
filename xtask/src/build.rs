@@ -569,7 +569,8 @@ fn stored_profile() -> Option<PathBuf> {
 
 /// The flag with which `rustc` optimises with the profile in `file`, none
 /// without one; fails if an empty crate shows that `rustc` cannot read it,
-/// which it only warns of.
+/// which it only warns of. What `rustc` leaves when it fails stays among what is
+/// built.
 fn profile_use(file: Option<&Path>) -> Result<Option<String>> {
     let Some(file) = file else {
         return Ok(None);
@@ -577,7 +578,9 @@ fn profile_use(file: Option<&Path>) -> Result<Option<String>> {
     let flag = format!("-Cprofile-use={}", file.display());
     let tried = Command::new("rustc")
         .current_dir(workspace())
-        .args(["-O", "--crate-type=lib", "--emit=obj=-", &flag, "-"])
+        .args(["-O", "--crate-type=lib", "--emit=obj", &flag, "-"])
+        .arg("--out-dir")
+        .arg(target_directory().join("profile"))
         .stdin(Stdio::null())
         .output()?;
     if !tried.status.success() || !tried.stderr.is_empty() {
