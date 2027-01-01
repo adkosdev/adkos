@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 35;
+pub const VERSION: u64 = 36;
 /// Memory is counted in bytes, always a multiple of this: another size is
 /// `BadAddress` as an argument and `BadCall` in options, and is never
 /// rounded, since a program that grows or frees a block computes where it
