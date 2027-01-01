@@ -6,7 +6,7 @@ Part of [boot](../boot.md). How the kernel lays out memory, starts the other CPU
 
 | Virtual range | Maps | Rights |
 |---|---|---|
-| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely, without the kernel image, when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types, and 4 KiB pages around the image and at the ends of the framebuffer, which is left out; the loader prints how many of 1 GiB | read, write, no execute; the image's code, constants and relocated data read only |
+| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least the first 4 GiB, and nothing past the last memory, so a range that the firmware only reserves, as near 1 TiB on PCs with an AMD CPU, takes no page tables): 1 GiB pages for each gibibyte that RAM fills entirely, without the kernel image, when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types, and 4 KiB pages around the image and at the ends of the framebuffer, which is left out; the loader prints how many of 1 GiB | read, write, no execute; the image's code, constants and relocated data read only |
 | `0xffff_c000_0000_0000` plus a random 2 MiB step inside 16 TiB (KASLR) | Kernel heap, mapped by the kernel as it grows | read, write, no execute |
 | `0xffff_e000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Kernel thread stacks, mapped by the kernel | read, write, no execute |
 | `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
@@ -385,10 +385,10 @@ a code the program does not know reads as `Unknown`, never as a value.
   kernel heap the services' quotas can take, between them by weight, so
   their budgets never add up to more than was free: 8 for the shell, which
   lends from it to the programs it runs, 4 for `files` and for `users`, and 1
-  for every other service. Before that split `users`, or in test mode `selftest`, takes 64 MiB, or three
-  quarters of what there is on a smaller machine, since stretching a disk password takes
-  that much; what is too small for it starts, says so and keeps the disk
-  closed ([the least memory](../limits.md#services-shell-and-reports)). A
+  for every other service. Before that split `users`, or in test mode `selftest`, takes 64 MiB, since
+  stretching a disk password takes that much. A machine where that is over four fifths of
+  what there is splits it all by weight instead: it starts, says that it has no memory to
+  check the password and keeps the disk closed ([the least memory](../limits.md#services-shell-and-reports)). A
   parent grants each program it launches a budget out of its own when it
   calls `spawn` or `load`, and gets it back when the program
   ends, less what the program still has out: its shared memory stays

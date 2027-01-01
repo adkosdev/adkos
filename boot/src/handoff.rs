@@ -1,9 +1,9 @@
 //! Attack: pending COB-4, fuzz the boot handoff and the release index
 
 use adkos_bootinfo::{
-    BootInfo, Buses, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion,
-    PHYSICAL_OFFSET, PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, TPM_RANDOM, covers,
-    kernel_map, overlaps, slide, tpm_random,
+    BootInfo, Buses, Clock, Display, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
+    PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, TPM_RANDOM, covers, kernel_map, overlaps,
+    physical_window, slide, tpm_random,
 };
 use adkos_gpt::installed::Mode;
 
@@ -99,12 +99,7 @@ pub fn prepare(
         say!(firmware, "adkos-boot: framebuffer listed as RAM, not used");
     }
     let display = shown;
-    let top = map
-        .descriptors()
-        .map(|descriptor| end_of(&descriptor))
-        .fold(MINIMUM_PHYSICAL_WINDOW, u64::max)
-        .checked_next_multiple_of(GIB)
-        .ok_or(Status::OUT_OF_RESOURCES)?;
+    let top = physical_window(ram(&map)).ok_or(Status::OUT_OF_RESOURCES)?;
     let room = WINDOW_AREA
         .checked_sub(top)
         .ok_or(Status::OUT_OF_RESOURCES)?;

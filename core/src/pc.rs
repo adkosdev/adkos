@@ -17,9 +17,9 @@ use crate::console::{self, Serial};
 #[cfg(kasan)]
 use crate::kasan;
 use crate::user::{self, System};
-use crate::{entropy, fadt, heap, iommu, log, pci, scheduler, screen, stop, sync};
+use crate::{entropy, fadt, heap, iommu, log, pci, registers, scheduler, screen, stop, sync};
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
-use adkos_bootinfo::{BootInfo, Buses, MemoryRegion};
+use adkos_bootinfo::{BootInfo, Buses, MemoryRegion, physical_window};
 use adkos_kernel::Message;
 use adkos_kernel::clock::tsc::LogLine;
 use adkos_kernel::pci::Config;
@@ -432,6 +432,10 @@ pub(crate) struct Firmware<'a> {
 impl PhysicalMemory for Firmware<'_> {
     fn read(&self, address: u64, len: usize) -> Option<&[u8]> {
         let end = address.checked_add(len as u64)?;
+        let memory = registers::memory(self.memory).map(|(start, end)| start..end);
+        if end > physical_window(memory)? {
+            return None;
+        }
         self.memory
             .iter()
             .any(|region| region.start <= address && end <= region.end())
@@ -439,7 +443,7 @@ impl PhysicalMemory for Firmware<'_> {
                 let pointer = core::ptr::with_exposed_provenance::<u8>(
                     self.physical_offset.saturating_add(address) as usize,
                 );
-                // SAFETY: the range was checked to lie inside a region of the memory map, mapped through the physical window.
+                // SAFETY: the range was checked to lie inside a region of the memory map and below the end of the physical window, which maps all of it.
                 unsafe { core::slice::from_raw_parts(pointer, len) }
             })
     }

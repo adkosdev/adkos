@@ -963,6 +963,18 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
     true
 }
 
+/// The size of the physical window: whole gibibytes up to the end of the last of the `memory`
+/// ranges, and at least [`MINIMUM_PHYSICAL_WINDOW`], or `None` past the address space. The caller
+/// leaves out the space the firmware only reserves: PCs with an AMD CPU list a range just below
+/// 1 TiB that holds no memory, and its page tables would take 4 MiB.
+#[must_use]
+pub fn physical_window(memory: impl Iterator<Item = Range<u64>>) -> Option<u64> {
+    memory
+        .map(|range| range.end)
+        .fold(MINIMUM_PHYSICAL_WINDOW, u64::max)
+        .checked_next_multiple_of(1 << 30)
+}
+
 /// Whether any of `ranges` shares a byte with `wanted`; an empty range inside
 /// the other counts as one that does.
 pub fn overlaps(mut ranges: impl Iterator<Item = Range<u64>>, wanted: &Range<u64>) -> bool {
@@ -1055,6 +1067,16 @@ mod tests {
     extern crate std;
 
     use super::*;
+
+    #[test]
+    fn the_physical_window_ends_with_the_gibibyte_of_the_last_memory() {
+        const GIB: u64 = 1 << 30;
+        let window = |ends: &[u64]| physical_window(ends.iter().map(|&end| 0..end));
+        assert_eq!(window(&[]), Some(4 * GIB));
+        assert_eq!(window(&[GIB, 4 * GIB]), Some(4 * GIB));
+        assert_eq!(window(&[4 * GIB + 1, GIB]), Some(5 * GIB));
+        assert_eq!(window(&[u64::MAX]), None);
+    }
 
     const fn region(start: u64, pages: u64, kind: MemoryKind) -> MemoryRegion {
         MemoryRegion { start, pages, kind }

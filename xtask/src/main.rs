@@ -44,6 +44,7 @@ mod limit_mutants;
 mod limits;
 #[cfg(test)]
 mod listed;
+mod little_memory;
 mod markers;
 mod miri;
 mod mutant_exclusions;
