@@ -18,6 +18,7 @@ use adkos_shell::files::Place;
 use adkos_shell::run::Launch;
 use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, deliver, on_file};
 use adkos_shell::system::Query;
+use adkos_vault::phrase;
 use zeroize::Zeroize;
 
 use crate::account_steps::{self, Unlocked, Users};
@@ -95,7 +96,7 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
             None => return Stopped::Keys,
             Some(Ok(())) => {}
             Some(Err(missed)) => {
-                if shell.refuse(missed).is_err() {
+                if shell.refuse(prompt::refusal(missed)).is_err() {
                     return Stopped::Console;
                 }
                 continue;
@@ -104,7 +105,15 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
         let line = Secret::new(Vec::from(editor.line()));
         let text = core::str::from_utf8(line.expose()).unwrap_or_default();
         let echo = format!("{}", Echo(text));
-        editor.finish(echo.split_whitespace().eq(text.split_whitespace()));
+        let whole = echo.split_whitespace().eq(text.split_whitespace());
+        let words = whole && phrase::is_in(text);
+        editor.finish(whole && !words);
+        if words {
+            if shell.refuse(prompt::WORDS).is_err() {
+                return Stopped::Console;
+            }
+            continue;
+        }
         let run = || {
             shell.log(format_args!("> {echo}"))?;
             protocol::within(patience::LINE, || {

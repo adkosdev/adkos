@@ -121,6 +121,9 @@ pub trait Keys {
     fn change_layout(&mut self);
 }
 
+/// Why a command that may hold the words of a key is refused.
+pub const WORDS: &str = "nothing was done: the line has words that may be of a recovery key, and the log would keep them; they are typed only after unlock user <name> recovery asks for them";
+
 /// Why a line that lost what `missed` tells is refused, which
 /// [`Terminal::refuse`](crate::terminal::Terminal::refuse) says.
 #[must_use]

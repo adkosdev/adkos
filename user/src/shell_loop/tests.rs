@@ -455,13 +455,31 @@ impl Services {
 }
 
 #[test]
-fn the_words_of_a_key_typed_as_a_command_stay_out_of_the_log_and_the_history() {
-    let words = ["absolute"; 24].join(" ");
-    let desk = desk(&[&words, "\x1b[A"]);
+fn the_words_of_a_key_typed_as_a_command_are_neither_run_nor_kept() {
+    let words = |between: &str| ["abstract"; 24].join(between);
+    for line in [
+        words(" "),
+        words("/"),
+        words("."),
+        format!("\"{}\"", words("|")),
+        format!("set notes.txt text=\"{}\"", words(" ")),
+        ["1. Abst 2. ZOO"; 3].join("\t").replace('\t', " "),
+    ] {
+        let desk = desk(&[&line, "\x1b[A"]);
+        let printed = desk.typed();
+        assert!(
+            printed.starts_with("error: nothing was done: the line has words"),
+            "{printed}"
+        );
+        let lines = desk.lines.borrow().concat().to_lowercase();
+        assert!(!lines.contains("abst") && !lines.contains("zoo"), "{lines}");
+        assert!(desk.logged().is_empty(), "{line}");
+        assert!(desk.asked().is_empty(), "{line}");
+    }
+    let hidden = format!("set ~/paper text=\"{}\"", words(" "));
+    let desk = desk(&[&hidden]);
     desk.typed();
-    let lines = desk.lines.borrow().concat();
-    assert!(!lines.contains("absolute absolute"), "{lines}");
-    assert_eq!(desk.logged(), ["> (words hidden)"]);
+    assert_eq!(desk.logged(), ["> set ~/paper"]);
 }
 
 /// A mode in which the shell opens no disk and waits for no checks.

@@ -39,30 +39,6 @@ fn the_echo_of_a_line_hides_what_may_be_a_secret() {
 }
 
 #[test]
-fn the_words_of_a_key_typed_as_a_command_are_not_echoed() {
-    let key = [
-        "zoo absolute Exit",
-        "1. zoo 2. absolute 3. exit",
-        "abso zoo exit,",
-    ];
-    for three in key {
-        let line = |times| alloc::vec![three; times].join(" ");
-        for times in [4, 8] {
-            assert_eq!(Echo(&line(times)).to_string(), "(words hidden)");
-        }
-        assert_eq!(Echo(&line(3)).to_string(), line(3));
-        for sign in ["| count", "> copy", "text=1", "\"", "/notes"] {
-            let line = alloc::format!("{} {sign}", line(4));
-            assert_eq!(Echo(&line).to_string(), line);
-        }
-    }
-    for word in ["ab", "absolutes"] {
-        let line = alloc::vec![word; 24].join(" ");
-        assert_eq!(Echo(&line).to_string(), line);
-    }
-}
-
-#[test]
 fn show_runs_the_filters_and_escapes_the_records() {
     let shown = |records: &str, line: &str| {
         let parsed = crate::grammar::Line::parse(line).unwrap();

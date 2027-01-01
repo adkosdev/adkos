@@ -195,3 +195,23 @@ fn the_words_of_one_kind_are_known_in_the_place_of_the_other() {
         assert_eq!(read(theirs, kind).err(), Some(Misread::Other(other)));
     }
 }
+
+#[test]
+fn a_text_with_six_words_in_a_row_may_hold_a_phrase() {
+    let words = write(&[7; PHRASE], Kind::User);
+    let typed: Vec<_> = words.expose().split(' ').collect();
+    for between in [" ", "/", "|", "=", " 2) "] {
+        assert!(is_in(&typed.join(between)));
+        assert!(is_in(&typed[9..15].join(between)));
+        assert!(!is_in(&typed[9..14].join(between)));
+    }
+    let broken = [&typed[..5], &["the"], &typed[5..10]].concat();
+    assert!(!is_in(&broken.join(" ")));
+    for line in [
+        "",
+        "cp the-old-draft-for-our-board.txt the-new-draft-for-our-board.txt",
+        "ls disk | where size > 3 | sort size desc | pick name size | first 3",
+    ] {
+        assert!(!is_in(line), "{line}");
+    }
+}

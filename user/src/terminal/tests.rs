@@ -128,7 +128,7 @@ fn a_line_that_the_log_refuses_is_not_printed() {
 
 #[test]
 fn the_longest_words_of_a_recovery_key_go_from_the_keys_to_the_message() {
-    let words = ["absolute"; 24].join(" ");
+    let words = ["abstract"; 24].join(" ");
     let mut terminal = typing(format!("{words}\r").as_bytes());
     let mut line = [0; MAX_LINE];
     let typed = terminal.ask(&mut line, false).unwrap();
@@ -138,7 +138,7 @@ fn the_longest_words_of_a_recovery_key_go_from_the_keys_to_the_message() {
     let (len, _) = wire::encode(&recover, level, &mut bytes, &mut []).unwrap();
     let got: account::RecoverRequest<'_> = wire::decode(&bytes[..len], &[], level).unwrap();
     assert_eq!(got.code.0, words);
-    assert!(!terminal.seen().0.contains("absolute"));
+    assert!(!terminal.seen().0.contains("abstract"));
 }
 
 #[test]

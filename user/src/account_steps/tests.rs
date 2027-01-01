@@ -201,7 +201,7 @@ fn new_passwords_that_differ_set_none() {
 
 #[test]
 fn the_longest_words_of_a_recovery_key_are_typed_whole() {
-    let words = ["absolute"; 24].join(" ");
+    let words = ["abstract"; 24].join(" ");
     let users = scripted([session(9)]);
     let person = on_ana(&mut Unlocked::new(&users), Account::Recover, &[&words]);
     assert!(

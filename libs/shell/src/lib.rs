@@ -58,8 +58,7 @@ pub struct Request<'a> {
 /// keep. A line on a user, as `unlock user ana`, shows only what
 /// [`users::write_shown`] does, one that may change the disk only what
 /// [`disk::write_shown`] does, and one that writes a text below `~` only
-/// what [`home::write_shown`] does: any other word may be a secret. One that
-/// looks like the words of a key shows none of them.
+/// what [`home::write_shown`] does: any other word may be a secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Echo<'a>(pub &'a str);
 
@@ -71,26 +70,10 @@ impl fmt::Display for Echo<'_> {
             disk::write_shown(self.0, out)
         } else if home::hides(self.0) {
             home::write_shown(self.0, out)
-        } else if is_of_words(self.0) {
-            out.write_str("(words hidden)")
         } else {
             out.write_str(self.0)
         }
     }
-}
-
-/// How many words make a line look like a key: half of its 24, as a part of
-/// it may be typed.
-const KEY_WORDS: usize = 12;
-
-/// Whether `line` may hold the words of a recovery key or of the device
-/// phrase, typed where a command goes: [`KEY_WORDS`] or more of 3 to 8
-/// letters, in a line with none of the signs of a filter, a file or a text.
-fn is_of_words(line: &str) -> bool {
-    let words = line
-        .split(|letter: char| !letter.is_ascii_alphabetic())
-        .filter(|word| (3..=8).contains(&word.len()));
-    !line.contains(['|', '>', '=', '"', '/']) && words.count() >= KEY_WORDS
 }
 
 impl fmt::Display for Error {
