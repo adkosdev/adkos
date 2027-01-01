@@ -59,6 +59,7 @@ mod qemu;
 mod qemu_aarch64;
 mod raw_bytes;
 mod recorded_disk;
+mod refused_frame;
 mod registers;
 #[cfg(test)]
 mod registries;
