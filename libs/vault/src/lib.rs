@@ -15,6 +15,7 @@ pub mod header;
 pub mod home;
 pub mod keyring;
 pub mod phrase;
+pub mod sealed_phrase;
 
 pub use adkos_crypto::Secret;
 use adkos_crypto::{Argon2Refused, Cost, TAG, argon2id, derive, open, seal};
