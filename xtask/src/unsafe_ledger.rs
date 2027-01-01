@@ -63,7 +63,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     (
         "core/src/arch/aarch64/pl011.rs",
-        2,
+        1,
         "scenario boots_the_kernel_on_aarch64",
     ),
     ("core/src/boot_info.rs", 1, BOOTS),
@@ -74,16 +74,17 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     (
         "core/src/iommu.rs",
-        9,
+        7,
         "scenario isolates_device_dma_with_an_iommu",
     ),
     ("core/src/kasan.rs", 22, KASAN_BOOTS),
-    ("core/src/pc.rs", 7, BOOTS),
+    ("core/src/pc.rs", 6, BOOTS),
     (
         "core/src/pci.rs",
-        2,
+        1,
         "scenario isolates_device_dma_with_an_iommu",
     ),
+    ("core/src/registers.rs", 3, BOOTS),
     ("core/src/scheduler.rs", 11, CPUS),
     ("core/src/screen.rs", 1, BOOTS),
     ("core/src/sync/lock.rs", 3, CPUS),
@@ -91,7 +92,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ("core/src/arch/traits.rs", 4, PROGRAMS),
     (
         "core/src/arch/x86_64/apic.rs",
-        5,
+        4,
         "scenario uses_x2apic_when_the_cpu_has_it",
     ),
     ("core/src/arch/x86_64/context.rs", 10, PROGRAMS),
@@ -107,11 +108,6 @@ const LEDGER: &[(&str, usize, &str)] = &[
         "scenario null_dereference_faults",
     ),
     (
-        "core/src/arch/x86_64/ioapic.rs",
-        2,
-        "scenario types_on_a_usb_keyboard",
-    ),
-    (
         "core/src/arch/x86_64/isolation.rs",
         6,
         "scenario isolates_kernel_page_tables_on_intel",
@@ -123,7 +119,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     ("core/src/arch/x86_64/mod.rs", 31, CPUS),
     ("core/src/arch/x86_64/port.rs", 8, BOOTS),
-    ("core/src/arch/x86_64/serial.rs", 5, BOOTS),
+    ("core/src/arch/x86_64/serial.rs", 2, BOOTS),
     ("core/src/arch/x86_64/smp.rs", 6, CPUS),
     (
         "core/src/arch/x86_64/speculation.rs",

@@ -15,14 +15,15 @@ use adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW;
 use super::Arch;
 use super::port::Port;
 use crate::arch::EarlyConsole;
+use crate::registers::Mmio;
 
-const DATA: u64 = 0;
-const INTERRUPTS: u64 = 1;
-const FIFO: u64 = 2;
-const LINE_CONTROL: u64 = 3;
-const MODEM_CONTROL: u64 = 4;
-const LINE_STATUS: u64 = 5;
-const SCRATCH: u64 = 7;
+const DATA: usize = 0;
+const INTERRUPTS: usize = 1;
+const FIFO: usize = 2;
+const LINE_CONTROL: usize = 3;
+const MODEM_CONTROL: usize = 4;
+const LINE_STATUS: usize = 5;
+const SCRATCH: usize = 7;
 const TRANSMIT_EMPTY: u8 = 1 << 5;
 const DIVISOR_LATCH: u8 = 1 << 7;
 const EIGHT_BITS_NO_PARITY_ONE_STOP: u8 = 0b11;
@@ -35,7 +36,9 @@ const PROBE: u8 = 0x5a;
 /// that never empties cannot stop the kernel.
 const SEND_TRIES: u32 = 100_000;
 /// The register span a memory-mapped UART may take, at its widest stride.
-const REGISTERS_SPAN: u64 = 8 * 4;
+const REGISTERS_SPAN: u64 = 4 * REGISTERS as u64;
+/// How many registers a UART has.
+const REGISTERS: usize = 8;
 /// The UART QEMU places on a PC, which only scenario images fall back to.
 #[cfg(feature = "scenarios")]
 const SCENARIO_PORT: u16 = 0x3f8;
@@ -136,37 +139,34 @@ fn send(byte: u8) {
     ABSENT.store(true, Ordering::Relaxed);
 }
 
-fn write(register: u64, value: u8) {
+fn write(register: usize, value: u8) {
     let base = BASE.load(Ordering::Relaxed);
     match KIND.load(Ordering::Relaxed) {
         PORTS => port(base, register).write(value),
-        // SAFETY: `start_console` checked that the UART's registers lie in the physical window, and only this driver reaches them.
-        BYTES => unsafe { memory::<u8>(base, register).write_volatile(value) },
-        // SAFETY: as above, with dword registers.
-        DWORDS => unsafe { memory::<u32>(base, register).write_volatile(u32::from(value)) },
+        BYTES => memory(base, 1).write(register, value),
+        DWORDS => memory(base, 4).write(register.saturating_mul(4), u32::from(value)),
         _ => {}
     }
 }
 
-fn read(register: u64) -> u8 {
+fn read(register: usize) -> u8 {
     let base = BASE.load(Ordering::Relaxed);
     match KIND.load(Ordering::Relaxed) {
         PORTS => port(base, register).read(),
-        // SAFETY: as in `write`.
-        BYTES => unsafe { memory::<u8>(base, register).read_volatile() },
-        // SAFETY: as in `write`; a 16550's registers are 8 bits wide in the low byte.
-        DWORDS => unsafe { memory::<u32>(base, register).read_volatile() }.to_le_bytes()[0],
+        BYTES => memory(base, 1).read(register),
+        DWORDS => memory(base, 4).read::<u32>(register.saturating_mul(4)) as u8,
         _ => 0,
     }
 }
 
-fn port(base: u64, register: u64) -> Port {
-    let number = u16::try_from(base.saturating_add(register)).unwrap_or(u16::MAX);
+fn port(base: u64, register: usize) -> Port {
+    let number = u16::try_from(base.saturating_add(register as u64)).unwrap_or(u16::MAX);
     // SAFETY: the SPCR table, or the scenario fallback, names these ports as the console UART's, and only this driver reaches them.
     unsafe { Port::new(number) }
 }
 
-fn memory<T>(base: u64, register: u64) -> *mut T {
-    let offset = register.saturating_mul(size_of::<T>() as u64);
-    core::ptr::with_exposed_provenance_mut(base.saturating_add(offset) as usize)
+/// The registers of a memory-mapped UART, one every `stride` bytes.
+fn memory(base: u64, stride: usize) -> Mmio {
+    // SAFETY: `start_console` checked that they lie in the physical window, and its caller that they are on no memory.
+    unsafe { Mmio::at(base as usize, stride.saturating_mul(REGISTERS)) }
 }
