@@ -1792,7 +1792,7 @@ fn whole_or_refused(said: &[&str], index: usize) -> Result {
 }
 
 /// Neither the shell nor `files` was killed, and nothing faulted.
-fn lives_on(session: &Session) -> Result {
+pub fn lives_on(session: &Session) -> Result {
     for service in ["adkos: process 9 killed", "adkos: process 14 killed"] {
         session.reject(service)?;
     }
@@ -4195,6 +4195,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     ))?;
     session.sees("adkos: process 17 says xhci found no reports zone")?;
     session.sees("adkos: process 26 says xhci iommu blocked-dma=yes")?;
+    session.sees("adkos: process 26 says xhci aborted-command=yes")?;
     session.reject("says block ")?;
     session.expect("adkos: process 19 says report saved")?;
     session.expect("adkos: process 26 restarted 1 of 13")?;

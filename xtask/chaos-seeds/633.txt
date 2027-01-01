@@ -1,0 +1,4 @@
+cpus=1 online=1 memory=256 cpu=qemu64 broken-slots=74822a7234ec1c48
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine with two flipped bits in the kernel of a
+confirmed base, which the loader refuses to start the older one.
