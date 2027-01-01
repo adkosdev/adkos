@@ -13,12 +13,13 @@ use std::path::{Path, PathBuf};
 use crate::Result;
 
 /// The files other than Rust that images are built from: the kernel's linker script, the
-/// certificates of the TPM makers, the common passwords and the profiles to optimise with, each a
-/// file or a directory.
+/// certificates of the TPM makers, the common passwords, the words of a phrase and the profiles to
+/// optimise with, each a file or a directory.
 const DATA: &[&str] = &[
     "core/linker.ld",
     "libs/tpm/manufacturers",
     "libs/vault/src/common_passwords.txt",
+    "libs/vault/src/phrase_words.txt",
     "pgo",
 ];
 
