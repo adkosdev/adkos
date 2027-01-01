@@ -38,7 +38,8 @@ examine_globs = [
     "libs/gpt/src/*.rs",
     "libs/hid/src/xhci/capabilities.rs",
     "libs/initrd/src/lib.rs",
-    "libs/iommu/src/bus.rs",
+    "libs/iommu/src/*.rs",
+    "libs/iommu/src/amd/*.rs",
     "libs/keys/src/lib.rs",
     "libs/keys/src/verdict.rs",
     "libs/net/src/dns.rs",
@@ -164,6 +165,27 @@ exclude_re = [
     "^libs/hid/src/xhci\\.rs:\\d+:\\d+: replace \\| with \\^ in Place::below$",
     # hid: the high scratchpad bits sit above the low ones, never on them.
     "^libs/hid/src/xhci/capabilities\\.rs:\\d+:\\d+: replace \\| with \\^ in scratchpad_pages$",
+    # iommu: the fields of a register, a descriptor or an entry lie on
+    # disjoint bits, and the low word of an entry has an even index.
+    "^libs/iommu/src/lib\\.rs:\\d+:(32|33|35|41): replace \\| with \\^$",
+    "^libs/iommu/src/lib\\.rs:\\d+:50: replace \\| with \\^ in Iommu::(point|flush_writes)$",
+    "^libs/iommu/src/lib\\.rs:\\d+:(36|62): replace \\| with \\^ in Iommu::can_remap$",
+    "^libs/iommu/src/lib\\.rs:\\d+:(43|50): replace \\| with \\^ in Iommu::start_remapping$",
+    "^libs/iommu/src/lib\\.rs:\\d+:58: replace \\| with \\^ in Iommu::remap$",
+    "^libs/iommu/src/lib\\.rs:\\d+:15: replace \\| with \\^ in Iommu::drain$",
+    "^libs/iommu/src/lib\\.rs:\\d+:(34|42|49|52): replace \\| with \\^ in Iommu::invalidate$",
+    "^libs/iommu/src/amd\\.rs:\\d+:(25|40|51): replace \\| with \\^ in AmdIommu::take_over$",
+    "^libs/iommu/src/amd\\.rs:\\d+:49: replace \\| with \\^ in AmdIommu::remap$",
+    # iommu: the entries of a table of the lowest level are pages, which release
+    # skips.
+    "^libs/iommu/src/amd\\.rs:\\d+:14: replace > with >= in release$",
+    # iommu: an entry's flags lie below the address of its frame, each on its bit.
+    "^libs/iommu/src/entry\\.rs:\\d+:28: replace \\| with \\^ in RootEntry::pointing_at$",
+    "^libs/iommu/src/entry\\.rs:\\d+:30: replace \\| with \\^ in PageEntry::present$",
+    "^libs/iommu/src/entry\\.rs:\\d+:(20|33): replace \\| with \\^ in PageEntry::read_write$",
+    # iommu: the fields of an entry, a command or a register lie on disjoint bits.
+    "^libs/iommu/src/amd/format\\.rs:\\d+:\\d+: replace \\| with \\^( |$)",
+    "^libs/iommu/src/amd/registers\\.rs:\\d+:10: replace \\| with \\^ in with_(table_pages|ring_length)$",
     # iommu: the flag of a large page lies below the address of its frame, which
     # carries no other bit there.
     "^libs/iommu/src/entry\\.rs:\\d+:26: replace \\| with \\^ in PageEntry::page$",

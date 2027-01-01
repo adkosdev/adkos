@@ -30,6 +30,8 @@ struct Fake {
     descriptors: Vec<u64>,
     /// Status bits the unit keeps on whatever a command write asks.
     pinned: u32,
+    /// Status bits that never turn on.
+    missing: u32,
 }
 
 /// Stands in [`Fake::writes`] for the flush of the frame beside it, so that
@@ -51,6 +53,7 @@ impl Fake {
             head: 0,
             descriptors: Vec::new(),
             pinned: 0,
+            missing: 0,
         }
     }
 
@@ -100,6 +103,7 @@ impl Hardware for Fake {
         match offset {
             COMMAND => {
                 let status = value & !u64::from(FLUSH_WRITES) | u64::from(self.pinned);
+                let status = status & !u64::from(self.missing);
                 self.registers.insert(STATUS, status);
             }
             CONTEXT_COMMAND | IOTLB if !self.stuck && !self.queued() => {
@@ -956,4 +960,101 @@ fn only_whole_frames_a_page_entry_can_name_are_mapped() {
             Err(Error::Unsupported)
         );
     }
+}
+
+/// The other tests use these by name, so they would not notice a wrong one.
+#[test]
+fn the_bits_of_the_registers_are_those_of_the_specification() {
+    assert_eq!([THREE_LEVELS, FOUR_LEVELS], [0x200, 0x400]);
+    assert_eq!([CACHING_MODE, PROTECTED_REGIONS], [0x80, 0x60]);
+    assert_eq!([NEEDS_WRITE_FLUSH, LARGE_PAGES], [0x10, 0x4_0000_0000]);
+    assert_eq!([DRAINS_WRITES, DRAINS_READS], [0x40 << 48, 0x80 << 48]);
+    assert_eq!([HAS_QUEUE, HAS_REMAP, HAS_X2APIC], [0x2, 0x8, 0x10]);
+    assert_eq!([X2APIC_MODE, INVALIDATE], [0x800, 0x80 << 56]);
+    assert_eq!([CONTEXT_GLOBAL, CONTEXT_DONE], [0x20 << 56, 0x18 << 56]);
+    assert_eq!([IOTLB_GLOBAL, IOTLB_DONE], [0x10 << 56, 0x06 << 56]);
+    assert_eq!([TRANSLATE, SET_ROOT], [0x8000_0000, 0x4000_0000]);
+    assert_eq!([FLUSH_WRITES, QUEUE_ON], [0x0800_0000, 0x0400_0000]);
+    assert_eq!([REMAP_ON, SET_REMAP_TABLE], [0x0200_0000, 0x0100_0000]);
+    assert_eq!([COMPATIBILITY_FORMAT, PRIMARY_FAULT], [0x0080_0000, 0x2]);
+    assert_eq!([CONTEXT_DESCRIPTOR, IOTLB_DESCRIPTOR], [0x11, 0x12]);
+    assert_eq!(WAIT_DESCRIPTOR, 0x1_0000_0025);
+}
+
+#[test]
+fn a_unit_says_whether_it_was_found_translating() {
+    for status in [0, TRANSLATE, !TRANSLATE] {
+        let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+        fake.registers.insert(STATUS, status.into());
+        let found = Iommu::new(&mut fake).unwrap().found_translating();
+        assert_eq!(found, status == TRANSLATE, "{status:#x}");
+    }
+}
+
+#[test]
+fn a_unit_without_a_fault_reports_none_whatever_its_records_hold() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    fake.registers.insert(RECORDS + 8, FAULT_PENDING | 0x18);
+    for status in [0, 1, u64::from(!PRIMARY_FAULT & 0xff)] {
+        fake.registers.insert(FAULT_STATUS, status);
+        assert_eq!(iommu.fault(&mut fake), None, "{status:#x}");
+    }
+    assert_eq!(fake.writes, []);
+}
+
+#[test]
+fn a_command_keeps_what_is_on_and_repeats_nothing_done_once() {
+    let once = SET_ROOT | SET_REMAP_TABLE | FLUSH_WRITES;
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    fake.pinned = once;
+    let found = TRANSLATE | QUEUE_ON | once;
+    fake.registers.insert(STATUS, found.into());
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let expected = [TRANSLATE, TRANSLATE | SET_ROOT, TRANSLATE];
+    assert_eq!(commands(&fake), expected);
+}
+
+#[test]
+fn a_unit_that_does_not_take_a_command_is_not_on() {
+    for missing in [SET_ROOT, TRANSLATE] {
+        let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+        fake.missing = missing;
+        let mut iommu = Iommu::new(&mut fake).unwrap();
+        assert_eq!(iommu.enable(&mut fake), Err(Error::Timeout));
+    }
+}
+
+#[test]
+fn a_unit_without_a_write_buffer_is_not_told_to_flush_it() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    assert_eq!(commands(&fake), [SET_ROOT, TRANSLATE]);
+}
+
+#[test]
+fn the_queue_reaches_memory_before_its_tail_only_if_the_unit_needs_it() {
+    for (extended, flushed) in [(REMAPPING, 0), (REMAPPING & !COHERENT, 2)] {
+        let mut fake = Fake::new(CAPABILITIES, extended);
+        let mut iommu = Iommu::new(&mut fake).unwrap();
+        iommu.start_remapping(&mut fake, false).unwrap();
+        fake.writes.clear();
+        iommu.submit(&mut fake, &[ENTRY_CACHE_DESCRIPTOR]).unwrap();
+        let (tail, before) = fake.writes.split_last().unwrap();
+        assert_eq!(tail.0, QUEUE_TAIL);
+        assert_eq!(before.len(), flushed);
+        assert!(before.iter().all(|&(at, _)| at == FLUSH));
+    }
+}
+
+#[test]
+fn a_queued_invalidation_drains_reads_too() {
+    let mut fake = Fake::new(CAPABILITIES | DRAINS_READS | DRAINS_WRITES, REMAPPING);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, false).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    assert!(fake.descriptors.contains(&0xd2));
 }

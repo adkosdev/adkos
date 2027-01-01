@@ -770,3 +770,34 @@ fn aliases_share_the_device_domain_and_are_cleared_with_it() {
     iommu.map(&mut fake, card, 0x8000, 0x9000, 1).unwrap();
     assert_eq!(fake.translate(bridge, 0x8000), Some(0x9000));
 }
+
+/// The other tests use these by name, so they would not notice a wrong one.
+#[test]
+fn the_bits_of_the_registers_are_those_of_the_specification() {
+    assert_eq!([ENABLE, EVENT_LOG_ON], [0x1, 0x4]);
+    assert_eq!([COHERENT, COMMANDS_ON], [0x400, 0x1000]);
+    assert_eq!([RINGS_RUNNING, INVALIDATE_ALL], [0x18, 0x40]);
+    assert_eq!(LIMIT, 0x1_0000_0000_0000);
+}
+
+#[test]
+fn a_unit_taken_over_runs_both_its_rings_and_sees_the_caches() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    assert_eq!(fake.registers[&CONTROL], 0x1405);
+}
+
+#[test]
+fn two_vectors_in_one_word_of_the_table_keep_their_own_entry() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, 0).unwrap();
+    for (vector, destination) in [(48, 1), (49, 2), (48, 3), (49, 4)] {
+        iommu.remap(&mut fake, 0x18, vector, destination).unwrap();
+    }
+    let table = device_word(&mut fake, &iommu, 0x18, device::INTERRUPTS) & ADDRESS;
+    let [even, odd] = [(48, 3), (49, 4)]
+        .map(|(vector, destination)| u64::from(InterruptEntry::new(vector, destination).0));
+    assert_eq!(fake.table(table)[24], odd << 32 | even);
+}

@@ -1,7 +1,7 @@
 //! The bus addresses a device's domain translates: numbers the kernel picks,
 //! so that a driver never learns where its memory lies.
 //!
-//! Attack: `mutants libs/iommu/src/bus.rs`
+//! Attack: `mutants libs/iommu/src/*.rs`
 
 use core::ops::Range;
 
