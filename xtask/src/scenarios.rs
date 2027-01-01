@@ -1523,15 +1523,15 @@ fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
 /// Leaves the machine stopped with the CPU in user mode and no interrupt on its
 /// way in. An NMI raised while it runs, or while KVM still has to deliver an
 /// interrupt that the CPU took, may land in the kernel instead, which then
-/// fails, as it should. Returns the registers and the interrupts of the CPU, which
-/// tell that from a fault of the kernel's entry.
+/// fails, as it should. Returns the registers and the interrupts of the CPU as
+/// it stopped, for the message of a failure.
 fn stops_in_user_mode(session: &Session) -> Result<String> {
     for _ in 0..ENTRY_LOOKS {
         session.monitor("stop")?;
         let registers = session.registers_of_first_cpu()?;
-        let interrupts = session.monitor(interrupts::ASK)?;
-        if registers.in_user_mode() && !interrupts::being_served(&interrupts)? {
-            return Ok(format!("{registers}{interrupts}"));
+        let printed = session.monitor(interrupts::ASK)?;
+        if registers.in_user_mode() && !interrupts::being_served(&printed)? {
+            return Ok(format!("{registers}{printed}"));
         }
         session.monitor("cont")?;
         thread::sleep(Duration::from_millis(37));
