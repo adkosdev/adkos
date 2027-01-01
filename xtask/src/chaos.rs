@@ -54,7 +54,11 @@
 //!   cannot start, or the right password, typed up to four times, opens the
 //!   disk and the shell answers, or each time `users` says it had no
 //!   memory to check it, which counts as no attempt, and the shell asks
-//!   again; never a wrong password, never a wait, nothing faults.
+//!   again; never a wrong password, never a wait, nothing faults;
+//! - one page or page table, drawn from the first 6000 that programs take,
+//!   refused once: a service that could not start is started again, and the
+//!   disk opens or the boot ends as one low on memory does; then at most one
+//!   program fails, and what it took comes back.
 //!
 //! `--seed <n> --shrink` looks for a plainer machine that fails as the
 //! seed's does ([`shrink`]), booting each one `--boots` times, so that a
@@ -87,7 +91,9 @@ use crate::Result;
 use crate::bad_network;
 use crate::build::{self, Profile};
 use crate::flush_cuts;
+use crate::little_memory;
 use crate::qemu::{self, Machine, Session};
+use crate::refused_frame;
 use crate::scenarios::{self, Broken, Failing};
 use crate::setup_cuts::{self, Stage};
 
@@ -218,6 +224,9 @@ enum Interruption {
     /// The machine has this many MiB, less than the [`MEMORY_MIB`] the system is
     /// built for, in place of the memory drawn for it.
     LowMemory(u32),
+    /// The kernel refuses, once, the page or page table of this number that
+    /// programs take, from the first a service takes as it starts.
+    RefusedFrame(u64),
 }
 
 impl Interruption {
@@ -266,6 +275,7 @@ impl Interruption {
                 },
                 Duration::from_millis(moment % (latest_tpm_loss_ms + 1)),
             )),
+            9 if moment >> 32 & 1 == 1 => Some(Self::RefusedFrame(1 + moment % LAST_REFUSED_FRAME)),
             9 => Some(Self::LowMemory(pick(&LOW_MEMORY_MIB, state))),
             10 => Some(Self::FlushCuts(moment)),
             11 => Some(Self::SealCut(pick(STAGES, state).1, moment)),
@@ -282,6 +292,10 @@ impl Interruption {
         }
     }
 }
+
+/// The last page or page table that may be refused. The disk is open after
+/// 1900 to 3300, and each program run after it takes some 600.
+const LAST_REFUSED_FRAME: u64 = 6000;
 
 /// The machine one seed draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,6 +398,9 @@ impl fmt::Display for Draw {
                 write!(formatter, " seal-cut={}@{draw:x}", name_of(STAGES, stage))
             }
             Some(Interruption::LowMemory(_)) => write!(formatter, " low-memory"),
+            Some(Interruption::RefusedFrame(number)) => {
+                write!(formatter, " refused-frame={number}")
+            }
             None => Ok(()),
         }
     }
@@ -436,6 +453,7 @@ impl Interruption {
                 let (file, after) = in_file(text, '+', "ms")?;
                 Self::DiskLost(file, Duration::from_millis(after))
             }
+            ("refused-frame", None) => Self::RefusedFrame(text.parse().ok()?),
             ("disk-full", None) => {
                 let file = text.strip_prefix("file-")?.parse().ok()?;
                 (file < LAST_FILE).then_some(Self::DiskFull(file))?
@@ -777,7 +795,8 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
             Some(Interruption::SealCut(stage, draw)) => {
                 setup_cuts::survives_a_drawn_cut(machine, stage, draw)
             }
-            Some(Interruption::LowMemory(_)) => scenarios::opens_or_lacks_memory(machine),
+            Some(Interruption::LowMemory(_)) => little_memory::opens_or_lacks_memory(machine),
+            Some(Interruption::RefusedFrame(number)) => refused_frame::survives(machine, number),
             Some(Interruption::DiskError(failing, once, pick)) => {
                 scenarios::survives_a_disk_error(machine, failing, once, pick)
             }
@@ -902,11 +921,12 @@ mod tests {
                 "cpus=4 online=2 memory=1024 cpu=qemu64 flush-cuts=3746860b62f45d47",
             ),
             (18, "cpus=2 online=1 memory=224 cpu=qemu64"),
-            (19, "cpus=3 online=3 memory=112 cpu=max low-memory"),
+            (19, "cpus=3 online=3 memory=256 cpu=max refused-frame=3746"),
             (
                 21,
                 "cpus=2 online=2 memory=256 cpu=max seal-cut=raise@a6ad050a0bbb75c1",
             ),
+            (25, "cpus=3 online=3 memory=80 cpu=max low-memory"),
             (
                 24,
                 "cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=boot@90de9a11db7fe1f7",
@@ -1086,7 +1106,12 @@ mod tests {
                 )
             }),
             count(|draw| matches!(draw.interruption, Some(Interruption::TpmLost(..)))),
-            count(|draw| matches!(draw.interruption, Some(Interruption::LowMemory(_)))),
+            count(|draw| {
+                matches!(
+                    draw.interruption,
+                    Some(Interruption::LowMemory(_) | Interruption::RefusedFrame(_))
+                )
+            }),
             count(|draw| matches!(draw.interruption, Some(Interruption::FlushCuts(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::SealCut(..)))),
         ];
@@ -1094,6 +1119,10 @@ mod tests {
             kinds.iter().all(|kind| (50..130).contains(kind)),
             "{kinds:?}"
         );
+        let refused =
+            count(|draw| matches!(draw.interruption, Some(Interruption::RefusedFrame(_))));
+        let low = count(|draw| matches!(draw.interruption, Some(Interruption::LowMemory(_))));
+        assert!(refused.min(low) >= 20, "{refused} and {low}");
         assert!(count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))) > 0);
         assert!(count(|draw| matches!(draw.interruption, Some(Interruption::BadNetwork(_)))) > 0);
         let (slowest, fastest) = SLOW_DISK_IOPS;
@@ -1110,6 +1139,9 @@ mod tests {
             }
             Some(Interruption::TpmLost(_, after)) => after <= scenarios::LATEST_TPM_LOSS,
             Some(Interruption::LowMemory(mib)) => LOW_MEMORY_MIB.contains(&mib),
+            Some(Interruption::RefusedFrame(number)) => {
+                (1..=LAST_REFUSED_FRAME).contains(&number)
+            }
             _ => true,
         }));
     }
