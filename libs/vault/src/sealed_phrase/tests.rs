@@ -47,7 +47,8 @@ fn only_both_exchanges_together_open_it() {
 #[test]
 fn any_change_or_cut_is_refused() {
     let file = file();
-    for at in 0..file.len() {
+    let step = if cfg!(miri) { 200 } else { 1 };
+    for at in (0..file.len()).step_by(step) {
         let mut changed = file.clone();
         changed[at] ^= 1;
         assert_eq!(opened(&changed, &shared(7, 8)), None, "{at}");
