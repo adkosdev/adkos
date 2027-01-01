@@ -130,7 +130,7 @@ pub const fn refusal(missed: Missed) -> &'static str {
             "nothing was done: the line has a tab, a character that is not in ASCII or Latin-1, or one typed after Escape or with Alt, and none of them can be typed here"
         }
         Missed::End => {
-            "nothing was done: the line is longer than the 160 bytes it can have, one for a plain letter and two or three for others"
+            "nothing was done: the line is longer than the 256 bytes it can have, one for a plain letter and two or three for others"
         }
         Missed::Ahead => {
             "nothing was done: this line and what was typed after it were lost, since only 640 keys are kept while a program runs"

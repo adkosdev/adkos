@@ -3,7 +3,7 @@ use alloc::string::ToString;
 use alloc::{format, vec};
 use core::cell::{Cell, RefCell};
 
-use adkos_vault::account::Store;
+use adkos_vault::account::{DEVICE_PHRASE, MISTYPED, Store};
 use adkos_vault::attempts::delay;
 use adkos_vault::home::memory;
 use adkos_vault::keyring::MAX_UNLOCKED;
@@ -535,6 +535,10 @@ fn words_recover_an_account_again_when_typed_in_another_way() {
         .split(' ')
         .map(|word| word.get(..4).unwrap_or(word))
         .collect();
+    let device = phrase::write(&[5; 32], Kind::Device).expose().clone();
+    for (typed, why) in [("code", MISTYPED), (&device, DEVICE_PHRASE)] {
+        assert_eq!(refused(office.ask(&recover("ana", typed, NEW))), why);
+    }
     for typed in [short.join(" "), words.to_uppercase(), words] {
         let recovered = office.ask(&recover("ana", &typed, NEW));
         assert!(session(recovered).is_ok());

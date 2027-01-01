@@ -10,7 +10,8 @@
 protocol account = 8 @since(0) {
     const MAX_NAME = 32;
     const MAX_SECRET = 128;
-    const MAX_CODE = 64;
+    /// A recovery key or a one-use code: 24 words, typed or shown, or a code.
+    const MAX_CODE = 256;
     /// A disk recovery code or a server's disk secret, as shown.
     const DISK_CODE = 79;
     /// A group of a disk recovery code.
@@ -112,6 +113,11 @@ protocol account = 8 @since(0) {
         short_without_tpm = 28,
         /// `set_time` got a date before 2026.
         bad_time = 29,
+        /// `recover` got something that is no recovery key, or has a mistake in a
+        /// word. It counts as no attempt.
+        mistyped_key = 30,
+        /// `recover` got the device phrase, which opens no account.
+        device_phrase = 31,
     }
 
     /// Creates an account that waits for its first unlock, with no password

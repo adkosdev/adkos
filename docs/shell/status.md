@@ -52,7 +52,7 @@ spaces other than the plain one and invisible characters are written
 escaped (`\u{3000}`), and so is a plain space at the end of a value and, but in
 the last column, at its start or after another, so no value can fake a column
 or look like another value. A table saved with
-`>` is the same text. The console shows at most 320 bytes of one line and ends
+`>` is the same text. The console shows at most 512 bytes of one line and ends
 one that it cuts in `~`; `>` saves the line whole.
 The columns count characters, so a wide character, such as one of Chinese,
 takes two places on the screen and shifts the columns after it.

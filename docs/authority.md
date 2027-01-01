@@ -160,8 +160,9 @@ nothing makes one yet: today's is a code of 160 bits in hexadecimal.
   the account's key as it is now. So a paper that others may have seen asks for a new
   account, not only for a new key.
 - An old release reads only version 1, so version 2 is written once the release before
-  the current one reads it from end to end. This one does not yet: a line of the console
-  and `recover` of `idl/account.adl` are too short for 24 whole words.
+  the current one reads it from end to end. This one does: the 24 words can be typed
+  whole after `unlock user <name> recovery`, and what is not a key, or is the phrase, is told
+  apart from a wrong one.
 - **It outlives the TPM, and so does what it opens.** After an account is removed, a
   flash disk may still hold its record, which opens with the disk's secret and any paper
   that the account ever had. Making it need a key in the TPM too, as a password does,

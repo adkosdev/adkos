@@ -200,6 +200,37 @@ fn new_passwords_that_differ_set_none() {
 }
 
 #[test]
+fn the_longest_words_of_a_recovery_key_are_typed_whole() {
+    let words = ["absolute"; 24].join(" ");
+    let users = scripted([session(9)]);
+    let person = on_ana(&mut Unlocked::new(&users), Account::Recover, &[&words]);
+    assert!(
+        person
+            .seen
+            .ends_with("unlocked ana to read, password unchanged\n")
+    );
+    let asked = [call(None, Account::Recover, &words, "")];
+    assert_eq!(*users.calls.borrow(), asked);
+    assert!(words.len() <= accounts::MAX_CODE);
+}
+
+#[test]
+fn words_that_are_no_recovery_key_are_told_apart_from_a_wrong_one() {
+    let told = [
+        (Failure::MistypedKey, "misspelt"),
+        (Failure::DevicePhrase, "the words of the machine"),
+        (Failure::WrongPassword, "wrong password"),
+    ];
+    for (failure, why) in told {
+        let users = scripted([failed(failure)]);
+        let mut unlocked = Unlocked::new(&users);
+        let person = on_ana(&mut unlocked, Account::Recover, &["words"]);
+        assert!(person.seen.contains(why), "{}", person.seen);
+        assert_eq!(unlocked.of("ana"), None);
+    }
+}
+
+#[test]
 fn a_recovery_key_opens_an_account_to_read_without_a_new_password() {
     let users = scripted([session(9)]);
     let mut unlocked = Unlocked::new(&users);
