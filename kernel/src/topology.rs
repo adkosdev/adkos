@@ -21,10 +21,13 @@ const TO_EXPRESS: u32 = 8;
 const EXTENDED: u16 = 0x100;
 /// One past the last byte of a function's extended configuration space.
 const EXTENDED_END: u16 = 0x1000;
-const MAX_EXTENDED: usize = 960;
+/// Above any real list, and low enough that one device of eight functions whose lists loop leaves
+/// most of [`MAX_WALKED`] to its neighbours.
+const MAX_EXTENDED: usize = 64;
 /// Capabilities walked on all the functions below one root port, so that a switch full of lists
 /// that loop cannot hold the boot back. A tree of 200 functions with 20 capabilities each fits.
 const MAX_WALKED: usize = 4096;
+const _: () = assert!(8 * (MAX_CAPABILITIES + MAX_EXTENDED) <= MAX_WALKED / 4);
 const ACS: u32 = 0x0d;
 /// Source validation, translation blocking, request redirect, completion redirect and upstream
 /// forwarding: with them on, a port sends every request from below it up to the IOMMU instead of
@@ -139,8 +142,8 @@ impl Budget {
 }
 
 /// What was found on every bus so far.
-#[derive(Default)]
 struct Scan {
+    roots: Option<Buses>,
     bridges: Vec<Bridge>,
     functions: Vec<Function>,
     /// The bridges on root buses, with what is left to walk on all the functions below each.
@@ -156,10 +159,12 @@ impl Scan {
         read: &impl Fn(u16, u16) -> u32,
         write: &impl Fn(u16, u16, u32),
     ) {
+        let bus = (source >> 8) as u8;
         let root_port = self
             .root_ports
             .iter_mut()
-            .find(|(port, _)| port.sources().contains(&source));
+            .find(|(port, _)| port.sources().contains(&source))
+            .filter(|_| self.roots.is_none_or(|roots| !roots.contains(bus)));
         let on_root_bus = root_port.is_none();
         let mut own = Budget(MAX_WALKED);
         let budget = root_port.map_or(&mut own, |(_, budget)| budget);
@@ -306,7 +311,12 @@ impl Topology {
         read: impl Fn(u16, u16) -> u32,
         write: impl Fn(u16, u16, u32),
     ) -> Self {
-        let mut scan = Scan::default();
+        let mut scan = Scan {
+            roots,
+            bridges: Vec::new(),
+            functions: Vec::new(),
+            root_ports: Vec::new(),
+        };
         let present = |source| read(source, 0) & 0xffff != ABSENT;
         for first in (0..=u16::MAX).step_by(8).filter(|&first| present(first)) {
             let last = if registers::multifunction(read(first, HEADER_TYPE.into())) {
