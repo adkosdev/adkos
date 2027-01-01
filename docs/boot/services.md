@@ -178,10 +178,12 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   16 KiB receive buffer (the advertised window) and a 16 KiB send buffer on
   the heap.
   The stack acknowledges in-order data, answers out-of-order or duplicate
-  segments with the expected sequence number, and sends a window update when
+  segments with the expected sequence number, takes the data of one that comes
+  late with an acknowledgement up to a window old, and sends a window update when
   reading opens room for a full segment. Either side may close first. Unacked
   data, SYN and FIN are sent again after one second, up to eight times, and
-  then the connection is dropped. Segments for unknown connections get a
+  then the connection is dropped; when both sides close at once, each still
+  sends again what the other lacks. Segments for unknown connections get a
   reset, and a reset only counts when its sequence number is the expected one.
   A connection that a program closed counts against its grant, not the port's
   queue, until it has finished closing. When a program ends, its connections
