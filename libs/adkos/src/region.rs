@@ -61,7 +61,10 @@ impl Region {
     pub fn display(handle: u64) -> Result<(Self, [u64; display::FIELDS]), Error> {
         let mut fields = [0_u64; display::FIELDS];
         let answer = (&raw mut fields).addr() as u64;
-        checked(call::DESCRIBE, [handle, answer, 0, 0])?;
+        let room = size_of_val(&fields) as u64;
+        if checked(call::DESCRIBE, [handle, answer, room, 0])? != room {
+            return Err(Error::WrongObject);
+        }
         let [_, height, stride, _] = fields;
         let bytes = pixel_bytes(height, stride).ok_or(Error::BadAddress)?;
         let base = checked(call::MAP, [handle, 0, 0, map::DISPLAY])?;

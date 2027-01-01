@@ -271,10 +271,10 @@ fn the_calls_of_one_architecture_have_the_numbers_of_its_range() {
 fn only_the_arguments_a_call_reads_may_be_nonzero() {
     use super::call;
     let read = [
-        1, 3, 3, 1, 0, 4, 4, 0, 4, 2, 4, 4, 4, 0, 2, 2, 3, 1, 4, 4, 0, 1, 1, 0, 1, 2, 4, 4, 4, 4,
-        1, 3, 1, 2, 1,
+        1, 3, 3, 1, 0, 4, 4, 0, 4, 3, 4, 4, 4, 0, 2, 2, 3, 1, 4, 4, 0, 1, 1, 0, 1, 2, 4, 4, 4, 4,
+        1, 3, 1, 2, 1, 4,
     ];
-    assert_eq!(read.len() as u64, call::SEAL + 1);
+    assert_eq!(read.len() as u64, call::ENDORSE + 1);
     for (number, read) in (0..).zip(read) {
         assert_eq!(call::arguments(number), read, "call {number}");
     }

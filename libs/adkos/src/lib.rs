@@ -36,10 +36,10 @@ use adkos_abi::map;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
     CHANNEL_DEPTH, Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_MESSAGE_HANDLES, MAX_SHARED,
-    NO_HANDLE, PAGE, Quota, SERVICE_MESSAGES, VERSION, call, display, message, pressure, process,
-    queue, rights,
+    NO_HANDLE, PAGE, Quota, SERVICE_MESSAGES, VERSION, call, display, endorsed, message, pressure,
+    process, queue, rights,
 };
-use adkos_bytes::le;
+use adkos_bytes::{Fields, le};
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::process::{Cause, Fault as Killed};
 pub use adkos_protocols::volume;
@@ -391,7 +391,12 @@ impl Child {
     }
 }
 
-fn launch(number: u64, launcher: u64, bytes: &[u8], options: &Options<'_>) -> Result<Child, Error> {
+fn launch(
+    number: u64,
+    launcher: u64,
+    (image, len): (u64, u64),
+    options: &Options<'_>,
+) -> Result<Child, Error> {
     let launch = process::Launch {
         arguments: (
             address(options.arguments.as_bytes()),
@@ -401,15 +406,7 @@ fn launch(number: u64, launcher: u64, bytes: &[u8], options: &Options<'_>) -> Re
         quota: options.quota,
     };
     let options = launch.encode();
-    let pair = checked(
-        number,
-        [
-            launcher,
-            address(bytes),
-            bytes.len() as u64,
-            address(&options),
-        ],
-    )?;
+    let pair = checked(number, [launcher, image, len, address(&options)])?;
     Ok(Child {
         process: pair & u64::from(u32::MAX),
         channel: pair >> 32,
@@ -417,11 +414,47 @@ fn launch(number: u64, launcher: u64, bytes: &[u8], options: &Options<'_>) -> Re
 }
 
 pub fn load(launcher: u64, image: &[u8], options: &Options<'_>) -> Result<Child, Error> {
-    launch(call::LOAD, launcher, image, options)
+    launch(call::LOAD, launcher, in_memory(image), options)
+}
+
+/// Starts a program that is not the project's from `memory`, sealed, whose
+/// first `len` bytes are its image and the SHA-512 its package gives for it;
+/// see `call::ENDORSE`.
+pub fn endorse(
+    endorser: u64,
+    memory: u64,
+    len: u64,
+    options: &Options<'_>,
+) -> Result<Child, Error> {
+    launch(call::ENDORSE, endorser, (memory, len), options)
+}
+
+/// Who vouched for the program of `process` and the SHA-512 of its image, or
+/// `None` for a program of the project; see [`endorsed`].
+pub fn endorsement(process: u64) -> Result<Option<(u64, [u8; endorsed::HASH])>, Error> {
+    let mut told = [0_u8; endorsed::BYTES];
+    let arguments = [
+        process,
+        (&raw mut told).addr() as u64,
+        endorsed::BYTES as u64,
+        0,
+    ];
+    if checked(call::DESCRIBE, arguments)? != endorsed::BYTES as u64 {
+        return Err(Error::WrongObject);
+    }
+    if told == [0; endorsed::BYTES] {
+        return Ok(None);
+    }
+    let fields = Fields::new(&told);
+    Ok(fields.u64_le(0).zip(fields.array(8)))
+}
+
+fn in_memory(bytes: &[u8]) -> (u64, u64) {
+    (address(bytes), bytes.len() as u64)
 }
 
 pub fn spawn(launcher: u64, name: &str, options: &Options<'_>) -> Result<Child, Error> {
-    launch(call::SPAWN, launcher, name.as_bytes(), options)
+    launch(call::SPAWN, launcher, in_memory(name.as_bytes()), options)
 }
 
 /// Why a program did not start, and what to type instead.

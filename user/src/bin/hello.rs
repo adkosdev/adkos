@@ -5,12 +5,13 @@
 
 extern crate alloc;
 
+use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 use adkos_user::{
-    Cause, Ended, Error, FOREVER, Options, PAGE, Shared, VERSION, call, clock, close, deadline,
-    duplicate, duplicate_until, entropy, pressure, pressure_level, raw_call, rights, share, sleep,
-    spawn, version, wait_any, write,
+    Cause, Ended, Error, FOREVER, MAX_MESSAGE, Options, PAGE, Shared, VERSION, call, clock, close,
+    deadline, duplicate, duplicate_until, endorse, endorsed, entropy, fill, pressure,
+    pressure_level, raw_call, rights, share, sleep, spawn, version, wait_any, write,
 };
 
 adkos_user::entry!(main);
@@ -18,6 +19,8 @@ adkos_user::entry!(main);
 const CONSOLE: u64 = 0;
 /// Given only to the copy the kernel starts itself, whose `start` is 0.
 const LAUNCHER: u64 = 1;
+/// Given with the launcher.
+const ENDORSER: u64 = 2;
 /// The argument of the copy that [`killed_before_it_exits`] kills.
 const TO_BE_KILLED: &str = "1";
 /// The argument of a run that keeps its CPU busy for a while and then sleeps, so that the other
@@ -89,6 +92,7 @@ fn main(start: u64) -> u64 {
         heap_returns(),
         !by_the_kernel || killed_before_it_exits(),
         !by_the_kernel || tells_how_a_program_failed(),
+        !by_the_kernel || endorses(),
     ];
     checks
         .iter()
@@ -162,6 +166,44 @@ fn tells_how_a_program_failed() -> bool {
         && others.iter().all(|&(argument, expected)| {
             matches!(failure(argument), Some((cause, Some(at), None)) if cause == expected && at != place)
         })
+}
+
+/// The kernel takes sealed memory with the right hash after the image, and
+/// then finds that the image is no program; with another hash it refuses it.
+/// The image spans two pages, so that the kernel reads both.
+fn endorses() -> bool {
+    const IMAGE: usize = 4096 + 100;
+    /// The SHA-512 of the image below.
+    const HASH: [u8; endorsed::HASH] = [
+        0x23, 0x8c, 0xb8, 0x16, 0x06, 0xad, 0xe6, 0xa7, 0x30, 0x69, 0xd3, 0x43, 0x7e, 0x0d, 0x61,
+        0x6f, 0x4a, 0xc5, 0x66, 0xc9, 0xae, 0x6b, 0xc6, 0x33, 0xe7, 0xd8, 0x18, 0x79, 0xef, 0x87,
+        0x1d, 0x41, 0xd1, 0xa0, 0xf9, 0xbe, 0x27, 0x09, 0x49, 0x9c, 0xd8, 0xf0, 0x22, 0xe1, 0xe5,
+        0xac, 0x65, 0xbb, 0x39, 0x13, 0x07, 0xfa, 0xf4, 0x72, 0x74, 0x1c, 0xd6, 0x98, 0x8d, 0x0b,
+        0x10, 0x99, 0x76, 0x98,
+    ];
+    let mut bytes: Vec<u8> = (0..=250).cycle().take(IMAGE).collect();
+    bytes.extend_from_slice(&HASH);
+    let start = |bytes: &[u8]| {
+        let (memory, shared) = Shared::create(bytes.len() as u64)?;
+        for (offset, piece) in (0..).step_by(MAX_MESSAGE).zip(bytes.chunks(MAX_MESSAGE)) {
+            fill(memory, offset, piece)?;
+        }
+        shared.seal(memory)?;
+        let child = endorse(ENDORSER, memory, bytes.len() as u64, &Options::default());
+        close(memory)?;
+        child
+    };
+    let Ok(child) = start(&bytes) else {
+        return false;
+    };
+    let mut buffer = [0; 256];
+    let ended = wait_any(&[child.process], FOREVER).and_then(|_| child.ended(&mut buffer));
+    let never_ran = matches!(ended, Ok(Ended::Killed(_)));
+    child.close();
+    if let Some(first) = bytes.first_mut() {
+        *first ^= 1;
+    }
+    never_ran && matches!(start(&bytes), Err(Error::AccessDenied))
 }
 
 /// The cause, the place and the address of what ends `fault` when it gets
