@@ -83,7 +83,6 @@
 37 adkos-kernel process::tests::quotas::the_free_memory_reserve_holds_against_every_charge_ten_times_over
 36 adkos-kernel random::tests::a_counter_without_jitter_gives_no_layout_word
 63 adkos-kernel random::tests::layout_words_never_repeat_with_or_without_cpu_generators
-135 adkos-kernel shares::tests::a_service_is_short_only_when_its_share_may_not_start_its_image
 35 adkos-kernel tests::a_bar_over_memory_leaves_its_device_off_and_the_next_one_is_claimed
 154 adkos-kernel tests::a_closed_boot_leaves_every_disk_off_and_test_mode_serves_none
 33 adkos-kernel tests::a_legacy_only_virtio_device_gets_no_driver_and_keeps_its_registers_reserved
