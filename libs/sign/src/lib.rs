@@ -1,6 +1,6 @@
 //! Crypto: ours: Hybrid signature
 //!
-//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/sign/src/*.rs`
 
 #![no_std]
 #![forbid(unsafe_code)]

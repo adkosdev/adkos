@@ -3,7 +3,7 @@
 //! x86-64 and on 64-bit Arm. `cargo xtask` and the installer both write it with
 //! [`table`] and [`seal`].
 //!
-//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/gpt/src/*.rs`
 
 use crate::{BLOCK, DATA, Disk, ENTRY, ESP, Layout, SLOT, STAGING, Slot, Table};
 
