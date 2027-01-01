@@ -324,7 +324,8 @@ claim it as a BAR.
   `keeps its frames`, so at most the memory of four instances of each driver,
   fourteen of an `xhci` in test mode
   (`keeps_late_dma_out_of_new_memory_without_an_iommu`). The kernel
-  leaves bus mastering off for a driver it does not start again. A clean exit is never restarted,
+  leaves bus mastering off for a driver it does not start again. A program that could
+  not start is tried again as one that was killed. A clean exit is never restarted,
   and neither is `users`, whose count of wrong disk secrets lives in its memory.
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
@@ -432,8 +433,9 @@ claim it as a BAR.
   AMD-Vi twin, `…_behind_an_amd_iommu`, have a card write into one. No driver of the base asks for one yet.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
-  size, the start of sector 0, the disk's model and the last four characters
-  of its serial number (`block ok sectors=… first=… serial=… model=…`, the model last so text in it cannot stand for another field; the
+  size, the start of sector 0, the disk's model, whether it keeps writes in a cache
+  that the power takes with it (`cache=volatile|none|unknown`), and the last four characters
+  of its serial number (`block ok sectors=… first=… serial=… cache=… model=…`, the model last so text in it cannot stand for another field; the
   whole serial never goes to the log), then serves the `block` protocol of
   `idl/block.adl` (`adkos_user::block`): `size`, `read`, `write` and
   `flush` travel on a lane (`user::lane`, the `lane` protocol of

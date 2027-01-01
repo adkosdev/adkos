@@ -1,0 +1,261 @@
+/// A log of this machine, to read. There is one of the machine and one of each
+/// person, which are never read as one: whoever holds this channel reads that one
+/// alone. The log service of the base serves it, and nothing sends a log anywhere.
+/// `docs/log.md` tells who gets which.
+///
+/// What a program says of itself is only its word, the texts in it included: a
+/// reader shows them with control characters, line separators and direction marks
+/// escaped.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol log_reader = 64 @since(0) {
+    const MAX_ID = 96;
+    const MAX_BOOT = 16;
+    const MAX_IMAGE = 64;
+    const MAX_FAULT = 32;
+    const MAX_FRAMES = 32;
+    const MAX_FILE = 128;
+    const MAX_DETAIL = 120;
+    const MAX_KEY = 64;
+    const MAX_LABEL = 128;
+    const MAX_TOPIC = 64;
+    const MAX_TEXT = 1024;
+    const MAX_NAME = 48;
+    const MAX_VALUE = 160;
+    const MAX_FIELDS = 8;
+    const MAX_TRACE = 16;
+
+    /// Of whom the log is.
+    enum Scope : u8 {
+        /// The owner of the machine reads it, and so nothing in it is of a person.
+        machine = 0,
+        /// That person alone reads it, once their files are unlocked.
+        person = 1,
+    }
+
+    /// As in `log`.
+    enum Level : u8 { critical = 0, error = 1, warning = 2, info = 3, debug = 4, trace = 5 }
+
+    /// As in `log`.
+    union Value {
+        @1 text: string<MAX_VALUE>;
+        @2 signed: i64;
+        @3 unsigned: u64;
+        @4 real: f64;
+        @5 truth: bool;
+    }
+
+    /// As in `log`.
+    struct Field {
+        name: string<MAX_NAME>;
+        value: Value;
+    }
+
+    /// As in `log`.
+    struct Trace {
+        trace: bytes<MAX_TRACE>;
+        span: u64;
+    }
+
+    /// As in `log`.
+    struct Record {
+        /// When it was, in the word of the program.
+        at: u64;
+        level: Level;
+        topic: string<MAX_TOPIC>;
+        text: string<MAX_TEXT>;
+        fields: vec<Field, MAX_FIELDS>;
+        trace: Trace?;
+    }
+
+    /// As in `process`.
+    enum Cause : u32 {
+        other = 0,
+        not_started = 1,
+        stopped = 2,
+        memory = 3,
+        instruction = 4,
+        arithmetic = 5,
+        control_flow = 6,
+    }
+
+    /// Where the memory lies that a program touched and could not. How far in would
+    /// tell what it was looking for, and its address how its memory is laid out.
+    enum Touched : u8 {
+        elsewhere = 0,
+        /// Less than 64 KiB from address 0: it followed a null pointer.
+        null = 1,
+        /// In its own image, where it may not write or run, say.
+        image = 2,
+        /// Less than 1 MiB from the end of its stack.
+        stack = 3,
+    }
+
+    /// How the kernel ended a program. It holds nothing of its memory nor of the
+    /// registers, where keys and texts of a person may be.
+    struct Crash {
+        cause: Cause;
+        /// What the architecture calls it.
+        name: string<MAX_FAULT>;
+        /// The error code of the architecture, or 0.
+        code: u64;
+        /// The SHA-512 of the file of the program, by which its symbols are found.
+        image: bytes<MAX_IMAGE>;
+        /// Where it was, and then who called it, the last call first, each in bytes
+        /// from the start of its image. It ends where one is not in the image, and is
+        /// empty if the first is not. The callers are read from the memory of the
+        /// program, which may have put any there.
+        frames: vec<u64, MAX_FRAMES>;
+        touched: Touched?;
+    }
+
+    /// How the kernel itself ended, which the machine tells once it starts again if
+    /// it could keep it. The entry has the `boot` in which it was, its `at`, and no
+    /// `time`. It holds no text that was made while it ran, as that could have data
+    /// in it. It was kept where another system started on this machine can write too,
+    /// so all of it is a hint, its `boot` and its `at` too. It comes among the entries
+    /// where it was found.
+    struct Panic {
+        /// The `build` of the release of the base.
+        release: u64;
+        /// The SHA-512 of the file of the kernel.
+        image: bytes<MAX_IMAGE>;
+        /// The source file and line that gave up. Empty and 0 for an exception.
+        file: string<MAX_FILE>;
+        line: u32;
+        /// What the architecture calls the exception, or empty.
+        name: string<MAX_FAULT>;
+        /// As in `Crash`.
+        frames: vec<u64, MAX_FRAMES>;
+    }
+
+    /// The program found something that its own code says can never be, in its word,
+    /// and ended.
+    struct GaveUp {
+        file: string<MAX_FILE>;
+        line: u32;
+    }
+
+    /// As in `health`.
+    enum State : u8 { starting = 0, ready = 1, degraded = 2, failing = 3 }
+
+    /// What the program told its supervisor when its state changed.
+    struct Health {
+        state: State;
+        /// In the word of the program.
+        detail: string<MAX_DETAIL>;
+    }
+
+    struct Nothing {}
+
+    /// How a run ended by itself.
+    struct Exit {
+        code: u64;
+    }
+
+    /// Records that are not here.
+    struct Lost {
+        /// How many the program itself dropped, in its word.
+        dropped: u64;
+        /// How many were past its share.
+        refused: u64;
+    }
+
+    /// Something of a program, whose `Source` the entry has, but `panic`. A reader of an
+    /// older level is not sent an entry in which there is anything that it does not
+    /// know, a value of a field included.
+    union What {
+        @1 said: Record;
+        @2 started: Nothing;
+        @3 exited: Exit;
+        @4 crashed: Crash;
+        @5 lost: Lost;
+        @6 panic: Panic;
+        @7 gave_up: GaveUp;
+        @8 health: Health;
+    }
+
+    /// A program that a capsule started from a file, or a script. What it says is
+    /// not the word of that capsule.
+    struct FromFile {
+        /// The SHA-512 of the file.
+        image: bytes<MAX_IMAGE>;
+        /// As whoever started it calls it, which is only their word.
+        name: string<MAX_LABEL>;
+    }
+
+    /// Who it is of, in the word of the base, but for the `name` of a file.
+    struct Source {
+        /// The capsule, or a program of the base with an `id` that starts with
+        /// `adkos.`. Empty for the kernel.
+        id: string<MAX_ID>;
+        /// The identifier of the key of its publisher, without which an `id` names
+        /// nobody. Absent for the base.
+        publisher: bytes<MAX_KEY>?;
+        /// Its `build`, or that of the release for one of the base.
+        build: u64;
+        /// Another each time that a program starts, never one of before in the same
+        /// `boot`.
+        run: u64;
+        /// Absent for a program of the capsule itself.
+        file: FromFile?;
+    }
+
+    struct Entry {
+        /// From 1 up, higher than that of the entry before in this log, and never given
+        /// twice, even if the one that had it was lost. Numbers are missing where a
+        /// capsule had no more room and its oldest went (`docs/log.md`). None is
+        /// changed.
+        number: u64;
+        scope: Scope;
+        /// Of 16 bytes, drawn at random each time that the machine starts.
+        boot: bytes<MAX_BOOT>;
+        /// When the base learned of it, in nanoseconds of the `boot` clock.
+        at: u64;
+        /// The same in nanoseconds since 1970-01-01 in UTC, as the machine reckoned
+        /// then, or absent if it had no time. It may go back from one entry to the
+        /// next.
+        time: u64?;
+        source: Source;
+        what: What;
+    }
+
+    /// Which entries to tell. What is absent leaves none out.
+    struct Filter {
+        /// Only of this one, of whatever publisher.
+        id: string<MAX_ID>? @text;
+        /// Of those of `said`, only what matters as much as this or more.
+        least: Level?;
+        /// Only of this boot.
+        boot: bytes<MAX_BOOT>?;
+    }
+
+    enum Failure : u32 {
+        /// A value out of range.
+        refused = 1,
+        /// The person's files are locked.
+        locked = 2,
+    }
+
+    /// The first entry after that `number` which `filter` lets through; after 0 it is
+    /// the oldest. The service looks at some and answers, so without an entry there may
+    /// still be one. `reached` is the last number that it looked at, from which to go
+    /// on, or `number` if there is none after it, and there is no more for now unless
+    /// `reached` is lower than `newest`. `oldest` and `newest` are of the whole log, and 0
+    /// if it is empty.
+    @1 after(number: u64, filter: Filter) -> (entry: Entry?, reached: u64, oldest: u64, newest: u64) ! Failure;
+    /// The same the other way: the last before that `number`, which is the newest for
+    /// the highest `u64`. `reached` is 0 if there is none before it, and there is no more
+    /// unless `reached` is higher than `oldest`.
+    @2 before(number: u64, filter: Filter) -> (entry: Entry?, reached: u64, oldest: u64, newest: u64) ! Failure;
+    /// There is a new entry, whatever the filter. It is sent once after each `after` that
+    /// told that there is no more, with an entry or without, and at once if one came
+    /// meanwhile.
+    @3 event more();
+    /// Asks the programs of that `id`, or all, that write to this log for what matters as
+    /// little as `least`, in place of what this channel asked before. It ends with the
+    /// channel. What they write meanwhile is kept for all who read this log.
+    @4 ask(id: string<MAX_ID>? @text, least: Level) -> () ! Failure;
+
+    lane { after, before }
+}

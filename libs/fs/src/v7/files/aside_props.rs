@@ -340,6 +340,7 @@ fn other_files_still_go_in_the_log_while_one_is_aside() {
     let kept = files.create("kept", Kind::File, 1).unwrap();
     let aside = files.make_aside(1).unwrap();
     files.write(aside, 0, &[3; BLOCK], 1).unwrap();
+    files.moved_to_disk(aside).unwrap();
     for at in 0..9 {
         files.write(kept, at, &[1], 1).unwrap();
         assert!(files.volume.is_logged());
@@ -359,7 +360,8 @@ fn a_cut_goes_in_the_log_while_a_file_is_aside() {
     let mut disk = Disk::default();
     let mut files = fresh(&mut disk, BLOCKS);
     let kept = files.create_with("kept", &[1; 3 * BLOCK], 1).unwrap();
-    files.make_aside(1).unwrap();
+    let aside = files.make_aside(1).unwrap();
+    files.moved_to_disk(aside).unwrap();
     files.set_date(kept, 1, 1).unwrap();
     files.volume.commit().unwrap();
     files.set_date(kept, 2, 1).unwrap();
@@ -416,6 +418,7 @@ fn a_disk_that_fails_in_place_ends_the_handle() {
     let mut files = fresh(&mut disk, BLOCKS);
     let kept = files.create_with("kept", &[1; 9], 1).unwrap();
     let (one, two) = (files.make_aside(1).unwrap(), files.make_aside(1).unwrap());
+    files.moved_to_disk(one).unwrap();
     files.volume.device().left = Some(0);
     files.drop_aside(one);
     assert_eq!(files.place(two, kept, 2), Err(Error::Device));
@@ -430,13 +433,15 @@ fn damage_to_a_file_aside_loses_no_other_one_in_use() {
     let mut disk = Disk::default();
     let mut files = fresh(&mut disk, BLOCKS);
     let good = files.make_aside(1).unwrap();
+    files.moved_to_disk(good).unwrap();
     for at in 0..16 {
         files.create(&std::format!("x{at}"), Kind::File, 1).unwrap();
     }
     let bad = files.make_aside(1).unwrap();
+    let there = files.moved_to_disk(bad).unwrap();
     files.volume.commit().unwrap();
     let map = files.volume.superblock().unwrap().inode_file;
-    let at = files.run(&map, bad.inode / 16, 1).unwrap().first.unwrap();
+    let at = files.run(&map, there.inode / 16, 1).unwrap().first.unwrap();
     files.volume.device().settle();
     files.volume.device().blocks.get_mut(&at).unwrap()[0] ^= 1;
     files.write(good, 0, &vec![1; 1 << 20], 1).unwrap();

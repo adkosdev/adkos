@@ -8,12 +8,14 @@
 //! says why in a line of its message body: `Size: <why>` for the kernel,
 //! `Programs: <why>` for the programs, `Unsafe: <why>` for `unsafe`. Each
 //! crate's `unsafe` blocks only go down, unless a commit names the queue
-//! row that approved one more (`crate::unsafe_ratchet`).
+//! row that approved one more (`crate::unsafe_ratchet`). Outside the merge
+//! queue it also fails when a file grew past [`FILE_ROOM`].
 //! Measuring each change against its own base keeps every limit out of the
 //! tree, so that no two pull requests edit the same number. `ci-fast` runs
 //! it on every pull request and merge queue entry against `HEAD^1` (set in
 //! `ADKOS_SIZE_SINCE`): the `main`, or the queue entry, it lands on.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -54,6 +56,12 @@ const UNSAFE: Budget = Budget {
 /// Code lines any source file may hold: past it a file is hard to read and
 /// to test, and is split into modules with their own tests.
 pub(crate) const FILE_LINES: usize = 1_500;
+
+/// Code lines a pull request may grow a file to. The rest up to [`FILE_LINES`] is
+/// for others that grow the same file at once: each passes alone, and the merge
+/// queue, which checks only that limit, refuses the one that goes past it. Two
+/// that each add many lines still can.
+const FILE_ROOM: usize = 1_480;
 
 /// Fails on a file past its line limit, then prints the kernel's and the
 /// programs' code lines and the `unsafe` sites; with `since`, fails when one
@@ -96,6 +104,9 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
             .for_each(|change| println!("size: since {base}: {change}")),
         Err(error) => problems.push(format!("since {base}: {error}")),
     }
+    if !crate::in_merge_queue() {
+        problems.extend(crowded(&before.long_files, &now.long_files));
+    }
     if problems.is_empty() {
         return Ok(());
     }
@@ -108,7 +119,9 @@ struct Counts {
     kernel_lines: usize,
     program_lines: usize,
     unsafe_sites: usize,
-    unsafe_blocks: std::collections::BTreeMap<String, usize>,
+    unsafe_blocks: BTreeMap<String, usize>,
+    /// The code lines of each file past [`FILE_ROOM`].
+    long_files: BTreeMap<String, usize>,
 }
 
 fn counts(tree: &Path) -> Result<Counts> {
@@ -117,6 +130,7 @@ fn counts(tree: &Path) -> Result<Counts> {
         program_lines: code_lines_under(tree, &[PROGRAMS])?,
         unsafe_sites: unsafe_sites_under(tree)?,
         unsafe_blocks: crate::unsafe_ratchet::blocks_by_crate(tree, SOURCE_ROOTS)?,
+        long_files: files_past(tree, FILE_ROOM)?,
     })
 }
 
@@ -184,33 +198,51 @@ fn unsafe_sites_under(tree: &Path) -> Result<usize> {
 
 /// What is wrong with every source file past [`FILE_LINES`].
 fn oversized(workspace: &Path) -> Result<Vec<String>> {
-    let mut problems = Vec::new();
+    Ok(files_past(workspace, FILE_LINES)?
+        .iter()
+        .map(|(file, lines)| {
+            format!(
+                "{file}: {lines} code lines, over the limit of {FILE_LINES}; split it into modules with their own tests"
+            )
+        })
+        .collect())
+}
+
+/// What is wrong with every file of `now` that grew since `before`, both the
+/// files past [`FILE_ROOM`].
+fn crowded(before: &BTreeMap<String, usize>, now: &BTreeMap<String, usize>) -> Vec<String> {
+    now.iter()
+        .filter(|(file, lines)| before.get(*file).is_none_or(|before| before < lines))
+        .map(|(file, lines)| {
+            format!(
+                "{file}: grew to {lines} code lines, and a change may grow a file to {FILE_ROOM}, to leave room under {FILE_LINES} for others at once; split it into modules with their own tests"
+            )
+        })
+        .collect()
+}
+
+/// The code lines of every source file of `tree` with more than `limit`, without
+/// test and proof modules.
+fn files_past(tree: &Path, limit: usize) -> Result<BTreeMap<String, usize>> {
+    let mut files = BTreeMap::new();
     for root in SOURCE_ROOTS {
-        for file in rust_files_if_any(&workspace.join(root))? {
-            if is_test_file(file.strip_prefix(workspace.join(root))?) {
+        for file in rust_files_if_any(&tree.join(root))? {
+            if is_test_file(file.strip_prefix(tree.join(root))?) {
                 continue;
             }
-            let name = slash_path(file.strip_prefix(workspace)?);
             let lines = code_lines(&fs::read_to_string(&file)?);
-            problems.extend(file_problem(&name, lines));
+            if lines > limit {
+                files.insert(slash_path(file.strip_prefix(tree)?), lines);
+            }
         }
     }
-    Ok(problems)
+    Ok(files)
 }
 
 /// `path` with `/` between its parts, on any system.
 fn slash_path(path: &Path) -> String {
     let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
     parts.join("/")
-}
-
-/// Why `file`, with `lines` code lines, breaks the line limit, if it does.
-fn file_problem(file: &str, lines: usize) -> Option<String> {
-    (lines > FILE_LINES).then(|| {
-        format!(
-            "{file}: {lines} code lines, over the limit of {FILE_LINES}; split it into modules with their own tests"
-        )
-    })
 }
 
 /// The Rust files under `directory`, or none when the base has no such
@@ -572,7 +604,8 @@ mod tests {
                 kernel_lines: 2,
                 program_lines: 2,
                 unsafe_sites: 2,
-                unsafe_blocks: [("kernel".to_owned(), 1)].into()
+                unsafe_blocks: [("kernel".to_owned(), 1)].into(),
+                long_files: BTreeMap::new(),
             }
         );
         Ok(())
@@ -587,17 +620,24 @@ mod tests {
     }
 
     #[test]
-    fn a_file_may_not_pass_its_line_limit() {
-        assert_eq!(file_problem("libs/a/src/lib.rs", FILE_LINES), None);
-        assert!(file_problem("libs/a/src/lib.rs", FILE_LINES + 1).is_some());
+    fn a_change_may_shorten_a_long_file_or_leave_it_but_not_grow_it() {
+        let long = |lines| BTreeMap::from([("libs/a/src/lib.rs".to_owned(), lines)]);
+        let at = FILE_ROOM + 5;
+        assert!(crowded(&long(at), &long(at)).is_empty());
+        assert!(crowded(&long(at), &long(at - 1)).is_empty());
+        assert!(crowded(&long(at), &BTreeMap::new()).is_empty());
+        assert_eq!(crowded(&long(at), &long(at + 1)).len(), 1);
+        assert_eq!(crowded(&BTreeMap::new(), &long(FILE_ROOM + 1)).len(), 1);
     }
 
     #[test]
     fn the_walk_checks_fuzz_targets_and_skips_tests() -> Result {
         let tree = std::env::temp_dir().join(format!("size-lines-{}", std::process::id()));
         let long = "fn a() {}\n".repeat(FILE_LINES + 1);
+        let full = "fn a() {}\n".repeat(FILE_LINES);
         for (file, text) in [
             ("fuzz/fuzz_targets/long.rs", long.as_str()),
+            ("fuzz/fuzz_targets/full.rs", full.as_str()),
             ("libs/a/src/tests.rs", long.as_str()),
         ] {
             fs::create_dir_all(tree.join(file).parent().ok_or("no parent")?)?;
@@ -611,6 +651,7 @@ mod tests {
             "{problems}"
         );
         assert!(!problems.contains("tests.rs"), "{problems}");
+        assert!(!problems.contains("full.rs"), "{problems}");
         Ok(())
     }
 

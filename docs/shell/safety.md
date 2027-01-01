@@ -18,9 +18,8 @@ Every destructive or irreversible step supports `--dry`.
 
 **Owner steps.** There is no root: a change to accounts, owners, grants
 (`cap`), firewall rules, sources, services or the base needs, besides its
-level, an owner's confirmation on the trusted path with their PIN or
-fingerprint, which gives the shell a handle narrowed to that one action
-for a few minutes ([authority](../authority.md#owners)). A script gets none,
+level, an owner's confirmation on the trusted path with their PIN, which
+gives the shell a handle narrowed to that one action for a few minutes ([authority](../authority.md#owners)). A script gets none,
 so it makes such changes only through the profile, whose new generation an
 owner signs. `rm user` follows the account removal of
 [authority](../authority.md#owners): the account stays locked for the waiting

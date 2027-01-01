@@ -1174,6 +1174,20 @@ fn two_regions_cannot_share_configuration_space() {
 }
 
 #[test]
+fn a_table_with_a_region_for_every_bus_keeps_only_the_first() {
+    let ecam = |bus| Ecam {
+        base: 0xb000_0000,
+        segment: 0,
+        first_bus: bus,
+        last_bus: bus,
+    };
+    let mut zero = SegmentZero::EMPTY;
+    let kept = (0..=u8::MAX).filter(|&bus| zero.add(ecam(bus), 1 << 32, []));
+    assert_eq!(kept.collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(zero.ranges().count(), MAX_SEGMENT_ZERO_REGIONS);
+}
+
+#[test]
 fn a_region_in_low_memory_or_in_ram_is_refused() {
     let ecam = |base, first_bus, last_bus| Ecam {
         base,

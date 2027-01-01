@@ -53,7 +53,8 @@ of the release: `adkfs` format 7, its journal format 3, `adkos-keys-2`,
 `adkos-boot-3`, `adkos-slot-2`, `adkos-program-1`, the envelope of capsule,
 profile, catalog and script records `adkos-signed-1` (planned,
 [capsules](capsules.md#encoding)), the USB stick's boot reports
-`adkos-report-1`, the encrypted disk `adkos-crypt5`, and the standard `GPT`
+`adkos-report-1`, the phrase of a server for its administrator `adkos-phrase-1`
+([a prototype](authority.md#the-phrase-of-a-server)), the encrypted disk `adkos-crypt5`, and the standard `GPT`
 that holds the base slots. A format is named by that number alone. A change
 that an older reader would misread takes a new number; a reader accepts the
 current and the previous format and does not convert a volume in place, so a

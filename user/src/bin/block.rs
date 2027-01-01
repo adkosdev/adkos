@@ -284,4 +284,8 @@ impl block::Disk for Sized<'_> {
     fn identity(&self) -> Option<Identity> {
         Some(self.identity)
     }
+
+    fn cached(&self) -> Option<bool> {
+        Some(self.disk.flushes)
+    }
 }

@@ -146,16 +146,27 @@ impl Interruption {
     fn plainer(self) -> Vec<Option<Self>> {
         let mut kinds = match self {
             Self::LowMemory(_) => return Vec::new(),
-            Self::FlushCuts(_) | Self::SealCut(..) => Vec::new(),
+            Self::BadNetwork(_)
+            | Self::BrokenSlots(_)
+            | Self::FlushCuts(_)
+            | Self::SealCut(..)
+            | Self::RefusedFrame(_) => Vec::new(),
             Self::Reset(after) => vec![Self::Reset(Duration::ZERO), Self::Reset(half(after))],
-            Self::TpmLost(after) => {
-                vec![Self::TpmLost(Duration::ZERO), Self::TpmLost(half(after))]
-            }
+            Self::TpmLost(broken, after) => vec![
+                Self::TpmLost(broken, Duration::ZERO),
+                Self::TpmLost(broken, half(after)),
+            ],
             Self::PowerCut(file, after) => vec![
                 Self::PowerCut(0, after),
                 Self::PowerCut(file, Duration::ZERO),
                 Self::PowerCut(file, half(after)),
             ],
+            Self::DiskLost(file, after) => vec![
+                Self::DiskLost(0, after),
+                Self::DiskLost(file, Duration::ZERO),
+                Self::DiskLost(file, half(after)),
+            ],
+            Self::DiskFull(_) => vec![Self::DiskFull(0)],
             Self::CutWhileRecovering(file, after, recovering) => vec![
                 Self::PowerCut(file, after),
                 Self::CutWhileRecovering(0, after, recovering),
@@ -175,7 +186,7 @@ impl Interruption {
                 Self::RottenBits(1, places),
                 Self::RottenBits((flips / 2).max(1), places),
             ],
-            Self::DiskError(write, _, pick) => vec![Self::DiskError(write, true, pick)],
+            Self::DiskError(failing, _, pick) => vec![Self::DiskError(failing, true, pick)],
             Self::LinkDown(down) => {
                 vec![
                     Self::LinkDown(SECOND),

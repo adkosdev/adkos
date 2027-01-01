@@ -1,4 +1,5 @@
 use std::fs;
+use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
@@ -10,6 +11,8 @@ use crate::Result;
 use crate::build::{INITRD_PATH, KERNEL_PATH, LOADER_PATH, RELEASE_PATH, SIGNATURE_PATH};
 
 const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
+/// Up to the end of the last field of a slot's header.
+const HEADER: usize = 56;
 const KERNEL_AT: usize = 4096;
 /// The unique GUIDs of an installed test disk's partitions, in order. The
 /// two slots' GUIDs differ where their boot tokens look, so a boot from one
@@ -68,12 +71,27 @@ pub fn fits_half_a_slot(bytes: usize) -> Result {
 
 /// Where the loader starts in a slot `image`.
 pub fn loader_offset(image: &[u8]) -> Result<usize> {
+    let [.., loader] = parts(image)?;
+    Ok(loader.start)
+}
+
+/// What the loader reads of a slot `image`: the fields of its header, the
+/// signature, the kernel, the initrd and the loader.
+pub fn parts(image: &[u8]) -> Result<[Range<usize>; 5]> {
     let length = |at: usize| -> Result<usize> {
         let length = Fields::new(image).u64_le(at).ok_or("short slot image")?;
         Ok(usize::try_from(length)?)
     };
-    let initrd_at = KERNEL_AT + length(16)?.next_multiple_of(BLOCK);
-    Ok(initrd_at + length(24)?.next_multiple_of(BLOCK))
+    let (kernel, initrd, loader) = (length(16)?, length(24)?, length(48)?);
+    let initrd_at = KERNEL_AT + kernel.next_multiple_of(BLOCK);
+    let loader_at = initrd_at + initrd.next_multiple_of(BLOCK);
+    Ok([
+        0..HEADER,
+        BLOCK..BLOCK + adkos_sign::SIGNATURE,
+        KERNEL_AT..KERNEL_AT + kernel,
+        initrd_at..initrd_at + initrd,
+        loader_at..loader_at + loader,
+    ])
 }
 
 pub struct File(Vec<[u8; BLOCK]>);

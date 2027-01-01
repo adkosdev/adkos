@@ -124,7 +124,8 @@ system above the base, the same format on a server, a laptop and a kiosk.
   installation id drawn at random at setup and kept by `users`, independent
   of the device phrase and the device key, so a new phrase leaves every
   profile valid. The id leaves the machine only inside profiles its owners
-  sign.
+  sign and in [the file with its phrase](authority.md#the-phrase-of-a-server), when it was
+  installed without a screen.
 - **Policy**: powerbox (open, a fixed list or none), updates (update channel and
   the hour the system may restart; with none set, only the user restarts it) and what happens when the session root fails.
 

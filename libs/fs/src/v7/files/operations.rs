@@ -1,5 +1,6 @@
 //! What a program does with files, by path or by handle. Each operation is on
-//! the disk, safe from a power loss, when it returns.
+//! the disk, safe from a power loss, when it returns, but for those on a file
+//! made aside, which a mount frees.
 //!
 //! Attack: `fuzz fs_v7_files`,
 //! `libs/fs/src/v7/files/tree_props.rs::a_tree_is_what_was_done_to_it`
@@ -15,6 +16,7 @@ use super::super::volume::{Device, Error, Volume};
 use super::super::{BLOCK, MAX_FILE, Refused, zeros};
 use super::Files;
 use super::content::place;
+use super::drafts::{Content, is_draft};
 
 const CORRUPT: Error = Error::Refused(Refused::Corrupt);
 /// The bytes a commit writes at most.
@@ -73,7 +75,7 @@ impl<D: Device> Files<D> {
 
     /// What is at `path` from the directory `base`.
     fn lookup_below(&mut self, base: Owner, path: &str) -> Result<(Owner, Inode), Error> {
-        let mut found = (base, self.open(base)?);
+        let mut found = (base, self.open_on_disk(base)?);
         for name in segments(path) {
             let child = self.child(&found.1, name.as_bytes())?;
             found = child.ok_or(Error::NotFound)?;
@@ -87,6 +89,18 @@ impl<D: Device> Files<D> {
     ///
     /// [`Error::NotFound`] when the file was removed.
     pub fn open(&mut self, owner: Owner) -> Result<Inode, Error> {
+        if let Some(inode) = self.drafts.inode(owner) {
+            return Ok(inode);
+        }
+        let owner = self.drafts.on_disk(owner)?;
+        self.open_on_disk(owner)
+    }
+
+    /// The inode of the file that a handle is for, unless it was made aside.
+    pub(super) fn open_on_disk(&mut self, owner: Owner) -> Result<Inode, Error> {
+        if is_draft(owner) {
+            return Err(Error::NotFound);
+        }
         self.ready()?;
         let inode = self.load(owner.inode)?;
         let is_there = match inode.kind {
@@ -213,19 +227,7 @@ impl<D: Device> Files<D> {
     ///
     /// Those of [`Files::create`] and [`Files::write`].
     pub fn create_with(&mut self, path: &str, data: &[u8], now: u64) -> Result<Owner, Error> {
-        let small = self.operation(|files| {
-            let (parent, name) = files.parent(Place::Path(ROOT, path))?;
-            files.check_absent(parent, name)?;
-            if data.len() > PART {
-                return Err(Error::TooLarge);
-            }
-            let owner = files.new_inode(new_inode(Kind::File, now))?;
-            let mut inode = files.load(owner.inode)?;
-            files.write_content(owner, &mut inode, 0, data)?;
-            files.store(owner.inode, &inode)?;
-            files.link(parent, name, owner, now)?;
-            Ok(owner)
-        });
+        let small = self.operation(|files| files.make_with(Place::Path(ROOT, path), data, now));
         if small != Err(Error::TooLarge) {
             return small;
         }
@@ -239,6 +241,28 @@ impl<D: Device> Files<D> {
         })
     }
 
+    /// Makes a file at `place` with `data`, if one commit holds it.
+    pub(super) fn make_with(
+        &mut self,
+        place: Place<'_>,
+        data: &[u8],
+        now: u64,
+    ) -> Result<Owner, Error> {
+        let (parent, name) = self.parent(place)?;
+        let inode = new_inode(Kind::File, now);
+        self.check_key(parent, &inode)?;
+        self.check_absent(parent, name)?;
+        if data.len() > PART {
+            return Err(Error::TooLarge);
+        }
+        let owner = self.new_inode(inode)?;
+        let mut inode = self.load(owner.inode)?;
+        self.write_content(owner, &mut inode, 0, data)?;
+        self.store(owner.inode, &inode)?;
+        self.link(parent, name, owner, now)?;
+        Ok(owner)
+    }
+
     /// Reads a file from `offset` on, and gives how many bytes there were.
     ///
     /// # Errors
@@ -246,8 +270,24 @@ impl<D: Device> Files<D> {
     /// [`Error::IsDirectory`], [`Error::WrongContent`] for a file with a key of
     /// its own, and those of [`Files::open`].
     pub fn read(&mut self, owner: Owner, offset: u64, buffer: &mut [u8]) -> Result<usize, Error> {
-        let inode = self.open_file(owner)?;
-        self.read_content(&inode, offset, buffer)
+        let start = self.drafts.content(owner).map(Content::start);
+        let mut count = 0;
+        let is_past = start.is_some_and(|start| offset >= start);
+        if !is_past {
+            let on_disk = self.drafts.on_disk(owner)?;
+            let inode = self.open_file(on_disk)?;
+            let left = start.map_or(u64::MAX, |start| start.saturating_sub(offset));
+            let len = usize::try_from(left).unwrap_or(usize::MAX);
+            let len = len.min(buffer.len());
+            let part = buffer.get_mut(..len).unwrap_or_default();
+            count = self.read_content(&inode, offset, part)?;
+        }
+        let rest = buffer.get_mut(count..).unwrap_or_default();
+        let content = self.drafts.content(owner);
+        let offset = offset.saturating_add(count as u64);
+        Ok(content.map_or(count, |content| {
+            count.saturating_add(content.read(offset, rest))
+        }))
     }
 
     /// Writes in a file from `offset` on, in as many commits as it needs, each
@@ -258,9 +298,19 @@ impl<D: Device> Files<D> {
     /// [`Error::Full`], [`Error::TooLarge`] past the longest file, and those of
     /// [`Files::read`].
     pub fn write(&mut self, owner: Owner, offset: u64, data: &[u8], now: u64) -> Result<(), Error> {
+        let end = offset.saturating_add(data.len() as u64);
+        let bytes = (!data.is_empty()).then_some(offset..end);
+        let change = |content: &mut Content| content.write(offset, data, now);
+        if self.change_draft(owner, bytes, change)? {
+            return Ok(());
+        }
+        let there = self.moved_to_disk(owner)?;
+        if self.write_end(owner, there, (offset, data), now)? {
+            return Ok(());
+        }
         self.finish()?;
-        self.open_to_write(owner)?;
-        self.write_parts(owner, offset, data, now)
+        self.open_to_write(there)?;
+        self.write_parts(there, offset, data, (now, now))
     }
 
     /// Replaces the content of a file, all or nothing, also when what it had is
@@ -270,6 +320,15 @@ impl<D: Device> Files<D> {
     ///
     /// Those of [`Files::write`].
     pub fn replace(&mut self, owner: Owner, data: &[u8], now: u64) -> Result<(), Error> {
+        let len = data.len() as u64;
+        let is_done = self.change_draft(owner, Some(0..len), |content| {
+            content.resize(len, now);
+            content.write(0, data, now);
+        })?;
+        if is_done {
+            return Ok(());
+        }
+        let owner = self.moved_to_disk(owner)?;
         match self.replace_whole(owner, data, now) {
             Err(Error::Full) if data.is_empty() => self.resize(owner, 0, now),
             Err(Error::Full) => self.operation(|files| files.replace_block(owner, data, now)),
@@ -278,7 +337,12 @@ impl<D: Device> Files<D> {
     }
 
     /// Replaces the content of a file with new blocks.
-    fn replace_whole(&mut self, owner: Owner, data: &[u8], now: u64) -> Result<(), Error> {
+    pub(super) fn replace_whole(
+        &mut self,
+        owner: Owner,
+        data: &[u8],
+        now: u64,
+    ) -> Result<(), Error> {
         let small = self.operation(|files| {
             let mut inode = files.open_to_write(owner)?;
             if data.len() > PART {
@@ -344,7 +408,12 @@ impl<D: Device> Files<D> {
         if size > MAX_FILE {
             return Err(Error::TooLarge);
         }
-        if self.is_aside(owner.inode) && size < self.open(owner)?.size {
+        let last = size.saturating_sub(1)..size;
+        if self.change_draft(owner, Some(last), |content| content.resize(size, now))? {
+            return Ok(());
+        }
+        let owner = self.moved_to_disk(owner)?;
+        if self.is_aside(owner.inode) && size < self.open_on_disk(owner)?.size {
             return self.cut_aside(owner, size, now);
         }
         self.operation(|files| {
@@ -366,6 +435,13 @@ impl<D: Device> Files<D> {
     /// [`Error::IsDirectory`], [`Error::ReadOnly`] for a guest's link, and those
     /// of [`Files::open`].
     pub fn set_date(&mut self, owner: Owner, modified: u64, now: u64) -> Result<(), Error> {
+        let is_done = self.change_draft(owner, None, |content| {
+            (content.modified, content.changed) = (modified, now);
+        })?;
+        if is_done {
+            return Ok(());
+        }
+        let owner = self.drafts.on_disk(owner)?;
         self.operation(|files| {
             let mut inode = files.open_content(owner)?;
             if inode.kind == Kind::GuestLink {
@@ -619,11 +695,24 @@ impl<D: Device> Files<D> {
         &mut self,
         change: &mut impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let done = change(self).and_then(|value| self.commit().map(|()| value));
+        self.has_taken = false;
+        let done = change(self).and_then(|value| {
+            self.leaves_room()?;
+            self.commit().map(|()| value)
+        });
         if done.is_err() {
             self.abort();
         }
         done
+    }
+
+    /// Checks that the blocks taken since the last commit leave the files in
+    /// memory theirs.
+    fn leaves_room(&mut self) -> Result<(), Error> {
+        if !self.has_taken || self.has_free(self.drafts.reserved())? {
+            return Ok(());
+        }
+        Err(Error::Full)
     }
 
     /// Writes `data` to a file without a name, in as many commits as it needs,
@@ -637,7 +726,7 @@ impl<D: Device> Files<D> {
     ) -> Result<T, Error> {
         self.finish()?;
         let spare = self.new_orphan(now)?;
-        let taken = self.write_parts(spare, 0, data, now).and_then(|()| {
+        let taken = self.write_parts(spare, 0, data, (now, now)).and_then(|()| {
             self.transaction(|files| {
                 let inode = files.load(spare.inode)?;
                 take(files, spare, inode)
@@ -657,12 +746,12 @@ impl<D: Device> Files<D> {
         })
     }
 
-    fn write_parts(
+    pub(super) fn write_parts(
         &mut self,
         owner: Owner,
         offset: u64,
         data: &[u8],
-        now: u64,
+        (modified, changed): (u64, u64),
     ) -> Result<(), Error> {
         if offset.saturating_add(data.len() as u64) > MAX_FILE {
             return Err(Error::TooLarge);
@@ -677,7 +766,7 @@ impl<D: Device> Files<D> {
             let written = self.transaction(|files| {
                 let mut inode = files.load(owner.inode)?;
                 files.write_content(owner, &mut inode, at, now_written)?;
-                (inode.content_changed, inode.inode_changed) = (now, now);
+                (inode.content_changed, inode.inode_changed) = (modified, changed);
                 files.store(owner.inode, &inode)
             });
             match written {
@@ -694,7 +783,7 @@ impl<D: Device> Files<D> {
 
     /// The inode of what has content, in clear or not.
     pub(super) fn open_content(&mut self, owner: Owner) -> Result<Inode, Error> {
-        let inode = self.open(owner)?;
+        let inode = self.open_on_disk(owner)?;
         if inode.kind == Kind::Directory {
             return Err(Error::IsDirectory);
         }
@@ -719,7 +808,7 @@ impl<D: Device> Files<D> {
     }
 
     fn open_directory(&mut self, owner: Owner) -> Result<Inode, Error> {
-        let inode = self.open(owner)?;
+        let inode = self.open_on_disk(owner)?;
         if inode.kind != Kind::Directory {
             return Err(Error::NotDirectory);
         }

@@ -334,6 +334,22 @@ fn a_window_reaches_only_its_own_sectors() {
 }
 
 #[test]
+fn a_log_names_what_a_disk_tells_of_its_cache() {
+    use crate::block::{Disk, cache_name};
+    let names = [Some(true), Some(false), None].map(cache_name);
+    assert_eq!(names, ["volatile", "none", "unknown"]);
+    assert_eq!(Memory(Vec::new(), false).cached(), None);
+}
+
+#[test]
+fn a_disk_that_refuses_to_empty_its_cache_is_told_from_one_that_fails() {
+    use crate::block::flush_name;
+    assert_eq!(flush_name(Ok(())), "accepted");
+    assert_eq!(flush_name(Err(Error::AccessDenied)), "refused");
+    assert_eq!(flush_name(Err(Error::TimedOut)), "failed");
+}
+
+#[test]
 fn identity_is_trimmed_printable_ascii() {
     use crate::block::Identity;
     use block::Bus;

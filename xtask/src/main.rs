@@ -11,7 +11,9 @@
 
 mod age;
 mod attack_map;
+mod bad_network;
 mod bench;
+mod broken_slots;
 mod build;
 mod build_time;
 mod chaos;
@@ -37,12 +39,14 @@ mod handwritten;
 mod hidden_chars;
 mod idl;
 mod included_code;
+mod interrupts;
 mod jump_tables;
 mod kani;
 mod limit_mutants;
 mod limits;
 #[cfg(test)]
 mod listed;
+mod little_memory;
 mod markers;
 mod miri;
 mod mutant_exclusions;
@@ -56,6 +60,7 @@ mod qemu;
 mod qemu_aarch64;
 mod raw_bytes;
 mod recorded_disk;
+mod refused_frame;
 mod registers;
 #[cfg(test)]
 mod registries;
@@ -79,6 +84,7 @@ mod waits;
 mod workflows;
 
 use std::error::Error;
+use std::ffi::OsStr;
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -126,16 +132,18 @@ commands:
   chaos      boot machines drawn from a seed (default: the clock), 8 unless
              `--boots` says how many: CPUs, threads per core, memory, CPU
              model and whether a reset, a power cut, a second cut while the
-             disk recovers, a stop, a slow disk, rotten bits or a failing
-             sector on the disk, the network cable out, or the TPM lost
-             while the disk is made interrupt a first boot, or the machine
-             has less memory than the system is built for;
-             ends with `chaos seed=<n> scenarios=<n> failed=<n>
-             skipped=<n>`, and a failed boot prints the command that boots
-             its machine again; `--kept` boots instead every seed kept in
-             xtask/chaos-seeds/, one file per seed that once failed and
-             at least one per kind of machine, and
-             ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`;
+             disk recovers, a stop, a slow disk, a disk taken out, one that
+             fills up, rotten bits or a failing sector or flush on it,
+             rotten bits in the system it boots, the network cable out, a
+             network that loses, doubles and reorders packets, the TPM
+             lost or answering errors while the disk is made, or drawn
+             power cuts interrupt a first boot, or the machine has less
+             memory than the system is built for; ends with `chaos seed=<n>
+             scenarios=<n> failed=<n> skipped=<n>`, and a failed boot prints
+             the command that boots its machine again; `--kept` boots
+             instead every seed kept in xtask/chaos-seeds/, one file per
+             seed that once failed and at least one per kind of machine,
+             and ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`;
              `--shrink` looks for a plainer machine that fails as the
              seed's does, booting each `--boots` times, and prints its line
              for that folder
@@ -204,7 +212,7 @@ commands:
              of count, for parallel runners; the shards are cut by the times in
              xtask/miri-times.txt; `--since <rev>` keeps only the packages that the
              changes since rev reach, through their files or their dependencies;
-             `--added <rev>` runs only the tests that the branch adds since rev
+             `--added <rev>` runs only the tests that the branch adds or changes since rev
   miri-packages
              print the packages with Miri tests that the changes since rev reach
   miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload,
@@ -373,7 +381,22 @@ fn check_options(command: Option<&str>, options: &[String]) -> Result {
     Ok(())
 }
 
+/// Refuses to work on the workspace this was built in when Cargo runs it from
+/// `running`, another: two that share a target directory take each other's builds.
+fn check_workspace(running: Option<&OsStr>) -> Result {
+    let built = env!("CARGO_MANIFEST_DIR");
+    match running {
+        Some(running) if running != built => Err(format!(
+            "built in {built}, run in {}: give each worktree its own CARGO_TARGET_DIR",
+            running.display()
+        )
+        .into()),
+        _ => Ok(()),
+    }
+}
+
 fn execute(args: &[String]) -> Result {
+    check_workspace(std::env::var_os("CARGO_MANIFEST_DIR").as_deref())?;
     let profile = if args.iter().any(|arg| arg == "--kasan") {
         Profile::Kasan
     } else {
@@ -1465,6 +1488,12 @@ fn fuzz_figures() -> String {
     nightly::figures::fuzz(&fuzz, &targets)
 }
 
+/// Whether the CI runs this on an entry of the merge queue, where what a pull
+/// request must spare is there to be used.
+fn in_merge_queue() -> bool {
+    std::env::var_os("ADKOS_MERGE_QUEUE").is_some_and(|value| value == "true")
+}
+
 fn run(command: &mut Command) -> Result {
     let status = command.status()?;
     if status.success() {
@@ -1477,6 +1506,14 @@ fn run(command: &mut Command) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_only_on_the_workspace_it_was_built_in() {
+        let running = std::env::var_os("CARGO_MANIFEST_DIR");
+        assert!(check_workspace(running.as_deref()).is_ok());
+        assert!(check_workspace(None).is_ok());
+        assert!(check_workspace(Some(OsStr::new("elsewhere/xtask"))).is_err());
+    }
 
     #[test]
     fn a_fuzz_run_gives_the_edges_of_its_last_report_and_fails_when_it_fails() {

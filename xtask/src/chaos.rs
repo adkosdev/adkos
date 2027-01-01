@@ -16,32 +16,52 @@
 //! - 1 to 2048 bits of the volume flipped after the files are written and
 //!   before the next boot: each file must then read back whole or be
 //!   refused, never with other content;
-//! - a disk that fails every read or every write of one sector, once or
-//!   every time, while the files are written and read: each write answers
-//!   `ok` or an error, each file reads back whole or as an error, and the
-//!   next boot holds every file whose write answered `ok`;
+//! - 1 to 2048 bits flipped in the newer of two base slots, and one time in
+//!   four in the older one too: the loader refuses what it finds damaged,
+//!   starts the other slot, and with none left stops with an error;
+//! - a disk that fails every read or every write of one sector, or its
+//!   flushes from a drawn one on, once or every time, while the files are
+//!   written and read: each write answers `ok` or an error, and none
+//!   `ok` after one whose flush a disk refuses for good; each file reads back whole or as an error, and
+//!   the next boot holds every file whose write answered `ok`;
+//! - the disk taken out at a drawn moment of those writes: the same holds,
+//!   and no write answers `ok` after the first refused;
+//! - a disk that fills up once some of those files are written: the others
+//!   find no room until a large file is removed, the small ones there stay
+//!   as they were, and the next boot holds them all;
 //! - the network cable pulled for 1 to 20 seconds: the echo is silent
 //!   meanwhile, answers again after, and a TCP connection opened before
 //!   echoes what it sent while the cable was out or ends with an error,
 //!   never hangs;
-//! - the TPM lost 0 to 8 seconds after the first user's passwords are
-//!   typed: the shell still answers, nothing faults and no process is
-//!   killed or restarted, and the next boot, with the TPM back, makes the
-//!   disk anew or opens the one it sealed, and uses the TPM again;
+//! - a network that loses, doubles and holds back packets both ways from the
+//!   start, so that they arrive out of order too: connections at once still
+//!   echo all they send and the shell opens connections and resolves names;
+//! - the TPM lost, or its storage so that it answers errors, 0 to 8 seconds
+//!   after the first user's passwords are typed: the shell still answers,
+//!   nothing faults and no process is killed or restarted, and the next boot,
+//!   with the TPM back, makes the disk anew or opens the one it sealed, and
+//!   uses the TPM again;
 //! - a run of drawn changes to files whose every write and flush is recorded:
 //!   the volume that power cuts at 600 drawn places leave holds what the
 //!   shell had answered, that of 300 more on a disk that confirmed flushes it
 //!   did not do holds nothing false, and the system boots from one of them;
 //! - a power cut at a drawn moment of the first setup, of the boot after it,
-//!   of a seal to a new TPM or of a new disk password, with the TPM as it was then: the next boot
-//!   asks for the setup or the recovery code again or opens the disk;
+//!   of a seal to a new TPM, of a new disk password, of the first boot of a
+//!   newer release or of an account made, claimed and removed, with the TPM as
+//!   it was then: the next boot asks for the setup or the recovery code again
+//!   or opens the disk, with the TPM's release index raised and the account
+//!   whole or not there;
 //! - 64, 80, 112 or 160 MiB of memory, around the least that opens the
 //!   disk, which the line shows as its memory: the loader stops with
 //!   an error, or the kernel stops and names the service the memory left
 //!   cannot start, or the right password, typed up to four times, opens the
 //!   disk and the shell answers, or each time `users` says it had no
 //!   memory to check it, which counts as no attempt, and the shell asks
-//!   again; never a wrong password, never a wait, nothing faults.
+//!   again; never a wrong password, never a wait, nothing faults;
+//! - one page or page table, drawn from the first 6000 that programs take,
+//!   refused once: a service that could not start is started again, and the
+//!   disk opens or the boot ends as one low on memory does; then at most one
+//!   program fails, and what it took comes back.
 //!
 //! `--seed <n> --shrink` looks for a plainer machine that fails as the
 //! seed's does ([`shrink`]), booting each one `--boots` times, so that a
@@ -71,10 +91,14 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Result;
+use crate::bad_network;
+use crate::broken_slots;
 use crate::build::{self, Profile};
 use crate::flush_cuts;
+use crate::little_memory;
 use crate::qemu::{self, Machine, Session};
-use crate::scenarios;
+use crate::refused_frame;
+use crate::scenarios::{self, Broken, Failing};
 use crate::setup_cuts::{self, Stage};
 
 const DEFAULT_BOOTS: u64 = 8;
@@ -117,8 +141,11 @@ const CPU_MODELS: &[&str] = &["qemu64", scenarios::PROTECTED_CPU, "max"];
 /// second: from inside the firmware to, on a fast host, a kernel that waits
 /// for the disk's password.
 const LATEST_RESET_TENTHS: u64 = 300;
-/// A power cut comes within this many milliseconds of the start of a write.
+/// A power cut or the loss of the disk comes within this many milliseconds of
+/// the start of a write.
 const LATEST_CUT_MS: u64 = 100;
+/// The last file of those writes; a disk that fills up does so before it.
+const LAST_FILE: usize = scenarios::CUT_FILES - 1;
 /// A second cut comes within this many thousandths, after the disk's
 /// password on the boot that recovers from a first, of the time the first
 /// boot took from its password to its mount: a recovery may take longer
@@ -137,6 +164,14 @@ const STAGES: &[(&str, Stage)] = &[
     ("boot", Stage::Boot),
     ("seal", Stage::Seal),
     ("renew", Stage::Renew),
+    ("raise", Stage::Raise),
+    ("accounts", Stage::Accounts),
+];
+/// What a disk may fail to do, as a line names it.
+const FAILING: &[(&str, Failing)] = &[
+    ("read", Failing::Read),
+    ("write", Failing::Write),
+    ("flush", Failing::Flush),
 ];
 /// The longest the network cable stays out, in seconds.
 const LONGEST_LINK_DOWN_SECONDS: u64 = 20;
@@ -168,14 +203,24 @@ enum Interruption {
     /// After the files are written, this many bits of the volume rot before
     /// the next boot, at places this number picks.
     RottenBits(usize, u64),
-    /// The disk fails every write (`true`) or every read that touches one
-    /// sector, which this number picks, once (`true`) or every time, while
-    /// the files are written and read.
-    DiskError(bool, bool, u64),
+    /// Bits of the base slots flip before the boot; this number picks which.
+    BrokenSlots(u64),
+    /// The disk fails the reads or the writes that touch one sector, or a
+    /// flush, once (`true`) or every time, while the files are written and
+    /// read. This number picks the sector or the flush.
+    DiskError(Failing, bool, u64),
+    /// The disk is taken out this long into the write of the file of this
+    /// number.
+    DiskLost(usize, Duration),
+    /// The disk fills up once the file of this number is written.
+    DiskFull(usize),
     /// The network cable is out for this long once the echo answers.
     LinkDown(Duration),
-    /// The TPM fails this long after the first user's passwords are typed.
-    TpmLost(Duration),
+    /// The network loses, doubles and holds back the packets that this number
+    /// draws.
+    BadNetwork(u64),
+    /// The TPM fails so, this long after the first user's passwords are typed.
+    TpmLost(Broken, Duration),
     /// The power goes at places of a run of file changes that this number
     /// draws.
     FlushCuts(u64),
@@ -185,17 +230,21 @@ enum Interruption {
     /// The machine has this many MiB, less than the [`MEMORY_MIB`] the system is
     /// built for, in place of the memory drawn for it.
     LowMemory(u32),
+    /// The kernel refuses, once, the page or page table of this number that
+    /// programs take, from the first a service takes as it starts.
+    RefusedFrame(u64),
 }
 
 impl Interruption {
-    /// Every kind is as likely as none. The moment is
-    /// drawn first, so that the draws after it do not depend on the kind.
+    /// Every number drawn for the kind is as likely; some kinds share one. The
+    /// moment is drawn first, so that the draws after it do not depend on the
+    /// kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
         let file = usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES;
         let (slowest, fastest) = SLOW_DISK_IOPS;
         let latest_tpm_loss_ms = u64::try_from(scenarios::LATEST_TPM_LOSS.as_millis()).unwrap_or(0);
-        match next(state) % 13 {
+        match next(state) % 15 {
             0 => None,
             1 => Some(Self::Reset(Duration::from_millis(
                 100 * (moment % LATEST_RESET_TENTHS),
@@ -212,24 +261,37 @@ impl Interruption {
                 file,
                 slowest + moment % (fastest - slowest + 1),
             )),
+            5 if moment >> 32 & 1 == 1 => Some(Self::BrokenSlots(next(state))),
             5 => Some(Self::RottenBits(
                 1 << (moment % ROTTEN_BITS_POWERS),
                 next(state),
             )),
             6 => Some(Self::DiskError(
+                pick(FAILING, state).1,
                 moment & 1 == 1,
-                moment & 2 == 2,
                 next(state),
             )),
+            7 if moment >> 32 & 1 == 1 => Some(Self::BadNetwork(next(state))),
             7 => Some(Self::LinkDown(Duration::from_secs(
                 1 + moment % LONGEST_LINK_DOWN_SECONDS,
             ))),
-            8 => Some(Self::TpmLost(Duration::from_millis(
-                moment % (latest_tpm_loss_ms + 1),
-            ))),
+            8 => Some(Self::TpmLost(
+                if moment >> 32 & 1 == 0 {
+                    Broken::Chip
+                } else {
+                    Broken::Storage
+                },
+                Duration::from_millis(moment % (latest_tpm_loss_ms + 1)),
+            )),
+            9 if moment >> 32 & 1 == 1 => Some(Self::RefusedFrame(1 + moment % LAST_REFUSED_FRAME)),
             9 => Some(Self::LowMemory(pick(&LOW_MEMORY_MIB, state))),
             10 => Some(Self::FlushCuts(moment)),
             11 => Some(Self::SealCut(pick(STAGES, state).1, moment)),
+            12 => Some(Self::DiskLost(
+                file,
+                Duration::from_millis(moment % LATEST_CUT_MS),
+            )),
+            13 => Some(Self::DiskFull(file % LAST_FILE)),
             _ => Some(Self::CutWhileRecovering(
                 file,
                 Duration::from_millis(moment % LATEST_CUT_MS),
@@ -238,6 +300,10 @@ impl Interruption {
         }
     }
 }
+
+/// The last page or page table that may be refused. The disk is open after
+/// 1900 to 3300, and each program run after it takes some 600.
+const LAST_REFUSED_FRAME: u64 = 6000;
 
 /// The machine one seed draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,6 +367,10 @@ impl fmt::Display for Draw {
             Some(Interruption::PowerCut(file, after)) => {
                 write!(formatter, " power-cut=file-{file}+{}ms", after.as_millis())
             }
+            Some(Interruption::DiskLost(file, after)) => {
+                write!(formatter, " disk-lost=file-{file}+{}ms", after.as_millis())
+            }
+            Some(Interruption::DiskFull(file)) => write!(formatter, " disk-full=file-{file}"),
             Some(Interruption::CutWhileRecovering(file, after, recovering)) => write!(
                 formatter,
                 " power-cut=file-{file}+{}ms recovery-cut={recovering}permille-of-mount",
@@ -312,10 +382,10 @@ impl fmt::Display for Draw {
             Some(Interruption::LinkDown(down)) => {
                 write!(formatter, " link-down={}s", down.as_secs())
             }
-            Some(Interruption::DiskError(write, once, pick)) => write!(
+            Some(Interruption::DiskError(failing, once, pick)) => write!(
                 formatter,
                 " disk-error={}-{}@{pick:x}",
-                if write { "write" } else { "read" },
+                name_of(FAILING, failing),
                 if once { "once" } else { "always" }
             ),
             Some(Interruption::Freeze(file, pause)) => {
@@ -324,16 +394,22 @@ impl fmt::Display for Draw {
             Some(Interruption::SlowDisk(file, iops)) => {
                 write!(formatter, " slow-disk=file-{file}@{iops}iops")
             }
-            Some(Interruption::TpmLost(after)) => {
+            Some(Interruption::TpmLost(Broken::Chip, after)) => {
                 write!(formatter, " tpm-lost-after={}ms", after.as_millis())
             }
+            Some(Interruption::TpmLost(Broken::Storage, after)) => {
+                write!(formatter, " tpm-storage-lost-after={}ms", after.as_millis())
+            }
+            Some(Interruption::BadNetwork(draw)) => write!(formatter, " bad-network={draw:x}"),
+            Some(Interruption::BrokenSlots(draw)) => write!(formatter, " broken-slots={draw:x}"),
             Some(Interruption::FlushCuts(draw)) => write!(formatter, " flush-cuts={draw:x}"),
             Some(Interruption::SealCut(stage, draw)) => {
-                let named = STAGES.iter().find(|(_, listed)| *listed == stage);
-                let name = named.map_or("", |(name, _)| name);
-                write!(formatter, " seal-cut={name}@{draw:x}")
+                write!(formatter, " seal-cut={}@{draw:x}", name_of(STAGES, stage))
             }
             Some(Interruption::LowMemory(_)) => write!(formatter, " low-memory"),
+            Some(Interruption::RefusedFrame(number)) => {
+                write!(formatter, " refused-frame={number}")
+            }
             None => Ok(()),
         }
     }
@@ -382,6 +458,15 @@ impl Interruption {
                 let (file, after) = in_file(text, '+', "ms")?;
                 Self::PowerCut(file, Duration::from_millis(after))
             }
+            ("disk-lost", None) => {
+                let (file, after) = in_file(text, '+', "ms")?;
+                Self::DiskLost(file, Duration::from_millis(after))
+            }
+            ("refused-frame", None) => Self::RefusedFrame(text.parse().ok()?),
+            ("disk-full", None) => {
+                let file = text.strip_prefix("file-")?.parse().ok()?;
+                (file < LAST_FILE).then_some(Self::DiskFull(file))?
+            }
             ("power-cut", Some(recovery)) => {
                 let (file, after) = in_file(text, '+', "ms")?;
                 let permille = number(value(recovery, "recovery-cut")?, "permille-of-mount")?;
@@ -391,20 +476,26 @@ impl Interruption {
                 let (flips, places) = text.split_once('@')?;
                 Self::RottenBits(flips.parse().ok()?, u64::from_str_radix(places, 16).ok()?)
             }
-            ("tpm-lost-after", None) => Self::TpmLost(Duration::from_millis(number(text, "ms")?)),
+            ("tpm-lost-after", None) => {
+                Self::TpmLost(Broken::Chip, Duration::from_millis(number(text, "ms")?))
+            }
+            ("tpm-storage-lost-after", None) => {
+                Self::TpmLost(Broken::Storage, Duration::from_millis(number(text, "ms")?))
+            }
+            ("bad-network", None) => Self::BadNetwork(u64::from_str_radix(text, 16).ok()?),
+            ("broken-slots", None) => Self::BrokenSlots(u64::from_str_radix(text, 16).ok()?),
             ("flush-cuts", None) => Self::FlushCuts(u64::from_str_radix(text, 16).ok()?),
             ("seal-cut", None) => {
                 let (name, draw) = text.split_once('@')?;
-                let (_, stage) = *STAGES.iter().find(|(listed, _)| *listed == name)?;
-                Self::SealCut(stage, u64::from_str_radix(draw, 16).ok()?)
+                Self::SealCut(named(STAGES, name)?, u64::from_str_radix(draw, 16).ok()?)
             }
             ("link-down", None) => Self::LinkDown(Duration::from_secs(number(text, "s")?)),
             ("disk-error", None) => {
                 let (kind, pick) = text.split_once('@')?;
                 let (operation, times) = kind.split_once('-')?;
-                let write = choice(operation, "write", "read")?;
+                let failing = named(FAILING, operation)?;
                 let once = choice(times, "once", "always")?;
-                Self::DiskError(write, once, u64::from_str_radix(pick, 16).ok()?)
+                Self::DiskError(failing, once, u64::from_str_radix(pick, 16).ok()?)
             }
             ("freeze", None) => {
                 let (file, pause) = in_file(text, '+', "s")?;
@@ -418,6 +509,18 @@ impl Interruption {
         };
         Some(interruption)
     }
+}
+
+/// The name `list` gives `wanted`.
+fn name_of<T: Copy + PartialEq>(list: &[(&'static str, T)], wanted: T) -> &'static str {
+    let named = list.iter().find(|(_, listed)| *listed == wanted);
+    named.map_or("", |(name, _)| name)
+}
+
+/// What `list` names `name`.
+fn named<T: Copy>(list: &[(&str, T)], name: &str) -> Option<T> {
+    let (_, found) = list.iter().find(|(listed, _)| *listed == name)?;
+    Some(*found)
 }
 
 /// Whether `word` is `yes` rather than `no`; `None` when it is neither.
@@ -681,6 +784,10 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
             Some(Interruption::PowerCut(file, after)) => {
                 scenarios::survives_a_power_cut(machine, file, after)
             }
+            Some(Interruption::DiskLost(file, after)) => {
+                scenarios::survives_losing_the_disk(machine, file, after)
+            }
+            Some(Interruption::DiskFull(file)) => scenarios::survives_a_full_disk(machine, file),
             Some(Interruption::CutWhileRecovering(file, after, recovering)) => {
                 scenarios::survives_a_cut_while_it_recovers(machine, file, after, recovering)
             }
@@ -690,16 +797,19 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
             Some(Interruption::LinkDown(down)) => {
                 scenarios::reconnects_after_the_link_drops(machine, down)
             }
-            Some(Interruption::TpmLost(after)) => {
-                scenarios::survives_losing_the_tpm(machine, after)
+            Some(Interruption::TpmLost(broken, after)) => {
+                scenarios::survives_losing_the_tpm(machine, broken, after)
             }
+            Some(Interruption::BadNetwork(draw)) => bad_network::survives(machine, draw),
+            Some(Interruption::BrokenSlots(draw)) => broken_slots::survives(machine, draw),
             Some(Interruption::FlushCuts(draw)) => flush_cuts::survives_drawn_cuts(&machine, draw),
             Some(Interruption::SealCut(stage, draw)) => {
                 setup_cuts::survives_a_drawn_cut(machine, stage, draw)
             }
-            Some(Interruption::LowMemory(_)) => scenarios::opens_or_lacks_memory(machine),
-            Some(Interruption::DiskError(write, once, pick)) => {
-                scenarios::survives_a_disk_error(machine, write, once, pick)
+            Some(Interruption::LowMemory(_)) => little_memory::opens_or_lacks_memory(machine),
+            Some(Interruption::RefusedFrame(number)) => refused_frame::survives(machine, number),
+            Some(Interruption::DiskError(failing, once, pick)) => {
+                scenarios::survives_a_disk_error(machine, failing, once, pick)
             }
             Some(Interruption::Freeze(file, pause)) => {
                 scenarios::writes_through(machine, file, |session| {
@@ -785,66 +895,93 @@ mod tests {
     #[test]
     fn a_seed_keeps_drawing_the_machine_it_drew() {
         for (seed, machine) in [
-            (26, "cpus=3 online=3 memory=224 cpu=max"),
-            (
-                12,
-                "cpus=2 online=1 memory=512 cpu=qemu64 reset-after=23700ms",
-            ),
-            (
-                14,
-                "cpus=3 online=3 memory=224 cpu=qemu64 power-cut=file-1+14ms",
-            ),
-            (
-                29,
-                "cpus=4 online=2 memory=1024 cpu=qemu64 power-cut=file-4+12ms recovery-cut=287permille-of-mount",
-            ),
-            (
-                16,
-                "cpus=1 online=1 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand freeze=file-6+17s",
-            ),
             (
                 0,
-                "cpus=4 online=4 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand slow-disk=file-16@35iops",
+                "cpus=4 online=4 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand link-down=5s",
             ),
             (
                 1,
-                "cpus=2 online=1 memory=256 cpu=qemu64 rotten-bits=2048@c34d0bff90150280",
+                "cpus=2 online=1 memory=256 cpu=qemu64 disk-error=write-once@e099ec6cd7363ca5",
+            ),
+            (
+                2,
+                "cpus=2 online=1 memory=224 cpu=qemu64 slow-disk=file-2@88iops",
             ),
             (
                 4,
-                "cpus=3 online=3 memory=512 cpu=qemu64 disk-error=read-once@96332c607774e5e1",
-            ),
-            (
-                30,
-                "cpus=1 online=1 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand link-down=20s",
-            ),
-            (
-                3,
-                "cpus=1 online=1 memory=512 cpu=qemu64 tpm-lost-after=6188ms",
+                "cpus=3 online=3 memory=512 cpu=qemu64 reset-after=28200ms",
             ),
             (
                 6,
-                "cpus=4 online=2 memory=112 cpu=qemu64,+smep,+smap,+umip,+rdrand low-memory",
+                "cpus=4 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand disk-lost=file-18+8ms",
             ),
             (
-                7,
-                "cpus=3 online=3 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand flush-cuts=953aeb70673e29cb",
+                9,
+                "cpus=2 online=1 memory=512 cpu=max seal-cut=accounts@c8e98cd697316060",
             ),
             (
-                10,
-                "cpus=1 online=1 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=seal@d77e91a249eb9308",
+                11,
+                "cpus=2 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand tpm-storage-lost-after=1610ms",
             ),
+            (
+                14,
+                "cpus=3 online=3 memory=224 cpu=qemu64 power-cut=file-1+14ms recovery-cut=790permille-of-mount",
+            ),
+            (
+                15,
+                "cpus=4 online=2 memory=1024 cpu=qemu64 flush-cuts=3746860b62f45d47",
+            ),
+            (18, "cpus=2 online=1 memory=224 cpu=qemu64"),
+            (19, "cpus=3 online=3 memory=256 cpu=max refused-frame=3746"),
+            (
+                21,
+                "cpus=2 online=2 memory=256 cpu=max seal-cut=raise@a6ad050a0bbb75c1",
+            ),
+            (25, "cpus=3 online=3 memory=80 cpu=max low-memory"),
             (
                 24,
-                "cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=renew@90de9a11db7fe1f7",
+                "cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=boot@90de9a11db7fe1f7",
             ),
             (
-                73,
-                "cpus=3 online=3 memory=512 cpu=qemu64 seal-cut=setup@ad7b921889ecd613",
+                30,
+                "cpus=1 online=1 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand broken-slots=7ad41208056d6fd8",
             ),
             (
-                116,
-                "cpus=3 online=3 memory=512 cpu=max seal-cut=boot@25c0789b21764d18",
+                32,
+                "cpus=4 online=2 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand disk-error=read-once@8825bc05de847e20",
+            ),
+            (33, "cpus=2 online=2 memory=256 cpu=max disk-full=file-5"),
+            (
+                34,
+                "cpus=4 online=2 memory=256 cpu=max power-cut=file-9+39ms",
+            ),
+            (
+                43,
+                "cpus=3 online=3 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand freeze=file-0+12s",
+            ),
+            (
+                52,
+                "cpus=2 online=2 memory=256 cpu=max seal-cut=renew@3372e10c0f6ef2d3",
+            ),
+            (
+                98,
+                "cpus=1 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand rotten-bits=1024@94954a56b2611752",
+            ),
+            (
+                103,
+                "cpus=2 online=2 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand disk-error=flush-once@32a7ccedb7ba1795",
+            ),
+            (
+                127,
+                "cpus=2 online=2 memory=1024 cpu=max seal-cut=setup@98f249c2f0aa869f",
+            ),
+            (
+                205,
+                "cpus=2 online=1 memory=256 cpu=max disk-error=flush-always@cf3a92b068e52f5d",
+            ),
+            (
+                257,
+                "cpus=2 online=2 memory=256 cpu=qemu64 seal-cut=seal@4d0d6590e615d8ec",
             ),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
@@ -862,22 +999,24 @@ mod tests {
 
     /// `draw` without what only says when or where, so that two draws of a
     /// kind are equal: the kind of its interruption, the stage of sealing the
-    /// disk that a cut comes in, and which accesses a disk fails and whether
-    /// each time.
+    /// disk that a cut comes in, which accesses a disk fails and whether each
+    /// time, and what of the TPM fails.
     type Kind = (
         Option<Discriminant<Interruption>>,
         Option<Stage>,
-        Option<(bool, bool)>,
+        Option<(Failing, bool)>,
+        Option<Broken>,
     );
 
     fn kind(draw: &Draw) -> Kind {
         let interruption = draw.interruption.as_ref().map(discriminant);
         match draw.interruption {
-            Some(Interruption::SealCut(stage, _)) => (interruption, Some(stage), None),
-            Some(Interruption::DiskError(write, once, _)) => {
-                (interruption, None, Some((write, once)))
+            Some(Interruption::SealCut(stage, _)) => (interruption, Some(stage), None, None),
+            Some(Interruption::DiskError(failing, once, _)) => {
+                (interruption, None, Some((failing, once)), None)
             }
-            _ => (interruption, None, None),
+            Some(Interruption::TpmLost(broken, _)) => (interruption, None, None, Some(broken)),
+            _ => (interruption, None, None, None),
         }
     }
 
@@ -971,11 +1110,28 @@ mod tests {
             }),
             count(|draw| matches!(draw.interruption, Some(Interruption::Freeze(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::SlowDisk(..)))),
-            count(|draw| matches!(draw.interruption, Some(Interruption::RottenBits(..)))),
+            count(|draw| {
+                matches!(
+                    draw.interruption,
+                    Some(Interruption::RottenBits(..) | Interruption::BrokenSlots(_))
+                )
+            }),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskError(..)))),
-            count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))),
-            count(|draw| matches!(draw.interruption, Some(Interruption::TpmLost(_)))),
-            count(|draw| matches!(draw.interruption, Some(Interruption::LowMemory(_)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::DiskLost(..)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::DiskFull(_)))),
+            count(|draw| {
+                matches!(
+                    draw.interruption,
+                    Some(Interruption::LinkDown(_) | Interruption::BadNetwork(_))
+                )
+            }),
+            count(|draw| matches!(draw.interruption, Some(Interruption::TpmLost(..)))),
+            count(|draw| {
+                matches!(
+                    draw.interruption,
+                    Some(Interruption::LowMemory(_) | Interruption::RefusedFrame(_))
+                )
+            }),
             count(|draw| matches!(draw.interruption, Some(Interruption::FlushCuts(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::SealCut(..)))),
         ];
@@ -983,6 +1139,14 @@ mod tests {
             kinds.iter().all(|kind| (50..130).contains(kind)),
             "{kinds:?}"
         );
+        let refused =
+            count(|draw| matches!(draw.interruption, Some(Interruption::RefusedFrame(_))));
+        let low = count(|draw| matches!(draw.interruption, Some(Interruption::LowMemory(_))));
+        assert!(refused.min(low) >= 20, "{refused} and {low}");
+        assert!(count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))) > 0);
+        assert!(count(|draw| matches!(draw.interruption, Some(Interruption::BadNetwork(_)))) > 0);
+        assert!(count(|draw| matches!(draw.interruption, Some(Interruption::RottenBits(..)))) > 0);
+        assert!(count(|draw| matches!(draw.interruption, Some(Interruption::BrokenSlots(_)))) > 0);
         let (slowest, fastest) = SLOW_DISK_IOPS;
         assert!(draws.iter().all(|draw| match draw.interruption {
             Some(Interruption::Freeze(_, pause)) => {
@@ -995,8 +1159,11 @@ mod tests {
             Some(Interruption::CutWhileRecovering(_, _, recovering)) => {
                 u64::from(recovering) < LATEST_RECOVERY_CUT_PERMILLE
             }
-            Some(Interruption::TpmLost(after)) => after <= scenarios::LATEST_TPM_LOSS,
+            Some(Interruption::TpmLost(_, after)) => after <= scenarios::LATEST_TPM_LOSS,
             Some(Interruption::LowMemory(mib)) => LOW_MEMORY_MIB.contains(&mib),
+            Some(Interruption::RefusedFrame(number)) => {
+                (1..=LAST_REFUSED_FRAME).contains(&number)
+            }
             _ => true,
         }));
     }

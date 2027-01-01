@@ -178,7 +178,7 @@ cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
-cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, and a reset, a power cut, a second cut while the disk recovers, a stop of up to 30 s, a slow disk, rotten bits or a failing sector on the disk, the network cable out, the TPM lost while the disk is made, power cuts at drawn places of a run of file changes or of a first setup, a boot, a new seal or a new disk password, or less memory than the system is built for)
+cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, and a reset, a power cut, a second cut while the disk recovers, a stop of up to 30 s, a slow disk, a disk taken out, one that fills up, rotten bits or a failing sector or flush on it, rotten bits in the system it boots, the network cable out, a network that loses, doubles and reorders packets, the TPM lost or answering errors while the disk is made, power cuts at drawn places of a run of file changes or of a first setup, a boot, a new seal, a new disk password, a newer release or another account, less memory than the system is built for, or one page of memory refused once)
 cargo xtask bench net                      # measure the network against the system's echo: round trips, transactions, throughput
 ```
 
@@ -261,7 +261,7 @@ docs/     design and guides
 
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 [the shell](docs/shell.md), [protocols and the wire format](docs/wire.md),
-[updates](docs/updates.md), [releases](docs/releases.md), [the terminal](docs/terminal.md), [windows](docs/surfaces.md), [accessibility](docs/accessibility.md), [starting programs](docs/launch.md), [files](docs/files.md), [the network](docs/network.md), [the time](docs/time.md), [Secure Boot](docs/secure-boot.md), [installer](docs/installer.md), [the final volume](docs/volume.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
+[updates](docs/updates.md), [releases](docs/releases.md), [the terminal](docs/terminal.md), [windows](docs/surfaces.md), [accessibility](docs/accessibility.md), [starting programs](docs/launch.md), [files](docs/files.md), [the network](docs/network.md), [the time](docs/time.md), [the log](docs/log.md), [Secure Boot](docs/secure-boot.md), [installer](docs/installer.md), [the final volume](docs/volume.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
 [device authority](docs/authority.md), [audited code](docs/dependencies.md),
 [developing for adkos](docs/developers.md) and [names and versions](docs/naming.md).
 
@@ -284,5 +284,6 @@ under the SIL Open Font License 1.1
 compiled into the images keep their own licences: Apache-2.0 for `libcrux`,
 BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and `subtle`, and ISC for
 `rustls-webpki` and `untrusted`, in [LICENSES](LICENSES). So do the Unicode
-tables of `unicode-normalization`, under Unicode-3.0, and the list of common
-passwords in `libs/vault`, from `zxcvbn` under MIT.
+tables of `unicode-normalization`, under Unicode-3.0, and two lists in
+`libs/vault`: the common passwords, from `zxcvbn` under MIT, and the words of the
+device phrase, from BIP39 under MIT.

@@ -4,8 +4,9 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::account::{NO_MEMORY, RECORD_SIZE, check};
+use crate::account::{NO_MEMORY, RECORD_SIZE, check, set_recovery_words};
 use crate::attempts::Attempts;
+use crate::phrase::{self, Kind, PHRASE};
 
 const CHEAP: Cost = Cost {
     memory_kib: 8,
@@ -353,7 +354,7 @@ fn a_recovery_cut_short_is_done_again_with_the_same_code() {
     };
     let recover = |disk: &Disk| {
         let key = open(disk, Record::Recovery, code.expose(), moved.machine)?;
-        accounts(disk, 2).bind(moved, code.expose(), &key)
+        accounts(disk, 2).recover(moved, code.expose(), &key)
     };
     disk.cut_at_each_change(recover, |disk| {
         recover(disk).unwrap();
@@ -363,6 +364,49 @@ fn a_recovery_cut_short_is_done_again_with_the_same_code() {
         );
         assert_eq!(open(disk, Record::Key, "lost", moved.machine), Err(WRONG));
     });
+}
+
+/// The account is of a machine that is gone, and one that recorded none.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn words_recover_an_account_time_after_time_however_they_are_typed() {
+    let disk = Disk::new();
+    let (_, key) = accounts(&disk, 1).create(owner("lost")).unwrap();
+    let secret = [5; PHRASE];
+    set_recovery_words(
+        &disk,
+        "ana",
+        &secret,
+        key.expose(),
+        &[9; WRAP_RANDOM],
+        CHEAP,
+    )
+    .unwrap();
+    let record = disk.read(&path("ana", "recovery")).unwrap();
+    let words = phrase::write(&secret, Kind::User).expose().clone();
+    let short: Vec<_> = words
+        .split(' ')
+        .map(|word| word.get(..4).unwrap_or(word))
+        .collect();
+    let recover = |disk: &Disk, typed: &str, machine: &[u8; 32]| {
+        let moved = Owner {
+            machine,
+            ..owner("new")
+        };
+        let key = open(disk, Record::Recovery, typed, machine)?;
+        accounts(disk, 2).recover(moved, typed, &key)
+    };
+    let typed = [short.join("\t"), words.to_uppercase(), words];
+    for (typed, machine) in typed.iter().zip([[4; 32], [6; 32], [7; 32]]) {
+        disk.remove(&path("ana", "machine")).unwrap();
+        disk.cut_at_each_change(
+            |disk| recover(disk, typed, &machine),
+            |disk| recover(disk, typed, &machine).unwrap(),
+        );
+        recover(&disk, typed, &machine).unwrap();
+        assert_eq!(open(&disk, Record::Key, "new", &machine), Ok(*key.expose()));
+        assert_eq!(disk.read(&path("ana", "recovery")).unwrap(), record);
+    }
 }
 
 #[test]

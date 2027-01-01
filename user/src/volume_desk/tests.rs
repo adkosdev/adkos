@@ -832,28 +832,53 @@ fn only_a_volume_is_asked_for_first() {
     let world = World::default();
     let advance = volume::AdvanceRequest::default();
     world.disk.ask(&volume::Request::Advance(advance));
-    let mut desk = world.begin(Ok(None));
+    let mut desk = world.begin(None);
     assert_eq!(state(&mut desk), State::Failed);
     assert_eq!(world.disk.refused.get(), 1);
     assert!(world.told("users unavailable reason=no storage"));
 
     world.disk.sent.borrow_mut().clear();
-    assert_eq!(state(&mut world.begin(Ok(None))), State::Failed);
+    assert_eq!(state(&mut world.begin(None)), State::Failed);
     let new = volume::NewRequest::default().with_partition(PARTITION);
     world.disk.ask(&volume::Request::New(new));
-    assert_eq!(state(&mut world.begin(Ok(None))), State::New);
+    assert_eq!(state(&mut world.begin(None)), State::New);
 }
 
 #[test]
-fn a_tpm_that_does_not_start_leaves_the_disk_closed() {
+fn a_tpm_that_does_not_start_makes_no_disk() {
     let world = World::default();
-    let mut desk = world.start(Err("tpm silent"));
-    assert_eq!(state(&mut desk), State::Failed);
-    assert!(world.told("users unavailable reason=tpm silent"));
-    world.fail("startup", "startup");
+    world.fail("startup", "tpm silent");
     let mut desk = world.boot();
     assert_eq!(state(&mut desk), State::Failed);
+    assert_eq!(world.disk.refused.get(), 1);
+    assert!(world.told("users unavailable reason=tpm silent"));
     assert_eq!(setup(&mut desk, "ana", PASSWORD), Err("bad request"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_disk_whose_tpm_does_not_start_opens_by_its_recovery_code_alone() {
+    let (world, recovery) = ready();
+    let header = world.disk.header().clone();
+    world.fail("startup", "tpm silent");
+    let mut desk = world.boot();
+    assert!(world.told("users tpm not started reason=tpm silent"));
+    assert_eq!(state(&mut desk), State::Locked);
+    assert_eq!(start(&mut desk, PASSWORD), Err(NOT_STARTED));
+    assert_eq!(
+        start(
+            &mut desk,
+            shown(code_text(&[7; CODE]).expose()).unwrap().expose()
+        ),
+        Err(WRONG)
+    );
+    assert_eq!(reseal(&mut desk, &recovery, PASSWORD), Err(NOT_STARTED));
+    assert_eq!(start(&mut desk, &recovery), Ok(()));
+    assert_eq!(state(&mut desk), State::Open);
+    assert_eq!(unlock(&mut desk), Err("opened by recovery code"));
+    assert_eq!(world.disk.header(), header);
+    world.mend();
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
 }
 
 /// Moves the index of `world` on, as another release did, so that this boot
@@ -1113,6 +1138,9 @@ fn a_disk_without_a_seal_does_not_open_beside_a_tpm() {
     let mut desk = world.boot();
     assert_eq!(start(&mut desk, PASSWORD), Err("counter unreadable"));
     assert_eq!(state(&mut desk), State::Failed);
+    world.fail("startup", "tpm silent");
+    assert_eq!(state(&mut world.boot()), State::Failed);
+    assert!(world.told("users unavailable reason=tpm silent"));
 }
 
 #[test]

@@ -808,13 +808,16 @@ fn whole_pages(region: MemoryRegion) -> MemoryRegion {
 
 /// How much a region of `kind` keeps others out where two overlap: memory
 /// is free only where every descriptor says so, the loader's memory holds
-/// the kernel's pages, and ACPI's is freed once its tables are read. Ties
-/// go by the kind's number, so the order of the descriptors does not matter.
+/// the kernel's pages, and ACPI's is freed once its tables are read. Reserved
+/// space beats all, so no overlap makes memory of it and the kernel never
+/// takes the [`physical_window`] for larger than the loader made it. Ties go by
+/// the kind's number, so the order of the descriptors does not matter.
 const fn rank(kind: MemoryKind) -> (u8, u32) {
     let rank = match kind {
         MemoryKind::Usable => 0,
         MemoryKind::AcpiReclaimable => 1,
         MemoryKind::Bootloader => 2,
+        MemoryKind::Reserved => 4,
         _ => 3,
     };
     (rank, kind as u32)
@@ -963,6 +966,18 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
     true
 }
 
+/// The size of the physical window: whole gibibytes up to the end of the last of the `memory`
+/// ranges, and at least [`MINIMUM_PHYSICAL_WINDOW`], or `None` past the address space. The caller
+/// leaves out the space the firmware only reserves: PCs with an AMD CPU list a range just below
+/// 1 TiB that holds no memory, and its page tables would take 4 MiB.
+#[must_use]
+pub fn physical_window(memory: impl Iterator<Item = Range<u64>>) -> Option<u64> {
+    memory
+        .map(|range| range.end)
+        .fold(MINIMUM_PHYSICAL_WINDOW, u64::max)
+        .checked_next_multiple_of(1 << 30)
+}
+
 /// Whether any of `ranges` shares a byte with `wanted`; an empty range inside
 /// the other counts as one that does.
 pub fn overlaps(mut ranges: impl Iterator<Item = Range<u64>>, wanted: &Range<u64>) -> bool {
@@ -1055,6 +1070,37 @@ mod tests {
     extern crate std;
 
     use super::*;
+
+    #[test]
+    fn the_physical_window_ends_with_the_gibibyte_of_the_last_memory() {
+        const GIB: u64 = 1 << 30;
+        let window = |ends: &[u64]| physical_window(ends.iter().map(|&end| 0..end));
+        assert_eq!(window(&[]), Some(4 * GIB));
+        assert_eq!(window(&[GIB, 4 * GIB]), Some(4 * GIB));
+        assert_eq!(window(&[4 * GIB + 1, GIB]), Some(5 * GIB));
+        assert_eq!(window(&[u64::MAX]), None);
+    }
+
+    #[test]
+    fn the_kernel_never_takes_the_window_for_larger_than_the_loader_made_it() {
+        let window = |regions: &[MemoryRegion]| {
+            let memory = regions
+                .iter()
+                .filter(|region| region.kind != MemoryKind::Reserved);
+            physical_window(memory.map(|region| region.start..region.end()))
+        };
+        for kind in [MemoryKind::Defective, MemoryKind::FirmwareRuntime] {
+            let mut regions = [region(0, 0, MemoryKind::Reserved); 20];
+            regions[0] = region(0, 1 << 28, MemoryKind::Reserved);
+            for (slot, start) in regions[1..9].iter_mut().zip((1 << 20..).step_by(1 << 20)) {
+                *slot = region(start, 16, MemoryKind::Usable);
+            }
+            regions[9] = region(10 << 20, 16, kind);
+            let loader = window(&regions[..10]);
+            let len = kernel_map(&mut regions, 10, []);
+            assert!(window(&regions[..len]) <= loader, "{kind:?}");
+        }
+    }
 
     const fn region(start: u64, pages: u64, kind: MemoryKind) -> MemoryRegion {
         MemoryRegion { start, pages, kind }
