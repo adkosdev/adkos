@@ -320,7 +320,7 @@ impl Topology {
         let present = |source| read(source, 0) & 0xffff != ABSENT;
         for first in (0..=u16::MAX).step_by(8).filter(|&first| present(first)) {
             let last = if registers::multifunction(read(first, HEADER_TYPE.into())) {
-                first | 7
+                first.saturating_add(7)
             } else {
                 first
             };
