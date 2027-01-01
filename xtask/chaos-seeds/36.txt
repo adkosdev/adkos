@@ -1,0 +1,3 @@
+cpus=2 online=2 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand tpm-storage-lost-after=188ms
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine whose TPM answers errors while its disk is made.
