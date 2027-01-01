@@ -788,15 +788,6 @@ fn measure(tpm: Option<&mut tpm::ReadOnly>) -> Fields {
     }) {
         fields.push(("syscall-ns", format!("{}", syscall.nanoseconds(rate))));
     }
-    let turns = measure::cycles_in_turns(TRIES, |by_interrupt| {
-        adkos_user::call_by_interrupt(by_interrupt);
-        core::hint::black_box(adkos_user::version());
-    });
-    adkos_user::call_by_interrupt(false);
-    if let Some([new, old]) = turns {
-        fields.push(("new-syscall-ns", format!("{}", new.nanoseconds(rate))));
-        fields.push(("old-syscall-ns", format!("{}", old.nanoseconds(rate))));
-    }
     let xts = Xts::new(&[1; 64]);
     let mut page = [[0; BLOCK]; 4096 / BLOCK];
     if let Some(encrypted) = measure::cycles_of(PAGES, || {

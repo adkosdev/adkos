@@ -919,7 +919,6 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
         log_firmware_time(&mut machine, memory, info.acpi_rsdp);
         log_error_correction(&mut machine, memory, info.smbios());
         start_measuring(&mut machine);
-        arch::open_interrupt_calls();
     }
     if let Some(exposure) = arch::speculation_left_open() {
         say!(

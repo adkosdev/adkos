@@ -9,7 +9,7 @@ extern crate alloc;
 use alloc::format;
 
 use adkos_protocols::echo::{self, LendRequest, PingResponse, Request};
-use adkos_user::{Ring, Shared, call_by_interrupt, kernel_entries, measure, protocol, write};
+use adkos_user::{Ring, Shared, kernel_entries, measure, protocol, write};
 use adkos_wire::control::{Accepted, HELLO, Session};
 use adkos_wire::{Header, Kind, MAX_MESSAGE, Text, message};
 
@@ -137,7 +137,6 @@ fn main(timed: u64) -> u64 {
             _ => return 3,
         };
         rounds = rounds.saturating_add(1);
-        call_by_interrupt(measure::by_interrupt(round));
         let answer = Header {
             kind: Kind::Response,
             ..header

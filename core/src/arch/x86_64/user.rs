@@ -108,23 +108,6 @@ global_asm!(
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx",
     super::trampoline::return_from_syscall!(),
-    ".global adkos_interrupt_call_stub",
-    "adkos_interrupt_call_stub:",
-    super::trampoline::enter_from_user!("8"),
-    super::speculation::entry_barrier!("8"),
-    "push rcx", "push rdx", "push rsi", "push rdi",
-    "push r8", "push r9", "push r10", "push r11",
-    "sub rsp, 8",
-    "mov r8, r10",
-    "mov rcx, rdx",
-    "mov rdx, rsi",
-    "mov rsi, rdi",
-    "mov rdi, rax",
-    "call {dispatch}",
-    "add rsp, 8",
-    "pop r11", "pop r10", "pop r9", "pop r8",
-    "pop rdi", "pop rsi", "pop rdx", "pop rcx",
-    super::trampoline::return_to_user!(),
     cpus = const super::MAX_CPUS,
     blocks = sym super::trampoline::BLOCKS,
     top = const super::trampoline::TOP,
@@ -151,9 +134,6 @@ unsafe extern "sysv64" {
     );
     pub(super) fn adkos_leave_user(saved: u64) -> !;
     static adkos_syscall_stubs: u8;
-    /// The entry by interrupt 0x80, only for test mode to time beside
-    /// `syscall`.
-    pub static adkos_interrupt_call_stub: u8;
 }
 
 const STAR: u32 = 0xc000_0081;
@@ -169,8 +149,7 @@ const _: () = assert!(USER_CODE == RETURN_SEGMENTS + 16);
 const STUB_SIZE: u64 = 32;
 
 /// Sets where `syscall` enters the kernel on this CPU, `cpu`; EFER opens it
-/// ([`super::state`]). It is the only way a program calls the kernel but in a
-/// `selftest` boot (`open_interrupt_calls`). The stub of a CPU finds the CPU's
+/// ([`super::state`]). It is the only way a program calls the kernel. The stub of a CPU finds the CPU's
 /// entry stack from its own address, so no `swapgs` is needed. No program can
 /// run 32-bit code, as no segment holds any, but its `syscall` would come to
 /// the same stub.

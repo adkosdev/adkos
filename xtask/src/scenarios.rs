@@ -4318,8 +4318,6 @@ fn summarizes_this_boot(report: &str) -> bool {
         .is_sorted_by(|before, after| before.is_some() && before <= after)
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
-        && field("timing", "old-syscall-ns").is_some_and(ten_repetitions)
-        && field("timing", "old-ipc-rtt-ns").is_some_and(ten_repetitions)
         && field("timing", "disk-password-us").is_some_and(ten_repetitions)
         && field("timing", "tpm-answer-ns") == Some("none")
         && field("memory", "ecc") == Some("multi-bit")

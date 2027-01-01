@@ -265,7 +265,7 @@ kernel stack of the next thread on every switch.
   boot scenario runs two programs in a row that load them all.
 - **One way in.** A program calls the kernel only with `syscall`. Every CPU
   turns `sysenter` off (`IA32_SYSENTER_CS` clear), opens no interrupt to
-  programs but in a `selftest` boot, sets EFER, CR0, CR4 and DR7 whole and has no local descriptor
+  programs, sets EFER, CR0, CR4 and DR7 whole and has no local descriptor
   table. A boot scenario shows that a program that uses `sysenter` or the
   interrupt calls once used is killed, and reads EFER, CR0, CR4, DR7 and the
   descriptor table on every CPU.
@@ -333,10 +333,11 @@ kernel stack of the next thread on every switch.
   table (`xtask/src/jump_tables.rs`).
   Against L1TF, every page table entry that maps nothing is all zeros, so it
   points at frame 0, and the frame allocator never hands out the first MiB.
-- **Syscalls.** `syscall` (no gate is open to user code, but for the one a
-  `selftest` boot times beside it) takes the call
-  number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
-  returns in `rax`; `rcx` and `r11`, which `syscall` overwrites, are lost and every other register keeps its value; values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
+- **Syscalls.** `syscall` (no gate is open to user code) takes the call
+  number in `rax` and up to four arguments in `rdi`, `rsi`, `rdx` and `r10`, and
+  returns in `rax`. `rcx` and `r11`, which `syscall` overwrites, are lost and
+  every other register keeps its value. A program never owns the last page of
+  the lower half, where `sysretq` could not return. Values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
 a code the program does not know reads as `Unknown`, never as a value.
 `NO_HANDLE`, −4096, stands where a handle may be absent: `send` and
 `pressure` take it for none, and `receive` writes it when no handle came. Only `queue`, `submit` and

@@ -9,7 +9,7 @@
 mod x86_64;
 
 #[cfg(target_arch = "x86_64")]
-pub use x86_64::{NAME, call_by_interrupt, cycles, fault};
+pub use x86_64::{NAME, cycles, fault};
 #[cfg(target_arch = "x86_64")]
 pub(crate) use x86_64::{enter, hand_to_device, take_from_device};
 
