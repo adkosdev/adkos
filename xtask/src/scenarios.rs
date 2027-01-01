@@ -3198,9 +3198,10 @@ pub fn survives_losing_the_tpm(machine: Machine, broken: Broken, after: Duration
     session.reject("exception")
 }
 
-/// A TPM that answers errors since its storage failed keeps the disk locked
-/// though the password is right, says what to do, and lets the recovery code
-/// open it. The next boot, with the TPM as it was, opens it with the password.
+/// A TPM that answers errors since its storage failed, or that does not start,
+/// keeps the disk locked though the password is right, says what to do, and
+/// lets the recovery code open it. The next boot, with the TPM as it was,
+/// opens it with the password.
 fn opens_by_the_recovery_code_when_the_tpm_fails(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -3214,25 +3215,38 @@ fn opens_by_the_recovery_code_when_the_tpm_fails(esp: &Path) -> Result {
     drop(session);
     let machine = machine.kept_disk();
     let mut session = machine.clone().boot()?;
-    session.expect(LOCKED_PROMPT)?;
+    session.sees(LOCKED_PROMPT)?;
     machine.take_the_tpm_storage()?;
-    session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
-    session.expect("adkos: process 9 says error: unavailable")?;
-    session.expect("adkos: process 9 says type the disk recovery code, ")?;
-    opens_the_disk(&mut session, &code)?;
-    session.expect("adkos: process 9 says disk open")?;
-    session.sees("adkos: process 9 says shell ready")?;
-    if answers_a_command(&mut session)?.is_none() {
-        return Err("the shell lists nothing of the disk the recovery code opened".into());
-    }
-    lives_on(&session)?;
+    opens_only_by_the_recovery_code(&mut session, &code)?;
     drop(session);
     machine.return_the_tpm_storage()?;
+    let mut session = machine.clone().boot()?;
+    session.expect("adkos-boot: random bytes for the kernel tpm=yes")?;
+    session.pull_the_tpm()?;
+    session.sees("adkos: process 18 says users tpm not started reason=")?;
+    opens_only_by_the_recovery_code(&mut session, &code)?;
+    drop(session);
     let mut session = machine.boot()?;
     opens_the_disk(&mut session, DISK_PASSWORD)?;
     session.expect("adkos: process 9 says disk open")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     lives_on(&session)
+}
+
+/// The locked disk refuses [`DISK_PASSWORD`], though it is right, and opens by
+/// its recovery `code`.
+fn opens_only_by_the_recovery_code(session: &mut Session, code: &str) -> Result {
+    session.sees(LOCKED_PROMPT)?;
+    session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says error: unavailable")?;
+    session.expect("adkos: process 9 says type the disk recovery code, ")?;
+    opens_the_disk(session, code)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    if answers_a_command(session)?.is_none() {
+        return Err("the shell lists nothing of the disk the recovery code opened".into());
+    }
+    lives_on(session)
 }
 
 /// Answers the boot's first question: a new disk is made for ana with

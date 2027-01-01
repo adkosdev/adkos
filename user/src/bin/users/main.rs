@@ -35,12 +35,10 @@ const TPM_HANDLES: tpm::Handles = tpm::Handles {
 };
 
 fn main(argument: u64) -> u64 {
-    let tpm = if argument == 0 {
-        Ok(None)
-    } else {
-        Tpm::open(argument, TPM_HANDLES)
-            .map(|device| Some(TpmChip::new(device, Kernel, tpm::may_be_a_chip(argument))))
-    };
+    let tpm = (argument != 0).then(|| {
+        let device = Tpm::open(argument, TPM_HANDLES);
+        TpmChip::new(device, Kernel, tpm::may_be_a_chip(argument))
+    });
     let mut service = VolumeDesk::new(Storage(Files(FILES)), Kernel);
     then_wiped(|| protocol::within(patience::VOLUME, || service.begin(tpm)));
     service.serve(&Kernel, SHELL);
