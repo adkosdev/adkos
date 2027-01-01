@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use syn::visit::{self, Visit};
-use syn::{Ident, Item, ItemUse, UseTree};
+use syn::{Attribute, Ident, ImplItem, Item, ItemUse, UseTree};
 
 use super::check::latest;
 use super::parse::parse;
@@ -41,11 +41,14 @@ struct Unused<'a> {
 /// contents. Fails if one is past level 0 or says wrongly whether it is used
 /// and, with `since`, if one was not already unused at the merge base.
 pub fn check(texts: &[(String, String)], since: Option<&str>) -> Result {
-    let (unused, mut problems) = unused(texts)?;
+    let used_now = used(texts)?;
+    let unused_now = unused(texts, &used_now);
+    let mut problems = faults(texts, &used_now)?;
     if let Some(since) = since {
-        problems.extend(added(&unused, &unused_at(&age::merge_base(since)?)?));
+        let before = texts_at(&age::merge_base(since)?)?;
+        problems.extend(added(&unused_now, &unused(&before, &used(&before)?)));
     }
-    let names: Vec<&str> = unused.iter().map(|protocol| protocol.name).collect();
+    let names: Vec<&str> = unused_now.iter().map(|protocol| protocol.name).collect();
     println!(
         "idl: no program uses {} protocols: {}",
         names.len(),
@@ -57,74 +60,90 @@ pub fn check(texts: &[(String, String)], since: Option<&str>) -> Result {
     Err(format!("unused protocols:\n  {}", problems.join("\n  ")).into())
 }
 
-/// The unused protocols of `texts`, and what is wrong with the line or the
-/// level of any protocol.
-fn unused(texts: &[(String, String)]) -> Result<(Vec<Unused<'_>>, Vec<String>)> {
-    let used = used(texts)?;
-    let mut unused = Vec::new();
-    let mut problems = Vec::new();
-    for (path, source) in texts {
-        let Some(name) = protocol(path) else {
-            continue;
-        };
-        let line = source
-            .lines()
-            .find_map(|line| line.trim().strip_prefix(MARK));
+/// The protocols of `texts` that no program among them uses.
+fn unused<'a>(texts: &'a [(String, String)], used: &BTreeSet<String>) -> Vec<Unused<'a>> {
+    protocols(texts)
+        .filter(|(name, _)| !used.contains(*name))
+        .map(|(name, source)| Unused {
+            name,
+            unblocks: mark(source).and_then(row),
+        })
+        .collect()
+}
+
+/// What is wrong with the line or the level of each protocol of `texts`.
+fn faults(texts: &[(String, String)], used: &BTreeSet<String>) -> Result<Vec<String>> {
+    let mut faults = Vec::new();
+    for (name, source) in protocols(texts) {
+        let mark = mark(source);
         if used.contains(name) {
-            if line.is_some() {
-                problems.push(format!("{path}: a program uses it now; remove `{MARK}`"));
+            if mark.is_some() {
+                faults.push(format!(
+                    "idl/{name}.adl: a program uses it now; remove `{MARK}`"
+                ));
             }
             continue;
         }
-        let unblocks = line.and_then(row);
-        if line.is_some() && unblocks.is_none() {
-            problems.push(format!(
-                "{path}: write `{MARK} unblocks <row>, <what will use it>`"
+        if mark.is_some_and(|line| row(line).is_none()) {
+            faults.push(format!(
+                "idl/{name}.adl: write `{MARK} unblocks <row>, <what will use it>`"
             ));
         }
-        let level = latest(&parse(source).map_err(|error| format!("{path}:{error}"))?);
+        let protocol = parse(source).map_err(|error| format!("idl/{name}.adl:{error}"))?;
+        let level = latest(&protocol);
         if level > 0 {
-            problems.push(format!(
-                "{path}: no program uses it, so it cannot reach level {level}: a level above 0 freezes the ones before it"
+            faults.push(format!(
+                "idl/{name}.adl: no program uses it, so it cannot reach level {level}: a level above 0 freezes the ones before it"
             ));
         }
-        unused.push(Unused { name, unblocks });
     }
-    Ok((unused, problems))
+    Ok(faults)
 }
 
-/// The protocols of `now` that were not unused `before` and unblock no row.
-fn added(now: &[Unused<'_>], before: &BTreeSet<String>) -> Vec<String> {
+/// The protocols of `now` that unblock no row, and that `before` lacks or
+/// holds with the row they unblocked.
+fn added(now: &[Unused<'_>], before: &[Unused<'_>]) -> Vec<String> {
     now.iter()
-        .filter(|protocol| protocol.unblocks.is_none() && !before.contains(protocol.name))
+        .filter(|protocol| protocol.unblocks.is_none() && !before.contains(protocol))
         .map(|protocol| {
             format!(
-                "idl/{}.adl: it is new, or lost its last user; use it in this change, or write `{MARK} unblocks <row>, <what will use it>`",
+                "idl/{}.adl: no program uses it outside tests and macros, and it is new or lost its last use or its `{MARK}` line; use it in this change, or write `{MARK} unblocks <row>, <what will use it>`",
                 protocol.name
             )
         })
         .collect()
 }
 
-/// The unused protocols at the commit `base`.
-fn unused_at(base: &str) -> Result<BTreeSet<String>> {
+/// The protocols and the files that name [`CRATE`] at the commit `base`.
+fn texts_at(base: &str) -> Result<Vec<(String, String)>> {
     let listed = age::git(&["ls-tree", "-r", "--name-only", base, "idl"])?;
     let users = age::git(&["grep", "--name-only", CRATE, base, "--", "*.rs"])?;
     let users = users.lines().filter_map(|line| line.split_once(':'));
-    let mut texts = Vec::new();
-    for path in users.map(|(_, path)| path).filter(|path| is_program(path)) {
-        texts.push((
-            path.to_owned(),
-            age::git(&["show", &format!("{base}:{path}")])?,
-        ));
-    }
-    let used = used(&texts)?;
-    Ok(listed
+    listed
         .lines()
-        .filter_map(protocol)
-        .filter(|name| !used.contains(*name))
-        .map(str::to_owned)
-        .collect())
+        .filter(|path| protocol(path).is_some())
+        .chain(users.map(|(_, path)| path).filter(|path| is_program(path)))
+        .map(|path| {
+            Ok((
+                path.to_owned(),
+                age::git(&["show", &format!("{base}:{path}")])?,
+            ))
+        })
+        .collect()
+}
+
+/// The name and the source of each protocol of `texts`.
+fn protocols(texts: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
+    texts
+        .iter()
+        .filter_map(|(path, source)| Some((protocol(path)?, source.as_str())))
+}
+
+/// What follows [`MARK`] in the source of a protocol.
+fn mark(source: &str) -> Option<&str> {
+    source
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(MARK))
 }
 
 /// The row that the rest of an `Unused:` line names, such as `CFG-A7`.
@@ -148,7 +167,18 @@ fn is_program(path: &str) -> bool {
     Path::new(path).extension().is_some_and(|ext| ext == "rs")
         && PROGRAMS.iter().any(|folder| path.starts_with(folder))
         && !path.starts_with(GENERATED)
-        && !size::is_test_file(Path::new(path))
+        && !is_test(Path::new(path))
+}
+
+/// Test modules and examples, also those named after what they test, such as
+/// `time_tests.rs`.
+fn is_test(path: &Path) -> bool {
+    size::is_test_file(path)
+        || path.components().any(|part| part.as_os_str() == "examples")
+        || path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.ends_with("_tests") || stem.ends_with("_props"))
 }
 
 /// The protocols that the programs among `texts` use.
@@ -187,15 +217,20 @@ impl Uses {
 
 impl<'ast> Visit<'ast> for Uses {
     fn visit_item(&mut self, item: &'ast Item) {
+        if !only_for_tests(attributes(item)) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
         let attributes = match item {
-            Item::Fn(item) => &item.attrs[..],
-            Item::Impl(item) => &item.attrs,
-            Item::Mod(item) => &item.attrs,
-            Item::Use(item) => &item.attrs,
+            ImplItem::Const(item) => &item.attrs[..],
+            ImplItem::Fn(item) => &item.attrs,
+            ImplItem::Type(item) => &item.attrs,
             _ => &[],
         };
         if !only_for_tests(attributes) {
-            visit::visit_item(self, item);
+            visit::visit_impl_item(self, item);
         }
     }
 
@@ -218,12 +253,31 @@ impl<'ast> Visit<'ast> for Uses {
     }
 }
 
+/// The attributes of `item`, if it can hold a path.
+fn attributes(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(item) => &item.attrs,
+        Item::Enum(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Struct(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        Item::Type(item) => &item.attrs,
+        Item::Union(item) => &item.attrs,
+        Item::Use(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Unused, added, row, unused, used};
-    use std::collections::BTreeSet;
+    use super::{added, faults, row, unused, used};
 
     const PLAIN: &str = "protocol lamp = 90 @since(0) {\n    @1 go();\n}\n";
+    const LINE: &str = "// Unused: unblocks AV-15, the sound service\n";
+    const USER: &str = "use adkos_protocols::lamp;";
 
     fn texts(files: &[(&str, &str)]) -> Vec<(String, String)> {
         files
@@ -268,6 +322,9 @@ mod tests {
             "fuzz/fuzz_targets/a.rs",
             "libs/protocols/src/lib.rs",
             "user/src/a/tests.rs",
+            "libs/serve/src/lamp_tests.rs",
+            "libs/fs/src/lamp_props.rs",
+            "libs/serve/examples/a.rs",
             "xtask/src/a.rs",
             "user/src/a.md",
         ] {
@@ -277,6 +334,8 @@ mod tests {
             "#[cfg(test)]\nmod tests { use adkos_protocols::lamp; }",
             "#[cfg(test)]\nuse adkos_protocols::lamp;",
             "#[cfg(kani)]\nfn f() { adkos_protocols::lamp::go() }",
+            "#[cfg(test)]\nconst A: u32 = adkos_protocols::lamp::GO;",
+            "impl A {\n #[cfg(test)]\n fn f() { adkos_protocols::lamp::go() }\n}",
         ] {
             assert!(modules("user/src/a.rs", source).is_empty(), "{source}");
         }
@@ -301,54 +360,50 @@ mod tests {
         }
     }
 
+    /// The faults of a protocol `lamp` with this source, used or not.
+    fn faults_of(source: &str, in_use: bool) -> Vec<String> {
+        let user = ("user/src/a.rs", USER);
+        let files = [("idl/lamp.adl", source), user];
+        let texts = texts(if in_use { &files } else { &files[..1] });
+        faults(&texts, &used(&texts).unwrap()).unwrap()
+    }
+
     #[test]
     fn an_unused_protocol_stays_at_level_0() {
         let later = "protocol lamp = 90 @since(0) {\n    @1 go();\n    @2 stop() @since(1);\n}\n";
-        let alone = texts(&[("idl/lamp.adl", later)]);
-        let (_, problems) = unused(&alone).unwrap();
-        assert!(problems[0].contains("level 1"), "{problems:?}");
-        let served = texts(&[
-            ("idl/lamp.adl", later),
-            ("user/src/a.rs", "use adkos_protocols::lamp;"),
-        ]);
-        assert_eq!(unused(&served).unwrap(), (vec![], vec![]));
+        assert!(faults_of(later, false)[0].contains("level 1"));
+        assert!(faults_of(later, true).is_empty());
     }
 
     #[test]
     fn the_line_matches_the_use() {
-        let marked = format!("// Unused: unblocks AV-15, the sound service\n{PLAIN}");
-        let wrong = format!("// Unused: one day\n{PLAIN}");
-        let user = ("user/src/a.rs", "use adkos_protocols::lamp;");
-        let waiting = texts(&[("idl/lamp.adl", &marked)]);
-        let expected = Unused {
-            name: "lamp",
-            unblocks: Some("AV-15"),
-        };
-        assert_eq!(unused(&waiting).unwrap(), (vec![expected], vec![]));
-        let stale = texts(&[("idl/lamp.adl", &marked), user]);
-        assert!(unused(&stale).unwrap().1[0].contains("remove"));
-        let unclear = texts(&[("idl/lamp.adl", &wrong)]);
-        assert!(unused(&unclear).unwrap().1[0].contains("unblocks <row>"));
+        let marked = format!("{LINE}{PLAIN}");
+        assert!(faults_of(&marked, false).is_empty());
+        assert!(faults_of(&marked, true)[0].contains("remove"));
+        let unclear = format!("// Unused: one day\n{PLAIN}");
+        assert!(faults_of(&unclear, false)[0].contains("unblocks <row>"));
     }
 
     #[test]
     fn only_a_row_lets_one_more_be_unused() {
-        let plain = [Unused {
-            name: "lamp",
-            unblocks: None,
-        }];
-        let waiting = [Unused {
-            name: "lamp",
-            unblocks: Some("AV-15"),
-        }];
-        let before = |names: &[&str]| {
-            names
-                .iter()
-                .map(|&name| name.to_owned())
-                .collect::<BTreeSet<_>>()
+        let marked = format!("{LINE}{PLAIN}");
+        let plain = texts(&[("idl/lamp.adl", PLAIN)]);
+        let waiting = texts(&[("idl/lamp.adl", &marked)]);
+        let served = texts(&[("idl/lamp.adl", PLAIN), ("user/src/a.rs", USER)]);
+        let refused = |now: &[(String, String)], before: &[(String, String)]| {
+            let (used_now, used_before) = (used(now).unwrap(), used(before).unwrap());
+            !added(&unused(now, &used_now), &unused(before, &used_before)).is_empty()
         };
-        assert!(added(&plain, &before(&["fan"]))[0].starts_with("idl/lamp.adl: it is new"));
-        assert!(added(&plain, &before(&["fan", "lamp"])).is_empty());
-        assert!(added(&waiting, &before(&[])).is_empty());
+        for (now, before, expected) in [
+            (&plain, &vec![], true),
+            (&plain, &served, true),
+            (&plain, &waiting, true),
+            (&plain, &plain, false),
+            (&waiting, &vec![], false),
+            (&waiting, &served, false),
+            (&served, &vec![], false),
+        ] {
+            assert_eq!(refused(now, before), expected, "{now:?} after {before:?}");
+        }
     }
 }

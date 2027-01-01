@@ -7,7 +7,7 @@ language that reads and writes these bytes can talk to the system, without
 Rust and without a runtime of ours.
 
 `echo`, `directory`, `open_file`, `program`, `sealed`, `account`, `volume`, `install`, `screen`, `input`,
-`socket`, `block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
+`socket`, `time`, `clock`, `block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format, and every protocol served today runs on it. The
 others are defined in the IDL and are served on it when their servers come;
 `cargo xtask idl-unused` lists them.
