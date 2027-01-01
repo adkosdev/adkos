@@ -388,7 +388,9 @@ a code the program does not know reads as `Unknown`, never as a value.
   for every other service. Before that split `users`, or in test mode `selftest`, takes 64 MiB, since
   stretching a disk password takes that much. A machine where that is over four fifths of
   what there is splits it all by weight instead: it starts, says that it has no memory to
-  check the password and keeps the disk closed ([the least memory](../limits.md#services-shell-and-reports)). A
+  check the password and keeps the disk closed ([the least memory](../limits.md#services-shell-and-reports)); the scenarios
+  `asks_for_the_password_with_little_memory` and `rests_in_little_memory` hold the release
+  build to asking with 64 MiB and to keeping at most 32 MiB once the disk is open. A
   parent grants each program it launches a budget out of its own when it
   calls `spawn` or `load`, and gets it back when the program
   ends, less what the program still has out: its shared memory stays
