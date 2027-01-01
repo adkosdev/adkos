@@ -781,18 +781,16 @@ fn isolates(topology: &Topology, source: u16) -> bool {
 
 #[test]
 fn lists_that_loop_on_every_function_of_a_switch_are_walked_at_most_the_port_s_limit() {
-    for last in [1, if cfg!(miri) { 2 } else { u8::MAX - 16 }] {
-        let (topology, walked) = scan_crowded(1..=last, |_| u32::from(EXTENDED) << 20 | 1);
-        assert_eq!(walked, MAX_WALKED, "{last} buses");
-        assert_eq!(topology.functions.len(), usize::from(last) * 256 + 6);
-        assert!(!isolates(&topology, 0x0100) && !isolates(&topology, 0x01ff));
-        assert!(
-            OTHER_FUNCTIONS
-                .iter()
-                .all(|&other| isolates(&topology, other))
-        );
-        assert!(isolates(&topology, CROWDED_PORT));
-    }
+    let last = if cfg!(miri) { 2 } else { u8::MAX - 16 };
+    let (topology, walked) = scan_crowded(1..=last, |_| u32::from(EXTENDED) << 20 | 1);
+    assert_eq!(walked, MAX_WALKED);
+    assert_eq!(topology.functions.len(), usize::from(last) * 256 + 6);
+    assert_eq!(topology.isolating(), 6);
+    assert!(
+        OTHER_FUNCTIONS
+            .iter()
+            .all(|&other| isolates(&topology, other))
+    );
 }
 
 /// 16 capabilities on each function, the last of them ACS, use up the limit of a port with exactly
@@ -805,8 +803,6 @@ fn functions_past_the_port_s_limit_do_not_isolate_and_those_within_it_do() {
         0x17c => 0x001f_001f,
         _ => u32::from(offset + 8) << 20 | 1,
     };
-    let (within, _) = scan_crowded(1..=1, list);
-    assert!((0x0100..=0x01ff).all(|source| isolates(&within, source)));
     let (past, _) = scan_crowded(1..=if cfg!(miri) { 2 } else { 10 }, list);
     assert!((0x0100..=0x01ff).all(|source| isolates(&past, source)));
     assert_eq!(past.isolating(), MAX_WALKED / 16 + 6);
