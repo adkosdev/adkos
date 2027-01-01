@@ -808,13 +808,16 @@ fn whole_pages(region: MemoryRegion) -> MemoryRegion {
 
 /// How much a region of `kind` keeps others out where two overlap: memory
 /// is free only where every descriptor says so, the loader's memory holds
-/// the kernel's pages, and ACPI's is freed once its tables are read. Ties
-/// go by the kind's number, so the order of the descriptors does not matter.
+/// the kernel's pages, and ACPI's is freed once its tables are read. Reserved
+/// space beats all, so no overlap makes memory of it and the kernel never
+/// takes the [`physical_window`] for larger than the loader made it. Ties go by
+/// the kind's number, so the order of the descriptors does not matter.
 const fn rank(kind: MemoryKind) -> (u8, u32) {
     let rank = match kind {
         MemoryKind::Usable => 0,
         MemoryKind::AcpiReclaimable => 1,
         MemoryKind::Bootloader => 2,
+        MemoryKind::Reserved => 4,
         _ => 3,
     };
     (rank, kind as u32)
@@ -1076,6 +1079,27 @@ mod tests {
         assert_eq!(window(&[GIB, 4 * GIB]), Some(4 * GIB));
         assert_eq!(window(&[4 * GIB + 1, GIB]), Some(5 * GIB));
         assert_eq!(window(&[u64::MAX]), None);
+    }
+
+    #[test]
+    fn the_kernel_never_takes_the_window_for_larger_than_the_loader_made_it() {
+        let window = |regions: &[MemoryRegion]| {
+            let memory = regions
+                .iter()
+                .filter(|region| region.kind != MemoryKind::Reserved);
+            physical_window(memory.map(|region| region.start..region.end()))
+        };
+        for kind in [MemoryKind::Defective, MemoryKind::FirmwareRuntime] {
+            let mut regions = [region(0, 0, MemoryKind::Reserved); 20];
+            regions[0] = region(0, 1 << 28, MemoryKind::Reserved);
+            for index in 1..9 {
+                regions[index as usize] = region(index << 20, 16, MemoryKind::Usable);
+            }
+            regions[9] = region(10 << 20, 16, kind);
+            let loader = window(&regions[..10]);
+            let len = kernel_map(&mut regions, 10, []);
+            assert!(window(&regions[..len]) <= loader, "{kind:?}");
+        }
     }
 
     const fn region(start: u64, pages: u64, kind: MemoryKind) -> MemoryRegion {

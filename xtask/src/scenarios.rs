@@ -3299,8 +3299,7 @@ fn opens_the_disk_with(esp: &Path, mib: u32) -> Result {
         return Err(format!("with {mib} MiB the shell does not list what the disk holds").into());
     }
     session.settle()?;
-    session.reject("panic")?;
-    session.reject("exception")
+    no_panic_or_exception(&session)
 }
 
 /// Below the least memory its build needs, every boot fails cleanly or
@@ -3424,7 +3423,7 @@ fn goes_on(line: &str, driver_ended: bool) -> bool {
     !(without_disk || without_memory)
 }
 
-fn no_panic_or_exception(session: &Session) -> Result {
+pub fn no_panic_or_exception(session: &Session) -> Result {
     session.reject("panic")?;
     session.reject("exception")
 }
@@ -6638,8 +6637,8 @@ fn reports_an_nmi_in_an_entry(esp: &Path) -> Result {
 /// stack on each run.
 ///
 /// Under KASAN the loader slides the physical window in 1 GiB steps through
-/// about 15 TiB (16 TiB less QEMU's 1 TiB of physical addresses), so two
-/// honest boots share it once in about 15 000 runs. A repeat sends a third
+/// almost 16 TiB (less the 4 GiB of the window), so two honest boots
+/// share it once in about 16 000 runs. A repeat sends a third
 /// boot, and the test fails only on an address all of them shared: once in
 /// about 2^28 runs.
 fn moves_programs_on_every_boot(esp: &Path) -> Result {

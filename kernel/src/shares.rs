@@ -50,7 +50,7 @@ const fn stretches(id: u32) -> bool {
 /// none where that is over four fifths of them. Such a machine is too small to open its disk,
 /// whatever that service gets, so the pages go to starting the services that say so.
 fn for_passwords(spare: u64, ids: &[u32]) -> u64 {
-    if spare.saturating_sub(spare / 5) >= PASSWORD_PAGES && ids.iter().any(|&id| stretches(id)) {
+    if spare >= PASSWORD_PAGES / 4 * 5 && ids.iter().any(|&id| stretches(id)) {
         PASSWORD_PAGES
     } else {
         0
@@ -261,9 +261,10 @@ mod tests {
         let mut openings = 0;
         for free in (0..200_000).step_by(97) {
             let now = pages(free);
+            assert!(now.iter().sum::<u64>() <= free);
             if now[2] >= PASSWORD_PAGES && last[2] < PASSWORD_PAGES {
                 let rest = now.iter().sum::<u64>() - PASSWORD_PAGES;
-                assert!(rest + 17 > PASSWORD_PAGES / 4, "{now:?}");
+                assert!(rest.abs_diff(PASSWORD_PAGES / 4) < 97 + 17, "{now:?}");
                 openings += 1;
             } else {
                 assert!(now.iter().zip(last).all(|(now, last)| *now >= last));

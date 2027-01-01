@@ -4,10 +4,10 @@
 use std::path::Path;
 
 use crate::Result;
-use crate::qemu::{Machine, Session};
+use crate::qemu::Machine;
 use crate::scenarios::{
-    Answer, LOCKED_PROMPT, LOW_MEMORY_OUTCOMES, SHELL_SAYS, first_of, of_build,
-    opens_with_the_password, profile,
+    Answer, LOCKED_PROMPT, LOW_MEMORY_OUTCOMES, SHELL_SAYS, first_of, no_panic_or_exception,
+    of_build, opens_with_the_password, profile,
 };
 
 /// The memory, in MiB, with which each build (debug, release, KASAN) starts every service and
@@ -27,13 +27,14 @@ pub fn asks_for_the_password_with_little_memory(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).memory(mib).boot()?;
     let first = first_of(&mut session, LOW_MEMORY_OUTCOMES)?;
     if !first.contains(LOCKED_PROMPT) {
-        return Err(format!("with {mib} MiB the machine went on to {first:?}").into());
+        return Err(format!("with {mib} MiB the machine went on to {first:?}; if the programs grew, CONSOLE_MIB is too little").into());
     }
     match opens_with_the_password(&mut session)? {
         Answer::NoMemory => {}
         answer => return Err(format!("with {mib} MiB the password gave {answer:?}").into()),
     }
-    ends_well(&mut session)
+    session.settle()?;
+    no_panic_or_exception(&session)
 }
 
 /// With the disk open and nothing running, at most [`REST_MIB`] of memory are not free.
@@ -54,13 +55,8 @@ pub fn rests_in_little_memory(esp: &Path) -> Result {
     if kept > most * 1024 {
         return Err(format!("{kept} KiB are not free at rest, more than {most} MiB").into());
     }
-    ends_well(&mut session)
-}
-
-fn ends_well(session: &mut Session) -> Result {
     session.settle()?;
-    session.reject("panic")?;
-    session.reject("exception")
+    no_panic_or_exception(&session)
 }
 
 /// The free memory in `{"name":"mem","free":"KIB"}`.
