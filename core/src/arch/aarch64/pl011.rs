@@ -4,9 +4,12 @@
 //! Attack: none, writes to the UART the Devicetree named
 
 use core::cell::Cell;
-use core::ptr::with_exposed_provenance_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::registers::Mmio;
+
+/// The bytes of registers a PL011 has.
+const SIZE: usize = 0x1000;
 /// The data register.
 const DATA: usize = 0;
 /// The flag register, and in it the bit set while the transmit queue is full.
@@ -64,25 +67,18 @@ impl Pl011 {
             if self.stopped.get() {
                 return;
             }
-            if (0..TRIES).any(|_| self.read(FLAGS) & TRANSMIT_FULL == 0) {
-                self.write_register(DATA, u32::from(byte));
+            if (0..TRIES).any(|_| self.registers().read::<u32>(FLAGS) & TRANSMIT_FULL == 0) {
+                self.registers().write(DATA, u32::from(byte));
             } else {
                 self.stopped.set(true);
             }
         }
     }
 
-    fn read(&self, offset: usize) -> u32 {
-        let register = with_exposed_provenance_mut::<u32>(self.registers.wrapping_add(offset));
+    fn registers(&self) -> Mmio {
         // SAFETY: `console` took the address of a PL011's registers, checked by its caller and
-        // mapped as device memory, of which this is one.
-        unsafe { register.read_volatile() }
-    }
-
-    fn write_register(&self, offset: usize, value: u32) {
-        let register = with_exposed_provenance_mut::<u32>(self.registers.wrapping_add(offset));
-        // SAFETY: as in `read`.
-        unsafe { register.write_volatile(value) }
+        // mapped as device memory.
+        unsafe { Mmio::at(self.registers, SIZE) }
     }
 }
 
