@@ -159,17 +159,17 @@ impl BadNetwork {
 /// Where packets go on to.
 struct Exit {
     to: UnixStream,
-    /// The ports of each connection whose SYN and ACK went on already. QEMU's
+    /// What [`syn_ack`] says of each SYN and ACK that went on already. QEMU's
     /// side forgets what it has yet to send once it gets a second one, which
     /// is no fault of the machine, so each goes on once; `None` when this end
     /// is the machine.
-    opened: Option<HashSet<[u8; 4]>>,
+    opened: Option<HashSet<[u8; 12]>>,
 }
 
 impl Exit {
     fn send(&mut self, packet: &[u8]) -> io::Result<()> {
-        if let (Some(opened), Some(ports)) = (&mut self.opened, syn_ack(packet))
-            && !opened.insert(ports)
+        if let (Some(opened), Some(opening)) = (&mut self.opened, syn_ack(packet))
+            && !opened.insert(opening)
         {
             return Ok(());
         }
@@ -177,19 +177,44 @@ impl Exit {
     }
 }
 
-/// The ports of the `packet` if it is the SYN and ACK of a TCP connection, in
-/// IPv4 over Ethernet with no IP options, as the machine sends them.
-fn syn_ack(packet: &[u8]) -> Option<[u8; 4]> {
+/// The frame of the `packet` if it carries TCP in IPv4 over Ethernet with no
+/// IP options, as both ends send it.
+fn tcp(packet: &[u8]) -> Option<&[u8]> {
     let frame = packet.get(LENGTH..)?;
-    let is_tcp = frame.get(12..15)? == [8, 0, 0x45] && *frame.get(23)? == 6;
-    let opens = frame.get(47)? & 0x12 == 0x12;
-    (is_tcp && opens).then(|| frame.get(34..38)?.try_into().ok())?
+    (frame.get(12..15)? == [8, 0, 0x45] && *frame.get(23)? == 6).then_some(frame)
 }
 
-/// Carries the packets that arrive in `from` to `exit`. The SYN and ACK of
-/// QEMU's side is never lost, as it takes some six seconds to send it again,
-/// longer than a program waits. Each other packet has the fate that
-/// `state` draws for it, until one end closes.
+/// The ports and the sequence and acknowledgement numbers of the `packet` if
+/// it is the SYN and ACK of a TCP connection. The ports alone would not tell
+/// it from an earlier connection, as the host uses them again.
+fn syn_ack(packet: &[u8]) -> Option<[u8; 12]> {
+    let frame = tcp(packet)?;
+    let opens = frame.get(47)? & 0x12 == 0x12;
+    opens.then(|| frame.get(34..46)?.try_into().ok())?
+}
+
+/// Whether the `packet` only acknowledges, with no data and no other flag.
+fn is_bare_ack(packet: &[u8]) -> bool {
+    let is_bare = |frame: &[u8]| {
+        let size = adkos_bytes::be::u16(*frame.get(16..)?.first_chunk()?);
+        let headers = 20 + u16::from(*frame.get(46)? >> 4) * 4;
+        Some(*frame.get(47)? == 0x10 && size == headers)
+    };
+    tcp(packet).and_then(is_bare).unwrap_or(false)
+}
+
+/// Whether the `packet` of QEMU's side is never lost, as [`carry`] says.
+fn is_kept(packet: &[u8]) -> bool {
+    syn_ack(packet).is_some() || is_bare_ack(packet)
+}
+
+/// Carries the packets that arrive in `from` to `exit`. Two kinds from QEMU's
+/// side are never lost. It takes some six seconds to send its SYN and ACK
+/// again, longer than a program waits. And it never repeats the ACK that opens
+/// a connection when it gets the SYN and ACK again, so the machine would give
+/// the connection up; to the machine, losing any other bare ACK is the same as
+/// losing what it acknowledges. Each other packet has the fate that `state`
+/// draws for it, until one end closes.
 fn carry(from: UnixStream, mut exit: Exit, mut state: u64, calm: &AtomicBool) -> io::Result<()> {
     let (sender, packets) = mpsc::channel();
     let reader = thread::spawn(move || {
@@ -210,9 +235,7 @@ fn carry(from: UnixStream, mut exit: Exit, mut state: u64, calm: &AtomicBool) ->
             Ok(packet) => match Fate::draw(&mut state) {
                 _ if calm.load(Ordering::Acquire) => exit.send(&packet)?,
                 Fate::Arrives => exit.send(&packet)?,
-                Fate::Lost if exit.opened.is_none() && syn_ack(&packet).is_some() => {
-                    exit.send(&packet)?;
-                }
+                Fate::Lost if exit.opened.is_none() && is_kept(&packet) => exit.send(&packet)?,
                 Fate::Lost => {}
                 Fate::Doubled => {
                     exit.send(&packet)?;
@@ -346,12 +369,19 @@ fn is_answered(session: &mut Session, command: &str, answer: &str) -> Result<boo
     Ok(line.contains(answer))
 }
 
-/// [`CONNECTIONS`] at once echo all they send.
+/// [`CONNECTIONS`] at once echo all they send. They open one by one: QEMU lets
+/// a single one wait, and the host resets some of those that come together.
 fn echoes_over_tcp(session: &mut Session) -> Result {
     session.allow(ECHO_TIME);
     let port = session.stream_port()?;
-    let connections: Vec<_> = (0..CONNECTIONS)
-        .map(|first| thread::spawn(move || echoes_whole(port, first).map_err(|e| e.to_string())))
+    let streams = (0..CONNECTIONS)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)))
+        .collect::<io::Result<Vec<_>>>()?;
+    let connections: Vec<_> = (0..)
+        .zip(streams)
+        .map(|(first, stream)| {
+            thread::spawn(move || echoes_whole(stream, first).map_err(|e| e.to_string()))
+        })
         .collect();
     for connection in connections {
         connection.join().map_err(|_| "a connection panicked")??;
@@ -359,10 +389,9 @@ fn echoes_over_tcp(session: &mut Session) -> Result {
     Ok(())
 }
 
-/// A connection to `port` echoes all it sends, bytes that count from `first`.
-fn echoes_whole(port: u16, first: u8) -> Result {
+/// The connection `stream` echoes all it sends, bytes that count from `first`.
+fn echoes_whole(mut stream: TcpStream, first: u8) -> Result {
     let sent: Vec<u8> = (first..=u8::MAX).cycle().take(SENT).collect();
-    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_read_timeout(Some(ECHO_TIME))?;
     stream.write_all(&sent)?;
     stream.shutdown(Shutdown::Write)?;
@@ -418,29 +447,56 @@ mod tests {
         assert!(!arrived.is_sorted());
     }
 
+    /// A TCP packet from `port` with the `flags` and `len` bytes of data.
+    fn segment(port: u8, sequence: u8, flags: u8, len: u8) -> Vec<u8> {
+        let mut packet = vec![0; LENGTH + 54 + usize::from(len)];
+        packet[LENGTH - 1] = 54 + len;
+        packet[LENGTH + 12..LENGTH + 15].copy_from_slice(&[8, 0, 0x45]);
+        packet[LENGTH + 17] = 40 + len;
+        packet[LENGTH + 23] = 6;
+        packet[LENGTH + 35] = port;
+        packet[LENGTH + 41] = sequence;
+        packet[LENGTH + 46] = 5 << 4;
+        packet[LENGTH + 47] = flags;
+        packet
+    }
+
+    #[test]
+    fn only_what_opens_a_connection_is_kept() {
+        assert!(is_kept(&segment(7, 1, 0x12, 0)));
+        assert!(is_kept(&segment(7, 1, 0x10, 0)));
+        for (flags, len) in [(0x10, 1), (0x18, 0), (0x11, 0), (0x02, 0), (0x04, 0)] {
+            assert!(!is_kept(&segment(7, 1, flags, len)), "{flags:#x} {len}");
+        }
+        assert!(!is_kept(&[0; LENGTH + 54]));
+        assert!(!is_kept(&[]));
+    }
+
     #[test]
     fn only_the_first_syn_and_ack_of_a_connection_reaches_qemu() {
-        let opening = |port: u8, flags: u8| {
-            let mut packet = vec![0; LENGTH + 54];
-            packet[LENGTH - 1] = 54;
-            packet[LENGTH + 12..LENGTH + 15].copy_from_slice(&[8, 0, 0x45]);
-            packet[LENGTH + 23] = 6;
-            packet[LENGTH + 37] = port;
-            packet[LENGTH + 47] = flags;
-            packet
-        };
-        let sent = [(7, 0x12), (7, 0x12), (7, 0x10), (7, 0x10), (8, 0x12)];
+        let syn_ack = |port, sequence| segment(port, sequence, 0x12, 0);
+        let ack = || segment(7, 2, 0x10, 0);
+        let used_again = syn_ack(7, 9);
+        let first = syn_ack(7, 1);
+        let sent = [
+            first.clone(),
+            first,
+            ack(),
+            ack(),
+            syn_ack(8, 1),
+            used_again,
+        ];
         let reached = |opened| {
             let (to, mut receiver) = UnixStream::pair().unwrap();
             let mut exit = Exit { to, opened };
-            for (port, flags) in sent {
-                exit.send(&opening(port, flags)).unwrap();
+            for packet in &sent {
+                exit.send(packet).unwrap();
             }
             drop(exit);
             iter::from_fn(|| packet(&mut receiver).ok()).count()
         };
-        assert_eq!(reached(Some(HashSet::new())), 4);
-        assert_eq!(reached(None), 5);
+        assert_eq!(reached(Some(HashSet::new())), 5);
+        assert_eq!(reached(None), 6);
     }
 
     #[test]
