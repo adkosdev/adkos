@@ -44,6 +44,8 @@ pub mod internet;
 pub mod lane;
 pub mod launch;
 pub mod launch_program;
+pub mod log;
+pub mod log_reader;
 pub mod network;
 pub mod network_queue;
 pub mod offer;
@@ -116,6 +118,8 @@ macro_rules! every_protocol {
                 lane,
                 launch,
                 launch_program,
+                log,
+                log_reader,
                 network,
                 network_queue,
                 offer,
@@ -170,6 +174,8 @@ macro_rules! every_protocol {
                 input_device,
                 internet,
                 launch_program,
+                log,
+                log_reader,
                 network,
                 output_aid,
                 power_source,
@@ -220,6 +226,8 @@ macro_rules! every_protocol {
                 internet,
                 launch,
                 launch_program,
+                log,
+                log_reader,
                 network,
                 network_queue,
                 offer,
