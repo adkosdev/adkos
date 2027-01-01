@@ -1,0 +1,5 @@
+cpus=2 online=1 memory=224 cpu=qemu64 refused-frame=194
+The kernel was refused one page as it started a boot service, most often the
+shell, reported "process 9 not started" and never tried again, so the machine
+answered nobody until it was reset. A service that does not start, other than
+`users`, now gets the same new tries as one that crashes.

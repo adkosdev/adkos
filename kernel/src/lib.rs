@@ -168,6 +168,10 @@ pub trait Platform: Write + pci::Config {
     /// and the screen always show it.
     fn keep_log(&mut self, keep: bool);
     fn inject(&mut self, fault: Fault) -> !;
+    /// Refuses the allocation of this number from now on, from 1, once: a page
+    /// or a page table of a program, or the stack of its thread. Only a build
+    /// for the boot scenarios does.
+    fn refuse_frame(&mut self, _number: u64) {}
     fn ticks(&self) -> u64;
     /// Milliseconds of the kernel's clock.
     fn milliseconds(&self) -> u64;
@@ -1002,8 +1006,7 @@ fn start_drivers(
     ]);
     arguments.extend(hardware.iter().map(|entry| (entry.0, driver(entry.0))));
     arguments.push((SELFTEST, selftest_argument(usb.len(), tpm.ok())));
-    let free = platform.free_frames().kib();
-    say!(platform, "adkos: memory free={free} KiB before drivers");
+    options::count_the_memory(platform, boot.command_line);
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     if display.is_some() {
         say!(platform, "adkos: driver display process={DISPLAY}");
