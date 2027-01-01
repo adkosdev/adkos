@@ -6585,7 +6585,7 @@ fn enforces_the_base_security_floor(esp: &Path) -> Result {
     session.reject("adkos: hello")
 }
 
-const fn slot(priority: u8, tries: u8, successful: bool) -> Slot {
+pub const fn slot(priority: u8, tries: u8, successful: bool) -> Slot {
     Slot {
         priority,
         tries,
