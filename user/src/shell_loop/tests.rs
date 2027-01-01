@@ -466,6 +466,8 @@ fn the_words_of_a_key_typed_as_a_command_are_neither_run_nor_kept() {
         format!("set notes.txt text=\"{}\"", words(" ")),
         format!("run hello with ~/a text={}", words(".")),
         format!("unlock user ana recovery {}", words(" ")),
+        ["abstract"; 6].join(" "),
+        format!("set notes.txt text=\"{}\"", ["abstract"; 12].join(" ")),
         ["1. Abst 2. ZOO"; 3].join("\t").replace('\t', " "),
     ] {
         let desk = desk(&[&line, "\x1b[A"]);
@@ -478,6 +480,14 @@ fn the_words_of_a_key_typed_as_a_command_are_neither_run_nor_kept() {
         assert!(!lines.contains("abst") && !lines.contains("zoo"), "{lines}");
         assert!(desk.logged().is_empty(), "{line}");
         assert!(desk.asked().is_empty(), "{line}");
+    }
+    for line in [
+        "ls | where name like *.conf* | sort name | pick name",
+        "ls | where name like *.conf | sort size desc | first 3 | pick name size kind",
+    ] {
+        let desk = desk(&[line]);
+        desk.typed();
+        assert_eq!(desk.logged(), [format!("> {line}")]);
     }
     let hidden = format!("set ~/paper text=\"{}\"", words(" "));
     let desk = desk(&[&hidden]);

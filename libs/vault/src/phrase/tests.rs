@@ -197,21 +197,17 @@ fn the_words_of_one_kind_are_known_in_the_place_of_the_other() {
 }
 
 #[test]
-fn a_text_with_six_words_in_a_row_may_hold_a_phrase() {
+fn words_in_a_row_are_found_however_they_are_typed() {
     let words = write(&[7; PHRASE], Kind::User);
     let typed: Vec<_> = words.expose().split(' ').collect();
     for between in [" ", "/", "|", "=", " 2) "] {
-        assert!(is_in(&typed.join(between)));
-        assert!(is_in(&typed[9..15].join(between)));
-        assert!(!is_in(&typed[9..14].join(between)));
+        assert!(has_row(&typed.join(between), WORDS));
+        assert!(!has_row(&typed.join(between), WORDS + 1));
+        assert!(has_row(&typed[9..15].join(between), 6));
+        assert!(!has_row(&typed[9..14].join(between), 6));
     }
-    let broken = [&typed[..5], &["the"], &typed[5..10]].concat();
-    assert!(!is_in(&broken.join(" ")));
-    for line in [
-        "",
-        "cp the-old-draft-for-our-board.txt the-new-draft-for-our-board.txt",
-        "ls disk | where size > 3 | sort size desc | pick name size | first 3",
-    ] {
-        assert!(!is_in(line), "{line}");
-    }
+    let broken = [&typed[..5], &["the"], &typed[5..8]].concat().join(" ");
+    assert!(has_row(&broken, 5));
+    assert!(!has_row(&broken, 6));
+    assert!(!has_row("the 1st", 1));
 }

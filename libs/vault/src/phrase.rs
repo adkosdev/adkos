@@ -26,8 +26,6 @@ const LIST: &str = include_str!("phrase_words.txt");
 /// Letters that tell each word of the list apart.
 const ENOUGH: usize = 4;
 const LONGEST: usize = 8;
-/// Words of the list in a row that no other text is likely to have.
-const ROW: usize = 6;
 /// What the words say: the phrase and one byte of its digest.
 const SAID: usize = PHRASE + 1;
 /// Bytes that eight words of 11 bits say.
@@ -131,17 +129,16 @@ pub fn read(text: &str, kind: Kind) -> Result<Secret<[u8; PHRASE]>, Misread> {
     }
 }
 
-/// Whether `text` may hold a phrase or a part of one: six words of the list in a row,
-/// typed in any way that [`read`] takes.
+/// Whether `text` has `least` words of the list in a row, typed in any way that [`read`]
+/// takes, so that a caller tells a phrase, or a part of one, from another text.
 #[must_use]
-pub fn is_in(text: &str) -> bool {
-    pieces(text).nth(ROW - 1).is_some()
-        && pieces(text)
-            .scan(0_usize, |row, typed| {
-                *row = find(typed).map_or(0, |_| row.saturating_add(1));
-                Some(*row)
-            })
-            .any(|row| row >= ROW)
+pub fn has_row(text: &str, least: usize) -> bool {
+    let mut row = 0_usize;
+    pieces(text).count() >= least
+        && pieces(text).any(|typed| {
+            row = find(typed).map_or(0, |_| row.saturating_add(1));
+            row >= least
+        })
 }
 
 /// What the key of the machine that holds `volume` is made from. The machine keeps only

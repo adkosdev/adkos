@@ -200,8 +200,9 @@ text=<text>` writes one in the "only while unlocked" class, or with `--keep`
 in the "after first unlock" one, and `rm ~/<name>` erases one. `rm`, and
 `set` over a file that exists, are destructive and take `--dry` and
 `--force`. The log and the history keep a `set` below `~` without its text.
-Any other line with six words in a row of the list that recovery keys are made
-of is not run, and neither the log nor the history keeps it.
+Any other line with twelve words in a row of the list that recovery keys are
+made of, or with six when it is no command, is not run, and neither the log nor
+the history keeps it.
 `ls ~`, `cp` and `mv` to or from `~`, and `|` and `>` after `get ~/<name>`
 are not built yet; a file whose name starts with `~` is written `./~name` (see
 [boot.md](../boot/encrypted-users.md#encrypted-users-and-the-tpm)). `run <program> [number] with

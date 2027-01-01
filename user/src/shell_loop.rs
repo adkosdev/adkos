@@ -108,7 +108,7 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
         let echo = Secret::new(format!("{}", Echo(text)));
         let echo = echo.expose();
         let whole = echo.split_whitespace().eq(text.split_whitespace());
-        let words = !home::writes(text) && then_wiped(|| phrase::is_in(text));
+        let words = !home::writes(text) && then_wiped(|| has_a_key(text, &here));
         editor.finish(whole && !words);
         if words {
             if shell.refuse(prompt::WORDS).is_err() {
@@ -127,6 +127,20 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
         }
         reply.expose_mut().zeroize();
     }
+}
+
+/// Words in a row of the list of the recovery keys that no command is likely
+/// to have.
+const KEY_ROW: usize = 12;
+/// The same in a line that the shell does not take, which loses nothing when
+/// it is refused for them.
+const STRAY_ROW: usize = 6;
+
+/// Whether `line` may hold the words of a recovery key or of the device
+/// phrase, or a part of them, typed where a command goes.
+fn has_a_key(line: &str, here: &Place) -> bool {
+    phrase::has_row(line, KEY_ROW)
+        || (phrase::has_row(line, STRAY_ROW) && asked(line, here).is_err())
 }
 
 /// Says that this is test mode and waits for the checks to end.
