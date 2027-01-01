@@ -2201,7 +2201,7 @@ fn writes_cut_file(session: &mut Session, index: usize) -> Result<bool> {
 }
 
 /// How many lines say that a process was killed or restarted.
-fn processes_ended(session: &Session) -> usize {
+pub fn processes_ended(session: &Session) -> usize {
     session.saw_all(" killed ").count() + session.saw_all(" restarted ").count()
 }
 
@@ -3074,7 +3074,7 @@ fn echoes_or_ends(connection: &mut TcpStream) -> Result {
 }
 
 /// The UDP echo answers within [`ECHO_ATTEMPTS`] tries.
-fn echoes_udp(session: &Session) -> Result {
+pub fn echoes_udp(session: &Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = [0; 64];
@@ -3712,7 +3712,7 @@ fn streams(session: &mut Session) -> Result {
 }
 
 /// Streams `STREAM_BYTES` through the echo once, and returns the rate.
-fn stream_once(session: &mut Session) -> Result<u64> {
+pub fn stream_once(session: &mut Session) -> Result<u64> {
     let sent: Vec<u8> = (0..=u8::MAX).cycle().take(STREAM_BYTES).collect();
     let started = Instant::now();
     let mut stream = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
@@ -3740,7 +3740,7 @@ fn kilobits_per_second(bytes: usize, during: Duration) -> u64 {
 
 /// A port of the host that listens answers a `ping`, and one that does not
 /// is refused.
-fn connects_out(session: &mut Session) -> Result {
+pub fn connects_out(session: &mut Session) -> Result {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let host = thread::spawn(move || -> std::io::Result<Vec<u8>> {
@@ -3766,7 +3766,7 @@ fn connects_out(session: &mut Session) -> Result {
 
 /// Answers one query, finding only `adkos.test` and the names `crowd` floods
 /// `net` with.
-fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
+pub fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
     let mut query = [0; 512];
     let (len, from) = socket.recv_from(&mut query)?;
     let query = &query[..len];
