@@ -135,6 +135,7 @@ fn a_small_file_made_aside_takes_one_flush() {
 #[test]
 fn extreme_past_max_draft_or_max_drafts_a_file_aside_goes_to_the_disk() {
     const WHOLE: usize = 64 << 10;
+    assert_eq!((MAX_DRAFT, MAX_DRAFTS), (WHOLE, 4 * WHOLE));
     let mut disk = Disk::default();
     let mut files = fresh(&mut disk, BLOCKS);
     let before = files.volume.device().operations;
