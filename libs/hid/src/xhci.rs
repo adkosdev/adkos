@@ -39,6 +39,9 @@ const MAX_CAPABILITIES: usize = 64;
 const LEGACY_SUPPORT: u32 = 1;
 const SUCCESS: u32 = 1;
 const SHORT: u32 = 13;
+/// The completion code of the event that tells that the command ring stopped;
+/// it may carry the address of a command that did not run.
+pub const RING_STOPPED: u32 = 24;
 
 /// The speed ID a port reports: bits 13:10 of its status and control register.
 #[must_use]
@@ -195,6 +198,8 @@ pub enum Wanted {
     /// The completion of the command whose TRB lies at this bus address, not
     /// the late one of a command before it.
     Command(u64),
+    /// The command ring stopped, as the driver asked.
+    RingStopped,
     /// A transfer event of one endpoint of one slot.
     Transfer { slot: u32, endpoint: u32 },
 }
@@ -217,7 +222,12 @@ impl Wanted {
     #[must_use]
     pub const fn matches(self, event: Trb) -> bool {
         match self {
-            Self::Command(at) => event.kind() == COMMAND_EVENT && event.parameter == at,
+            Self::Command(at) => {
+                event.kind() == COMMAND_EVENT
+                    && event.code() != RING_STOPPED
+                    && event.parameter == at
+            }
+            Self::RingStopped => event.kind() == COMMAND_EVENT && event.code() == RING_STOPPED,
             Self::Transfer { slot, endpoint } => {
                 event.kind() == TRANSFER_EVENT
                     && event.slot() == slot
@@ -229,7 +239,9 @@ impl Wanted {
     #[must_use]
     pub const fn sort(self, event: Trb) -> Sorted {
         if self.matches(event) {
-            if event.succeeded() {
+            if event.succeeded()
+                || event.code() == RING_STOPPED && matches!(self, Self::RingStopped)
+            {
                 Sorted::Done(event)
             } else {
                 Sorted::Failed(event.code())
