@@ -157,6 +157,7 @@ impl<D: Device> Files<D> {
 
     /// Takes the free blocks of `run`.
     pub(super) fn take(&mut self, run: Run) -> Result<(), Error> {
+        self.has_taken = true;
         let number = bitmap(run.first);
         let mut used = zeros();
         self.volume.read(number, &mut used)?;

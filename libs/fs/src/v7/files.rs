@@ -8,6 +8,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use aside::Aside;
+use drafts::Drafts;
 use record::Record;
 
 use super::Block;
@@ -16,6 +17,7 @@ use super::volume::{Device, Error, Volume};
 
 mod aside;
 mod content;
+mod drafts;
 mod encrypted;
 mod inodes;
 mod map;
@@ -27,6 +29,7 @@ mod space;
 mod unfinished;
 
 pub use aside::MAX_ASIDE;
+pub use drafts::{MAX_DRAFT, MAX_DRAFTS};
 pub use encrypted::{MAX_READ, MAX_WRITTEN};
 pub use operations::{Listed, ROOT};
 
@@ -58,10 +61,15 @@ pub struct Files<D> {
     freed_inodes: Vec<u64>,
     /// How many of those the last commit had.
     freed_before: usize,
-    /// The files made aside, by their inode, which wait in the unfinished list.
+    /// The files made aside that the disk has, by their inode, which wait in the
+    /// unfinished list.
     aside: BTreeMap<u64, Aside>,
+    /// Every file made aside, by its handle.
+    drafts: Drafts,
     /// Whether the inode file grows no more until the next mount.
     is_inode_file_full: bool,
+    /// Whether what was done since the last commit took a free block.
+    has_taken: bool,
     /// What was done since the last commit.
     record: Record,
     /// Whether a commit may have changed the volume since it last recorded an
@@ -81,7 +89,9 @@ impl<D: Device> Files<D> {
             freed_inodes: Vec::new(),
             freed_before: 0,
             aside: BTreeMap::new(),
+            drafts: Drafts::default(),
             is_inode_file_full: false,
+            has_taken: false,
             record: Record::new(),
             is_written: true,
         }
@@ -225,6 +235,8 @@ mod aside_props;
 #[cfg(test)]
 mod damage_props;
 #[cfg(test)]
+mod draft_tests;
+#[cfg(test)]
 mod encrypted_props;
 #[cfg(test)]
 mod handle_props;
@@ -236,6 +248,8 @@ mod log_props;
 mod props;
 #[cfg(test)]
 mod recorded;
+#[cfg(test)]
+mod refusal_props;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

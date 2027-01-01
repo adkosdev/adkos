@@ -12,17 +12,18 @@ use adkos_user::{Error, FOREVER, MAX_MESSAGE, receive, release, send, wait_any};
 
 adkos_user::entry!(main);
 
-/// The channel to the shell, which asks for the programs it runs and sets the
-/// time for the owner of the machine.
+/// The channel to the shell, which asks for the programs it runs.
 const SHELL: u64 = 0;
+/// The channel to `users`, which sets the time for the owner of the machine.
+const USERS: u64 = 1;
 /// The channel to `files`.
-const FILES: u64 = 1;
+const FILES: u64 = 2;
 
 /// `argument` is the firmware clock at the start as [`Clock::digits`], or 0. It
 /// ends when no client is left.
 fn main(argument: u64) -> u64 {
     let started = Clock::from_digits(argument).and_then(Clock::nanoseconds);
-    let mut service = Service::new(kept(started), SHELL, FILES);
+    let mut service = Service::new(kept(started), USERS, [SHELL, FILES]);
     let mut buffer = [0; MAX_MESSAGE];
     loop {
         let channels = service.channels();

@@ -398,7 +398,11 @@ replaced when no block is free, so a full volume still counts wrong passwords.
   until then no log entry frees it or raises its size, and none names an
   orphan.
 - **A file made aside**, to take the place of the content of another once it is
-  whole or to be a new one, is an orphan of that list too, after the ones that wait to be freed.
+  whole or to be a new one, is in the memory of whoever serves the volume while
+  it is small, and the disk has nothing of it but free blocks that no other file
+  takes. It is then placed in one commit
+  that writes its content, in the log when it fits there. A larger one is an
+  orphan of that list too, after the ones that wait to be freed.
   It stays there while whoever serves the volume keeps it, and every change of
   it is a block commit; the other files go on using the log meanwhile. One
   block commit gives its content to the other file, which it may make with its

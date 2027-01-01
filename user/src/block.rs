@@ -10,14 +10,14 @@ pub use adkos_protocols::block::*;
 use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, status};
 
 use super::{
-    Error, Shared, Text,
+    Error, PAGE, Shared, Text,
     lane::{Bell, Lane, MESSAGE},
     protocol::{self, patience},
     release, send, wait,
 };
 
-use adkos_serve::block::{Answer, Page};
-pub use adkos_serve::block::{Disk, Identity, MAX_BYTES};
+use adkos_serve::block::{Answer, Page, cache_name};
+pub use adkos_serve::block::{Disk, Identity, MAX_BYTES, flush_name};
 
 /// Why a call did not succeed.
 pub type Fault = protocol::Fault<Failure>;
@@ -85,7 +85,7 @@ impl Client {
     /// The buffer the driver took, or `None` when it takes none. A driver that
     /// does not answer may still take it, so that is an error.
     fn lend(channel: u64) -> Result<Option<Shared>, Error> {
-        let Ok((memory, buffer)) = Shared::create(1) else {
+        let Ok((memory, buffer)) = Shared::create(PAGE) else {
             return Ok(None);
         };
         let request = Request::Buffer(BufferRequest::default().with_memory(Handle::new(memory)));
@@ -434,7 +434,8 @@ fn announce(disk: &mut impl Disk, name: &str, console: u64) -> Option<()> {
     if let Some(identity) = disk.identity() {
         let model = core::str::from_utf8(identity.model()).unwrap_or_default();
         let serial = core::str::from_utf8(identity.serial_end()).unwrap_or_default();
-        write!(line, " serial={serial} model={model}").ok()?;
+        let cache = cache_name(disk.cached());
+        write!(line, " serial={serial} cache={cache} model={model}").ok()?;
     }
     super::write(console, line.as_bytes()).ok().map(drop)
 }

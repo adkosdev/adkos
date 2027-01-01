@@ -63,13 +63,11 @@ counts in [Known debt](debt.md#known-debt).
 | Handles one process holds, whatever its quota | `kernel/src/process/handles.rs::MAX_HANDLES` | `kernel/src/process/handles.rs::a_quota_past_max_handles_gives_max_handles` |
 | Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | Not tested yet |
 | Bytes of options a caller passes by pointer (`Launch`, `DmaOptions`), their size word included | `libs/abi/src/lib.rs::MAX_OPTIONS` | `libs/abi/src/tests.rs::launch_option_sizes_past_the_limit_or_not_whole_words_are_refused`, `kernel/src/process/tests.rs::launch_options_carry_their_size_and_zero_anything_newer` |
-| Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
-| Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | `kernel/src/process/tests/quotas.rs::shared_memory_over_the_largest_is_refused_whatever_the_free_memory` |
+| Bytes of one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
+| Bytes of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED` | `kernel/src/process/tests/quotas.rs::shared_memory_over_the_largest_is_refused_whatever_the_free_memory` |
 | Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | `kernel/src/process/tests/quotas.rs::ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room`, `kernel/src/process/tests/quotas.rs::extreme_a_million_mappings_never_pass_the_limit` |
-| Pages of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA_PAGES` | `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused` |
-| Bytes of one DMA buffer asked with `DmaOptions` | `libs/abi/src/lib.rs::MAX_DMA` | `libs/abi/src/tests.rs::dma_options_round_trip_and_take_only_the_sizes_there_are`, `kernel/src/process/tests/quotas.rs::dma_options_refused_charge_nothing` |
-| Bytes of one large DMA buffer asked with `DmaOptions`, the one size past that | `libs/abi/src/lib.rs::LARGE_DMA` | `libs/abi/src/tests.rs::dma_options_round_trip_and_take_only_the_sizes_there_are`, `kernel/src/process/tests/quotas.rs::dma_options_refused_charge_nothing` |
-| Pages of one large DMA buffer, the one size past that | `libs/abi/src/lib.rs::LARGE_DMA_PAGES` | `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused` |
+| Bytes of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA` | `libs/abi/src/tests.rs::dma_options_round_trip_and_take_only_the_sizes_there_are`, `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused`, `kernel/src/process/tests/quotas.rs::dma_options_refused_charge_nothing` |
+| Bytes of one large DMA buffer, the one size past that | `libs/abi/src/lib.rs::LARGE_DMA` | `libs/abi/src/tests.rs::dma_options_round_trip_and_take_only_the_sizes_there_are`, `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused`, `kernel/src/process/tests/quotas.rs::dma_options_refused_charge_nothing` |
 | Bytes of a program image a launch accepts | `libs/abi/src/lib.rs::MAX_IMAGE` | `kernel/src/process/tests/launch_limits.rs::a_signed_image_of_max_image_bytes_launches`, `kernel/src/process/tests/launch_limits.rs::a_signed_image_one_byte_over_max_image_is_refused_unread`, `kernel/src/process/tests/launch_limits.rs::images_ten_times_max_image_and_of_u64_max_bytes_are_refused_unread` |
 | Bytes of a signed program: the image and its signature | `kernel/src/process/launch.rs::MAX_SIGNED_IMAGE` | `kernel/src/process/tests/launch_limits.rs::a_signed_image_of_max_image_bytes_launches`, `kernel/src/process/tests/launch_limits.rs::signed_images_past_max_signed_image_are_refused_unread`, `kernel/src/process/tests/launch_limits.rs::images_ten_times_max_image_and_of_u64_max_bytes_are_refused_unread` |
 | Program headers of one ELF image | `libs/elf/src/lib.rs::MAX_PROGRAM_HEADERS` | Not tested yet |
@@ -148,6 +146,8 @@ counts in [Known debt](debt.md#known-debt).
 | Blocks of a file | `libs/fs/src/v7/inode.rs::MAX_FILE_BLOCKS` | `libs/fs/src/v7/inode/tests.rs::extreme_an_extent_ends_at_max_file_blocks` |
 | Blocks of an encrypted file written at once | `libs/fs/src/v7/files/encrypted.rs::MAX_WRITTEN` | `libs/fs/src/v7/files/encrypted_props.rs::extreme_encrypted_content_past_its_limits_is_refused` |
 | Blocks of an encrypted file read at once | `libs/fs/src/v7/files/encrypted.rs::MAX_READ` | `libs/fs/src/v7/files/encrypted_props.rs::extreme_encrypted_content_past_its_limits_is_refused` |
+| Bytes of a file aside held in memory | `libs/fs/src/v7/files/drafts.rs::MAX_DRAFT` | `libs/fs/src/v7/files/draft_tests.rs::extreme_past_max_draft_or_max_drafts_a_file_aside_goes_to_the_disk` |
+| Bytes of all the files aside held in memory | `libs/fs/src/v7/files/drafts.rs::MAX_DRAFTS` | `libs/fs/src/v7/files/draft_tests.rs::extreme_past_max_draft_or_max_drafts_a_file_aside_goes_to_the_disk` |
 | Files of a volume aside at once | `libs/fs/src/v7/files/aside.rs::MAX_ASIDE` | `libs/fs/src/v7/files/aside_props.rs::extreme_no_more_than_max_aside_are_aside` |
 | Bytes of the target of a guest link | `libs/fs/src/v7/inode.rs::MAX_GUEST_LINK` | `libs/fs/src/v7/inode/tests.rs::extreme_a_link_past_max_guest_link_is_refused` |
 | Bytes of a file's guest attributes | `libs/fs/src/v7/inode.rs::MAX_GUEST_ATTRIBUTES` | `libs/fs/src/v7/inode/tests.rs::extreme_guest_attributes_past_their_limit_are_refused` |
@@ -416,7 +416,7 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `user/src/tpm_chip/lockout.rs::MAX_TRIES`: the wrong auth values a TPM is told to take; the TPM counts and refuses them, as `user/src/tpm_chip/tests.rs::the_tpm_takes_max_tries_wrong_secrets_and_no_more` shows of one.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
-- `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
+- `libs/hid/src/lib.rs::READ_CAPACITY`: a SCSI command.
 - `user/src/bin/block.rs::CAPACITY`: the offset of the disk's size in its virtio configuration.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.
 - `libs/wire/src/lib.rs::MAX_BODY`: `MAX_MESSAGE` less the header; the code holds a message to `MAX_MESSAGE`, whose row covers it.

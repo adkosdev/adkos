@@ -16,9 +16,10 @@ use core::fmt::{self, Write};
 
 use adkos_bytes::le;
 use adkos_hid::{
-    BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
-    Typed, capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
-    hub_ports, interface_class, pressed, read_command, speed_name, write_command,
+    BLOCK, HUB, Keyboard, Outcome, READ_CAPACITY, REPORT, REQUEST_SENSE, SENSE,
+    STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage, Typed, capacity, command_block,
+    command_status, control_packet, find_keyboard, find_storage, hub_ports, interface_class,
+    pressed, read_command, refuses, speed_name, write_command,
     xhci::{
         CYCLE, FULL_SPEED, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted, TRB, TRBS, Trb,
         Wanted, capabilities,
@@ -27,7 +28,8 @@ use adkos_hid::{
     },
 };
 use adkos_serve::block::{Disk, Window};
-use adkos_user::block::{Server, find_partition};
+use adkos_user::block::{Server, find_partition, flush_name};
+use adkos_user::dma_memory::{bus_address, put, put_word, taken, taken_word};
 use adkos_user::{
     Dma, Error, FOREVER, MAX_MESSAGE, Patience, Registers, Text, blocked_dma, clock,
     driver::{self, Failure, Step},
@@ -86,14 +88,14 @@ const EVENTS_AT: usize = 2 * PAGE;
 const SEGMENTS_AT: usize = 2 * PAGE + 2048;
 const INPUT_AT: usize = 3 * PAGE;
 const SCRATCH_AT: usize = 4 * PAGE;
-const BASE_PAGES: u64 = 5;
+const BASE_BYTES: u64 = 5 * PAGE as u64;
 /// The most scratchpad pages taken, the entries of the one-page array that
 /// lists them; the specification allows up to 1023.
 const MAX_SCRATCH: usize = PAGE / 8;
 /// The pages of one scratchpad allocation, the most one DMA mapping holds.
-const SCRATCH_CHUNK: usize = adkos_abi::MAX_DMA_PAGES as usize;
+const SCRATCH_CHUNK: usize = adkos_abi::MAX_DMA as usize / PAGE;
 const MAX_DEVICES: u32 = 8;
-const DEVICE_PAGES: u64 = 3;
+const DEVICE_BYTES: u64 = 3 * PAGE as u64;
 const CONTROL_RING: usize = PAGE;
 const FIRST_RING: usize = PAGE + 1024;
 const SECOND_RING: usize = PAGE + 2048;
@@ -162,11 +164,6 @@ const HUB_CONNECTED: u16 = 1;
 const HUB_ENABLED: u16 = 1 << 1;
 const HUB_RESETTING: u16 = 1 << 4;
 const DESCRIPTORS: u16 = 256;
-const READ_CAPACITY: [u8; 10] = [0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-/// REQUEST SENSE for the 18 bytes of fixed-format sense data, which also
-/// clears the condition a stick reported, such as a unit attention.
-const REQUEST_SENSE: [u8; 6] = [0x03, 0, 0, 0, SENSE as u8, 0];
-const SENSE: usize = 18;
 /// The conditions a stick may report once each before its first command
 /// runs: the unit attentions of a reset and of a new medium, and one more.
 const ATTENTIONS: usize = 3;
@@ -280,45 +277,6 @@ impl<T> At<T> for Result<T, Error> {
     }
 }
 
-/// Writes `bytes` at `at` in `memory` and hands them over, so the controller
-/// sees them before anything written later: only what tells it to look, a
-/// cycle bit or a doorbell, has to come after.
-fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
-    if memory.write(at, bytes) {
-        memory.hand_over(at..at.saturating_add(bytes.len()))
-    } else {
-        Err(Error::BadAddress)
-    }
-}
-
-/// The same for a word, in one write that the controller cannot see half of.
-fn put_word(memory: &mut Dma, at: usize, word: u32) -> Result<(), Error> {
-    if memory.store_u32(at, word) {
-        memory.hand_over(at..at.saturating_add(4))
-    } else {
-        Err(Error::BadAddress)
-    }
-}
-
-/// The `N` bytes at `at` in `memory`, as the controller left them once it
-/// said, in an event or its cycle bit, that they are there.
-fn taken<const N: usize>(memory: &mut Dma, at: usize) -> Result<[u8; N], Error> {
-    memory.take_back(at..at.saturating_add(N))?;
-    memory.read(at).ok_or(Error::BadAddress)
-}
-
-/// The same for the word at `at`, in one read that the controller cannot
-/// tear.
-fn taken_word(memory: &mut Dma, at: usize) -> Result<u32, Error> {
-    memory.take_back(at..at.saturating_add(4))?;
-    memory.word(at).ok_or(Error::BadAddress)
-}
-
-/// The bus address of offset `at` in `memory`.
-const fn bus_address(memory: &Dma, at: usize) -> u64 {
-    memory.address().saturating_add(at as u64)
-}
-
 /// The `pages` scratchpad pages the controller asks for, in allocations of
 /// at most [`SCRATCH_CHUNK`] pages. Scratchpad pages have the controller's
 /// page size, so a controller that asks for more than [`MAX_SCRATCH`] pages,
@@ -331,7 +289,11 @@ fn scratchpad(pages: usize, sizes: u32, address_bits: u64) -> Result<Vec<Dma>, E
     let mut left = pages;
     while left > 0 {
         let chunk = left.min(SCRATCH_CHUNK);
-        buffers.push(Dma::allocate_within(MEMORY, chunk as u64, address_bits)?);
+        buffers.push(Dma::allocate_within(
+            MEMORY,
+            chunk.saturating_mul(PAGE) as u64,
+            address_bits,
+        )?);
         left = left.saturating_sub(chunk);
     }
     Ok(buffers)
@@ -403,7 +365,7 @@ impl Controller {
         }
         halt_and_reset(&mut registers, operational).step("reset")?;
         let address_bits = capabilities::address_bits(features);
-        let memory = Dma::allocate_within(MEMORY, BASE_PAGES, address_bits).step("memory")?;
+        let memory = Dma::allocate_within(MEMORY, BASE_BYTES, address_bits).step("memory")?;
         let sizes = registers.read(operational.saturating_add(PAGE_SIZES));
         let buffers = scratchpad(scratch, sizes, address_bits).step("scratchpad")?;
         let mut controller = Self {
@@ -713,7 +675,7 @@ impl Controller {
             return Err(Error::NoMemory);
         }
         let spare = self.spare.take();
-        let allocate = || Dma::allocate_within(MEMORY, DEVICE_PAGES, self.address_bits);
+        let allocate = || Dma::allocate_within(MEMORY, DEVICE_BYTES, self.address_bits);
         let mut memory = spare.map_or_else(allocate, Ok)?;
         let slot = match self.command(Trb::command(0, ENABLE_SLOT, 0)) {
             Ok(slot @ 1..=MAX_DEVICES) => slot,
@@ -1055,8 +1017,10 @@ impl Controller {
         if let Some(storage) = storage {
             let (stick, head) = self.storage(device, storage).at("storage")?;
             found.stick.get_or_insert(stick);
+            let flush = flush_name(self.empty_cache(stick));
             line.add(format_args!("storage port={place}"));
-            line.add(format_args!(" blocks={} first=", stick.blocks));
+            let blocks = stick.blocks;
+            line.add(format_args!(" blocks={blocks} flush={flush} first="));
             for byte in head {
                 let shown = if byte.is_ascii_alphanumeric() {
                     char::from(byte)
@@ -1315,6 +1279,19 @@ impl Controller {
         self.scsi(device, targets, command, (data, true))
     }
 
+    /// Asks `stick` to write out its cache; `AccessDenied` if it refuses.
+    fn empty_cache(&mut self, stick: Stick) -> Result<(), Error> {
+        let (device, targets) = (stick.device, stick.targets);
+        let emptied = self.scsi(device, targets, &SYNCHRONIZE_CACHE, (&mut [], false));
+        if emptied != Err(Error::AccessDenied) {
+            return emptied;
+        }
+        let mut sense = [0; SENSE];
+        self.scsi(device, targets, &REQUEST_SENSE, (&mut sense, true))?;
+        let refused = refuses(&sense).then_some(Error::AccessDenied);
+        Err(refused.unwrap_or(Error::BadAddress))
+    }
+
     /// Runs the SCSI `command`; its `data` comes from the device when
     /// `inward`, and goes to it otherwise. `AccessDenied` means the device
     /// refused the command. A data stage the device left short fails the
@@ -1555,16 +1532,10 @@ impl Disk for StickDisk<'_> {
             .scsi(device, targets, &command, (data, !write))
     }
 
-    /// Asks the stick to write out its cache. A stick that refuses has no
-    /// cache to write out, as many do not, so its refusal counts as done.
+    /// Many sticks refuse to write out their cache, some because they have
+    /// none, so writing goes on: the line of the stick in the log says it.
     fn flush(&mut self) -> Result<(), Error> {
-        let Stick {
-            device, targets, ..
-        } = self.stick;
-        match self
-            .controller
-            .scsi(device, targets, &SYNCHRONIZE_CACHE, (&mut [], false))
-        {
+        match self.controller.empty_cache(self.stick) {
             Err(Error::AccessDenied) => Ok(()),
             done => done,
         }

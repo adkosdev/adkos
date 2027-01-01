@@ -362,7 +362,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   process's table and the next 16 count how many times it was emptied, so a
   handle closed, sent away or expired is refused (`BadHandle`) even when its
   slot holds another object, until that slot has been emptied 65,536 times.
-- **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
+- **Heap.** `allocate` maps up to 4 MiB of fresh memory in whole pages, cleared, writable
   and never executable, at a random address, or right after a range the caller
   got from it before, which then grows, while each piece is freed on its own; a program that
   needs more than 4 MiB in one piece, as Argon2id does, asks for it in steps.

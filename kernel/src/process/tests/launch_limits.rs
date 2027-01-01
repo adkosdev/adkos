@@ -150,7 +150,7 @@ fn a_launcher_in_a_loop_takes_no_more_than_its_share() {
     assert_eq!(first.budget, page_share(&mut user));
     assert!(system.processes[A].messages > 0);
     assert!(system.processes[A].handles.with(|handles| handles.spare()) > GRANTED);
-    let allocated = call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]);
+    let allocated = call(&mut system, &mut user, A, call::ALLOCATE, [PAGE, 0, 0, 0]);
     assert!(Error::decode(allocated).is_ok());
 }
 
@@ -174,7 +174,13 @@ fn a_launch_without_a_quota_leaves_a_small_launcher_most_of_its_pages() {
         assert_eq!(parent.budget - parent.used, left);
         assert!(parent.spare_tables() >= tables / LAUNCH_SHARE);
     }
-    let allocated = call(&mut system, &mut user, A, call::ALLOCATE, [16, 0, 0, 0]);
+    let allocated = call(
+        &mut system,
+        &mut user,
+        A,
+        call::ALLOCATE,
+        [16 * PAGE, 0, 0, 0],
+    );
     assert!(Error::decode(allocated).is_ok());
 }
 
@@ -206,12 +212,12 @@ fn quotas_one_over_ten_times_over_or_of_u64_max_are_refused() {
         .with(|handles| handles.spare())
         .saturating_sub(GRANTED) as u64;
     let asking = |pages, handles, messages, programs| Launch {
-        quota: Quota {
+        quota: lending(Quota {
             pages,
             handles,
             messages,
             programs,
-        },
+        }),
         ..Launch::default()
     };
     let message_share = QUOTA.messages / LAUNCH_SHARE;

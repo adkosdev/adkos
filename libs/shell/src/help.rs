@@ -192,7 +192,7 @@ pub const QUERIES: [Step; 5] = [
     ),
     step(
         "set sys time now=<yyyy-mm-dd>T<hh:mm>",
-        "sets the time of day, in UTC, until the machine stops",
+        "asks for the disk password and sets the time of day, in UTC, until the machine stops",
         Level::Normal,
     ),
 ];

@@ -5,7 +5,7 @@ use adkos_vault::header::{COST_FLOOR, Factor, SLOT_RANDOM};
 
 use super::*;
 use crate::account::{
-    ConfirmDiskCodeRequest, NewDiskCodeRequest, RecoverRequest, RenewDiskRequest,
+    ConfirmDiskCodeRequest, NewDiskCodeRequest, RecoverRequest, RenewDiskRequest, SetTimeRequest,
 };
 
 fn renew(desk: &mut Service<'_>, proof: &str, password: &str) -> Result<(), Failure> {
@@ -247,6 +247,7 @@ fn a_header_not_stored_for_certain_deletes_no_index_until_the_next_boot() {
     assert_eq!(revocations(&world), HANDLES);
     let refused = renew(&mut desk, PASSWORD, OTHER_PASSWORD);
     assert_eq!(refused, Err("disk header in doubt"));
+    assert_eq!(set_time(&mut desk, PASSWORD, 9), Ok(()));
     drop(desk);
     only_opens_with(&world, PASSWORD, &recovery);
 }
@@ -448,6 +449,32 @@ fn without_a_tpm_a_forgotten_password_is_replaced_once_the_code_opened_the_disk(
     assert_eq!(start(&mut desk, &recovery), Ok(()));
     assert_eq!(renew(&mut desk, &recovery, OTHER_PASSWORD), Ok(()));
     assert_eq!(start(&mut world.boot_without_tpm(), OTHER_PASSWORD), Ok(()));
+}
+
+fn set_time(desk: &mut Service<'_>, proof: &str, nanoseconds: u64) -> Result<(), Failure> {
+    let request = SetTimeRequest::default()
+        .with_proof(Text(proof))
+        .with_nanoseconds(nanoseconds)
+        .with_at(7);
+    desk.handle(&Request::SetTime(request)).map(drop)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn only_the_owner_of_an_open_disk_sets_the_time() {
+    let (world, recovery) = ready();
+    let mut desk = world.boot();
+    assert!(set_time(&mut desk, PASSWORD, 9).is_err());
+    start(&mut desk, PASSWORD).unwrap();
+    assert_eq!(set_time(&mut desk, WRONG_PASSWORD, 9), Err(WRONG));
+    assert_eq!(set_time(&mut desk, "", 9), Err(WRONG));
+    assert_eq!(world.kernel.time.get(), None);
+    assert_eq!(set_time(&mut desk, PASSWORD, 9), Ok(()));
+    assert_eq!(world.kernel.time.get(), Some((9, 7)));
+    assert_eq!(set_time(&mut desk, PASSWORD, 0), Err("bad time"));
+    let mut desk = open(&world, &recovery);
+    assert_eq!(set_time(&mut desk, &recovery, 8), Ok(()));
+    assert_eq!(world.kernel.time.get(), Some((8, 7)));
 }
 
 fn new_code(desk: &mut Service<'_>, proof: &str) -> Result<String, Failure> {

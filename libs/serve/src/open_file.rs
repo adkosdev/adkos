@@ -1,5 +1,6 @@
 //! The protocol of an open file, served by `files` over an `adkfs` volume, where
-//! each write is on the disk once it is answered.
+//! each write is on the disk once it is answered, or once the file made aside that
+//! it was to is placed.
 //!
 //! Attack: `fuzz serve_directory`
 

@@ -7,7 +7,7 @@
 
 use adkos_user::protocol::patience;
 use adkos_user::{
-    Dma, Error, Patience,
+    Dma, Error, PAGE, Patience,
     block::{self, Bus, Identity, SERIAL},
     blocked_dma,
     driver::{self, Step},
@@ -59,7 +59,7 @@ impl Disk {
             Device::open(DEVICE, CONFIG)?.set_up(|device| {
                 let features = device.begin(FEATURE_FLUSH)?;
                 let queue = Queue::open(device, MEMORY, 0, interrupts)?;
-                let buffer = Dma::allocate(MEMORY, 2)?;
+                let buffer = Dma::allocate(MEMORY, 2 * PAGE)?;
                 device.ready();
                 Ok::<_, Error>((features, queue, buffer))
             })?;
@@ -208,7 +208,7 @@ fn prove_blocked_dma() -> u64 {
         .step("device")
         .and_then(|mut device| {
             device.reset().step("reset")?;
-            let buffer = Dma::allocate(MEMORY, 2).step("memory")?;
+            let buffer = Dma::allocate(MEMORY, 2 * PAGE).step("memory")?;
             Ok(Stray {
                 device,
                 buffer,
@@ -224,7 +224,7 @@ fn prove_blocked_dma() -> u64 {
     };
     let blocked = driver::prove_blocked_dma(&mut stray);
     driver::say_disk_proof(CONSOLE, "block", blocked, || {
-        Dma::allocate(MEMORY, 1).is_ok()
+        Dma::allocate(MEMORY, PAGE).is_ok()
     });
     0
 }
@@ -283,5 +283,9 @@ impl block::Disk for Sized<'_> {
 
     fn identity(&self) -> Option<Identity> {
         Some(self.identity)
+    }
+
+    fn cached(&self) -> Option<bool> {
+        Some(self.disk.flushes)
     }
 }

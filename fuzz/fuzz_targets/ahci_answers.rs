@@ -3,10 +3,11 @@
 //! reading it must not panic, and a disk is taken only when a valid word 83
 //! says it takes 48-bit addresses, with as many sectors as ATA allows (below
 //! 2^48 in words 100 to 103) and 512-byte logical sectors, whatever words
-//! 83, 100 to 103, 106, 117 and 118 say.
+//! 83, 100 to 103, 106, 117 and 118 say. It tells of its cache in word 85 only
+//! with a valid word 87.
 #![no_main]
 
-use adkos_disk::ahci::{MAX_SECTORS, ata_string, sectors};
+use adkos_disk::ahci::{MAX_SECTORS, ata_string, cached, sectors};
 use libfuzzer_sys::fuzz_target;
 
 /// Word `index`, 0 past the end, as the reader takes it.
@@ -28,6 +29,10 @@ fuzz_target!(|data: &[u8]| {
         if layout & 0xc000 == 0x4000 && layout & 1 << 12 != 0 {
             assert_eq!(word(data, 118) << 16 | word(data, 117), 256);
         }
+    }
+    if let Some(cached) = cached(data) {
+        assert_eq!(word(data, 87) >> 14, 1);
+        assert_eq!(cached, word(data, 85) >> 5 & 1 == 1);
     }
     if let Some(bytes) = data.first_chunk::<40>() {
         let swapped = ata_string(*bytes);

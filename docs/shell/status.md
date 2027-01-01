@@ -126,7 +126,7 @@ which reports `stopped`, and forgets the keys typed before it, unless the progra
 wait for the next line, up to 640 of them. A line past that is dropped
 whole with those after it, which the shell says once it has run the lines
 before, unless one of those asks a question or is refused, which drops all that
-was typed after it. `run <program> ... memory=<size>`, such as `memory=4M`, sets the page budget it lends the
+was typed after it. `run <program> ... memory=<size>`, such as `memory=4M`, sets the memory budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
 from the file system and starts it only if the signature verifies (see
 [boot.md](../boot/loader.md#signed-programs)). `run <program> with net` lends the
@@ -142,7 +142,8 @@ server=<address>:<port>` replaces that server. The rest of `net` is not built
 yet, and the shell says which lines are. `set dev input layout=es` makes the
 keys write what a Spanish keyboard prints on them until the machine stops, and
 `layout=us` what a US one does. `set sys time now=2026-12-31T14:30` sets the time of
-day, in UTC, until then too ([boot.md](../boot/services.md#time-of-day)). Where a password is asked for, which is never
+day, in UTC, until then too, once the disk is open and it is told the disk password or
+the disk recovery code ([boot.md](../boot/services.md#time-of-day)). Where a password is asked for, which is never
 shown, the screen says which layout is in use, and Tab changes it until
 the machine stops and starts the password again. The disk keeps the layout in
 use when its password is typed, at the start or for `set disk password`, and
