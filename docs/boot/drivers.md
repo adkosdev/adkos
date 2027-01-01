@@ -105,7 +105,7 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   home and end. A line can have printable ASCII, the letters and signs of
   Latin-1, such as `ñ` and `é`, and `€`, so it is always in Unicode normalization
   form C, as the names of new files are. One that reached the shell with a tab,
-  another character or one after Escape, or that went past 160 bytes, does nothing
+  another character or one after Escape, or that went past 256 bytes, does nothing
   and is not kept, and the shell says why: what is left of it could name another
   file. The keys typed after it with no pause are dropped, since they may be
   a password that it would have asked for. Secrets typed at a prompt are not
@@ -546,7 +546,7 @@ every keyboard without knowing where they come from. The driver:
   the first request after a reset that finds them already configured, as when
   the driver starts again after a crash. In between it frees the device's slot
   (Disable Slot). A device is not tried again when the controller does not
-  free its slot or still owes an answer to a command, nor 10 seconds after
+  free its slot or stop a command it does not answer, nor 10 seconds after
   the ports got power (`adkos_hid::xhci::identify`, tested on the host);
 - reads the configuration descriptor and looks for a HID boot keyboard
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
@@ -556,9 +556,15 @@ every keyboard without knowing where they come from. The driver:
   report tells of every key that was not down in the previous one (as `input` tells
   them); a device that is both a keyboard and a stick is used as a stick once
   another keyboard was found;
-- gives a command, a control transfer or a bulk transfer one second. After a
-  command that takes longer it sends no other until that one's completion
-  comes, matched by the address of the command. A device whose control or bulk
+- gives a command, a control transfer or a bulk transfer one second. A
+  command that takes longer, as one to address a device that never answers
+  can, is aborted before the next one (xHCI specification, 4.6.1.2): the
+  driver waits up to another second for the command ring to stop, reads the
+  answers still due, for a second at most, and starts the ring anew. While
+  the ring does not stop it sends no command, and asks again before the next.
+  In test mode a driver that found a device proves it on a command it does not
+  tell the controller of, and logs `xhci aborted-command=yes`, or `no` when
+  the controller did not tell of the stop or the next command failed. A device whose control or bulk
   transfer takes longer gets no more of that kind until the next boot, unless
   it is tried again from its port's reset on. Each
   device has its own buffers, so one that answers late changes nothing of

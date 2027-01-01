@@ -15,9 +15,11 @@ use adkos_shell::asked::{Asked, asked};
 use adkos_shell::clock;
 use adkos_shell::disk;
 use adkos_shell::files::Place;
+use adkos_shell::home;
 use adkos_shell::run::Launch;
 use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, deliver, on_file};
 use adkos_shell::system::Query;
+use adkos_vault::phrase;
 use zeroize::Zeroize;
 
 use crate::account_steps::{self, Unlocked, Users};
@@ -95,7 +97,7 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
             None => return Stopped::Keys,
             Some(Ok(())) => {}
             Some(Err(missed)) => {
-                if shell.refuse(missed).is_err() {
+                if shell.refuse(prompt::refusal(missed)).is_err() {
                     return Stopped::Console;
                 }
                 continue;
@@ -103,8 +105,17 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
         }
         let line = Secret::new(Vec::from(editor.line()));
         let text = core::str::from_utf8(line.expose()).unwrap_or_default();
-        let echo = format!("{}", Echo(text));
-        editor.finish(echo.split_whitespace().eq(text.split_whitespace()));
+        let echo = Secret::new(format!("{}", Echo(text)));
+        let echo = echo.expose();
+        let whole = echo.split_whitespace().eq(text.split_whitespace());
+        let words = !home::writes(text) && then_wiped(|| has_a_key(text, &here));
+        editor.finish(whole && !words);
+        if words {
+            if shell.refuse(prompt::WORDS).is_err() {
+                return Stopped::Console;
+            }
+            continue;
+        }
         let run = || {
             shell.log(format_args!("> {echo}"))?;
             protocol::within(patience::LINE, || {
@@ -116,6 +127,20 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
         }
         reply.expose_mut().zeroize();
     }
+}
+
+/// Words in a row of the list of the recovery keys, which have 24, for which a
+/// line that the shell takes is refused: one with three filters may have 13,
+/// as `where`, `name`, `like` and `sort` are in the list.
+const KEY_ROW: usize = 20;
+/// The same for a line that the shell does not take, and so never runs.
+const STRAY_ROW: usize = 6;
+
+/// Whether `line` may hold the words of a recovery key or of the device
+/// phrase, or a part of them, typed where a command goes.
+fn has_a_key(line: &str, here: &Place) -> bool {
+    phrase::has_row(line, KEY_ROW)
+        || (phrase::has_row(line, STRAY_ROW) && asked(line, here).is_err())
 }
 
 /// Says that this is test mode and waits for the checks to end.

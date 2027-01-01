@@ -42,7 +42,8 @@ pub const MAX_NAME: usize = 32;
 
 pub const MAX_SECRET: usize = 128;
 
-pub const MAX_CODE: usize = 64;
+/// A recovery key or a one-use code: 24 words, typed or shown, or a code.
+pub const MAX_CODE: usize = 256;
 
 /// A disk recovery code or a server's disk secret, as shown.
 pub const DISK_CODE: usize = 79;
@@ -1932,6 +1933,8 @@ mod tests {
             round_trip!(Failure::OnlyRead, level);
             round_trip!(Failure::ShortWithoutTpm, level);
             round_trip!(Failure::BadTime, level);
+            round_trip!(Failure::MistypedKey, level);
+            round_trip!(Failure::DevicePhrase, level);
         }
     }
 

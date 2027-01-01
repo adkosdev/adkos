@@ -69,16 +69,15 @@ impl<D: Device> Terminal<D> {
         self.echo(PROMPT);
     }
 
-    /// Says why a line that lost what `missed` tells is refused, and drops the
-    /// keys typed after it, however many: they may be a password or a yes for
-    /// what it did not get to ask.
-    pub fn refuse(&mut self, missed: Missed) -> fmt::Result {
+    /// Says `why` a line is refused, and drops the keys typed after it, however
+    /// many: they may be a password or a yes for what it did not get to ask.
+    pub fn refuse(&mut self, why: &str) -> fmt::Result {
         while let Err(error) = self.drop_pending() {
             if error != Error::TimedOut {
                 return Err(fmt::Error);
             }
         }
-        writeln!(self, "error: {}", prompt::refusal(missed))
+        writeln!(self, "error: {why}")
     }
 
     /// Serves `program` until it ends or Ctrl+C kills it, and keeps the other
@@ -182,7 +181,7 @@ impl<D: Device> Console for Terminal<D> {
             .and_then(|()| plain(&editor, shown))
         {
             editor.finish(false);
-            self.refuse(missed)?;
+            self.refuse(prompt::refusal(missed))?;
             writeln!(self, "type it again:")?;
             if !shown {
                 self.show_layout();

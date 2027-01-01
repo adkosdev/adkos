@@ -3884,10 +3884,9 @@ fn a_process_whose_expired_mapping_cannot_close_is_killed() {
     assert_eq!(system.freed(), [0x10_0000]);
 }
 
-#[test]
-fn a_restart_drops_revoked_mappings_not_yet_closed() {
+/// A system where a mapping of process B expired and is not yet closed.
+fn revoked() -> (System, User) {
     let (mut system, mut user) = expiring();
-    system.supervise(B, None, 1);
     let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     let lent = call(
         &mut system,
@@ -3916,10 +3915,25 @@ fn a_restart_drops_revoked_mappings_not_yet_closed() {
     user.now = 10;
     call(&mut system, &mut user, A, call::VERSION, [0; 4]);
     assert!(system.revoking());
+    (system, user)
+}
+
+#[test]
+fn a_restart_drops_revoked_mappings_not_yet_closed() {
+    let (mut system, user) = revoked();
+    system.supervise(B, None, 1);
     assert!(system.restart(B, true).is_some());
     assert!(!system.revoking());
     assert_eq!(system.freed(), [0x10_0000]);
     assert!(user.unmapped.is_empty());
+}
+
+#[test]
+fn a_process_that_ends_leaves_no_mapping_to_close() {
+    let (mut system, _) = revoked();
+    system.remove(B);
+    assert!(!system.revoking());
+    assert_eq!(system.freed(), [0x10_0000]);
 }
 
 #[test]

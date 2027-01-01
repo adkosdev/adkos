@@ -443,7 +443,9 @@ impl AddressSpace {
             }
             Some(())
         };
-        walk(&mut |_, _| {})?;
+        if address / PAGE != end.saturating_sub(1) / PAGE {
+            walk(&mut |_, _| {})?;
+        }
         walk(&mut visit)
     }
 
@@ -717,17 +719,23 @@ fn large_at(root: u64, address: u64) -> bool {
 }
 
 /// The last-level entry that maps `address`, with a large page narrowed to the 4 KiB page inside it.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a slot is a remainder of 512, the table's length"
+)]
 fn translate(root: u64, address: u64) -> Option<u64> {
     let directory = table_entry(root, address, 1, false, || None)?;
     // SAFETY: `table_entry` returns a valid entry of this space's page tables.
     let directory = unsafe { *directory };
-    if directory & (PRESENT | HUGE) == PRESENT | HUGE {
+    if directory & PRESENT == 0 {
+        return None;
+    }
+    if directory & HUGE != 0 {
         let frame = (directory & ADDRESS & !(LARGE - 1)) | ((address % LARGE) & !(PAGE - 1));
         return Some(frame | directory & (PRESENT | USER | WRITABLE | DEVICE_CACHING));
     }
-    let entry = leaf(root, address, false, || None)?;
-    // SAFETY: `leaf` returns a valid entry of this space's page tables.
-    Some(unsafe { *entry })
+    // SAFETY: a present entry that maps no large page points to a last-level table, mapped through the physical window.
+    Some(unsafe { (*table(directory & ADDRESS))[(address / PAGE % 512) as usize] })
 }
 
 #[expect(

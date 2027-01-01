@@ -5,7 +5,7 @@
 //! capability list. The readers must not panic and must keep their answers
 //! inside the limits the driver relies on: ring offsets inside the ring, a
 //! waited-for event only when it is that event (a command's names the
-//! command's address), routes that fit 20 bits with
+//! command's address, and one that tells the ring stopped answers no command), routes that fit 20 bits with
 //! each hub's port in its own four bits, a speed and a translator that fit
 //! their fields of a slot context, and a capability walk that ends.
 #![no_main]
@@ -13,8 +13,8 @@
 use adkos_hid::{
     MAX_HUB_PORTS,
     xhci::{
-        COMMAND_EVENT, CYCLE, MAX_DEPTH, Place, Ring, Sorted, TRANSFER_EVENT, TRB, TRBS, Trb,
-        Wanted, legacy_support,
+        COMMAND_EVENT, CYCLE, MAX_DEPTH, Place, RING_STOPPED, Ring, Sorted, TRANSFER_EVENT, TRB,
+        TRBS, Trb, Wanted, legacy_support,
     },
 };
 use libfuzzer_sys::fuzz_target;
@@ -37,8 +37,12 @@ fn check_events(data: &[u8], wanted: Wanted) {
             status: word(8),
             control,
         };
+        let stopped = event.code() == RING_STOPPED;
         let same = match wanted {
-            Wanted::Command(at) => event.kind() == COMMAND_EVENT && event.parameter == at,
+            Wanted::Command(at) => {
+                event.kind() == COMMAND_EVENT && !stopped && event.parameter == at
+            }
+            Wanted::RingStopped => event.kind() == COMMAND_EVENT && stopped,
             Wanted::Transfer { slot, endpoint } => {
                 event.kind() == TRANSFER_EVENT
                     && event.slot() == slot
@@ -46,7 +50,7 @@ fn check_events(data: &[u8], wanted: Wanted) {
             }
         };
         match wanted.sort(event) {
-            Sorted::Done(done) => assert!(same && done == event && done.succeeded()),
+            Sorted::Done(done) => assert!(same && done == event && (stopped || done.succeeded())),
             Sorted::Failed(code) => assert!(same && code == event.code() && !event.succeeded()),
             Sorted::Other(other) => assert!(!same && other.kind() == TRANSFER_EVENT),
             Sorted::Ignored => assert_ne!(event.kind(), TRANSFER_EVENT),
@@ -122,7 +126,11 @@ fuzz_target!(|data: &[u8]| {
     };
     let wanted = if u32::from(kind & 0x3f) == COMMAND_EVENT {
         let first = rest.first_chunk().copied().unwrap_or_default();
-        Wanted::Command(u64::from_le_bytes(first))
+        if slot == 0 {
+            Wanted::RingStopped
+        } else {
+            Wanted::Command(u64::from_le_bytes(first))
+        }
     } else {
         Wanted::Transfer {
             slot: u32::from(slot),

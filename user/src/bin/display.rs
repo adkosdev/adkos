@@ -37,14 +37,14 @@ fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
     }
 }
 
-/// Paints `framebuffer` with the background color in one pass and reads a
-/// sample of it back, so a mapping that does not reach the screen is caught
-/// without drawing anything but the background.
+/// Paints `framebuffer` with the background color in one pass, a glyph's
+/// width at a time, and reads a sample of it back, so a mapping that does not
+/// reach the screen is caught without drawing anything but the background.
 fn clear_and_check(framebuffer: &mut Framebuffer) -> bool {
     let paper = pixel(framebuffer, BACKGROUND);
     for y in 0..framebuffer.height() {
-        for x in 0..framebuffer.width() {
-            framebuffer.set(x, y, paper);
+        for x in (0..framebuffer.width()).step_by(WIDTH) {
+            framebuffer.set_row(x, y, &[paper; WIDTH]);
         }
     }
     (0..framebuffer.height())
