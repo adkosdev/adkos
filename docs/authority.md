@@ -52,7 +52,9 @@ without a limit, or open an account with its recovery key.
   highest bits of the first byte and the next, and so on; the first byte of the
   SHA-384 of the 32 bytes follows them. So 32 zeros are 23 times `abandon` and then
   `behave`. What is on paper cannot change, so 24 words of this list with this
-  checksum always mean this, and another scheme would have another number of words.
+  checksum always mean this. Those with the checksum of [a user's recovery
+  key](#a-users-recovery-key) are that, and another scheme would have another number of
+  words.
   In `libs/vault/src/phrase.rs`, which nothing shows yet: the code is still in
   hexadecimal.
 - It is typed whole, and only on the trusted path, on the machine itself. Capitals, numbers
@@ -89,6 +91,46 @@ without a limit, or open an account with its recovery key.
      device without users.
 - Splitting it into shares (two of three, as in SLIP-39) is an option for a
   family or a company, never the default.
+
+## A user's recovery key
+
+Each user keeps a key of their own that opens their account without the password and
+without the TPM. It is a prototype: `libs/vault/src/account.rs` reads its record, and
+nothing makes one yet: today's is a code of 160 bits in hexadecimal.
+
+- 256 random bits, written and typed as [the phrase](#the-phrase) is: 24 words of the
+  same list. Only the checksum is another, the first byte of the SHA-384 of
+  `adkos-crypt5 user key`, a zero byte and the 32 bytes, so whoever types one in the
+  place of the other is told which it is, but for one in 256, which opens nothing.
+- **In the disk** it is the account's `recovery` record: the version 2, 16 random bytes
+  of salt, 16 of nonce, the account's key encrypted and a tag of 32, as version 1. The
+  key that wraps it is made as with a password, Argon2id with 4 MiB, 4 passes and 1
+  lane, from the 32 bytes in its place, no machine secret and `<name>/recovery/2`. That
+  cost stays with version 2, whatever a password's becomes. Version 1, wrapped under the
+  text of the code, still opens, and a new key replaces it.
+- Something typed that is not a key, or is the phrase, is no attempt: it says nothing of
+  the right one. A key that is not the account's counts as a wrong password does.
+- A recovery with the words leaves the record as it is, so they open it again and again.
+  The name of the account is part of what wraps it: an account that changes its name
+  needs its words typed, or a new key.
+- **On paper** it goes with the name of the account and of the machine, the date, the
+  number of each word, and that it opens that user's files to anyone who has it and can
+  open the disk. It is shown on the trusted path, once; printing it will be a choice
+  there, given to the printer and to no app.
+- The user replaces it with their password whenever they want, and `users` then takes
+  only the new one. The record before it, in a copy of the disk, in what a flash disk
+  keeps or put back by a taken over `files`, still opens with its own paper, and gives
+  the account's key as it is now. So a paper that others may have seen asks for a new
+  account, not only for a new key.
+- An old release reads only version 1, so version 2 is written once the release before
+  the current one reads it from end to end. This one does not yet: a line of the console
+  and `recover` of `idl/account.adl` are too short for 24 whole words.
+- **It outlives the TPM, and so does what it opens.** After an account is removed, a
+  flash disk may still hold its record, which opens with the disk's secret and any paper
+  that the account ever had. Making it need a key in the TPM too, as a password does,
+  would close that and lose every account with a broken board. So the recovery key stays
+  apart from the TPM, and an account is surely gone once its papers are burnt or the
+  machine is reset.
 
 ## Owners
 

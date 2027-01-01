@@ -45,7 +45,7 @@ fn start(digest: &[u8]) -> u128 {
 fn a_known_phrase_gives_known_words_and_a_known_seed() {
     let phrase = core::array::from_fn(|at| u8::try_from(at).unwrap());
     assert_eq!(
-        *write(&phrase).expose(),
+        *write(&phrase, Kind::Device).expose(),
         "abandon amount liar amount expire adjust cage candy arch gather drum bullet \
          absurd math era live bid rhythm alien crouch range attend journey woman"
     );
@@ -73,12 +73,12 @@ fn slowly(phrase: &[u8; PHRASE]) -> String {
 
 #[test]
 fn a_phrase_is_what_the_document_says() {
-    let zeros = write(&[0; PHRASE]);
+    let zeros = write(&[0; PHRASE], Kind::Device);
     let zeros = zeros.expose();
     assert_eq!(*zeros, slowly(&[0; PHRASE]));
     assert_eq!(zeros.matches("abandon ").count(), 23);
     assert!(!zeros.ends_with(" art"), "that is the checksum of BIP39");
-    let ones = write(&[0xff; PHRASE]);
+    let ones = write(&[0xff; PHRASE], Kind::Device);
     assert_eq!(*ones.expose(), slowly(&[0xff; PHRASE]));
     assert_eq!(ones.expose().matches("zoo ").count(), 23);
 }
@@ -86,7 +86,7 @@ fn a_phrase_is_what_the_document_says() {
 #[test]
 fn a_person_may_type_it_in_other_ways() {
     let phrase = core::array::from_fn(|at| u8::try_from(at * 7).unwrap());
-    let words = write(&phrase).expose().clone();
+    let words = write(&phrase, Kind::Device).expose().clone();
     let short: Vec<_> = words
         .split(' ')
         .map(|word| word.get(..ENOUGH).unwrap_or(word))
@@ -105,14 +105,14 @@ fn a_person_may_type_it_in_other_ways() {
         words.replace(' ', "\u{a0}"),
         numbered.join(" "),
     ] {
-        assert!(read(&text).is_ok_and(|read| *read.expose() == phrase));
+        assert!(read(&text, Kind::Device).is_ok_and(|read| *read.expose() == phrase));
     }
 }
 
 #[test]
 fn a_mistake_says_where_it_is() {
-    let words = write(&[0; PHRASE]).expose().clone();
-    let misread = |text: &str| read(text).err();
+    let words = write(&[0; PHRASE], Kind::Device).expose().clone();
+    let misread = |text: &str| read(text, Kind::Device).err();
     assert_eq!(misread(""), Some(Misread::Words(0)));
     assert_eq!(misread(&words.repeat(2)), Some(Misread::Words(47)));
     assert_eq!(
@@ -134,19 +134,22 @@ fn a_mistake_says_where_it_is() {
 #[test]
 fn only_one_checksum_is_right() {
     let phrase = core::array::from_fn(|at| u8::try_from(at).unwrap());
-    let words = write(&phrase).expose().clone();
+    let words = write(&phrase, Kind::Device).expose().clone();
     let (first, last) = words.rsplit_once(' ').unwrap();
     let number = list().iter().position(|word| *word == last).unwrap();
     let same_bits = list().chunks(256).nth(number / 256).unwrap().to_vec();
     let read: Vec<_> = same_bits
         .into_iter()
-        .filter(|word| match read(&[first, " ", word].concat()) {
-            Ok(_) => true,
-            Err(misread) => {
-                assert_eq!(misread, Misread::Mistaken);
-                false
-            }
-        })
+        .filter(
+            |word| match read(&[first, " ", word].concat(), Kind::Device) {
+                Ok(_) => true,
+                Err(misread) => {
+                    let other = Misread::Other(Kind::User);
+                    assert!(misread == Misread::Mistaken || misread == other);
+                    false
+                }
+            },
+        )
         .collect();
     assert_eq!(read, [last]);
 }
@@ -167,8 +170,28 @@ fn the_key_of_the_machine_depends_on_the_phrase_and_the_volume() {
 proptest! {
     #[test]
     fn what_is_written_is_read_again(phrase: [u8; PHRASE]) {
-        let words = write(&phrase).expose().clone();
+        let words = write(&phrase, Kind::Device).expose().clone();
         prop_assert_eq!(&words, &slowly(&phrase));
-        prop_assert!(read(&words).is_ok_and(|read| *read.expose() == phrase));
+        prop_assert!(read(&words, Kind::Device).is_ok_and(|read| *read.expose() == phrase));
+    }
+}
+
+#[test]
+fn the_words_of_one_kind_are_known_in_the_place_of_the_other() {
+    let phrase = core::array::from_fn(|at| u8::try_from(at).unwrap());
+    let words = |kind| write(&phrase, kind).expose().clone();
+    let (device, user) = (words(Kind::Device), words(Kind::User));
+    assert_eq!(
+        device.rsplit_once(' ').unwrap().0,
+        user.rsplit_once(' ').unwrap().0
+    );
+    let domain = [&b"adkos-crypt5 user key\0"[..], &phrase].concat();
+    assert_eq!(check(&phrase, Kind::User), sha384(&domain)[0]);
+    for (kind, mine, other, theirs) in [
+        (Kind::Device, &device, Kind::User, &user),
+        (Kind::User, &user, Kind::Device, &device),
+    ] {
+        assert!(read(mine, kind).is_ok_and(|read| *read.expose() == phrase));
+        assert_eq!(read(theirs, kind).err(), Some(Misread::Other(other)));
     }
 }

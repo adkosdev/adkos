@@ -101,8 +101,9 @@ Part of the [guarantees](../guarantees.md).
   any slot, and every user sees at login that such a slot exists
   ([roadmap](../roadmap.md#stage-2-the-base-complete-in-qemu), item 10).
 - Planned: removing a user or resetting the machine destroys a key held in
-  the TPM, so their data becomes unreadable, the erasure row of
-  [Known debt](../debt.md#known-debt).
+  the TPM, so their data becomes unreadable, but for a removed user's to whoever has
+  their [recovery key](../authority.md#a-users-recovery-key) and can open the disk, the
+  erasure row of [Known debt](../debt.md#known-debt).
 - The disk opens only with the TPM and a typed secret, or the recovery code,
   never with the TPM alone or a weak secret:
   `libs/vault/src/header/slots/tests.rs::a_tpm_slot_needs_its_factor_and_the_machine_secret`,
