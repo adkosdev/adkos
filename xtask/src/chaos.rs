@@ -67,7 +67,10 @@
 //! seed's does ([`shrink`]), booting each one `--boots` times, so that a
 //! failure that comes in some boots only is seen too.
 //!
-//! The run ends with one line a script can count, and a failed boot prints
+//! The run ends with one line a script can count: how many machines there
+//! were, how many failed, were skipped or drew a power cut, and of the boots
+//! whose console told it, the fastest, mean and slowest time from the loader
+//! to the start of the drivers. A failed boot prints
 //! the command that boots its machine again and keeps what it printed in
 //! `target/chaos/failed-seed-<seed>.txt`, which stays until it is removed.
 //!
@@ -79,7 +82,7 @@
 //! machine each kept file names, which stays the same when later changes
 //! make the seed draw another; a host test fails if a file names a machine
 //! `--kept` cannot read. A run of the kept seeds ends with
-//! `chaos kept scenarios=<n> failed=<n> skipped=<n>`.
+//! that line, with `chaos kept` in place of `chaos seed=<n>`.
 
 mod shrink;
 
@@ -344,6 +347,19 @@ impl Draw {
             Some(layout) => machine.option("-smp", layout),
             None => machine,
         }
+    }
+
+    /// Whether the power goes while this machine sets up, writes or recovers.
+    const fn draws_a_power_cut(&self) -> bool {
+        matches!(
+            self.interruption,
+            Some(
+                Interruption::PowerCut(..)
+                    | Interruption::CutWhileRecovering(..)
+                    | Interruption::FlushCuts(_)
+                    | Interruption::SealCut(..)
+            )
+        )
     }
 
     fn hardware(&self) -> String {
@@ -705,14 +721,30 @@ pub fn run(profile: Profile, options: &[String]) -> Result {
         .filter(|end| matches!(end, End::Skipped))
         .count();
     println!(
-        "chaos {from} scenarios={} failed={failed} skipped={skipped}",
-        machines.len()
+        "chaos {from} scenarios={} failed={failed} skipped={skipped} power-cuts={} {}",
+        machines.len(),
+        machines
+            .iter()
+            .filter(|(_, draw)| draw.draws_a_power_cut())
+            .count(),
+        spread(&qemu::take_boot_times())
     );
     if failed == 0 {
         Ok(())
     } else {
         Err(format!("{failed} boots failed").into())
     }
+}
+
+/// How many boots told how long they took to start the drivers, and the
+/// fastest, the mean and the slowest of those `times`, in milliseconds.
+fn spread(times: &[u64]) -> String {
+    let (Some(fastest), Some(slowest)) = (times.iter().min(), times.iter().max()) else {
+        return "booted=0".to_owned();
+    };
+    let boots = times.len();
+    let mean = times.iter().sum::<u64>() / boots as u64;
+    format!("booted={boots} fastest={fastest}ms mean={mean}ms slowest={slowest}ms")
 }
 
 /// The command that boots the machine of `seed` again.
@@ -889,6 +921,15 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&file).ok().as_deref(),
             Some("what the boot printed\n")
+        );
+    }
+
+    #[test]
+    fn says_the_spread_of_the_boot_times() {
+        assert_eq!(spread(&[]), "booted=0");
+        assert_eq!(
+            spread(&[900, 300, 600, 601]),
+            "booted=4 fastest=300ms mean=600ms slowest=900ms"
         );
     }
 
