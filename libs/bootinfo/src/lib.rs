@@ -1092,8 +1092,8 @@ mod tests {
         for kind in [MemoryKind::Defective, MemoryKind::FirmwareRuntime] {
             let mut regions = [region(0, 0, MemoryKind::Reserved); 20];
             regions[0] = region(0, 1 << 28, MemoryKind::Reserved);
-            for index in 1..9 {
-                regions[index as usize] = region(index << 20, 16, MemoryKind::Usable);
+            for (slot, start) in regions[1..9].iter_mut().zip((1 << 20..).step_by(1 << 20)) {
+                *slot = region(start, 16, MemoryKind::Usable);
             }
             regions[9] = region(10 << 20, 16, kind);
             let loader = window(&regions[..10]);
