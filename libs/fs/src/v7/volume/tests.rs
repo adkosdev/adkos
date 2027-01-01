@@ -27,7 +27,9 @@ pub(super) const FREE: u64 = 136 + 145 + 1;
 /// A disk that keeps the writes since the last flush apart, and loses power
 /// or refuses after `left` writes and flushes. When power goes, each of those
 /// writes lands or not as the bits of `lands` say, and the one under way
-/// lands its first `torn` bytes.
+/// lands its first `torn` bytes. A disk that `forgets`
+/// ends those writes the same way when it refuses a flush, and then works again
+/// without the lost ones.
 #[derive(Clone, Default)]
 pub(in crate::v7) struct Disk {
     pub blocks: BTreeMap<u64, Block>,
@@ -35,6 +37,7 @@ pub(in crate::v7) struct Disk {
     pub left: Option<usize>,
     pub lands: u64,
     pub torn: usize,
+    pub forgets: bool,
     pub refuses_reads: bool,
     /// Which of the reads, from 1 on, is refused.
     pub refused_read: Option<usize>,
@@ -109,6 +112,10 @@ impl Device for &mut Disk {
 
     fn flush(&mut self) -> bool {
         if !self.works() {
+            if self.forgets {
+                self.lose_power();
+                self.left = None;
+            }
             return false;
         }
         self.blocks.extend(self.unsafe_writes.drain(..));

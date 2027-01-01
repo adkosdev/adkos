@@ -1,0 +1,4 @@
+cpus=4 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand disk-error=flush-always@5b67d3dfcb1f3568
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine whose disk refuses every flush from the 75th
+on.

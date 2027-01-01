@@ -16,10 +16,11 @@
 //! - 1 to 2048 bits of the volume flipped after the files are written and
 //!   before the next boot: each file must then read back whole or be
 //!   refused, never with other content;
-//! - a disk that fails every read or every write of one sector, once or
-//!   every time, while the files are written and read: each write answers
-//!   `ok` or an error, each file reads back whole or as an error, and the
-//!   next boot holds every file whose write answered `ok`;
+//! - a disk that fails every read or every write of one sector, or its
+//!   flushes from a drawn one on, once or every time, while the files are
+//!   written and read: each write answers `ok` or an error, and none
+//!   `ok` after one whose flush a disk refuses for good; each file reads back whole or as an error, and
+//!   the next boot holds every file whose write answered `ok`;
 //! - the network cable pulled for 1 to 20 seconds: the echo is silent
 //!   meanwhile, answers again after, and a TCP connection opened before
 //!   echoes what it sent while the cable was out or ends with an error,
@@ -74,7 +75,7 @@ use crate::Result;
 use crate::build::{self, Profile};
 use crate::flush_cuts;
 use crate::qemu::{self, Machine, Session};
-use crate::scenarios;
+use crate::scenarios::{self, Failing};
 use crate::setup_cuts::{self, Stage};
 
 const DEFAULT_BOOTS: u64 = 8;
@@ -138,6 +139,12 @@ const STAGES: &[(&str, Stage)] = &[
     ("seal", Stage::Seal),
     ("renew", Stage::Renew),
 ];
+/// What a disk may fail to do, as a line names it.
+const FAILING: &[(&str, Failing)] = &[
+    ("read", Failing::Read),
+    ("write", Failing::Write),
+    ("flush", Failing::Flush),
+];
 /// The longest the network cable stays out, in seconds.
 const LONGEST_LINK_DOWN_SECONDS: u64 = 20;
 /// The longest a machine stops while it writes, in seconds.
@@ -168,10 +175,10 @@ enum Interruption {
     /// After the files are written, this many bits of the volume rot before
     /// the next boot, at places this number picks.
     RottenBits(usize, u64),
-    /// The disk fails every write (`true`) or every read that touches one
-    /// sector, which this number picks, once (`true`) or every time, while
-    /// the files are written and read.
-    DiskError(bool, bool, u64),
+    /// The disk fails the reads or the writes that touch one sector, or a
+    /// flush, once (`true`) or every time, while the files are written and
+    /// read. This number picks the sector or the flush.
+    DiskError(Failing, bool, u64),
     /// The network cable is out for this long once the echo answers.
     LinkDown(Duration),
     /// The TPM fails this long after the first user's passwords are typed.
@@ -217,8 +224,8 @@ impl Interruption {
                 next(state),
             )),
             6 => Some(Self::DiskError(
+                pick(FAILING, state).1,
                 moment & 1 == 1,
-                moment & 2 == 2,
                 next(state),
             )),
             7 => Some(Self::LinkDown(Duration::from_secs(
@@ -312,10 +319,10 @@ impl fmt::Display for Draw {
             Some(Interruption::LinkDown(down)) => {
                 write!(formatter, " link-down={}s", down.as_secs())
             }
-            Some(Interruption::DiskError(write, once, pick)) => write!(
+            Some(Interruption::DiskError(failing, once, pick)) => write!(
                 formatter,
                 " disk-error={}-{}@{pick:x}",
-                if write { "write" } else { "read" },
+                name_of(FAILING, failing),
                 if once { "once" } else { "always" }
             ),
             Some(Interruption::Freeze(file, pause)) => {
@@ -329,9 +336,7 @@ impl fmt::Display for Draw {
             }
             Some(Interruption::FlushCuts(draw)) => write!(formatter, " flush-cuts={draw:x}"),
             Some(Interruption::SealCut(stage, draw)) => {
-                let named = STAGES.iter().find(|(_, listed)| *listed == stage);
-                let name = named.map_or("", |(name, _)| name);
-                write!(formatter, " seal-cut={name}@{draw:x}")
+                write!(formatter, " seal-cut={}@{draw:x}", name_of(STAGES, stage))
             }
             Some(Interruption::LowMemory(_)) => write!(formatter, " low-memory"),
             None => Ok(()),
@@ -395,16 +400,15 @@ impl Interruption {
             ("flush-cuts", None) => Self::FlushCuts(u64::from_str_radix(text, 16).ok()?),
             ("seal-cut", None) => {
                 let (name, draw) = text.split_once('@')?;
-                let (_, stage) = *STAGES.iter().find(|(listed, _)| *listed == name)?;
-                Self::SealCut(stage, u64::from_str_radix(draw, 16).ok()?)
+                Self::SealCut(named(STAGES, name)?, u64::from_str_radix(draw, 16).ok()?)
             }
             ("link-down", None) => Self::LinkDown(Duration::from_secs(number(text, "s")?)),
             ("disk-error", None) => {
                 let (kind, pick) = text.split_once('@')?;
                 let (operation, times) = kind.split_once('-')?;
-                let write = choice(operation, "write", "read")?;
+                let failing = named(FAILING, operation)?;
                 let once = choice(times, "once", "always")?;
-                Self::DiskError(write, once, u64::from_str_radix(pick, 16).ok()?)
+                Self::DiskError(failing, once, u64::from_str_radix(pick, 16).ok()?)
             }
             ("freeze", None) => {
                 let (file, pause) = in_file(text, '+', "s")?;
@@ -418,6 +422,18 @@ impl Interruption {
         };
         Some(interruption)
     }
+}
+
+/// The name `list` gives `wanted`.
+fn name_of<T: Copy + PartialEq>(list: &[(&'static str, T)], wanted: T) -> &'static str {
+    let named = list.iter().find(|(_, listed)| *listed == wanted);
+    named.map_or("", |(name, _)| name)
+}
+
+/// What `list` names `name`.
+fn named<T: Copy>(list: &[(&str, T)], name: &str) -> Option<T> {
+    let (_, found) = list.iter().find(|(listed, _)| *listed == name)?;
+    Some(*found)
 }
 
 /// Whether `word` is `yes` rather than `no`; `None` when it is neither.
@@ -698,8 +714,8 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
                 setup_cuts::survives_a_drawn_cut(machine, stage, draw)
             }
             Some(Interruption::LowMemory(_)) => scenarios::opens_or_lacks_memory(machine),
-            Some(Interruption::DiskError(write, once, pick)) => {
-                scenarios::survives_a_disk_error(machine, write, once, pick)
+            Some(Interruption::DiskError(failing, once, pick)) => {
+                scenarios::survives_a_disk_error(machine, failing, once, pick)
             }
             Some(Interruption::Freeze(file, pause)) => {
                 scenarios::writes_through(machine, file, |session| {
@@ -812,7 +828,7 @@ mod tests {
             ),
             (
                 4,
-                "cpus=3 online=3 memory=512 cpu=qemu64 disk-error=read-once@96332c607774e5e1",
+                "cpus=3 online=3 memory=512 cpu=qemu64 disk-error=flush-always@ebb1ae25f75e1f5e",
             ),
             (
                 30,
@@ -867,15 +883,15 @@ mod tests {
     type Kind = (
         Option<Discriminant<Interruption>>,
         Option<Stage>,
-        Option<(bool, bool)>,
+        Option<(Failing, bool)>,
     );
 
     fn kind(draw: &Draw) -> Kind {
         let interruption = draw.interruption.as_ref().map(discriminant);
         match draw.interruption {
             Some(Interruption::SealCut(stage, _)) => (interruption, Some(stage), None),
-            Some(Interruption::DiskError(write, once, _)) => {
-                (interruption, None, Some((write, once)))
+            Some(Interruption::DiskError(failing, once, _)) => {
+                (interruption, None, Some((failing, once)))
             }
             _ => (interruption, None, None),
         }
