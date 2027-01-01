@@ -30,10 +30,11 @@
 //!   meanwhile, answers again after, and a TCP connection opened before
 //!   echoes what it sent while the cable was out or ends with an error,
 //!   never hangs;
-//! - the TPM lost 0 to 8 seconds after the first user's passwords are
-//!   typed: the shell still answers, nothing faults and no process is
-//!   killed or restarted, and the next boot, with the TPM back, makes the
-//!   disk anew or opens the one it sealed, and uses the TPM again;
+//! - the TPM lost, or its storage so that it answers errors, 0 to 8 seconds
+//!   after the first user's passwords are typed: the shell still answers,
+//!   nothing faults and no process is killed or restarted, and the next boot,
+//!   with the TPM back, makes the disk anew or opens the one it sealed, and
+//!   uses the TPM again;
 //! - a run of drawn changes to files whose every write and flush is recorded:
 //!   the volume that power cuts at 600 drawn places leave holds what the
 //!   shell had answered, that of 300 more on a disk that confirmed flushes it
@@ -80,7 +81,7 @@ use crate::Result;
 use crate::build::{self, Profile};
 use crate::flush_cuts;
 use crate::qemu::{self, Machine, Session};
-use crate::scenarios::{self, Failing};
+use crate::scenarios::{self, Broken, Failing};
 use crate::setup_cuts::{self, Stage};
 
 const DEFAULT_BOOTS: u64 = 8;
@@ -194,8 +195,8 @@ enum Interruption {
     DiskFull(usize),
     /// The network cable is out for this long once the echo answers.
     LinkDown(Duration),
-    /// The TPM fails this long after the first user's passwords are typed.
-    TpmLost(Duration),
+    /// The TPM fails so, this long after the first user's passwords are typed.
+    TpmLost(Broken, Duration),
     /// The power goes at places of a run of file changes that this number
     /// draws.
     FlushCuts(u64),
@@ -244,9 +245,14 @@ impl Interruption {
             7 => Some(Self::LinkDown(Duration::from_secs(
                 1 + moment % LONGEST_LINK_DOWN_SECONDS,
             ))),
-            8 => Some(Self::TpmLost(Duration::from_millis(
-                moment % (latest_tpm_loss_ms + 1),
-            ))),
+            8 => Some(Self::TpmLost(
+                if moment >> 32 & 1 == 0 {
+                    Broken::Chip
+                } else {
+                    Broken::Storage
+                },
+                Duration::from_millis(moment % (latest_tpm_loss_ms + 1)),
+            )),
             9 => Some(Self::LowMemory(pick(&LOW_MEMORY_MIB, state))),
             10 => Some(Self::FlushCuts(moment)),
             11 => Some(Self::SealCut(pick(STAGES, state).1, moment)),
@@ -353,8 +359,11 @@ impl fmt::Display for Draw {
             Some(Interruption::SlowDisk(file, iops)) => {
                 write!(formatter, " slow-disk=file-{file}@{iops}iops")
             }
-            Some(Interruption::TpmLost(after)) => {
+            Some(Interruption::TpmLost(Broken::Chip, after)) => {
                 write!(formatter, " tpm-lost-after={}ms", after.as_millis())
+            }
+            Some(Interruption::TpmLost(Broken::Storage, after)) => {
+                write!(formatter, " tpm-storage-lost-after={}ms", after.as_millis())
             }
             Some(Interruption::FlushCuts(draw)) => write!(formatter, " flush-cuts={draw:x}"),
             Some(Interruption::SealCut(stage, draw)) => {
@@ -426,7 +435,12 @@ impl Interruption {
                 let (flips, places) = text.split_once('@')?;
                 Self::RottenBits(flips.parse().ok()?, u64::from_str_radix(places, 16).ok()?)
             }
-            ("tpm-lost-after", None) => Self::TpmLost(Duration::from_millis(number(text, "ms")?)),
+            ("tpm-lost-after", None) => {
+                Self::TpmLost(Broken::Chip, Duration::from_millis(number(text, "ms")?))
+            }
+            ("tpm-storage-lost-after", None) => {
+                Self::TpmLost(Broken::Storage, Duration::from_millis(number(text, "ms")?))
+            }
             ("flush-cuts", None) => Self::FlushCuts(u64::from_str_radix(text, 16).ok()?),
             ("seal-cut", None) => {
                 let (name, draw) = text.split_once('@')?;
@@ -740,8 +754,8 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
             Some(Interruption::LinkDown(down)) => {
                 scenarios::reconnects_after_the_link_drops(machine, down)
             }
-            Some(Interruption::TpmLost(after)) => {
-                scenarios::survives_losing_the_tpm(machine, after)
+            Some(Interruption::TpmLost(broken, after)) => {
+                scenarios::survives_losing_the_tpm(machine, broken, after)
             }
             Some(Interruption::FlushCuts(draw)) => flush_cuts::survives_drawn_cuts(&machine, draw),
             Some(Interruption::SealCut(stage, draw)) => {
@@ -861,7 +875,7 @@ mod tests {
             ),
             (
                 11,
-                "cpus=2 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand tpm-lost-after=1610ms",
+                "cpus=2 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand tpm-storage-lost-after=1610ms",
             ),
             (
                 14,
@@ -926,22 +940,24 @@ mod tests {
 
     /// `draw` without what only says when or where, so that two draws of a
     /// kind are equal: the kind of its interruption, the stage of sealing the
-    /// disk that a cut comes in, and which accesses a disk fails and whether
-    /// each time.
+    /// disk that a cut comes in, which accesses a disk fails and whether each
+    /// time, and what of the TPM fails.
     type Kind = (
         Option<Discriminant<Interruption>>,
         Option<Stage>,
         Option<(Failing, bool)>,
+        Option<Broken>,
     );
 
     fn kind(draw: &Draw) -> Kind {
         let interruption = draw.interruption.as_ref().map(discriminant);
         match draw.interruption {
-            Some(Interruption::SealCut(stage, _)) => (interruption, Some(stage), None),
+            Some(Interruption::SealCut(stage, _)) => (interruption, Some(stage), None, None),
             Some(Interruption::DiskError(failing, once, _)) => {
-                (interruption, None, Some((failing, once)))
+                (interruption, None, Some((failing, once)), None)
             }
-            _ => (interruption, None, None),
+            Some(Interruption::TpmLost(broken, _)) => (interruption, None, None, Some(broken)),
+            _ => (interruption, None, None, None),
         }
     }
 
@@ -1040,7 +1056,7 @@ mod tests {
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskLost(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskFull(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))),
-            count(|draw| matches!(draw.interruption, Some(Interruption::TpmLost(_)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::TpmLost(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::LowMemory(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::FlushCuts(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::SealCut(..)))),
@@ -1061,7 +1077,7 @@ mod tests {
             Some(Interruption::CutWhileRecovering(_, _, recovering)) => {
                 u64::from(recovering) < LATEST_RECOVERY_CUT_PERMILLE
             }
-            Some(Interruption::TpmLost(after)) => after <= scenarios::LATEST_TPM_LOSS,
+            Some(Interruption::TpmLost(_, after)) => after <= scenarios::LATEST_TPM_LOSS,
             Some(Interruption::LowMemory(mib)) => LOW_MEMORY_MIB.contains(&mib),
             _ => true,
         }));

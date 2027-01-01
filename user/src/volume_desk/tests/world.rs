@@ -911,21 +911,21 @@ type Service<'w> = VolumeDesk<&'w Disk, &'w Kernel, &'w Chips>;
 impl World {
     /// Starts the machine: PCR 15 is reset and the services start again.
     pub(super) fn boot(&self) -> Service<'_> {
-        self.start(Ok(Some(&self.chip)))
+        self.start(Some(&self.chip))
     }
 
     /// Starts the machine without a TPM.
     pub(super) fn boot_without_tpm(&self) -> Service<'_> {
-        self.start(Ok(None))
+        self.start(None)
     }
 
-    pub(super) fn start<'w>(&'w self, tpm: Result<Option<&'w Chips>, Failure>) -> Service<'w> {
+    pub(super) fn start<'w>(&'w self, tpm: Option<&'w Chips>) -> Service<'w> {
         self.disk.boot();
         self.begin(tpm)
     }
 
     /// [`Self::start`], with what the files service sent already.
-    pub(super) fn begin<'w>(&'w self, tpm: Result<Option<&'w Chips>, Failure>) -> Service<'w> {
+    pub(super) fn begin<'w>(&'w self, tpm: Option<&'w Chips>) -> Service<'w> {
         self.chip.borrow_mut().capped = false;
         self.kernel.said.borrow_mut().clear();
         let mut desk = VolumeDesk::with_cost(&self.disk, &self.kernel, CHEAP);
