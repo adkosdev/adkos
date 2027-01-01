@@ -2414,7 +2414,7 @@ fn starts_drivers(
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
     session.sees(&format!(
-        "{disk} ok sectors=20480 first=adkos-crypt5 serial=dkos model={model}"
+        "{disk} ok sectors=20480 first=adkos-crypt5 serial=dkos cache=volatile model={model}"
     ))?;
     opens_the_scratch_disk(session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
@@ -4369,7 +4369,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         })
         && field("usb", "00:05.0/5").is_some_and(|hub| hub.ends_with("use=hub ports=8"))
         && field("usb", "00:05.0/5.2")
-            .is_some_and(|stick| stick.ends_with("interfaces=08.06.50 use=storage"))
+            .is_some_and(|stick| stick.ends_with("interfaces=08.06.50 use=storage flush=accepted"))
         && field("display", "text").is_some_and(|text| text.contains('x'))
         && field("display", "scroll-16-ms").is_some()
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
@@ -4784,7 +4784,7 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
     session.sees("adkos: process 17 says xhci hub port=5 ports=8")?;
     session.sees("adkos: process 17 says xhci keyboard port=5.1")?;
     session.sees(&format!(
-        "adkos: process 17 says xhci storage port=5.2 blocks={} first=adkos.cr",
+        "adkos: process 17 says xhci storage port=5.2 blocks={} flush=accepted first=adkos.cr",
         qemu::SCRATCH_SECTORS
     ))?;
     session.sees("adkos: process 9 says shell ready")?;
