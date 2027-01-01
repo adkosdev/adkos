@@ -146,7 +146,8 @@ pub mod call {
     /// A source that is ready already is reported at once. Each registration
     /// takes one handle of the caller's quota, of which at most
     /// [`super::wait_set::MAX_WATCHES`] watch one source, and ends, without an event,
-    /// with its handle or when `NARROW` takes away a right it needs.
+    /// with its handle, with its set, which a restart of its program ends, or
+    /// when `NARROW` takes away a right it needs.
     pub const REGISTER: u64 = 40;
     /// Ends the registration of the second argument, and drops what it had
     /// still to report, an interrupt already taken for it included.
@@ -581,7 +582,10 @@ pub mod wait_set {
 
     /// The most registrations of one process that watch one source, in all
     /// its sets: whoever signals the source pays for each. An interrupt,
-    /// which each set looks at itself, has no such limit.
+    /// which each set looks at itself, has no such limit. Whoever takes a
+    /// message gives its sender a place to send again, and pays for each
+    /// [`WRITABLE`] registration of the sender that waits for one, which its
+    /// quota of handles bounds.
     pub const MAX_WATCHES: usize = 8;
 
     /// Reports a signal once each time it comes, until it comes again: at

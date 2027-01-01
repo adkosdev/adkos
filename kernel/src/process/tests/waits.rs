@@ -941,6 +941,24 @@ fn a_pressure_that_comes_back_after_a_restart_is_reported() {
 }
 
 #[test]
+fn a_restarted_process_hears_the_pressure_its_last_run_read() {
+    let mut waiting = Waiting::new();
+    let process = waiting.system.processes.get_mut(B).unwrap();
+    (process.budget, process.table_budget) = (100, 100);
+    let serial = process.serial;
+    let own = Object::Pressure { id: B, serial };
+    let handle = waiting.system.grant(B, own, Rights::READ).unwrap();
+    waiting.system.supervise(B, None, 1);
+    waiting.b(call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
+    assert_eq!(waiting.receive(B, handle), 8);
+    assert!(waiting.system.restart(B, true).is_some());
+    waiting.set = waiting.b(call::WAIT_SET, [0; 4]);
+    waiting.b(call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
+    waiting.register(handle, 1, READABLE, LEVEL);
+    assert_eq!(waiting.collect(4), [(1, READABLE)]);
+}
+
+#[test]
 fn a_childs_end_that_leaves_the_pressure_as_it_was_reports_nothing() {
     let mut waiting = Waiting::new();
     let process = waiting.system.processes.get_mut(B).unwrap();

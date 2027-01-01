@@ -894,6 +894,7 @@ impl<L: Locks> System<L> {
         process.used = process.lent;
         (process.owned, process.overhead, process.tables) = (0, 0, 0);
         process.heap.clear();
+        process.seen.clear();
         self.doomed.remove(&id);
         let mut mapped = core::mem::take(&mut process.mapped);
         mapped.append(&mut process.revoked);
