@@ -22,6 +22,9 @@ const EXTENDED: u16 = 0x100;
 /// One past the last byte of a function's extended configuration space.
 const EXTENDED_END: u16 = 0x1000;
 const MAX_EXTENDED: usize = 960;
+/// Capabilities walked on all the functions below one root port, so that a switch full of lists
+/// that loop cannot hold the boot back. A tree of 200 functions with 20 capabilities each fits.
+const MAX_WALKED: usize = 4096;
 const ACS: u32 = 0x0d;
 /// Source validation, translation blocking, request redirect, completion redirect and upstream
 /// forwarding: with them on, a port sends every request from below it up to the IOMMU instead of
@@ -69,7 +72,17 @@ pub struct Bridge {
 impl Bridge {
     /// Reads a function's configuration space through `config(offset)` and returns it when it is a
     /// PCI-to-PCI bridge whose buses lie below its own, so that walking upstream always ends.
-    pub fn read(source: u16, mut config: impl FnMut(u8) -> u32) -> Option<Self> {
+    pub fn read(source: u16, config: impl FnMut(u8) -> u32) -> Option<Self> {
+        Self::read_within(&mut Budget(MAX_CAPABILITIES), source, config)
+    }
+
+    /// Reads as [`Bridge::read`] does, while the `budget` lasts. Past it the link counts as
+    /// conventional, which never isolates.
+    fn read_within(
+        budget: &mut Budget,
+        source: u16,
+        mut config: impl FnMut(u8) -> u32,
+    ) -> Option<Self> {
         if config(0) & 0xffff == ABSENT
             || registers::layout(config(HEADER_TYPE)) != registers::BRIDGE
         {
@@ -83,7 +96,7 @@ impl Bridge {
         if config(STATUS) & CAPABILITIES != 0 {
             let mut at = registers::first_capability(config(CAPABILITY_POINTER));
             for _ in 0..MAX_CAPABILITIES {
-                if at < 0x40 {
+                if at < 0x40 || !budget.take() {
                     break;
                 }
                 let header = config(at);
@@ -110,6 +123,57 @@ impl Bridge {
     #[must_use]
     pub fn sources(&self) -> RangeInclusive<u16> {
         u16::from(self.secondary) << 8..=u16::from(self.subordinate) << 8 | 0xff
+    }
+}
+
+/// How many more capabilities may be walked.
+struct Budget(usize);
+
+impl Budget {
+    /// Counts one more capability, and returns whether it may be walked.
+    fn take(&mut self) -> bool {
+        let left = self.0.checked_sub(1);
+        self.0 = left.unwrap_or(0);
+        left.is_some()
+    }
+}
+
+/// What was found on every bus so far.
+#[derive(Default)]
+struct Scan {
+    bridges: Vec<Bridge>,
+    functions: Vec<Function>,
+    /// The bridges on root buses, with what is left to walk on all the functions below each.
+    root_ports: Vec<(Bridge, Budget)>,
+}
+
+impl Scan {
+    /// Adds the function at `source`, turning on the ACS isolation it offers. Buses come in
+    /// ascending order, so the root port above it was added before.
+    fn add(
+        &mut self,
+        source: u16,
+        read: &impl Fn(u16, u16) -> u32,
+        write: &impl Fn(u16, u16, u32),
+    ) {
+        let root_port = self
+            .root_ports
+            .iter_mut()
+            .find(|(port, _)| port.sources().contains(&source));
+        let on_root_bus = root_port.is_none();
+        let mut own = Budget(MAX_WALKED);
+        let budget = root_port.map_or(&mut own, |(_, budget)| budget);
+        let bridge = Bridge::read_within(budget, source, |offset| read(source, offset.into()));
+        let acs = enable_acs(
+            budget,
+            |offset| read(source, offset),
+            |offset, value| write(source, offset, value),
+        );
+        self.functions.push(Function { source, acs });
+        self.bridges.extend(bridge);
+        if let Some(port) = bridge.filter(|_| on_root_bus) {
+            self.root_ports.push((port, Budget(MAX_WALKED)));
+        }
     }
 }
 
@@ -148,10 +212,17 @@ fn reachable(roots: Buses, mut bridges: Vec<Bridge>) -> Vec<Bridge> {
 /// Controls a function does not offer count as on, as the specification makes them unnecessary
 /// there and Linux reads them. Of the enhanced controls only I/O request blocking must come on: a
 /// port without memory of its own leaves the ones for it at zero, and one that does not send up
-/// the requests no port claims refuses them.
-pub fn enable_acs(mut config: impl FnMut(u16) -> u32, mut write: impl FnMut(u16, u32)) -> bool {
+/// the requests no port claims refuses them. Past the `budget` a function does not isolate.
+fn enable_acs(
+    budget: &mut Budget,
+    mut config: impl FnMut(u16) -> u32,
+    mut write: impl FnMut(u16, u32),
+) -> bool {
     let mut at = EXTENDED;
     for _ in 0..MAX_EXTENDED {
+        if !budget.take() {
+            return false;
+        }
         let header = config(at);
         if header == 0 || header == u32::MAX {
             return false;
@@ -226,6 +297,30 @@ enum Above {
 }
 
 impl Topology {
+    /// Reads every bridge and function of segment 0 through `read(source, offset)` and
+    /// `write(source, offset, value)`, turning on the ACS isolation each offers. An absent function
+    /// reads as all ones. `roots` are as in [`Topology::new`].
+    #[must_use]
+    pub fn scan(
+        roots: Option<Buses>,
+        read: impl Fn(u16, u16) -> u32,
+        write: impl Fn(u16, u16, u32),
+    ) -> Self {
+        let mut scan = Scan::default();
+        let present = |source| read(source, 0) & 0xffff != ABSENT;
+        for first in (0..=u16::MAX).step_by(8).filter(|&first| present(first)) {
+            let last = if registers::multifunction(read(first, HEADER_TYPE.into())) {
+                first | 7
+            } else {
+                first
+            };
+            for source in (first..=last).filter(|&source| present(source)) {
+                scan.add(source, &read, &write);
+            }
+        }
+        Self::new(roots, scan.bridges, scan.functions)
+    }
+
     /// The topology of the `bridges` and `functions` found on every bus. `roots` are the root buses
     /// the firmware lists, or `None` when it does not, and then every bus no bridge leads to counts
     /// as one. With them, bridges that claim buses the hardware cannot reach through them are left

@@ -192,6 +192,12 @@ Part of the [guarantees](../guarantees.md).
 - A switch that shows as many functions as PCI can address does not stall the
   boot while its groups are worked out:
   `kernel/src/topology/tests.rs::a_switch_that_fills_every_bus_is_grouped_without_walking_it_for_each_function`.
+- Capability lists that loop on every function of a switch are walked only up
+  to a limit for its root port; past it a function counts as one that does
+  not isolate, and no function outside the port is affected:
+  `kernel/src/topology/tests.rs::lists_that_loop_on_every_function_of_a_switch_are_walked_at_most_the_port_s_limit`,
+  `kernel/src/topology/tests.rs::functions_past_the_port_s_limit_do_not_isolate_and_those_within_it_do`,
+  `kernel/src/topology/tests.rs::a_bridge_past_the_port_s_limit_counts_as_conventional`.
 
 - Planned: with hot plug, a device plugged in while the session is locked
   stays in a blocked domain with no driver until the session is unlocked, a
