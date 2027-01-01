@@ -850,11 +850,14 @@ impl<L: Locks> System<L> {
             .and_then(|supervision| supervision.device)
     }
 
-    pub fn restart(&mut self, id: u32, killed: bool) -> Option<(u8, u8)> {
+    /// Readies a supervised process that `failed`, killed or never
+    /// started, to start again, and returns which attempt this is and of
+    /// how many; `None` when it is not to start again.
+    pub fn restart(&mut self, id: u32, failed: bool) -> Option<(u8, u8)> {
         let supervision = self
             .supervised
             .get_mut(&id)
-            .filter(|supervision| killed && supervision.left > 0)?;
+            .filter(|supervision| failed && supervision.left > 0)?;
         let process = self.processes.get_mut(id)?;
         process.used = process.lent;
         (process.owned, process.overhead, process.tables) = (0, 0, 0);

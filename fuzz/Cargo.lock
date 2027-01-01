@@ -283,6 +283,7 @@ dependencies = [
  "adkos-bytes",
  "adkos-crypto",
  "adkos-fs",
+ "adkos-sign",
 ]
 
 [[package]]

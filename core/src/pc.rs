@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use core::fmt::{self, Write};
 use core::ptr::with_exposed_provenance_mut;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::layout::REGISTERS_START;
 use crate::arch::{self, Arch, Chipset, Cpu, InterruptController, Paging, Timer};
@@ -53,6 +53,38 @@ fn freed(address: u64) {
     let _ = address;
 }
 
+/// Which allocation from now on is refused, counting from 1; 0 for none or
+/// once it was.
+static REFUSED: AtomicU64 = AtomicU64::new(0);
+/// Whether a boot scenario asked to refuse an allocation.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this allocation is the one that [`Platform::refuse_frame`] asked to
+/// refuse. Those of the kernel's own half are never counted: [`room_for`]
+/// promised them.
+pub(crate) fn refused() -> bool {
+    cfg!(feature = "scenarios")
+        && REFUSED.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            left.checked_sub(1)
+        }) == Ok(1)
+}
+
+/// Where a boot scenario asked to refuse an allocation: whether it was, and
+/// the KiB that no program holds: free, in the kernel's heap or in its stacks,
+/// which keep what they once took.
+pub(crate) fn refusal() -> Option<(bool, u64)> {
+    (cfg!(feature = "scenarios") && ASKED.load(Ordering::Relaxed)).then(|| {
+        let heap = heap::HEAP.lock().mapped() as u64 / 1024;
+        (
+            REFUSED.load(Ordering::Relaxed) == 0,
+            free_frames()
+                .kib()
+                .saturating_add(heap)
+                .saturating_add(scheduler::stacks_kib()),
+        )
+    })
+}
+
 fn allocate(purpose: Use) -> Option<u64> {
     let address = FRAMES.lock().as_mut()?.allocate(purpose)?.address();
     Some(handed_out(address, FRAME_SIZE as u64))
@@ -60,6 +92,9 @@ fn allocate(purpose: Use) -> Option<u64> {
 
 /// A frame a program or a device may write.
 pub(crate) fn allocate_frame() -> Option<u64> {
+    if refused() {
+        return None;
+    }
     allocate(Use::Program)
 }
 
@@ -68,12 +103,23 @@ pub(crate) fn allocate_kernel_frame() -> Option<u64> {
     allocate(Use::Kernel)
 }
 
-/// A frame for a page table or an IOMMU table.
+/// A frame for a page table of a program or an IOMMU table.
 pub(crate) fn allocate_table() -> Option<u64> {
+    if refused() {
+        return None;
+    }
+    allocate(Use::Table)
+}
+
+/// A frame for a page table of the kernel's own half.
+pub(crate) fn allocate_kernel_table() -> Option<u64> {
     allocate(Use::Table)
 }
 
 pub(crate) fn allocate_contiguous(pages: u32, purpose: Use) -> Option<u64> {
+    if refused() {
+        return None;
+    }
     let address = FRAMES
         .lock()
         .as_mut()?
@@ -85,6 +131,9 @@ pub(crate) fn allocate_contiguous(pages: u32, purpose: Use) -> Option<u64> {
 }
 
 pub(crate) fn allocate_large() -> Option<u64> {
+    if refused() {
+        return None;
+    }
     let address = FRAMES.lock().as_mut()?.allocate_large()?;
     Some(handed_out(address, arch::LARGE))
 }
@@ -188,6 +237,11 @@ impl Platform for Machine {
 
     fn yield_now(&mut self) {
         scheduler::yield_now();
+    }
+
+    fn refuse_frame(&mut self, number: u64) {
+        REFUSED.store(number, Ordering::Relaxed);
+        ASKED.store(true, Ordering::Relaxed);
     }
 
     fn inject(&mut self, fault: Fault) -> ! {

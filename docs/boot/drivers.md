@@ -324,7 +324,8 @@ claim it as a BAR.
   `keeps its frames`, so at most the memory of four instances of each driver,
   fourteen of an `xhci` in test mode
   (`keeps_late_dma_out_of_new_memory_without_an_iommu`). The kernel
-  leaves bus mastering off for a driver it does not start again. A clean exit is never restarted,
+  leaves bus mastering off for a driver it does not start again. A program that could
+  not start is tried again as one that was killed. A clean exit is never restarted,
   and neither is `users`, whose count of wrong disk secrets lives in its memory.
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.

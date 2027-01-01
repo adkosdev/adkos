@@ -401,10 +401,17 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
         loop {
             let run = run(id, image.bytes(), argument);
             adkos_kernel::wipe_stack::<RUN_STACK>();
+            if let Some((refused, free)) = crate::refusal() {
+                let _guard = OUTPUT.lock();
+                say!(
+                    Serial::console(),
+                    "adkos: memory of no program={free} KiB refused={refused}"
+                );
+            }
             let mut events = Events::borrow();
             let (restart, testing) = {
                 let mut system = SYSTEM.lock();
-                let restart = system.restart(id, killed(&run));
+                let restart = system.restart(id, run.outcome.is_none() || killed(&run));
                 events.gather(&mut system);
                 (restart, system.testing())
             };

@@ -188,6 +188,13 @@ pub fn place_stacks(random: Option<u64>) {
     stacks.next = stacks.first;
 }
 
+/// The memory of every stack made so far, in use or kept for the next thread.
+pub fn stacks_kib() -> u64 {
+    let stacks = STACKS.lock();
+    let made = stacks.next.saturating_sub(stacks.first) / ((STACK_PAGES + 1) * PAGE);
+    made.saturating_mul(STACK_PAGES * PAGE / 1024)
+}
+
 fn allocate_stack() -> Option<u64> {
     let mut stacks = STACKS.lock();
     if let Some(top) = stacks.free.pop() {
@@ -195,7 +202,7 @@ fn allocate_stack() -> Option<u64> {
     }
     let base = stacks.next.saturating_add(PAGE);
     let top = base.saturating_add(STACK_PAGES * PAGE);
-    if top > STACKS_END || !crate::room_for(STACK_PAGES, TABLE_RESERVE) {
+    if top > STACKS_END || crate::refused() || !crate::room_for(STACK_PAGES, TABLE_RESERVE) {
         return None;
     }
     #[cfg(kasan)]
@@ -205,7 +212,13 @@ fn allocate_stack() -> Option<u64> {
     }
     (base..top)
         .step_by(PAGE as usize)
-        .all(|page| Arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
+        .all(|page| {
+            Arch::map_page(
+                page,
+                crate::allocate_kernel_table,
+                crate::allocate_kernel_frame,
+            )
+        })
         .then(|| {
             stacks.next = top;
             fresh(top)
