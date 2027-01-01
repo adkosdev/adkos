@@ -675,6 +675,7 @@ fn a_mistyped_recovery_key_is_no_attempt() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "each word reads the whole list")]
 fn a_recovery_key_in_words_is_what_the_document_says() {
     let store = with_words();
     let record = store.read(&path("ana", "recovery")).unwrap();
