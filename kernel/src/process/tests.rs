@@ -25,6 +25,7 @@ mod extreme;
 mod interrupts;
 mod message_slots;
 mod quotas;
+mod sealed;
 mod unread_answers;
 mod waits;
 mod waits_random;
@@ -4784,9 +4785,16 @@ fn outside_test_mode_children_alive_together_share_their_parents_audit_line() {
     assert_eq!(user.audit.len(), 1, "{:?}", user.audit);
 }
 
+/// What holds after every system call, whatever it was.
+pub(super) fn check_invariants(system: &System) {
+    assert!(waiters_match(system));
+    assert!(unread_match(system));
+    assert!(sealed::no_seal_is_broken(system));
+}
+
 /// Whether each process counts as unread exactly the messages queued that
 /// are charged to it.
-pub(super) fn unread_match(system: &System) -> bool {
+fn unread_match(system: &System) -> bool {
     let queued = |owner: Owner| {
         let channels = system.channels.iter().flatten();
         let of_owner = |channel: &Channel| {
@@ -4808,7 +4816,7 @@ pub(super) fn unread_match(system: &System) -> bool {
 
 /// Whether each channel end lists exactly the processes whose wait names
 /// it, each once.
-pub(super) fn waiters_match(system: &System) -> bool {
+fn waiters_match(system: &System) -> bool {
     let listed_times = |id: usize, end: usize, waiter: u32| {
         system
             .channels
@@ -5025,14 +5033,15 @@ fn a_map_that_names_a_kind_refuses_every_other_kind() {
         3,
         map::MEMORY,
         map::LENT,
-        6,
+        map::SEALED,
+        7,
         map::DMA_WITHIN,
         u64::MAX,
     ];
     let options = [32, PAGE, 0, 0].map(u64::to_le_bytes).concat();
     user.memory.insert(0x5000, options);
     for (handle, own) in handles {
-        let also = |kind| matches!((own, kind), (map::MEMORY, map::LENT));
+        let also = |kind| matches!((own, kind), (map::MEMORY, map::LENT | map::SEALED));
         for kind in kinds.into_iter().filter(|&kind| kind != own && !also(kind)) {
             assert_eq!(
                 call(
