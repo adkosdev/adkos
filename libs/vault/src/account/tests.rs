@@ -634,6 +634,7 @@ fn recover(store: &Memory, typed: &str) -> Result<Key, Failure> {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "each word reads the whole list")]
 fn a_recovery_key_in_words_opens_the_account_on_any_machine() {
     let store = with_words();
     let words = phrase::write(&SECRET, Kind::User).expose().clone();
@@ -659,6 +660,7 @@ fn a_known_recovery_record_opens_with_its_words() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "each word reads the whole list")]
 fn a_mistyped_recovery_key_is_no_attempt() {
     let store = with_words();
     let device = phrase::write(&SECRET, Kind::Device).expose().clone();
@@ -686,6 +688,7 @@ fn a_recovery_key_in_words_is_what_the_document_says() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "each word reads the whole list")]
 fn a_record_in_words_changed_or_put_elsewhere_opens_nothing() {
     let words = phrase::write(&SECRET, Kind::User).expose().clone();
     let store = with_words();
