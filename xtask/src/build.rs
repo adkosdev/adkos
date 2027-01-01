@@ -577,7 +577,8 @@ fn profile_use(file: Option<&Path>) -> Result<Option<String>> {
     let flag = format!("-Cprofile-use={}", file.display());
     let tried = Command::new("rustc")
         .current_dir(workspace())
-        .args(["-O", "--crate-type=lib", "--emit=obj=-", &flag, "-"])
+        .args(["-O", "--crate-type=lib", "--emit=obj", "--out-dir=target"])
+        .args([&flag, "-"])
         .stdin(Stdio::null())
         .output()?;
     if !tried.status.success() || !tried.stderr.is_empty() {
