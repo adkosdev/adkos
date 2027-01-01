@@ -210,7 +210,7 @@ commands:
              of count, for parallel runners; the shards are cut by the times in
              xtask/miri-times.txt; `--since <rev>` keeps only the packages that the
              changes since rev reach, through their files or their dependencies;
-             `--added <rev>` runs only the tests that the branch adds since rev
+             `--added <rev>` runs only the tests that the branch adds or changes since rev
   miri-packages
              print the packages with Miri tests that the changes since rev reach
   miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload,

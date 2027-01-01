@@ -6,7 +6,7 @@
 //! time; a test the file does not list counts as `DEFAULT_SECONDS`. Each
 //! shard starts its listed tests longest first. `--since <rev>` keeps only
 //! the packages the changes since `rev` reach, and `--added <rev>` only the
-//! tests they add, to time a new test before its pull request opens.
+//! tests they add or change, to time them before their pull request opens.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -216,7 +216,7 @@ pub fn miri(options: &Options) -> Result {
     let tested = tested.and_then(|measured| {
         warn_drift(&times, &measured);
         if let Some(since) = &options.since {
-            refuse_unlisted(&times, &measured, &added_functions(since)?)?;
+            refuse_slow(&times, &measured, &functions_since(since)?)?;
         }
         Ok(())
     });
@@ -228,18 +228,18 @@ pub fn miri(options: &Options) -> Result {
     tested.and(run(&mut doc_tests))
 }
 
-/// Runs only the tests that the commits since the merge base with `rev` add,
-/// and those of the same name in the packages they touch, and fails if one
-/// is too slow to go without a line in `TIMES`.
+/// Runs only the tests that the commits since the merge base with `rev` add
+/// or change, and those of the same name in the packages they touch, and
+/// fails if one is too slow for its line in `TIMES`, or to go without one.
 fn miri_added(rev: &str) -> Result {
     if !age::git(&["status", "--porcelain", "--", "*.rs"])?.is_empty() {
         return Err("miri --added only sees commits: commit the changed .rs files first".into());
     }
     let base = age::merge_base(rev)?;
-    let added = added_functions(&base)?;
+    let functions = functions_since(&base)?;
     let changed = touched::changed(&base, PACKAGES)?;
-    if added.is_empty() || changed.is_empty() {
-        println!("miri: no change adds a test to a package with Miri tests");
+    if functions.changed.is_empty() || changed.is_empty() {
+        println!("miri: no change reaches a test of a package with Miri tests");
         return Ok(());
     }
     let toolchain = nightly_toolchain();
@@ -247,15 +247,15 @@ fn miri_added(rev: &str) -> Result {
         .iter()
         .flat_map(|package| ["--package", *package])
         .collect();
-    let tests = named(listed_tests(&toolchain, &packages)?, &added);
+    let tests = named(listed_tests(&toolchain, &packages)?, &functions.changed);
     if tests.is_empty() {
-        println!("miri: no change adds a test that runs under Miri");
+        println!("miri: no change reaches a test that runs under Miri");
         return Ok(());
     }
     let times = read_times(&read(&build::workspace().join(TIMES))?)?;
     let filter = ["--filterset", &filterset(&tests)];
     let measured = run_tests(&toolchain, &packages, &tests, &filter, &times)?;
-    refuse_unlisted(&times, &measured, &added)
+    refuse_slow(&times, &measured, &functions)
 }
 
 /// The tests of `listed` whose function is one of `functions`.
@@ -300,7 +300,8 @@ fn run_tests(
 }
 
 /// Warns about each test that took more than `DRIFT_FACTOR` times its
-/// listed time, and how to fix it. It does not fail the run: a test's time
+/// listed time, and how to fix it. It does not fail the run, which
+/// [`refuse_drift`] does only for the tests a change reaches: a test's time
 /// under Miri changes up to two and a half times with the tests that share
 /// its runner, too close to `LIMIT_FACTOR` to tell drift from that.
 fn warn_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) {
@@ -309,6 +310,41 @@ fn warn_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) {
             "::warning::{slow}: shrink it under cfg(miri), or record its time in {TIMES} with `cargo xtask miri-times` on this run's miri-junit report"
         );
     }
+}
+
+/// Fails if a test that `functions` changes is now too slow for its line in
+/// `TIMES`, or any is too slow to go without one.
+fn refuse_slow(
+    times: &BTreeMap<Test, u32>,
+    measured: &[(Test, f64)],
+    functions: &Functions,
+) -> Result {
+    refuse_drift(times, measured, &functions.changed)?;
+    refuse_unlisted(times, measured, &functions.added)
+}
+
+/// Fails if a test whose function is one of `changed` took more than
+/// `DRIFT_FACTOR` times its listed time: the change most likely did it, and
+/// at `LIMIT_FACTOR` times it the test stops every later pull request.
+fn refuse_drift(
+    times: &BTreeMap<Test, u32>,
+    measured: &[(Test, f64)],
+    changed: &BTreeSet<String>,
+) -> Result {
+    let reached: Vec<_> = measured
+        .iter()
+        .filter(|(test, _)| times.contains_key(test) && changed.contains(function_of(&test.1)))
+        .cloned()
+        .collect();
+    let slow = drifted(times, &reached);
+    if slow.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "tests this change reaches took over {DRIFT_FACTOR} times their time in {TIMES}; shrink them under cfg(miri), or list their new time:\n{}",
+        slow.join("\n")
+    )
+    .into())
 }
 
 /// Fails if a test `TIMES` does not list took more than
@@ -348,29 +384,51 @@ fn function_of(name: &str) -> &str {
     name.rsplit("::").next().unwrap_or(name)
 }
 
-/// The names of the functions on the lines the changes from `since` to `HEAD`
-/// add: a test moved to another file counts, as its name in `TIMES` changes.
-fn added_functions(since: &str) -> Result<BTreeSet<String>> {
+/// The names of the functions that some commits touch.
+#[derive(Debug, PartialEq, Eq)]
+struct Functions {
+    /// Declared on an added line: a test moved to another file counts, as its
+    /// name in `TIMES` changes.
+    added: BTreeSet<String>,
+    /// Those, and the ones with a changed line in their body.
+    changed: BTreeSet<String>,
+}
+
+/// The functions that the commits from `since` to `HEAD` touch. Git shows the
+/// whole of each, as it knows where a function of Rust starts.
+fn functions_since(since: &str) -> Result<Functions> {
+    let attributes = build::target_directory().join("rust.gitattributes");
+    std::fs::create_dir_all(build::target_directory())?;
+    std::fs::write(&attributes, "*.rs diff=rust\n")?;
+    let attributes = format!("core.attributesFile={}", attributes.display());
     let diff = size::git(
         &build::workspace(),
         &[
+            "-c",
+            &attributes,
             "diff",
             "--no-renames",
-            "--unified=0",
+            "--function-context",
             since,
             "HEAD",
             "--",
             "*.rs",
         ],
     )?;
-    Ok(functions_added_by(&diff))
+    Ok(functions_in(&diff))
 }
 
-/// The functions declared on the added lines of `diff`.
-fn functions_added_by(diff: &str) -> BTreeSet<String> {
-    diff.lines()
-        .filter_map(|line| function_name(line.strip_prefix('+')?))
-        .collect()
+/// The functions declared on the lines of `diff` that the new files have.
+fn functions_in(diff: &str) -> Functions {
+    let declared = |kinds: &[char]| {
+        diff.lines()
+            .filter_map(|line| function_name(line.strip_prefix(kinds)?))
+            .collect()
+    };
+    Functions {
+        added: declared(&['+']),
+        changed: declared(&['+', ' ']),
+    }
 }
 
 /// The name of the function a line of Rust declares.
@@ -784,7 +842,27 @@ mod tests {
     }
 
     #[test]
-    fn functions_on_added_lines_are_found() {
+    fn a_changed_test_is_refused_once_it_drifts_from_its_line() {
+        let times = BTreeMap::from([
+            (test("adkos-fs", "tests::changed"), 135),
+            (test("adkos-fs", "tests::other"), 135),
+        ]);
+        let changed = BTreeSet::from(["changed".to_owned()]);
+        let took = |seconds| {
+            let measured =
+                ["tests::changed", "tests::other"].map(|name| (test("adkos-fs", name), seconds));
+            refuse_drift(&times, &measured, &changed)
+        };
+        assert!(took(270.0).is_ok());
+        let error = took(364.0).unwrap_err().to_string();
+        assert!(
+            error.ends_with("time:\nadkos-fs tests::changed: 364 s, listed 135 s"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn functions_with_an_added_or_a_changed_line_are_found() {
         let diff = "\
 --- a/libs/fs/src/lib.rs
 +++ b/libs/fs/src/lib.rs
@@ -796,10 +874,18 @@ mod tests {
 +pub const fn generic<T>(value: T) {}
 +    let call: fn (u8) = often(1);
 +    // no declaration
+@@ -9,3 +12,3 @@
+     fn kept() {
+-        often(1);
++        often(2);
 ";
+        let named = |names: &[&str]| names.iter().copied().map(str::to_owned).collect();
         assert_eq!(
-            functions_added_by(diff),
-            ["generic", "moved", "new_test"].map(str::to_owned).into()
+            functions_in(diff),
+            Functions {
+                added: named(&["generic", "moved", "new_test"]),
+                changed: named(&["generic", "kept", "moved", "new_test"]),
+            }
         );
     }
 
