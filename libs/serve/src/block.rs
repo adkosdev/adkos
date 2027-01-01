@@ -4,9 +4,11 @@
 
 use adkos_abi::Error;
 use adkos_protocols::block::{
-    BufferRequest, Bus, Failure, MAX_DATA, MAX_SECTORS, MODEL, ReadRequest, Request, SECTOR,
-    SERIAL, WriteRequest, on_lane,
+    BufferRequest, Bus, Failure, MAX_DATA, MAX_SECTORS, MODEL, ReadRequest, Request, SERIAL,
+    WriteRequest, on_lane,
 };
+
+pub use adkos_protocols::block::SECTOR;
 
 /// The most bytes one call moves.
 pub const MAX_BYTES: usize = SECTOR * MAX_SECTORS;
@@ -15,7 +17,8 @@ pub trait Disk {
     fn sectors(&self) -> u64;
     /// `data` holds 1 to `MAX_SECTORS` whole sectors.
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error>;
-    /// Puts every write answered so far on stable storage.
+    /// Puts every write answered so far on stable storage, or answers
+    /// `AccessDenied` if the disk refuses to, and always will.
     fn flush(&mut self) -> Result<(), Error>;
     /// The disk's bus, model name and serial number, which only a disk
     /// driver knows; no model or serial number unless it read them from the
@@ -285,10 +288,10 @@ pub fn answer<'d>(
             data: inline,
             ..
         }) => transfer(disk, page, (true, sector, count), inline.0, data).map(|_| Answer::Written),
-        Request::Flush(_) => disk
-            .flush()
-            .map(|()| Answer::Flushed)
-            .map_err(|_| Failure::Failed),
+        Request::Flush(_) => match disk.flush() {
+            Ok(()) | Err(Error::AccessDenied) => Ok(Answer::Flushed),
+            Err(_) => Err(Failure::Failed),
+        },
         Request::Identity(_) => disk.identity().map(Answer::Identity).ok_or(Failure::Failed),
         _ => return Answer::Unknown,
     };
