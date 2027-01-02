@@ -259,6 +259,11 @@ fn dma_options_name_no_subdomain_yet_and_zero_anything_newer() {
 }
 
 #[test]
+fn an_endorsement_is_the_endorser_and_a_sha_512() {
+    assert_eq!((super::endorsed::HASH, super::endorsed::BYTES), (64, 72));
+}
+
+#[test]
 fn the_calls_of_one_architecture_have_the_numbers_of_its_range() {
     use super::{architecture, call};
     assert_eq!(call::own(architecture::X86_64), 0x8001_0000);
