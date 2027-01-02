@@ -352,7 +352,7 @@ fn bytes_that_a_client_kept_are_not_news() {
 #[test]
 fn a_closed_connection_keeps_its_share_a_minute_at_most() {
     let (mut served, listener, connection, mut peer) = Served::connected();
-    while served.write(connection, &[7; 4000]) != Ok(0) {}
+    assert_eq!(served.write(connection, &[7; 100]), Ok(100));
     served.service().close(connection);
     let mut frame = [0; FRAME];
     for second in 1..60 {
