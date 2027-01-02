@@ -122,6 +122,7 @@ exclude_globs = [
     "libs/adkos/src/files.rs",
     "libs/adkos/src/input.rs",
     "libs/adkos/src/lib.rs",
+    "libs/adkos/src/names.rs",
     "libs/adkos/src/protocol.rs",
     "libs/adkos/src/screen.rs",
     "libs/adkos/src/socket.rs",
