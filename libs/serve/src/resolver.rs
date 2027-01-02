@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use core::net::Ipv4Addr;
 
 use adkos_bytes::le;
+use adkos_net::dns;
 use adkos_net::dns::names::{NAMES, Names, Resolution};
-use adkos_net::dns::{self, LONGEST};
 use adkos_net::{DATAGRAM, FRAME, Lease, Limit, Owner, Stack};
 use adkos_protocols::internet::{Address, Failure, ResolveResponse};
 use adkos_wire::{self as wire, Bytes, Header, List, MAX_MESSAGE};
@@ -164,7 +164,7 @@ impl Resolver {
 
     /// Sends the query `id` for `name` to the server `target`.
     fn query(&self, (id, name): (u16, &[u8]), target: Place, stack: &Stack, link: &mut impl Link) {
-        let (mut packet, mut frame) = ([0; LONGEST + 18], [0; FRAME]);
+        let (mut packet, mut frame) = ([0; dns::QUERY], [0; FRAME]);
         let len = dns::query(id, name, &mut packet).unwrap_or(0);
         let packet = packet.get(..len).filter(|packet| !packet.is_empty());
         let sent =
