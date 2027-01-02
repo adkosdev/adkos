@@ -623,6 +623,77 @@ fn a_backup_s_entries_may_touch_neither_the_usable_blocks_nor_its_header() {
 }
 
 #[test]
+fn the_usable_blocks_end_before_the_missing_backup_s_entries() {
+    let last = DISK - 1;
+    let primary = |last_usable| Header {
+        current: 1,
+        alternate: last,
+        last_usable,
+        ..backup(2, 128)
+    };
+    assert!(primary(last - 33).laid_out_at(1));
+    assert!(!primary(last - 32).laid_out_at(1));
+}
+
+#[test]
+fn entries_that_start_at_the_usable_blocks_are_not_before_them() {
+    assert_eq!(backup(33, 0).room(DISK - 1), Some(1));
+    assert_eq!(backup(34, 0).room(DISK - 1), Some(DISK - 35));
+}
+
+#[test]
+fn copies_of_different_layouts_are_not_the_same_table() {
+    let one = backup(2, 128);
+    assert!(one.same_layout(&Header {
+        current: 1,
+        ..backup(DISK - 33, 128)
+    }));
+    for other in [
+        Header {
+            first_usable: 35,
+            ..backup(2, 128)
+        },
+        Header {
+            last_usable: DISK - 35,
+            ..backup(2, 128)
+        },
+        backup(2, 127),
+        Header {
+            entry_size: 256,
+            ..backup(2, 128)
+        },
+    ] {
+        assert!(!one.same_layout(&other), "{other:?}");
+    }
+    let mut disk = memory();
+    let mut buffer = vec![0; super::TABLE_BUFFER];
+    let both = |disk: &mut Memory, buffer: &mut [u8]| {
+        super::Table::load(disk, buffer).is_some_and(|table| table.copies[1].is_some())
+    };
+    assert!(both(&mut disk, &mut buffer));
+    reseal_primary(&mut disk, DISK - 1, DISK - 40);
+    assert!(!both(&mut disk, &mut buffer));
+}
+
+#[test]
+fn a_partition_lies_inside_the_usable_blocks_or_is_none() {
+    let header = backup(DISK - 33, 128);
+    for (kind, blocks, listed) in [
+        (SLOT, (34, DISK - 34), true),
+        (SLOT, (40, 40), true),
+        (SLOT, (33, 50), false),
+        (SLOT, (50, 49), false),
+        (SLOT, (50, DISK - 33), false),
+        ([0; 16], (40, 50), false),
+    ] {
+        let mut entries = vec![0; 128];
+        entry(&mut entries, 0, kind, [1; 16], blocks, 0).unwrap();
+        let found = header.partition(&entries, 0);
+        assert_eq!(found.is_some(), listed, "{blocks:?}");
+    }
+}
+
+#[test]
 fn a_copy_is_told_apart_by_exact_bounds() {
     let last = DISK - 1;
     let after = backup(DISK - 33, 128);

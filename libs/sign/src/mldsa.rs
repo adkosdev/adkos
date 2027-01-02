@@ -4,7 +4,7 @@
 //!
 //! Crypto: wraps libcrux-ml-dsa
 //!
-//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/sign/src/*.rs`
 
 use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
 
