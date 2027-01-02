@@ -369,7 +369,8 @@ fn a_client_is_told_once_when_a_message_waits_after_it_found_none() {
     assert!(!served.is_told(socket));
     served.arrives(7, b"asked");
     let held = served.sockets.get_mut(&socket).unwrap();
-    held.tell(&served.stack, served.now, || false);
+    let takes_nothing = || false;
+    held.tell(&served.stack, served.now, takes_nothing);
     assert!(served.is_told(socket) && !served.is_told(socket));
 }
 
