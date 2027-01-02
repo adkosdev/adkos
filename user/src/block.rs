@@ -283,7 +283,7 @@ impl Client {
 /// table lists one: its first sector and how many.
 #[must_use]
 pub fn find_partition(disk: &mut impl Disk, kind: [u8; 16]) -> Option<(u64, u64)> {
-    let mut buffer = alloc::vec![0; adkos_gpt::TABLE_BUFFER];
+    let mut buffer = vec![0; adkos_gpt::TABLE_BUFFER];
     let table = adkos_gpt::Table::load(&mut Sectors(disk), &mut buffer)?;
     let (_, found) = table.of_kind(kind).next()?;
     let sectors = found.last.checked_sub(found.first)?.checked_add(1)?;

@@ -89,9 +89,10 @@ reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
 same command and runs only on the schedule and by hand. The secret-flow check runs on pull requests and in the queue only when the change touches what the primitives are built from; the clock-based timing check runs only in the nightly `ci-full` and by hand (see [Known debt](debt.md#known-debt)).
 
 Each pull request, and the queue again, runs cargo mutants on the lines the change touches in
-the files of `.cargo/mutants.toml` and in every other file of the kernel and
-the libraries, whose host tests cover them; not the boot loader, `core`, the
-`adkos` library and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --file ...`;
+the files of `.cargo/mutants.toml` and in every other file of the kernel,
+the libraries and the services' logic in `user/src`, whose host tests cover them; not the boot loader, `core`,
+`xtask`, or the code that only boot scenarios run, which `exclude_globs` and `exclude_re`
+list, the programs themselves among it (`cargo xtask mutants --in-diff <diff> --file ...`;
 the nightly runs them all in three parts, each with as many mutants at a
 time as its runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.
@@ -231,7 +232,8 @@ night after compares with the new numbers. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
 green; editing one of those lines turns it red until its entry is checked. An
 entry that no longer matches any mutant, as when its function was renamed,
-fails every run of the mutants, on a pull request too. Each
+fails every run of the mutants, on a pull request too, and so does a file
+or folder of the list of examined ones that gives no mutant. Each
 runner's report is kept as an artifact of the run. One run goes at a time: a scheduled
 or hand-started run waits for the one in progress, and of several waiting only
 the newest is kept (the others show as cancelled without having started).
