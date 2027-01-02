@@ -103,6 +103,18 @@ mod tests {
     }
 
     #[test]
+    fn half_are_free_until_more_than_half_are_held() {
+        let mut slots = Slots::default();
+        assert!(slots.half_free());
+        slots.post(&(0..SLOTS / 2));
+        assert!(slots.take_all(&[received(0, 60)], 1514));
+        assert!(slots.half_free(), "one read and the others posted");
+        let next = SLOTS / 2;
+        slots.post(&(next..next + 1));
+        assert!(!slots.half_free());
+    }
+
+    #[test]
     fn a_driver_that_lies_about_a_packet_is_found_out() {
         let lies: [&[Received]; 8] = [
             &[],
