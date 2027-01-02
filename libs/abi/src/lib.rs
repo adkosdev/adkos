@@ -65,7 +65,7 @@ pub mod architecture {
 
 /// The numbers of the system calls: those every architecture has count from
 /// zero, and those only one has from [`own`](call::own). 10 and 11 are
-/// retired and never used again, and 33 to 38 are reserved.
+/// retired and never used again, and 33 to 37 are reserved.
 pub mod call {
     pub const EXIT: u64 = 0;
     pub const WRITE: u64 = 1;
