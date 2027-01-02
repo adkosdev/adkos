@@ -207,11 +207,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "`true` only tells that a message came; one with no way back is lost",
     ),
     (
-        "user/src/bin/net.rs",
-        "asked.is_none_or(|at|",
-        "never asked yet means due now",
-    ),
-    (
         "user/src/network_card.rs",
         "let Some(request) = decode(",
         "`decode` refused the call and answered so; `true` only tells that a message came",
