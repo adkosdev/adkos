@@ -181,7 +181,6 @@ counts in [Known debt](debt.md#known-debt).
 | Milliseconds an NVMe cache flush may take | `user/src/bin/nvme.rs::FLUSH_LIMIT` | Not tested yet |
 | Milliseconds an AHCI command may take | `user/src/bin/ahci.rs::LIMIT` | Not tested yet |
 | Milliseconds an AHCI cache flush may take | `user/src/bin/ahci.rs::FLUSH_LIMIT` | Not tested yet |
-| Milliseconds a network operation may take | `user/src/bin/net.rs::LIMIT` | Not tested yet |
 | Milliseconds an xHCI command may take | `user/src/bin/xhci.rs::LIMIT` | Not tested yet |
 | Scratchpad pages given to an xHCI controller | `user/src/bin/xhci.rs::MAX_SCRATCH` | Not tested yet |
 | USB devices the xHCI driver attaches | `user/src/bin/xhci.rs::MAX_DEVICES` | Not tested yet |
@@ -231,7 +230,8 @@ counts in [Known debt](debt.md#known-debt).
 | Sectors in one block request | `libs/protocols/src/block.rs::MAX_SECTORS` | `libs/serve/tests/limits.rs::a_block_call_moves_up_to_max_bytes_and_refuses_more` |
 | Bytes of block data in one message | `libs/protocols/src/block.rs::MAX_DATA` | `libs/protocols/src/tests/services.rs::the_data_of_a_block_is_bounded` |
 | Bytes a disk driver moves at once | `libs/serve/src/block.rs::MAX_TRANSFER` | `libs/serve/src/block_queue_tests.rs::a_request_moves_up_to_what_the_disk_takes`, `user/src/block_queue.rs::a_disk_this_client_cannot_use_is_refused` |
-| Bytes of one region lent to the queue of a disk | `libs/serve/src/block_queue.rs::MAX_REGION` | `libs/serve/src/block_queue_tests.rs::regions_are_few_and_a_number_serves_again_once_taken_back` |
+| Bytes of one region lent to the queue of a disk or a network card | `libs/serve/src/regions.rs::MAX_REGION` | `libs/serve/src/block_queue_tests.rs::regions_are_few_and_a_number_serves_again_once_taken_back`, `libs/serve/src/network_queue_tests.rs::regions_are_few_and_short` |
+| Packets in flight in one queue of a network card | `libs/serve/src/network_queue.rs::MAX_DEPTH` | `libs/serve/src/network_queue_tests.rs::a_queue_holds_the_largest_packet_and_no_more_than_the_most`, `libs/serve/src/network_tests.rs::a_queue_is_opened_only_as_the_card_can_serve_it` |
 | Bytes of the model name of a disk | `libs/protocols/src/block_queue.rs::MAX_MODEL` | `libs/protocols/src/tests/classes.rs::the_model_of_a_disk_is_bounded` |
 | Bytes of the serial number of a disk | `libs/protocols/src/block_queue.rs::MAX_SERIAL` | `libs/protocols/src/tests/classes.rs::the_serial_number_of_a_disk_is_bounded` |
 | Outputs of a graphics card | `libs/protocols/src/display.rs::MAX_OUTPUTS` | `libs/protocols/src/tests/displays.rs::the_outputs_of_a_card_are_bounded` |

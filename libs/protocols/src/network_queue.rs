@@ -755,8 +755,9 @@ wire::empty!(PostResponse);
 /// `MAX_PACKETS`, once none is left to fill, or `wait` microseconds after
 /// the first came. Memory is used in the order it was given, and is the
 /// client's again once told here. `dropped` counts the packets lost since
-/// the last answer because no memory was left. One at a time. It waits
-/// also while the link is down, and keeps what was posted.
+/// the last answer because no memory was left, without those that the card
+/// lost by itself. One at a time. It waits also while the link is down, and
+/// keeps what was posted.
 ///
 /// Fails with [`Failure`].
 pub const RECEIVE: u32 = 5;
