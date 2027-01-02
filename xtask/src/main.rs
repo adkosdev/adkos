@@ -67,6 +67,7 @@ mod registers;
 mod registries;
 mod release;
 mod report;
+mod rest;
 mod scenarios;
 mod secrets;
 mod setup_cuts;

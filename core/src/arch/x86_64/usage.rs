@@ -1,9 +1,9 @@
-//! How long each CPU was busy and idle, counted on each timer tick by the time-stamp counter,
+//! How long each CPU was busy and idle, counted by the time-stamp counter on each timer tick and around each rest,
 //! less the time KVM stole from it (see [`super::steal`]).
 //!
 //! Attack: none, counts the time of the CPU's own timer ticks
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_kernel::cpu_time::split;
 
@@ -20,6 +20,8 @@ static CARRIED: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 /// The counter and the stolen nanoseconds at the CPU's last tick.
 static LAST_COUNT: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static LAST_STOLEN: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+/// Which CPUs stopped their periodic tick, so that the time since their last one is idle.
+static RESTING: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 /// The time between two ticks, for a CPU whose counter the clock cannot read.
 static TICK: AtomicU64 = AtomicU64::new(0);
 
@@ -72,12 +74,34 @@ pub fn tick(idle: bool) {
     own.fetch_add(parts.own, Ordering::Relaxed);
 }
 
-/// The milliseconds all CPUs were busy and idle.
+/// Notes whether this CPU stopped its periodic tick.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`cpu` numbers CPUs below `MAX_CPUS`"
+)]
+pub fn rest(resting: bool) {
+    RESTING[cpu()].store(resting, Ordering::Relaxed);
+}
+
+/// The milliseconds all CPUs were busy and idle, those that rest up to now. A reading taken just
+/// as a CPU ends its rest may leave that rest out; the next one has it.
 pub fn usage() -> (u64, u64) {
     let total = |times: &[AtomicU64]| {
         times.iter().fold(0u64, |sum, time| {
             sum.saturating_add(time.load(Ordering::Relaxed))
-        }) / NANOSECONDS_PER_MILLISECOND
+        })
     };
-    (total(&BUSY), total(&IDLE))
+    let (busy, idle) = (total(&BUSY), total(&IDLE));
+    let resting = RESTING
+        .iter()
+        .zip(&LAST_COUNT)
+        .filter(|(resting, _)| resting.load(Ordering::Relaxed))
+        .filter_map(|(_, last)| {
+            clock::nanoseconds(timestamp().saturating_sub(last.load(Ordering::Relaxed)))
+        })
+        .fold(idle, u64::saturating_add);
+    (
+        busy / NANOSECONDS_PER_MILLISECOND,
+        resting / NANOSECONDS_PER_MILLISECOND,
+    )
 }
