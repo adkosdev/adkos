@@ -170,6 +170,7 @@ fn memory_is_freed_once_after_its_last_reference() {
         frames: Vec::from([frame]),
         references: 0,
         owner: (0, 0),
+        sealed: false,
     }));
     for _ in 0..count {
         system.retain(Object::Memory { id: 0 });
