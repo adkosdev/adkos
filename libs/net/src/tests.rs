@@ -385,6 +385,17 @@ fn an_owner_without_a_grant_holds_nothing() {
 }
 
 #[test]
+fn the_longest_name_fills_the_longest_query() {
+    let mut name = [b'a'; dns::LONGEST];
+    for dot in [63, 127, 191] {
+        name[dot] = b'.';
+    }
+    let mut packet = [0; dns::QUERY];
+    assert_eq!(dns::query(1, &name, &mut packet), Some(packet.len()));
+    assert_eq!(packet.len(), 12 + 1 + dns::LONGEST + 1 + 4);
+}
+
+#[test]
 fn dns_answers_read_full_names_and_refuse_long_labels() {
     let record: &[u8] = b"\x00\x01\x00\x01\x00\x00\x00\x09\x00\x04\x0a\x00\x02\x03";
     let found = Some(dns::Answer::Found([10, 0, 2, 3], 9));
