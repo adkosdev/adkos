@@ -104,6 +104,28 @@ fn only_its_own_completion_answers_a_command() {
 }
 
 #[test]
+fn a_stopped_ring_is_no_answer_to_a_command() {
+    for at in [0, 0x1000, 0x1010] {
+        for code in 0..=u32::from(u8::MAX) {
+            let told = Trb {
+                parameter: at,
+                ..event(COMMAND_EVENT, code, 5, 0)
+            };
+            let stopped = Wanted::RingStopped.sort(told);
+            if code == 24 {
+                assert_eq!(stopped, Sorted::Done(told));
+                assert_eq!(Wanted::Command(at).sort(told), Sorted::Ignored);
+            } else {
+                assert_eq!(stopped, Sorted::Ignored);
+                assert_ne!(Wanted::Command(at).sort(told), Sorted::Ignored);
+            }
+        }
+    }
+    let transfer = event(TRANSFER_EVENT, 24, 2, 3);
+    assert_eq!(Wanted::RingStopped.sort(transfer), Sorted::Other(transfer));
+}
+
+#[test]
 fn a_route_holds_each_hub_port_and_stops_at_five_hubs() {
     let mut place = Place::root(3, HIGH_SPEED);
     for (port, depth) in [(1, 1), (15, 2), (4, 3), (2, 4), (9, 5)] {

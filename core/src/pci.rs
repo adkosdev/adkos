@@ -9,7 +9,7 @@ use adkos_acpi::{Ecam, SegmentZero};
 use adkos_bootinfo::MemoryRegion;
 
 use crate::arch;
-use crate::registers;
+use crate::registers::{self, Mmio};
 use crate::sync::SpinLock;
 
 const ABSENT: u32 = u32::MAX;
@@ -36,8 +36,7 @@ pub fn regions() -> impl Iterator<Item = (u64, u64)> {
 pub fn read(source: u16, offset: u16) -> u32 {
     let regions = REGIONS.lock();
     match regions.config_address(source, offset) {
-        // SAFETY: `start` checked that each region lies inside the physical window, and the offset is an aligned dword inside it.
-        Some(at) => unsafe { register(at).read_volatile() },
+        Some(at) => register(at).read(0),
         None => ABSENT,
     }
 }
@@ -46,11 +45,12 @@ pub fn read(source: u16, offset: u16) -> u32 {
 pub fn write(source: u16, offset: u16, value: u32) {
     let regions = REGIONS.lock();
     if let Some(at) = regions.config_address(source, offset) {
-        // SAFETY: as in `read`.
-        unsafe { register(at).write_volatile(value) }
+        register(at).write(0, value);
     }
 }
 
-fn register(physical: u64) -> *mut u32 {
-    core::ptr::with_exposed_provenance_mut(arch::physical_window(physical))
+/// The dword of a region in use at `physical`.
+fn register(physical: u64) -> Mmio {
+    // SAFETY: `start` checked that each region lies in the physical window and on no memory, and a region only gives the address of a dword inside it.
+    unsafe { Mmio::at(arch::physical_window(physical), size_of::<u32>()) }
 }

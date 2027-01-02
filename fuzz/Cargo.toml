@@ -209,6 +209,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "serve_block_queue"
+path = "fuzz_targets/serve_block_queue.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "serve_directory"
 path = "fuzz_targets/serve_directory.rs"
 test = false

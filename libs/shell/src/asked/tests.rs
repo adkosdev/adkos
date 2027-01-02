@@ -140,6 +140,19 @@ fn a_mistyped_line_on_a_user_is_refused_without_repeating_a_word_of_it() {
 }
 
 #[test]
+fn a_mistyped_line_with_a_text_below_home_is_refused_without_repeating_it() {
+    for line in [
+        "run ~/a text=pin|4321",
+        "run hello with ~/a text=4321",
+        "stat ~/a text=4321",
+    ] {
+        let refused = asked(line, &Place::root()).unwrap_err();
+        assert!(!format!("{refused}").contains("4321"), "{line}");
+        assert_eq!(refused, Refused::Home(home::Refused::Form), "{line}");
+    }
+}
+
+#[test]
 fn a_mistyped_line_on_the_disk_never_repeats_its_password() {
     for line in [
         "set disk password hunter2",

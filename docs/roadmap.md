@@ -336,7 +336,8 @@ are fixed in part A, before any driver outside the project depends on them:
   no driver yet)
 - The device classes complete before they are frozen: `block` with its
   `block_queue` (atomic write unit, placement hints, several queues, discard,
-  zeroes, and a read of a chosen copy; defined, served by no driver yet), `network` (queues, RSS, flow rules,
+  zeroes, and a read of a chosen copy; the disk drivers serve it, one request
+  at a time and with no discard yet), `network` (queues, RSS, flow rules,
   offloads, header split, registered regions, a MAC address the system sets, random per network by default),
   `wireless` (scan, join, keys, country and power, and 802.11 frames for chips
   that leave the MAC layer to the system), `display`

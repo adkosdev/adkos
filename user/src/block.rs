@@ -1,10 +1,13 @@
 //! Disks over the `block` protocol: a client for a disk driver's channel, and
-//! `serve` for a driver to answer its clients.
+//! `serve` for a driver to answer its clients, also those that speak
+//! `block_queue`.
 //!
 //! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
 //! mutants
 
 use core::fmt::Write;
+
+use adkos_protocols::block_queue;
 
 pub use adkos_protocols::block::*;
 use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, status};
@@ -12,20 +15,37 @@ use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, status};
 use super::{
     Error, PAGE, Shared, Text,
     lane::{Bell, Lane, MESSAGE},
-    protocol::{self, patience},
+    protocol::{self, Speaks, patience},
     release, send, wait,
 };
 
 use adkos_serve::block::{Answer, Page, cache_name};
 pub use adkos_serve::block::{Disk, Identity, MAX_BYTES, flush_name};
+use adkos_serve::block_queue::{Answer as Queued, Queue, Region};
 
 /// Why a call did not succeed.
 pub type Fault = protocol::Fault<Failure>;
 
-/// A client's lent buffer, as the page `adkos_serve` reads and writes.
-struct Lent<'a>(&'a Shared);
+/// Memory a client lent, as `adkos_serve` reads and writes it.
+#[derive(Debug)]
+struct Lent(Shared);
 
-impl Page for Lent<'_> {
+impl Lent {
+    /// Maps `memory` and closes its handle.
+    fn map(memory: u64) -> Option<Self> {
+        let mapped = Shared::map_lent(memory);
+        release(memory);
+        mapped.ok().map(Self)
+    }
+}
+
+impl Region for Lent {
+    fn bytes(&self) -> u64 {
+        size_of_val(self.0.words()) as u64
+    }
+}
+
+impl Page for Lent {
     fn read_bytes(&self, offset: usize, out: &mut [u8]) -> usize {
         self.0.read_bytes(offset, out)
     }
@@ -309,9 +329,13 @@ impl<D: Disk> adkos_gpt::Disk for Sectors<'_, D> {
 struct Peer {
     channel: u64,
     lane: Option<Lane>,
-    buffer: Option<Shared>,
+    buffer: Option<Lent>,
+    /// What a client that speaks `block_queue` lent, or `None` if it may not
+    /// speak it.
+    queue: Option<Queue<Lent>>,
     /// The client sent `open` or `buffer` already: another is refused, so
-    /// the driver maps at most two pieces of its memory.
+    /// the driver maps at most two pieces of its memory, besides the regions
+    /// of its queue.
     opened: bool,
     lent: bool,
 }
@@ -350,11 +374,11 @@ impl Peer {
 
     fn lend(&mut self, memory: u64) -> Result<(), Failure> {
         let first = !core::mem::replace(&mut self.lent, true);
-        let mapped = first
-            .then(|| Shared::map_lent(memory).ok())
-            .flatten()
-            .filter(|buffer| buffer.words().len() >= MAX_BYTES.div_ceil(4));
-        release(memory);
+        if !first {
+            release(memory);
+            return Err(Failure::Refused);
+        }
+        let mapped = Lent::map(memory).filter(|buffer| buffer.bytes() >= MAX_BYTES as u64);
         self.buffer = Some(mapped.ok_or(Failure::Refused)?);
         Ok(())
     }
@@ -368,13 +392,7 @@ impl Peer {
     ) {
         let failed = |failure: Failure| Err(failure.value());
         let mut data = [0; MAX_BYTES];
-        match adkos_serve::block::answer(
-            disk,
-            self.buffer.as_ref().map(Lent).as_ref(),
-            carried,
-            request,
-            &mut data,
-        ) {
+        match adkos_serve::block::answer(disk, self.buffer.as_ref(), carried, request, &mut data) {
             Answer::Lend(memory) => match self.lend(memory) {
                 Ok(()) => self.reply(header, carried, Ok(&BufferResponse::default())),
                 Err(failure) => self.reply::<u32>(header, carried, failed(failure)),
@@ -406,6 +424,56 @@ impl Peer {
             Answer::Unknown => {
                 self.reply::<u32>(header, carried, Err(status::UNKNOWN_METHOD));
             }
+        }
+    }
+
+    /// The levels of `protocol` this client may speak, if any.
+    fn speaks(&self, protocol: u32) -> Option<Speaks<'static>> {
+        match protocol {
+            PROTOCOL => Some(speaks::<SINCE>()),
+            block_queue::PROTOCOL => self
+                .queue
+                .as_ref()
+                .map(|_| block_queue::speaks::<{ block_queue::SINCE }>()),
+            _ => None,
+        }
+    }
+
+    fn answer_queue(
+        &mut self,
+        disk: &mut impl Disk,
+        header: (&Header, u32),
+        carried: bool,
+        request: block_queue::Request,
+    ) {
+        let Some(queue) = &mut self.queue else {
+            return;
+        };
+        let refused = || Err(block_queue::Failure::Refused.value());
+        match queue.answer(disk, carried, request) {
+            Queued::Described(description) => {
+                let response = block_queue::DescribeResponse::default();
+                self.reply(header, carried, Ok(&response.with_description(description)));
+            }
+            Queued::Identity(identity) => {
+                let response = block_queue::IdentityResponse::default()
+                    .with_model(Bytes(identity.model()))
+                    .with_serial(Bytes(identity.serial()));
+                self.reply(header, carried, Ok(&response));
+            }
+            Queued::Lend(memory) => {
+                let region = Lent::map(memory).and_then(|lent| queue.lend(lent).ok());
+                let response = block_queue::LendResponse::default();
+                match region.map(|region| response.with_region(region)) {
+                    Some(response) => self.reply(header, carried, Ok(&response)),
+                    None => self.reply::<u32>(header, carried, refused()),
+                }
+            }
+            Queued::Done => {
+                self.reply(header, carried, Ok(&block_queue::WriteResponse::default()));
+            }
+            Queued::Failed(failure) => self.reply::<u32>(header, carried, Err(failure.value())),
+            Queued::Unknown => self.reply::<u32>(header, carried, Err(status::UNKNOWN_METHOD)),
         }
     }
 }
@@ -476,6 +544,7 @@ impl Server {
                 channel: client,
                 lane: None,
                 buffer: None,
+                queue: Some(Queue::default()),
                 opened: false,
                 lent: false,
             },
@@ -483,14 +552,15 @@ impl Server {
         }
     }
 
-    /// A server that maps no memory of the client's, refusing its lane and
-    /// its buffer, for a client less trusted than the server: a client
+    /// A server that maps no memory of the client's, refusing its lane,
+    /// its buffer and `block_queue`, for a client less trusted than the server: a client
     /// that lends memory can take it back while the server uses it
     /// ([`Client::inline`]).
     #[must_use]
     pub fn inline(client: u64) -> Self {
         let mut server = Self::new(client);
         (server.peer.opened, server.peer.lent) = (true, true);
+        server.peer.queue = None;
         server
     }
 
@@ -528,25 +598,33 @@ impl Server {
         };
         let decoded = Header::decode(bytes)
             .ok()
-            .filter(|(header, _)| header.protocol == PROTOCOL && header.kind == Kind::Request);
-        let Some((header, body)) = decoded else {
+            .filter(|(header, _)| header.kind == Kind::Request)
+            .and_then(|(header, body)| Some((header, body, self.peer.speaks(header.protocol)?)));
+        let Some((header, body, speaks)) = decoded else {
             return drop_moved();
         };
         let channel = self.peer.channel;
         let level = if carried {
             self.session
-                .speak(speaks::<SINCE>())
+                .speak(speaks)
                 .inspect_err(|code| self.peer.reply::<u32>((&header, 0), carried, Err(*code)))
                 .ok()
         } else {
-            protocol::accept(channel, &mut self.session, &header, body, speaks::<SINCE>())
-                .unwrap_or(None)
+            protocol::accept(channel, &mut self.session, &header, body, speaks).unwrap_or(None)
         };
         let Some(level) = level else {
             return drop_moved();
         };
-        match Request::decode(&header, body, moved.as_slice(), level) {
-            Ok(request) => self.peer.answer(disk, (&header, level), carried, request),
+        let from = (&header, level);
+        let answered = if header.protocol == PROTOCOL {
+            Request::decode(&header, body, moved.as_slice(), level)
+                .map(|request| self.peer.answer(disk, from, carried, request))
+        } else {
+            block_queue::Request::decode(&header, body, moved.as_slice(), level)
+                .map(|request| self.peer.answer_queue(disk, from, carried, request))
+        };
+        match answered {
+            Ok(()) => {}
             Err(failed) => {
                 drop_moved();
                 let code = if failed == adkos_wire::Error::Method {

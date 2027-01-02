@@ -560,12 +560,12 @@ const fn killed(run: &UserRun) -> bool {
 }
 
 /// Maps a page at each end of one top-level entry, 512 GiB of address space,
-/// makes the first read only, which a copy must respect and a page of the
-/// kernel must refuse, and unmaps both in turn, then maps a borrowed page
-/// there, copies into it, maps it uncached as a device page that a copy must
-/// refuse, then reserves and releases it. The entry must stay until the last
-/// page is gone, the user root must match the root below the kernel half
-/// throughout, and every frame must come back.
+/// writes past the first, which must copy nothing, makes it read only, which
+/// a copy must respect and a page of the kernel must refuse, and unmaps both
+/// in turn, then maps a borrowed page there, copies into it, maps it uncached
+/// as a device page that a copy must refuse, then reserves and releases it.
+/// The entry must stay until the last page is gone, the user root must match
+/// the root below the kernel half throughout, and every frame must come back.
 pub fn check_page_tables() -> bool {
     const TOP: u64 = 1 << 39;
     let pages = [TOP, 2 * TOP - PAGE];
@@ -584,8 +584,21 @@ pub fn check_page_tables() -> bool {
             )
             .is_some()
     });
+    let past_the_end = space
+        .map(
+            crate::arch::layout::USER_END,
+            true,
+            false,
+            crate::allocate_table,
+            crate::allocate_frame,
+        )
+        .is_some();
     let kernel = &raw const OUTPUT as usize as u64;
-    let protected = space.write(TOP, &[0])
+    let mut kept = [7];
+    let protected = !space.write(TOP + PAGE - 1, &[1, 1])
+        && space.read_into(TOP + PAGE - 1, &mut kept)
+        && kept == [0]
+        && space.write(TOP, &[0])
         && space.protect(TOP)
         && !space.write(TOP, &[0])
         && !space.protect(TOP + PAGE)
@@ -618,6 +631,7 @@ pub fn check_page_tables() -> bool {
     }
     let (held, released) = space.release(crate::free_frame);
     mapped
+        && !past_the_end
         && protected
         && shared
         && top == Some(1)

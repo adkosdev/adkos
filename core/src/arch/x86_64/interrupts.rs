@@ -16,8 +16,6 @@ const PAGE_FAULT: u64 = 14;
 /// The hardware failed, whatever ran: no program is to blame.
 const MACHINE_CHECK: u64 = 18;
 const INTERRUPT_GATE: u64 = 0x8e;
-const USER_GATE: u64 = 0xee;
-const SYSCALL_VECTOR: u8 = 0x80;
 
 const NAMES: [&str; EXCEPTIONS] = [
     "divide-error",
@@ -301,8 +299,6 @@ pub fn load() {
     for (slot, vector) in (FIRST_DEVICE..=RESCHEDULE_VECTOR).enumerate() {
         set(vector, gate(stub(devices, slot), 0, INTERRUPT_GATE));
     }
-    let syscall = (&raw const super::user::adkos_syscall_stub).addr() as u64;
-    set(SYSCALL_VECTOR, gate(syscall, 0, USER_GATE));
     install();
 }
 
