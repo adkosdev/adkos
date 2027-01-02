@@ -6,7 +6,8 @@
 
 use adkos_protocols::internet::Address;
 use adkos_protocols::internet::{
-    self, ConnectRequest, ConnectResponse, ListenRequest, ListenResponse,
+    self, ConnectNameRequest, ConnectNameResponse, ConnectRequest, ConnectResponse, ListenRequest,
+    ListenResponse,
 };
 use adkos_protocols::tcp::{
     self as tcp, EndsRequest, EndsResponse, FinishRequest, FinishResponse, ReadRequest,
@@ -14,7 +15,7 @@ use adkos_protocols::tcp::{
 };
 pub use adkos_protocols::tcp::{Failure, MAX_DATA};
 use adkos_protocols::tcp_listener::{self, AcceptRequest, AcceptResponse};
-use adkos_wire::{Bytes, Wire};
+use adkos_wire::{Bytes, Text, Wire};
 
 use super::protocol::{self, patience};
 use super::ready::{self, GIVE, OPEN, Ready, TAKE};
@@ -105,6 +106,25 @@ impl Connection {
             .with_port(port);
         let request = internet::Request::Connect(ConnectRequest::default().with_to(to));
         let started: ConnectResponse = protocol::ask(
+            channel,
+            patience::NET,
+            |call, bytes, handles| request.encode(call, internet::SINCE, bytes, handles),
+            (&mut buffer, &mut slot),
+            internet::SINCE,
+            internet::Failure::from_value,
+        )?;
+        Ok(Self::on(started.connection.raw()))
+    }
+
+    /// As [`Self::start`], to `port` of `name`. [`Self::is_open`] tells too if it
+    /// has no address.
+    pub fn start_to(channel: u64, name: &str, port: u16) -> Result<Self, NotOpened> {
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let asked = ConnectNameRequest::default()
+            .with_name(Text(name))
+            .with_port(port);
+        let request = internet::Request::ConnectName(asked);
+        let started: ConnectNameResponse = protocol::ask(
             channel,
             patience::NET,
             |call, bytes, handles| request.encode(call, internet::SINCE, bytes, handles),

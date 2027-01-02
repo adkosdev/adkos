@@ -36,8 +36,8 @@ program can watch its own pressure with `adkos::pressure()`.
 | `file.copy()` | a copy of a file lent by its path (up to 1 MiB), in shared memory of the program's own that `read_bytes` reads, with the file's size |
 | `dates()` | the dates by the time of day, reckoned from one answer: `dates()?.now()` is the date in nanoseconds since 1970, in UTC. It is for people, as nobody vouches for it ([time](time.md)) |
 | `Network::ask()` | asks for the network lent with `with net`; refused otherwise |
-| `network.resolve(name)` | resolves a name through DNS |
-| `network.connect(address, port)` | opens a TCP stream, closed when dropped; if something was left to read, what was written may not arrive |
+| `network.resolve(name)` | the IPv4 address of a name, through DNS |
+| `network.connect(address, port)`, `network.connect_name(name, port)` | opens a TCP stream, closed when dropped; if something was left to read, what was written may not arrive |
 | `stream.write_all(bytes)`, `stream.read_to_end()` | sends and receives on that stream |
 | `Handle` | owns a raw handle and closes it when dropped |
 
@@ -46,11 +46,12 @@ file that is not there starts nothing. An item of a person's account, lent with
 `with ~/<name>`, is served by the shell as a file: it holds at most 256 bytes of
 UTF-8 text without NUL bytes, tells no date and takes no `copy`.
 
-Resolving, connecting, reading and writing block in the kernel until the
-network service answers, with no polling, and give up after 5 s with
-`TimedOut`; `write_all` waits until `net` tells that there is send room, while
-the send buffer is full. The shell lends each program 4 TCP connections and 4
-ports out of its own, so one program cannot starve the others.
+Resolving, connecting, reading and writing block in the kernel until the network
+service answers, with no polling, and give up after 5 s with `TimedOut`, or
+after 10 s for a name while there is no network; `write_all` waits until `net`
+tells that there is send room, while the send buffer is full. The shell lends
+each program 4 TCP connections and 4 ports out of its own, so one program cannot
+starve the others.
 
 ```rust
 #![no_std]
@@ -64,8 +65,7 @@ adkos::entry!(main);
 
 fn fetch(port: u16) -> Result<(), Error> {
     let network = Network::ask()?;
-    let address = network.resolve("adkos.test")?;
-    let stream = network.connect(address, port)?;
+    let stream = network.connect_name("adkos.test", port)?;
     stream.write_all(b"fetch\n")?;
     let reply = stream.read_to_end()?;
     say!("fetch got {}", core::str::from_utf8(&reply).unwrap_or("?"));

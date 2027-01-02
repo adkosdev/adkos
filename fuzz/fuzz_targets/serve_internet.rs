@@ -6,18 +6,22 @@
 //! back.
 #![no_main]
 
-use adkos_net::peer::{TcpPeer, leased};
+use adkos_net::peer::{GIVEN, SERVER, TcpPeer, leased, udp_frame};
 use adkos_net::{FRAME, Limit, Owner, Stack};
 use adkos_protocols::{internet, tcp, tcp_listener, udp};
 use adkos_serve::directory::Pairs;
 use adkos_serve::internet::{Kind as Socket, Link, Opener, Service, Sockets};
+use adkos_serve::resolver::{MAX_QUESTIONS, Questions, Resolver};
 use adkos_wire::arbitrary::{Arbitrary, Source};
-use adkos_wire::{Bytes, Header, Kind, MAX_MESSAGE};
+use adkos_wire::{Bytes, Header, Kind, MAX_MESSAGE, Text};
 use libfuzzer_sys::fuzz_target;
 
 const OWNERS: Owner = 4;
 /// The ports that listeners ask for and that connections come to.
 const PORTS: usize = 4;
+/// The port that the name server is asked from.
+const ASKS_FROM: u16 = 60_000;
+const NAMES: [&str; 5] = ["adkos.test", "adkos.dev", "a.local", "1.2", "router"];
 const GRANT: Limit = Limit::new(4, 4);
 
 #[derive(Default)]
@@ -25,6 +29,8 @@ struct Out {
     ends: u64,
     /// The last frame that went out.
     last: Vec<u8>,
+    /// The last question to the name server.
+    query: Vec<u8>,
 }
 
 impl Pairs for Out {
@@ -40,6 +46,9 @@ impl Pairs for Out {
 impl Link for Out {
     fn send(&mut self, frame: &[u8]) {
         assert!((1..=FRAME).contains(&frame.len()));
+        if frame.get(36..38) == Some(&[0, 53]) {
+            self.query = frame.to_vec();
+        }
         self.last = frame.to_vec();
     }
 }
@@ -92,6 +101,31 @@ fn answer(
     assert!(answer.is_ok(), "a request has no answer");
 }
 
+/// What the name server says to the last question, or anything.
+fn say_names(out: &Out, source: &mut Source<'_>) -> Vec<u8> {
+    let mut packet = out.query.get(42..).unwrap_or_default().to_vec();
+    if packet.len() < 12 || bool::arbitrary(source, 0) {
+        return source.bytes(512).to_vec();
+    }
+    packet[2] = 0x81;
+    packet[7] = 1;
+    packet.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+    packet.extend([10, 0, 2, u8::arbitrary(source, 0) % 4]);
+    packet
+}
+
+/// Starts a connection to a name.
+fn answer_connect_name(service: &mut Service<'_, Out>, opener: Opener, name: &str) {
+    let asked = internet::ConnectNameRequest::default()
+        .with_name(Text(name))
+        .with_port(80);
+    let request = internet::Request::ConnectName(asked);
+    let asked = (&header(internet::PROTOCOL, request.method()), &request);
+    let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; 1]);
+    let into = (internet::SINCE, &mut bytes[..], &mut handles[..]);
+    assert!(service.answer(opener, asked, into).is_ok());
+}
+
 /// Starts a connection `to` a place.
 fn answer_connect(service: &mut Service<'_, Out>, opener: Opener, to: internet::Place<'_>) {
     let asked = internet::ConnectRequest::default().with_to(to);
@@ -106,6 +140,9 @@ fuzz_target!(|data: &[u8]| {
     let mut source = Source::new(data);
     let mut stack = leased(GRANT);
     let mut sockets = Sockets::default();
+    let mut resolver = Resolver::new(&mut stack, ASKS_FROM).expect("a free port");
+    resolver.server = Some((SERVER, 53));
+    let mut questions = Questions::default();
     let mut out = Out::default();
     let mut peers: Vec<TcpPeer> = Vec::new();
     let mut issued = 100;
@@ -116,8 +153,20 @@ fuzz_target!(|data: &[u8]| {
         let nth = source.below(sockets.channels().count().max(1));
         let channel = sockets.channels().nth(nth);
         if step == 0 {
-            let frame = source.bytes(FRAME);
-            let _ = stack.receive(frame, &mut [0; FRAME]);
+            if bool::arbitrary(&mut source, 0) {
+                let frame = source.bytes(FRAME);
+                let _ = stack.receive(frame, &mut [0; FRAME]);
+                continue;
+            }
+            let packet = say_names(&out, &mut source);
+            let frame = udp_frame((SERVER, GIVEN), (53, ASKS_FROM), &packet);
+            stack.receive(&frame, &mut [0; FRAME]);
+            resolver.hear(&mut stack, |packet| {
+                questions.names.answered(packet, now);
+                sockets
+                    .names()
+                    .for_each(|names| names.answered(packet, now));
+            });
             continue;
         }
         if step == 1 {
@@ -134,7 +183,15 @@ fuzz_target!(|data: &[u8]| {
                 now,
             };
             let seed = u32::arbitrary(&mut source, 0);
-            service.look(|| (seed % 8 > 0).then_some(seed));
+            let some = || (seed % 8 > 0).then_some(seed);
+            service.look(&resolver, some);
+            let (mut told, way) = (0, (&stack, &mut out, now));
+            questions.answer(&resolver, way, some, |bytes| {
+                assert!(Header::decode(bytes).is_ok());
+                told += 1;
+                takes
+            });
+            assert!(told <= MAX_QUESTIONS);
             let asked = core::mem::take(&mut out.last);
             if takes {
                 peers.extend(TcpPeer::take(&mut stack, &asked));
@@ -181,6 +238,16 @@ fuzz_target!(|data: &[u8]| {
                     socket: issued,
                     seed: u32::arbitrary(&mut source, 0),
                 };
+                if step == 6 && bool::arbitrary(&mut source, 0) {
+                    let name = NAMES[source.below(NAMES.len())];
+                    if bool::arbitrary(&mut source, 0) {
+                        answer_connect_name(&mut service, opener, name);
+                    } else {
+                        let header = header(internet::PROTOCOL, internet::RESOLVE);
+                        let _ = questions.ask(header, internet::SINCE, name, now);
+                    }
+                    continue;
+                }
                 let request = if step == 6 && bool::arbitrary(&mut source, 0) {
                     let ip = [10, 0, 2, u8::arbitrary(&mut source, 0) % 4];
                     let address = internet::Address::default().with_ip(Bytes(&ip));

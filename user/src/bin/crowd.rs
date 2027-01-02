@@ -8,8 +8,7 @@
 //! get and reads no answer, and checks that `net` still answers its parent.
 //! Then it resolves names on one channel while all the others flood `net`
 //! with questions, and checks that none waits long. After that it asks its
-//! parent for as many channels to `net` as its argument says, each with its
-//! lane, holds them all, checks that each one it got answers, and says how
+//! parent for as many channels to `net` as its argument says, holds them all, checks that each one it got answers, and says how
 //! many it got and how many were refused. Last, it lets go of them and checks
 //! that it can get one again. The scenario sets `net`'s resolver first, so
 //! that `adkos.test` has an answer.

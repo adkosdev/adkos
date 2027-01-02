@@ -9,18 +9,15 @@ use adkos_protocols::{internet, program};
 use adkos_wire::{Text, Wire};
 
 use crate::files::File;
+use crate::names;
 use crate::protocol::{self, Fault, patience};
-use crate::tcp::{self, Connection};
+use crate::tcp::{self, Connection, NotOpened};
 use crate::time::{self, Dates};
-use crate::{
-    Error, MAX_MESSAGE, clock,
-    lane::{self, Lane},
-    log, release, socket,
-};
+use crate::{Error, MAX_MESSAGE, clock, log, release, socket};
 
 pub const CONSOLE: u64 = 0;
 pub const PARENT: u64 = 1;
-const PATIENCE_MS: u32 = 5000;
+const PATIENCE_MS: u64 = 5000;
 const LARGEST: usize = 1 << 20;
 
 #[macro_export]
@@ -101,10 +98,10 @@ fn given<T: for<'s> Wire<'s>>(
 pub type Address = [u8; 4];
 
 #[derive(Debug)]
-pub struct Network(Handle, Lane);
+pub struct Network(Handle);
 
 impl Network {
-    /// Asks the parent for a channel to the network service and opens a lane on it.
+    /// Asks the parent for a channel to the network service.
     pub fn ask() -> Result<Self, Error> {
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
         let request = socket::Request::Network(socket::NetworkRequest::default());
@@ -115,44 +112,35 @@ impl Network {
                     error => error,
                 }
             })?;
-        let handle = Handle(answer.channel.raw());
-        let lane = Lane::open(handle.raw())?;
-        Ok(Self(handle, lane))
+        Ok(Self(Handle(answer.channel.raw())))
     }
 
-    fn call<'b, T: Wire<'b>>(
-        &self,
-        request: &socket::Request<'_>,
-        reply: &'b mut [u8; lane::MESSAGE],
-    ) -> Result<T, Error> {
-        socket::call_lane((&self.1, self.0.raw()), request, reply).map_err(socket::error)
-    }
-
+    /// The address of `name`.
     pub fn resolve(&self, name: &str) -> Result<Address, Error> {
-        let request = socket::Request::Resolve(
-            socket::ResolveRequest::default()
-                .with_name(Text(name))
-                .with_patience(PATIENCE_MS),
-        );
-        let found: socket::ResolveResponse = self.call(&request, &mut [0; lane::MESSAGE])?;
-        Ok(found.address.to_le_bytes())
+        let found = names::resolve(self.0.raw(), name);
+        found.map(|(address, _)| address).map_err(not_opened)
     }
 
     /// Opens a connection to `port` of `address`, which the peer took when this
     /// returns.
     pub fn connect(&self, address: Address, port: u16) -> Result<Stream, Error> {
-        let started = Connection::start(self.0.raw(), address, port);
-        let connection = started.map_err(|fault| match fault {
-            Fault::Channel(error) => error,
-            Fault::Failed(internet::Failure::Full) => Error::NoMemory,
-            _ => Error::AccessDenied,
-        })?;
-        let until = clock().saturating_add(PATIENCE_MS.into());
-        while !connection.is_open().map_err(error)? {
-            connection.wait(until)?;
-        }
-        Ok(Stream(connection))
+        opened(Connection::start(self.0.raw(), address, port))
     }
+
+    /// As [`Self::connect`], to `port` of `name`.
+    pub fn connect_name(&self, name: &str, port: u16) -> Result<Stream, Error> {
+        opened(Connection::start_to(self.0.raw(), name, port))
+    }
+}
+
+/// What was `started`, once the peer took it.
+fn opened(started: Result<Connection, NotOpened>) -> Result<Stream, Error> {
+    let connection = started.map_err(not_opened)?;
+    let until = clock().saturating_add(PATIENCE_MS);
+    while !connection.is_open().map_err(error)? {
+        connection.wait(until)?;
+    }
+    Ok(Stream(connection))
 }
 
 /// An open connection, closed when dropped.
@@ -192,7 +180,20 @@ impl Stream {
     }
 
     fn wait(&self) -> Result<(), Error> {
-        self.0.wait(clock().saturating_add(PATIENCE_MS.into()))
+        self.0.wait(clock().saturating_add(PATIENCE_MS))
+    }
+}
+
+/// What a program is told when a call on its network fails.
+fn not_opened(fault: NotOpened) -> Error {
+    match fault {
+        Fault::Channel(error) => error,
+        Fault::Failed(internet::Failure::TimedOut | internet::Failure::NoNetwork) => {
+            Error::TimedOut
+        }
+        Fault::Failed(internet::Failure::NotFound) => Error::NotFound,
+        Fault::Failed(internet::Failure::Full) => Error::NoMemory,
+        _ => Error::AccessDenied,
     }
 }
 

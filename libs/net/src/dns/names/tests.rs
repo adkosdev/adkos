@@ -85,13 +85,13 @@ fn an_answer_is_remembered_between_five_seconds_and_an_hour() {
         names.answered(&reply(2, b"adkos.test", ttl), 0);
         assert_eq!(names.known(b"adkos.test", 0), Some(Resolution::Waiting));
         names.answered(&reply(1, b"adkos.test", ttl), 0);
-        let expected = if ttl.is_some() {
-            Resolution::Known(ADDRESS)
-        } else {
-            Resolution::Missing
+        let expected = |left| match ttl {
+            Some(_) => Some(Resolution::Known(ADDRESS, left)),
+            None => Some(Resolution::Missing),
         };
         let known = |now| names.known(b"adkos.test", now);
-        assert_eq!(known(until - 1), Some(expected), "{ttl:?}");
+        assert_eq!(known(0), expected(until), "{ttl:?}");
+        assert_eq!(known(until - 1), expected(1), "{ttl:?}");
         assert_eq!(known(until), None, "{ttl:?}");
     }
 }
@@ -111,5 +111,6 @@ fn a_query_is_sent_again_each_second_and_then_given_up() {
     now += ASK_AGAIN;
     assert_eq!(retried(&mut names, now), []);
     let known = names.known(b"adkos.test", now);
-    assert_eq!(known, Some(Resolution::Missing));
+    assert_eq!(known, Some(Resolution::Unanswered));
+    assert_eq!(names.known(b"adkos.test", now + 5000), None);
 }

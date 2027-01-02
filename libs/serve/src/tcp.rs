@@ -4,9 +4,12 @@
 //!
 //! Attack: `fuzz serve_internet`
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_net::dns::names::Names;
 use adkos_net::{Broken, FRAME, MSS, Owner, Stack, Status};
+use adkos_protocols::internet;
 use adkos_protocols::tcp::{
     self, EndsResponse, FinishResponse, MAX_DATA, ReadRequest, ReadResponse, WriteRequest,
     WriteResponse,
@@ -15,7 +18,8 @@ use adkos_protocols::tcp_listener::{self, AcceptResponse, Address, Place};
 use adkos_wire::{self as wire, Bytes, Handle, Header, status};
 
 use crate::directory::Pairs;
-use crate::internet::{Link, Service};
+use crate::internet::{Link, NO_NETWORK, Service};
+use crate::resolver::Resolver;
 use crate::udp::is_elsewhere;
 
 /// How long until a channel for a connection is tried again, in milliseconds.
@@ -55,8 +59,6 @@ impl Listener {
     }
 }
 
-/// How long a connection waits for the network to be up, in milliseconds.
-const NO_NETWORK: u64 = 10_000;
 /// How many times it asks where the machine is that it goes through, and how
 /// long it waits for each answer.
 const ASKS: u8 = 3;
@@ -65,6 +67,8 @@ const ASKING: u64 = 1000;
 /// What there is of a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
+    /// It looks for the address of the name it goes to.
+    Naming,
     /// It looks for the way there.
     Looking(Search),
     /// The stack has it.
@@ -75,10 +79,26 @@ enum Phase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Search {
-    to: (adkos_net::Address, u16),
+    to: End,
     /// Until when it waits for the network, or for an answer.
     until: u64,
     asks: u8,
+}
+
+impl Search {
+    const fn new(to: End, now: u64) -> Self {
+        let until = now.saturating_add(NO_NETWORK);
+        Self { to, until, asks: 0 }
+    }
+}
+
+/// The name that a connection goes to, and what is known of it.
+#[derive(Debug)]
+struct Naming {
+    name: String,
+    port: u16,
+    since: u64,
+    names: Names,
 }
 
 /// A connection that a client has.
@@ -87,6 +107,8 @@ pub struct Connection {
     /// The owner of the port that it came to, or its own if it goes out.
     pub(crate) owner: Owner,
     phase: Phase,
+    /// The name to look up, while it does.
+    naming: Option<Naming>,
     /// Whether the client waits for bytes to read or for an end, and for room to
     /// write.
     waits_to_read: bool,
@@ -100,6 +122,7 @@ impl Connection {
         Self {
             owner,
             phase,
+            naming: None,
             waits_to_read: true,
             waits_to_write: true,
             seen: 0,
@@ -107,10 +130,27 @@ impl Connection {
     }
 
     /// A connection of `owner` that goes out `to` a place.
-    pub(crate) const fn outgoing(owner: Owner, to: (adkos_net::Address, u16), now: u64) -> Self {
-        let until = now.saturating_add(NO_NETWORK);
-        let asks = 0;
-        Self::new(owner, Phase::Looking(Search { to, until, asks }))
+    pub(crate) const fn outgoing(owner: Owner, to: End, now: u64) -> Self {
+        Self::new(owner, Phase::Looking(Search::new(to, now)))
+    }
+
+    /// A connection of `owner` that goes out to a port of a name.
+    pub(crate) fn to_name(owner: Owner, (name, port): (&str, u16), now: u64) -> Self {
+        let naming = Naming {
+            name: name.into(),
+            port,
+            since: now,
+            names: Names::new(),
+        };
+        Self {
+            naming: Some(naming),
+            ..Self::new(owner, Phase::Naming)
+        }
+    }
+
+    /// What it asked for, while it looks for its address.
+    pub(crate) fn names(&mut self) -> Option<&mut Names> {
+        self.naming.as_mut().map(|naming| &mut naming.names)
     }
 
     /// A connection of `owner` to where this machine cannot go.
@@ -122,7 +162,7 @@ impl Connection {
     /// opened; else why it did not.
     fn opened(&self, stack: &Stack) -> Result<(u16, Status), tcp::Failure> {
         let id = match self.phase {
-            Phase::Looking(_) => return Err(tcp::Failure::Opening),
+            Phase::Naming | Phase::Looking(_) => return Err(tcp::Failure::Opening),
             Phase::Failed(failure) => return Err(failure),
             Phase::Has(id) => id,
         };
@@ -178,6 +218,16 @@ const fn failure(broken: Broken) -> tcp::Failure {
         Broken::Rejected => tcp::Failure::Rejected,
         Broken::Reset => tcp::Failure::Reset,
         Broken::Unanswered | Broken::TimedOut => tcp::Failure::TimedOut,
+    }
+}
+
+/// Why the name that a connection goes to has no address, in the words of `tcp`.
+const fn unnamed(failure: internet::Failure) -> tcp::Failure {
+    match failure {
+        internet::Failure::NotFound => tcp::Failure::NotFound,
+        internet::Failure::NoNetwork => tcp::Failure::NoNetwork,
+        internet::Failure::TimedOut => tcp::Failure::TimedOut,
+        _ => tcp::Failure::Refused,
     }
 }
 
@@ -297,9 +347,11 @@ impl<P: Pairs + Link> Service<'_, P> {
         }
     }
 
-    /// Goes on with the connections that look for their way. `seed` gives a
-    /// number that nobody can guess, other each time; without one they wait.
-    pub fn look(&mut self, mut seed: impl FnMut() -> Option<u32>) {
+    /// Goes on with the connections that look for their way, and asks `resolver`
+    /// where the names are that they go to. `seed` gives a number that nobody can
+    /// guess, other each time; without one they wait.
+    pub fn look(&mut self, resolver: &Resolver, mut seed: impl FnMut() -> Option<u32>) {
+        self.find_names(resolver, &mut seed);
         let channels: Vec<u64> = self.sockets.connections.keys().copied().collect();
         for channel in channels {
             let Some(connection) = self.sockets.connections.get(&channel) else {
@@ -310,6 +362,26 @@ impl<P: Pairs + Link> Service<'_, P> {
                 if let Some(connection) = self.sockets.connections.get_mut(&channel) {
                     connection.phase = phase;
                 }
+            }
+        }
+    }
+
+    /// Goes on with the connections that look for the address of a name.
+    fn find_names(&mut self, resolver: &Resolver, seed: &mut impl FnMut() -> Option<u32>) {
+        for connection in self.sockets.connections.values_mut() {
+            let Some(naming) = &mut connection.naming else {
+                continue;
+            };
+            let asked = (naming.name.as_str(), naming.since);
+            let way = (&*self.stack, &mut *self.pairs, self.now);
+            let port = naming.port;
+            let found = resolver.look_up(&mut naming.names, asked, way, &mut *seed);
+            if let Some(found) = found {
+                connection.naming = None;
+                connection.phase = match found {
+                    Ok((ip, _)) => Phase::Looking(Search::new((ip, port), self.now)),
+                    Err(failure) => Phase::Failed(unnamed(failure)),
+                };
             }
         }
     }

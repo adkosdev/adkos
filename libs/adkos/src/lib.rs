@@ -15,6 +15,7 @@ pub mod files;
 pub mod input;
 mod interrupts;
 pub mod lane;
+pub mod names;
 pub mod protocol;
 pub mod ready;
 mod region;

@@ -23,7 +23,7 @@ const NEIGHBOUR: Address = [10, 0, 2, 9];
 
 impl Served {
     /// A program that may have two connections, and no port.
-    fn outgoing() -> Self {
+    pub(crate) fn outgoing() -> Self {
         let mut served = Self::new();
         served.stack.grant(PROGRAM, Limit::new(2, 0));
         served
@@ -43,15 +43,15 @@ impl Served {
 
     /// Goes on with the connections after so many milliseconds, and returns the
     /// frames that go out.
-    fn after(&mut self, milliseconds: u64) -> Vec<Vec<u8>> {
+    pub(crate) fn after(&mut self, milliseconds: u64) -> Vec<Vec<u8>> {
         self.now = self.now.saturating_add(milliseconds);
         let (len, _) = self.stack.tick(self.now, &mut [0; FRAME]);
         assert!(len <= FRAME);
-        self.service().look(|| Some(7));
+        self.look(|| Some(7));
         core::mem::take(&mut self.out.frames)
     }
 
-    fn ends(&mut self, on: u64) -> Result<[(Vec<u8>, u16); 2], Failure> {
+    pub(crate) fn ends(&mut self, on: u64) -> Result<[(Vec<u8>, u16); 2], Failure> {
         let request = tcp::Request::Ends(EndsRequest::default());
         let ends = self.ask_tcp::<EndsResponse<'_>>(on, &request);
         ends.map(|ends| [ends.here, ends.peer].map(|at| (at.address.ip.0.to_vec(), at.port)))
@@ -251,7 +251,7 @@ fn without_a_network_it_waits_ten_seconds() {
 fn without_a_number_to_start_from_it_waits() {
     let mut served = Served::outgoing();
     let connection = served.connect(&SERVER, 80).unwrap();
-    served.service().look(|| None);
+    served.look(|| None);
     assert!(served.out.frames.is_empty());
     assert_eq!(served.ends(connection), Err(Failure::Opening));
     assert_eq!(served.after(0).len(), 1);

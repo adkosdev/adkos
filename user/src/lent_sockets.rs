@@ -8,8 +8,10 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use adkos_net::Stack;
+use adkos_net::dns::names::Names;
 use adkos_protocols::{internet, tcp, tcp_listener, udp};
 use adkos_serve::internet::{Kind as Socket, Link, Opener, Service, Sockets};
+use adkos_serve::resolver::{Questions, Resolver};
 use adkos_wire::{self as wire, Header, Kind, status};
 
 use crate::protocol::{self, Session};
@@ -25,6 +27,13 @@ pub struct Now<'n, L> {
     pub stack: &'n mut Stack,
     pub link: &'n mut L,
     pub clock: u64,
+}
+
+/// A client of `internet`: the level of its channel, and what it asked for.
+#[derive(Debug, Default)]
+pub struct Asker {
+    session: Session,
+    pub questions: Questions,
 }
 
 /// Every socket that is open.
@@ -93,8 +102,20 @@ impl LentSockets {
 
     /// Goes on with the connections that look for their way, with numbers from
     /// `seed`.
-    pub fn look<L: Link>(&mut self, now: Now<'_, L>, seed: impl FnMut() -> Option<u32>) {
-        with(&mut self.sockets, now, |service| service.look(seed));
+    pub fn look<L: Link>(
+        &mut self,
+        now: Now<'_, L>,
+        resolver: &Resolver,
+        seed: impl FnMut() -> Option<u32>,
+    ) {
+        with(&mut self.sockets, now, |service| {
+            service.look(resolver, seed);
+        });
+    }
+
+    /// What the connections to a name asked for, for the answers that come.
+    pub fn names(&mut self) -> impl Iterator<Item = &mut Names> {
+        self.sockets.names()
     }
 
     /// Sends the answers that did not fit before, if they fit now.
@@ -119,21 +140,31 @@ impl LentSockets {
     pub fn answer<L: Link>(
         &mut self,
         now: Now<'_, L>,
-        (channel, opener, session): (u64, Opener, &mut Session),
+        (channel, opener, client): (u64, Opener, &mut Asker),
         (header, body, moved): Message<'_>,
     ) -> Result<(), Error> {
         let speaks = internet::speaks::<{ internet::SINCE }>();
-        let level = accepted(channel, session, (header, body), speaks);
+        let level = accepted(channel, &mut client.session, (header, body), speaks);
         let sent = level.and_then(|level| {
             let Some(level) = level else {
                 return Ok(());
             };
             let request = internet::Request::decode(header, body, moved.as_slice(), level);
+            let request = match request {
+                Ok(internet::Request::Resolve(asked)) if header.transaction != 0 => {
+                    let questions = &mut client.questions;
+                    match questions.ask(*header, level, asked.name.0, now.clock) {
+                        Ok(()) => return Ok(()),
+                        Err(failure) => Err(failure.value()),
+                    }
+                }
+                request => request.map_err(status_of),
+            };
             let answer = written(header, |bytes, handles| match request {
                 Ok(request) => with(&mut self.sockets, now, |service| {
                     service.answer(opener, (header, &request), (level, bytes, handles))
                 }),
-                Err(error) => refuse(header, error, (level, bytes)),
+                Err(status) => wire::answer(header, Err::<&u32, _>(status), level, bytes, &mut []),
             })?;
             let unsent = answer.send(channel);
             unsent.map_or(Ok(()), |answer| {
@@ -297,9 +328,14 @@ fn refuse(
     error: wire::Error,
     (level, bytes): (u32, &mut [u8]),
 ) -> Result<(usize, usize), wire::Error> {
-    let status = match error {
+    let status = status_of(error);
+    wire::answer(header, Err::<&u32, _>(status), level, bytes, &mut [])
+}
+
+/// What one whose request does not decode is told.
+const fn status_of(error: wire::Error) -> u32 {
+    match error {
         wire::Error::Method => status::UNKNOWN_METHOD,
         _ => status::BAD_MESSAGE,
-    };
-    wire::answer(header, Err::<&u32, _>(status), level, bytes, &mut [])
+    }
 }

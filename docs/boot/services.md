@@ -219,7 +219,7 @@ checksum before it trusts a byte, and drops IPv4 fragments.
 program the shell hands a network channel, one request and one answer at a
 time, keeps the level each channel's first request fixes (`hello` or the
 first level), and answers bad requests and a late `hello` instead of stopping. A program
-opens a lane on that channel (`app::Network`) for the calls of this protocol; the
+may open a lane on that channel for the calls of this protocol; the
 lane carries every call but `open` and `network`, which lend channels, while
 the shell's own calls stay on the channel: `listen`, `accept`, `connect`,
 `read`, `write`, `writable` and `close` for TCP, `bind`, `receive_from` and
@@ -244,26 +244,38 @@ before keeps its channel, without a lane, until it closes it. A program that end
 its slot and its lane's mapping back.
 
 **Sockets with a channel of their own.** On the same channel `net` answers
-`bind`, `listen` and `connect` of `idl/internet.adl`, which give a channel for
-one UDP or TCP port or for a connection to another machine ([the
-network](../network.md)), and each connection that a TCP port takes is a channel
-too. A connection that goes out is there at once and tells when it opened or why
-it did not: it waits 10 seconds for the address of this machine, asks three
-times, a second apart, where the machine is that it goes through, and then asks
-the peer for about 9 seconds. Whoever holds one calls there, one request and one
-answer at a time, and an answer that finds no room in the channel waits there
-for it, as what it tells is done. The holder waits for the channel with whatever
-else it waits for: `net` sends `ready` once there is something to take after it
-answered that nothing waited, or a way to send after it answered that there was
-no room, which in a connection is once half of its send buffer is free. To a UDP
-socket, a machine of the local network that does not tell where it is within a
-second is `unreachable`. Each socket counts as a port of the client that opened
-it until its channel closes, also when that client ended before, and each
-connection that goes out counts as one of its connections until it finished
-closing. What a program that ended leaves closing counts no more, and at most 16
-such connections close at once. `listen` sets apart as many connections as it
-asks for, which go back once the port closed and the last of them finished
-closing.
+`bind`, `listen`, `connect`, `connect_name` and `resolve` of `idl/internet.adl`.
+All but the last give a channel for one UDP or TCP port or for a connection to
+another machine ([the network](../network.md)), and each connection that a TCP
+port takes is a channel too. A connection that goes out is there at once and
+tells when it opened or why it did not: it waits 10 seconds for the address of
+this machine, asks three times, a second apart, where the machine is that it
+goes through, and then asks the peer for about 9 seconds. Whoever holds one
+calls there, one request and one answer at a time, and an answer that finds no
+room in the channel waits there for it, as what it tells is done. The holder
+waits for the channel with whatever else it waits for: `net` sends `ready` once
+there is something to take after it answered that nothing waited, or a way to
+send after it answered that there was no room, which in a connection is once
+half of its send buffer is free. To a UDP socket, a machine of the local network
+that does not tell where it is within a second is `unreachable`. Each socket
+counts as a port of the client that opened it until its channel closes, also
+when that client ended before, and each connection that goes out counts as one
+of its connections until it finished closing. What a program that ended leaves
+closing counts no more, and at most 16 such connections close at once. `listen`
+sets apart as many connections as it asks for, which go back once the port
+closed and the last of them finished closing.
+
+**Which names are asked for.** `resolve` and `connect_name` ask the same server
+as `socket`, and keep what it says for who asked only. The question is sent
+three times, a second apart; 8 of one channel may wait at once, and then it is
+`full`. No server is asked for names that end in `localhost`, `local`, `onion`
+or `invalid`, which it has no business to know: they are `not_found`. A name of
+the internet never leads to an address that is not of the whole internet (a
+private one, one of this machine, or one of a single network), so that no page
+or server out there can point a program at the router or the printer: only names
+of one word, or that end in `test`, `internal`, `home.arpa`, `lan`, `home`,
+`corp` or `intranet` may. What is written as an address is no name, and is
+`refused`. This holds for `socket` too.
 
 The `echo` program, started only with the `echo` boot option in an image
 built for the boot scenarios (the image that ships does not carry it), is a

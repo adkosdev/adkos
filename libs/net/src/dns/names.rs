@@ -13,7 +13,7 @@ use crate::Address;
 pub const NAMES: usize = 8;
 /// How long a query waits for its answer before it is sent again.
 pub const ASK_AGAIN: u64 = 1000;
-/// How many times a query is sent before its name counts as missing.
+/// How many times a query is sent before its name counts as unanswered.
 pub const TRIES: u8 = 3;
 const REMEMBER_MISSING: u64 = 5000;
 const REMEMBER_FOUND: (u64, u64) = (5000, 3_600_000);
@@ -21,8 +21,12 @@ const REMEMBER_FOUND: (u64, u64) = (5000, 3_600_000);
 /// What is known of a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
-    Known(Address),
+    /// Its address, and for how many milliseconds it holds.
+    Known(Address, u64),
+    /// It has no address.
     Missing,
+    /// The server did not answer.
+    Unanswered,
     /// Asked, with no answer yet.
     Waiting,
 }
@@ -32,6 +36,7 @@ enum Lookup {
     Pending { id: u16, at: u64, tries: u8 },
     Found(Address, u64),
     Missing(u64),
+    Unanswered(u64),
 }
 
 #[derive(Debug)]
@@ -55,8 +60,11 @@ impl Names {
     pub fn known(&self, name: &[u8], now: u64) -> Option<Resolution> {
         let known = self.0.iter().find(|each| each.text == name)?;
         match known.lookup {
-            Lookup::Found(address, until) if now < until => Some(Resolution::Known(address)),
+            Lookup::Found(address, until) if now < until => {
+                Some(Resolution::Known(address, until.saturating_sub(now)))
+            }
             Lookup::Missing(until) if now < until => Some(Resolution::Missing),
+            Lookup::Unanswered(until) if now < until => Some(Resolution::Unanswered),
             Lookup::Pending { .. } => Some(Resolution::Waiting),
             _ => None,
         }
@@ -108,7 +116,7 @@ impl Names {
                 continue;
             }
             name.lookup = if tries >= TRIES {
-                Lookup::Missing(now.saturating_add(REMEMBER_MISSING))
+                Lookup::Unanswered(now.saturating_add(REMEMBER_MISSING))
             } else {
                 send(id, &name.text);
                 Lookup::Pending {

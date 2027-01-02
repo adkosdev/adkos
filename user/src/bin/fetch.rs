@@ -9,11 +9,13 @@ use adkos_user::{Error, say};
 
 adkos_user::entry!(main);
 
+const NAME: &str = "adkos.test";
+
 fn fetch(port: u16) -> Result<(), Error> {
     let network = Network::ask().inspect_err(|_| say!("fetch was given no network"))?;
-    let [a, b, c, d] = network.resolve("adkos.test")?;
-    say!("fetch resolved adkos.test to {a}.{b}.{c}.{d}");
-    let stream = network.connect([a, b, c, d], port)?;
+    let [a, b, c, d] = network.resolve(NAME)?;
+    say!("fetch resolved {NAME} to {a}.{b}.{c}.{d}");
+    let stream = network.connect_name(NAME, port)?;
     stream.write_all(b"fetch\n")?;
     let reply = stream.read_to_end()?;
     let text = core::str::from_utf8(&reply).map_err(|_| Error::BadAddress)?;

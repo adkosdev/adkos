@@ -19,9 +19,12 @@ use adkos_wire::{Bytes, Header, Kind, MAX_MESSAGE, Wire, reply, status};
 
 use crate::directory::Pairs;
 use crate::internet::{EPHEMERAL, Link, Opener, Service, Sockets};
+use crate::resolver::Resolver;
 use crate::udp::{ASKING, MAX_ASKED, MAX_BURST, peer};
 
 pub(crate) const PROGRAM: u16 = 1;
+/// The port that names are asked from.
+pub(crate) const ASKS_FROM: u16 = 50_000;
 const UNKNOWN: Address = [10, 0, 2, 9];
 const ANY: &[u8] = &[];
 
@@ -55,6 +58,7 @@ pub(crate) struct Served {
     pub stack: Stack,
     pub sockets: Sockets,
     pub out: Out,
+    pub resolver: Resolver,
     pub now: u64,
     pub seed: u32,
     opened: u16,
@@ -67,10 +71,13 @@ impl Served {
     pub(crate) fn new() -> Self {
         let mut stack = leased(Limit::new(0, 2));
         stack.receive(&udp_frame((SERVER, GIVEN), (1, 1), b""), &mut [0; FRAME]);
+        let mut resolver = Resolver::new(&mut stack, ASKS_FROM).unwrap();
+        resolver.server = Some((SERVER, 53));
         Self {
             stack,
             sockets: Sockets::default(),
             out: Out::default(),
+            resolver,
             now: 5000,
             seed: 0,
             opened: 100,
@@ -94,6 +101,17 @@ impl Served {
             pairs: &mut self.out,
             now: self.now,
         }
+    }
+
+    /// Goes on with the connections that look for their way.
+    pub(crate) fn look(&mut self, seed: impl FnMut() -> Option<u32>) {
+        let mut service = Service {
+            stack: &mut self.stack,
+            sockets: &mut self.sockets,
+            pairs: &mut self.out,
+            now: self.now,
+        };
+        service.look(&self.resolver, seed);
     }
 
     pub(crate) fn open<T: for<'a> Wire<'a>>(

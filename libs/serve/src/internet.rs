@@ -1,24 +1,31 @@
 //! The `internet` protocol, which opens sockets that are each a channel of its
-//! own, served by `net` over its TCP/IP stack. `connect`, `listen` and
-//! `bind` are served yet.
+//! own, served by `net` over its TCP/IP stack. `connect`,
+//! `connect_name`, `listen`, `bind` and `resolve` are served yet, the last one by
+//! [`Questions`](crate::resolver::Questions), as it waits for its answer.
 //!
 //! Attack: `fuzz serve_internet`
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
+use adkos_net::dns::names::Names;
 use adkos_net::{Address, Limit, Owner, Stack};
 use adkos_protocols::internet::{
-    BindResponse, ConnectResponse, Failure, ListenRequest, ListenResponse, Place, Request,
+    BindResponse, ConnectNameRequest, ConnectNameResponse, ConnectResponse, Failure, ListenRequest,
+    ListenResponse, Place, Request,
 };
 use adkos_wire::{self as wire, Handle, Header, status};
 
 use crate::directory::Pairs;
+use crate::resolver::given;
 use crate::tcp::{Connection, Listener};
 use crate::udp::Socket;
 
 /// The first of the ports that a program gets when it asks for any.
 pub const EPHEMERAL: u16 = 49152;
+
+/// How long what goes out waits for the network to be up, in milliseconds.
+pub(crate) const NO_NETWORK: u64 = 10_000;
 
 /// Where frames for the network go.
 pub trait Link {
@@ -88,6 +95,12 @@ impl Sockets {
                 .values()
                 .any(|connection| connection.owner == owner)
             || self.ending.contains(&owner)
+    }
+
+    /// What the connections to a name asked for, for the answers that come.
+    pub fn names(&mut self) -> impl Iterator<Item = &mut Names> {
+        let connections = self.connections.values_mut();
+        connections.filter_map(Connection::names)
     }
 
     /// Tells each client that waits to try again that it may, through `send`,
@@ -193,6 +206,13 @@ impl<P: Pairs + Link> Service<'_, P> {
                 let connection = connection.as_ref().map_err(|failure| failure.value());
                 wire::answer(header, connection, level, bytes, handles)
             }
+            Request::ConnectName(connect) => {
+                let connection = self.connect_name(opener, connect).map(|channel| {
+                    ConnectNameResponse::default().with_connection(Handle::new(channel))
+                });
+                let connection = connection.as_ref().map_err(|failure| failure.value());
+                wire::answer(header, connection, level, bytes, handles)
+            }
             Request::Bind(bind) => {
                 let bound = self.bind(opener, &bind.at).map(|(channel, port)| {
                     BindResponse::default()
@@ -229,6 +249,26 @@ impl<P: Pairs + Link> Service<'_, P> {
             }
             Ip::V4(_) | Ip::V6 => Connection::unreachable(opener.socket),
         };
+        self.start(opener, connection)
+    }
+
+    /// As [`Self::connect`], to a port of a name.
+    fn connect_name(
+        &mut self,
+        opener: Opener,
+        asked: &ConnectNameRequest<'_>,
+    ) -> Result<u64, Failure> {
+        let name = asked.name.0;
+        if asked.port == 0 || given(name) == Err(Failure::Refused) {
+            return Err(Failure::Refused);
+        }
+        let connection = Connection::to_name(opener.socket, (name, asked.port), self.now);
+        self.start(opener, connection)
+    }
+
+    /// Opens the channel of a `connection` that goes out, with a share of that of
+    /// its client.
+    fn start(&mut self, opener: Opener, connection: Connection) -> Result<u64, Failure> {
         let share = Limit::new(1, 0);
         let lent = self.stack.lend(opener.owner, opener.socket, share);
         let pair = (lent == share).then(|| self.pairs.pair());
