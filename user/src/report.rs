@@ -35,7 +35,7 @@ pub const MAGIC: [u8; 16] = *b"adkos-report-1\0\0";
 pub const MAX_TEXT: usize = 1 << 20;
 /// The most records read of a zone, fewer under Miri: a stick chooses what its
 /// sectors say, and could promise one more in each.
-pub const MAX_RECORDS: usize = if cfg!(miri) { 1 << 6 } else { 1 << 16 };
+pub const MAX_RECORDS: usize = if cfg!(miri) { 64 } else { 65_536 };
 
 /// How much of the newest record's text [`newest`] reads: what one transfer
 /// holds, more than a summary's sections up to that of the run of boots take.
