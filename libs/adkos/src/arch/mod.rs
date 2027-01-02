@@ -35,10 +35,13 @@ pub enum Fault {
     /// Loads every segment register, which the kernel clears between
     /// processes; faults only if one still holds what another process loaded.
     Segments,
-    /// Enters the kernel with `syscall`, which it does not open.
-    Syscall,
-    /// Enters the kernel with `sysenter`, which it does not open either.
+    /// Enters the kernel by the interrupt that system calls once used.
+    OldEntry,
+    /// Enters the kernel with `sysenter`, which it does not open.
     Sysenter,
+    /// Calls the kernel with single stepping on, which must stop this
+    /// process and not the kernel.
+    SteppedCall,
 }
 
 /// No cycle counter is read on this architecture yet, so test mode leaves

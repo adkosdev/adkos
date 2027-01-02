@@ -15,6 +15,7 @@
 extern crate alloc;
 
 pub mod block;
+pub mod block_queue;
 pub mod channels;
 pub mod directory;
 mod names;
@@ -26,6 +27,8 @@ pub mod time;
 /// The date of a change when nobody tells the time.
 pub const NO_DATE: u64 = 0;
 
+#[cfg(test)]
+mod block_queue_tests;
 #[cfg(test)]
 mod directory_tests;
 #[cfg(test)]

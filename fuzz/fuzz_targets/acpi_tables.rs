@@ -61,7 +61,8 @@ const ACPI_1: u8 = 1;
 const EXTRA_ENTRY: u8 = 2;
 const STRAY_BYTE: u8 = 4;
 const SIGNATURES: [&[u8; 4]; 11] = [
-    b"APIC", b"FACP", b"DMAR", b"IVRS", b"MCFG", b"TPM2", b"HPET", b"SPCR", b"SSDT", b"FPDT", b"FBPT",
+    b"APIC", b"FACP", b"DMAR", b"IVRS", b"MCFG", b"TPM2", b"HPET", b"SPCR", b"SSDT", b"FPDT",
+    b"FBPT",
 ];
 const PORTS: u32 = 0x1_0000;
 const UART_REGISTERS: u64 = 8;

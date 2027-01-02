@@ -9,7 +9,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
-use std::{env, fs, thread};
+use std::{env, fs, mem, thread};
 
 use adkos_bytes::be;
 
@@ -49,6 +49,33 @@ const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// How long the lines a stopped machine wrote last may take to arrive.
+const LAST_LINES: Duration = Duration::from_millis(100);
+/// What the kernel writes before how long the boot took to start the drivers
+/// and services, by the machine's own clock.
+const DRIVERS_STARTED: &str = "adkos: loader to drivers ms=";
+/// Those times, in milliseconds, of the boots since [`take_boot_times`].
+static BOOT_TIMES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// How long each boot since the last call took from its loader to its drivers,
+/// in milliseconds, where the console said so.
+pub fn take_boot_times() -> Vec<u64> {
+    mem::take(&mut *BOOT_TIMES.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Keeps the boot times that the console `lines` of a machine tell. The last
+/// line may be cut short, so it is not read.
+fn note_boot_times(lines: &[String]) {
+    let whole = lines.split_last().map_or(lines, |(_, whole)| whole);
+    let times = whole
+        .iter()
+        .filter_map(|line| line.split_once(DRIVERS_STARTED)?.1.parse::<u64>().ok());
+    BOOT_TIMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(times);
+}
 
 thread_local! {
     /// The least time an [`Session::expect`] on this thread had left, since
@@ -238,6 +265,9 @@ pub struct Machine {
     console: (u16, u8),
 }
 
+/// QEMU's option that ties the clock to the instructions run, which needs emulation.
+const COUNT: &str = "-icount";
+
 /// A machine's TPM.
 #[derive(Debug, Clone, Copy)]
 struct Tpm {
@@ -308,6 +338,21 @@ impl Machine {
             "max"
         };
         self.option("-cpu", model)
+    }
+
+    /// Runs one instruction each nanosecond of its clock, emulated wherever
+    /// it runs, so that a time it gives counts instructions and is the same
+    /// on every host.
+    pub fn counted(self) -> Self {
+        self.option(COUNT, "shift=0,sleep=off")
+    }
+
+    fn accelerator(&self) -> &'static str {
+        if self.options.contains(&COUNT) {
+            "tcg"
+        } else {
+            accelerator()
+        }
     }
 
     pub fn cpus(self, cpus: u32) -> Self {
@@ -643,7 +688,7 @@ impl Machine {
         if !self.options.contains(&"-cpu") {
             options.extend(["-cpu".to_owned(), "qemu64".to_owned()]);
         }
-        if accelerator() == "kvm" {
+        if self.accelerator() == "kvm" {
             let controls = host_has_branch_controls();
             for pair in options.as_chunks_mut::<2>().0 {
                 if pair[0] == "-cpu" {
@@ -747,7 +792,7 @@ impl Machine {
                 "-machine",
                 "q35",
                 "-accel",
-                accelerator(),
+                self.accelerator(),
                 "-smp",
                 &self.cpus.to_string(),
             ])
@@ -1421,6 +1466,7 @@ impl Session {
         self.drain()?;
         self.reject("panic")?;
         self.reject("exception")?;
+        note_boot_times(&self.transcript);
         self.transcript.clear();
         self.firmware = Some(FirmwareWork::new(self.firmware_progress()?));
         self.monitor("cont")
@@ -1924,6 +1970,10 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        while let Ok(line) = self.lines.recv_timeout(LAST_LINES) {
+            self.transcript.push(line);
+        }
+        note_boot_times(&self.transcript);
         if let Some(tpm) = &mut self.tpm {
             let _ = tpm.kill();
             let _ = tpm.wait();
@@ -2190,6 +2240,20 @@ mod tests {
         assert_eq!(take_least_left(), Some(Duration::ZERO));
         assert_eq!(take_least_left(), None);
         Ok(())
+    }
+
+    #[test]
+    fn keeps_the_boot_times_the_console_tells() {
+        let lines = [
+            "adkos: loader to hardware ms=120",
+            "adkos: loader to drivers ms=340",
+            "adkos: drivers started display=yes",
+            "adkos: loader to drivers ms=",
+            "adkos: loader to drivers ms=12",
+        ];
+        note_boot_times(&lines.map(str::to_owned));
+        assert_eq!(take_boot_times(), [340]);
+        assert!(take_boot_times().is_empty());
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //!   entry and exit, in [`super::user`] and [`super::interrupts`]; the branch
 //!   predictors and buffers, in [`mod@super::speculation`].
 //! - **Off, so neither saved nor cleared**: x87, MMX, SSE, AVX, protection
-//!   keys, the instructions that write the segment bases, `rdpmc`, `syscall`,
+//!   keys, the instructions that write the segment bases, `rdpmc`,
 //!   `sysenter` and breakpoints. Their other registers are out of reach.
 //! - **Left as it was**: the memory types (MTRR), which describe the machine;
 //!   the time stamp counter and AMD's frequency counters, which a program can
@@ -26,11 +26,13 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::{
     CR4_MCE, CR4_PAE, CR4_SMAP, CR4_SMEP, CR4_UMIP, EFER, NO_EXECUTE_ENABLE, PAGE_ATTRIBUTE_TABLE,
-    PAGE_ATTRIBUTES, WRITE_PROTECT, read_msr, speculation, write_msr,
+    PAGE_ATTRIBUTES, WRITE_PROTECT, read_msr, speculation, user, write_msr,
 };
 
 /// EFER.LME and EFER.LMA, which 64-bit code needs.
 const LONG_MODE_ACTIVE: u64 = 1 << 8 | 1 << 10;
+/// EFER.SCE: programs call the kernel with `syscall`.
+const SYSTEM_CALLS: u64 = 1;
 /// CR0.EM: x87, MMX and SSE instructions fault, since no register state
 /// of them is saved or cleared between processes.
 const EMULATE_FLOATING_POINT: u64 = 1 << 2;
@@ -41,6 +43,15 @@ const CR0_KERNEL: u64 = 1 << 31 | WRITE_PROTECT | 1 << 5 | 1 << 4 | EMULATE_FLOA
 const NO_BREAKPOINTS: u64 = 1 << 10;
 /// The code segment `sysenter` loads; 0 makes it fault.
 const SYSENTER_SEGMENT: u32 = 0x174;
+/// `IA32_STAR`, the segments that `syscall` and `sysretq` load.
+const CALL_SEGMENTS: u32 = 0xc000_0081;
+/// `IA32_LSTAR`, where `syscall` enters the kernel.
+const CALL_ENTRY: u32 = 0xc000_0082;
+/// `IA32_CSTAR`, where a `syscall` of 32-bit code would enter it on AMD CPUs;
+/// no segment holds such code.
+const CALL_ENTRY_32: u32 = 0xc000_0083;
+/// `IA32_FMASK`, the flags that `syscall` clears.
+const CALL_FLAGS: u32 = 0xc000_0084;
 const FS_BASE: u32 = 0xc000_0100;
 const GS_BASE: u32 = 0xc000_0101;
 /// What `rdtscp`, beside the counter, and `rdpid` give a program.
@@ -67,7 +78,8 @@ struct State {
 }
 
 /// CR4 comes before CR0: it drops what needs the write protection of CR0.
-static STATE: [State; 10] = [
+/// Where and how `syscall` enters comes before EFER, which opens it.
+static STATE: [State; 14] = [
     State {
         name: "cr4",
         register: Register::Cr4,
@@ -87,10 +99,37 @@ static STATE: [State; 10] = [
         other: 0b11 << 8,
     },
     State {
+        name: "call-segments",
+        register: Register::Msr(CALL_SEGMENTS),
+        value: || Some(user::CALL_SEGMENTS),
+        other: 1 << 40,
+    },
+    State {
+        name: "call-entry",
+        register: Register::Msr(CALL_ENTRY),
+        value: || Some(user::syscall_entry()),
+        other: 1,
+    },
+    State {
+        name: "call-entry-32",
+        register: Register::Msr(CALL_ENTRY_32),
+        value: || Some(user::syscall_entry()),
+        other: 1,
+    },
+    State {
+        name: "call-flags",
+        register: Register::Msr(CALL_FLAGS),
+        value: || Some(user::CLEARED_FLAGS),
+        other: 1,
+    },
+    State {
         name: "efer",
         register: Register::Msr(EFER),
-        value: || Some(LONG_MODE_ACTIVE | NO_EXECUTE_ENABLE | speculation::extended_features()),
-        other: 1,
+        value: || {
+            let kept = LONG_MODE_ACTIVE | NO_EXECUTE_ENABLE | SYSTEM_CALLS;
+            Some(kept | speculation::extended_features())
+        },
+        other: SYSTEM_CALLS,
     },
     State {
         name: "sysenter",

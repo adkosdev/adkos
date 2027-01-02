@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 
 use adkos_kernel::Use;
 
-use super::gdt::{USER_CODE, USER_DATA};
+use super::gdt::{KERNEL_CODE, USER_CODE, USER_DATA};
 use super::isolation;
 use super::layout::USER_END;
 use super::trampoline::set_entry_roots;
@@ -75,8 +75,25 @@ global_asm!(
     "pop rbx",
     "pop rbp",
     "ret",
-    ".global adkos_syscall_stub",
+    ".global adkos_syscall_stubs",
+    ".p2align 5",
+    "adkos_syscall_stubs:",
+    ".set adkos_block, 0",
+    ".rept {cpus}",
+    ".p2align 5",
+    "mov [rip + {blocks} + {user_stack} + adkos_block], rsp",
+    "lea rsp, [rip + {blocks} + {top} + adkos_block]",
+    "jmp adkos_syscall_stub",
+    ".set adkos_block, adkos_block + {block}",
+    ".endr",
+    ".org adkos_syscall_stubs + {cpus} * {stub}",
     "adkos_syscall_stub:",
+    "push {data}",
+    "push [rsp + 32]",
+    "mov qword ptr [rsp + 40], 0",
+    "push r11",
+    "push {code}",
+    "push rcx",
     super::trampoline::enter_from_user!("8"),
     super::speculation::entry_barrier!("8"),
     "push rcx", "push rdx", "push rsi", "push rdi",
@@ -91,7 +108,13 @@ global_asm!(
     "add rsp, 8",
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx",
-    super::trampoline::return_to_user!(),
+    super::trampoline::return_from_syscall!(),
+    cpus = const super::MAX_CPUS,
+    stub = const STUB_SIZE,
+    blocks = sym super::trampoline::BLOCKS,
+    top = const super::trampoline::TOP,
+    user_stack = const super::trampoline::USER_STACK,
+    block = const super::trampoline::BLOCK_SIZE,
     data = const USER_DATA,
     code = const USER_CODE,
     flags = const USER_FLAGS,
@@ -112,7 +135,28 @@ unsafe extern "sysv64" {
         argument: u64,
     );
     pub(super) fn adkos_leave_user(saved: u64) -> !;
-    pub static adkos_syscall_stub: u8;
+    static adkos_syscall_stubs: u8;
+}
+
+/// Every flag a program may set, and the interrupt flag, which `syscall`
+/// clears.
+pub(super) const CLEARED_FLAGS: u64 = 0x0025_7fd5;
+/// `sysretq` takes the stack segment 8 above this selector and the code
+/// segment 16 above it.
+const RETURN_SEGMENTS: u64 = USER_DATA - 8;
+const _: () = assert!(USER_CODE == RETURN_SEGMENTS + 16);
+/// The segments that `syscall` and `sysretq` load.
+pub(super) const CALL_SEGMENTS: u64 = RETURN_SEGMENTS << 48 | (KERNEL_CODE as u64) << 32;
+/// The room of one stub; the `.org` after them stops the build if one needs
+/// more.
+const STUB_SIZE: u64 = 32;
+
+/// Where `syscall`, the only way a program calls the kernel, enters it on
+/// this CPU. Each CPU has a stub, which finds the CPU's entry stack from its
+/// own address, so no `swapgs` is needed.
+pub(super) fn syscall_entry() -> u64 {
+    let stubs = (&raw const adkos_syscall_stubs).addr() as u64;
+    stubs.saturating_add((super::cpu() as u64).saturating_mul(STUB_SIZE))
 }
 
 /// The page tables of a process: `full` maps the whole kernel half too and
@@ -443,7 +487,9 @@ impl AddressSpace {
             }
             Some(())
         };
-        walk(&mut |_, _| {})?;
+        if address / PAGE != end.saturating_sub(1) / PAGE {
+            walk(&mut |_, _| {})?;
+        }
         walk(&mut visit)
     }
 
@@ -717,17 +763,23 @@ fn large_at(root: u64, address: u64) -> bool {
 }
 
 /// The last-level entry that maps `address`, with a large page narrowed to the 4 KiB page inside it.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a slot is a remainder of 512, the table's length"
+)]
 fn translate(root: u64, address: u64) -> Option<u64> {
     let directory = table_entry(root, address, 1, false, || None)?;
     // SAFETY: `table_entry` returns a valid entry of this space's page tables.
     let directory = unsafe { *directory };
-    if directory & (PRESENT | HUGE) == PRESENT | HUGE {
+    if directory & PRESENT == 0 {
+        return None;
+    }
+    if directory & HUGE != 0 {
         let frame = (directory & ADDRESS & !(LARGE - 1)) | ((address % LARGE) & !(PAGE - 1));
         return Some(frame | directory & (PRESENT | USER | WRITABLE | DEVICE_CACHING));
     }
-    let entry = leaf(root, address, false, || None)?;
-    // SAFETY: `leaf` returns a valid entry of this space's page tables.
-    Some(unsafe { *entry })
+    // SAFETY: a present entry that maps no large page points to a last-level table, mapped through the physical window.
+    Some(unsafe { (*table(directory & ADDRESS))[(address / PAGE % 512) as usize] })
 }
 
 #[expect(

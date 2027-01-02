@@ -2,7 +2,7 @@ extern crate std;
 
 use adkos_bytes::le;
 
-use super::{Dma, Error, Framebuffer, Global, Patience, RUN, Registers, Shared, Text};
+use super::{Dma, Error, Framebuffer, Global, Patience, RUN, Region, Registers, Shared, Text};
 use core::alloc::{GlobalAlloc, Layout};
 use core::fmt::Write;
 use core::ptr::NonNull;
@@ -10,9 +10,9 @@ use core::sync::atomic::AtomicU32;
 use std::vec::Vec;
 
 #[repr(C, align(4096))]
-struct Page([u8; 4096]);
+pub struct Page(pub [u8; 4096]);
 
-fn page() -> std::boxed::Box<Page> {
+pub fn page() -> std::boxed::Box<Page> {
     std::boxed::Box::new(Page([0; 4096]))
 }
 
@@ -20,8 +20,7 @@ fn page() -> std::boxed::Box<Page> {
 fn dma_stays_inside_its_pages() {
     let mut memory = page();
     let mut dma = Dma {
-        base: memory.0.as_mut_ptr(),
-        len: 4096,
+        memory: Region::over(&mut memory.0),
         address: 0,
     };
     assert!(dma.write(4092, &[1, 2, 3, 4]));
@@ -47,8 +46,7 @@ fn dma_stays_inside_its_pages() {
 fn dma_stores_a_16_bit_value_only_where_it_is_aligned() {
     let mut memory = page();
     let mut dma = Dma {
-        base: memory.0.as_mut_ptr(),
-        len: 4096,
+        memory: Region::over(&mut memory.0),
         address: 0,
     };
     assert!(dma.store_u16(4094, 0x0100));
@@ -64,8 +62,7 @@ fn dma_stores_a_16_bit_value_only_where_it_is_aligned() {
 fn dma_stores_a_32_bit_value_only_where_it_is_aligned() {
     let mut memory = page();
     let mut dma = Dma {
-        base: memory.0.as_mut_ptr(),
-        len: 4096,
+        memory: Region::over(&mut memory.0),
         address: 0,
     };
     assert!(dma.store_u32(4092, 0x0403_0201));
@@ -81,8 +78,7 @@ fn dma_stores_a_32_bit_value_only_where_it_is_aligned() {
 fn dma_changes_hands_only_inside_its_pages() {
     let mut memory = page();
     let mut dma = Dma {
-        base: memory.0.as_mut_ptr(),
-        len: 4096,
+        memory: Region::over(&mut memory.0),
         address: 0,
     };
     for inside in [0..0, 0..4096, 1..2, 4095..4096, 4096..4096] {
@@ -90,9 +86,10 @@ fn dma_changes_hands_only_inside_its_pages() {
         assert_eq!(dma.take_back(inside), Ok(()));
     }
     let part = dma.part(&(1..3)).unwrap();
+    let whole = dma.part(&(0..1)).unwrap();
     assert_eq!(
         (part.cast(), part.len()),
-        (dma.base.wrapping_add(1).cast_const(), 2)
+        (whole.cast::<u8>().wrapping_add(1), 2)
     );
     #[expect(clippy::reversed_empty_ranges, reason = "a caller may compute one")]
     for outside in [0..4097, 4097..4097, 4096..usize::MAX, 2..1] {
@@ -160,8 +157,7 @@ fn dma_moves_whole_runs_and_the_bytes_after_them() {
     for len in [7, 8, RUN - 1, RUN, 2 * RUN + 9] {
         let mut memory = page();
         let mut dma = Dma {
-            base: memory.0.as_mut_ptr(),
-            len: 4096,
+            memory: Region::over(&mut memory.0),
             address: 0,
         };
         let bytes: Vec<u8> = (1..=u8::MAX).cycle().take(len).collect();
@@ -178,10 +174,7 @@ fn dma_moves_whole_runs_and_the_bytes_after_them() {
 #[test]
 fn registers_refuse_misaligned_and_outside_offsets() {
     let mut memory = page();
-    let mut registers = Registers {
-        base: memory.0.as_mut_ptr().cast(),
-        len: 8,
-    };
+    let mut registers = Registers(Region::over(&mut memory.0[..8]));
     registers.write(4, 0x1234_5678);
     assert_eq!(registers.read(4), 0x1234_5678);
     assert_eq!(registers.read_byte(4), 0x78);
@@ -201,9 +194,10 @@ fn registers_refuse_misaligned_and_outside_offsets() {
 
 #[test]
 fn framebuffer_draws_inside_its_rows() {
-    let mut pixels = [7_u32; 4 * 3];
+    let mut memory = page();
+    memory.0.fill(7);
     let mut screen = Framebuffer {
-        base: pixels.as_mut_ptr(),
+        pixels: Region::over(&mut memory.0[..4 * 3 * 4]),
         width: 3,
         height: 3,
         stride: 4,
@@ -226,7 +220,8 @@ fn framebuffer_draws_inside_its_rows() {
     screen.set_row(usize::MAX, usize::MAX, &[50]);
     screen.set_row(0, 2, &[]);
     assert_eq!(screen.get(0, 2), Some(20));
-    assert!([3, 7, 11].iter().all(|&index| pixels[index] == 7));
+    let (pixels, _) = memory.0.as_chunks::<4>();
+    assert!([3, 7, 11, 12].iter().all(|&index| pixels[index] == [7; 4]));
 }
 
 #[test]
@@ -308,8 +303,7 @@ fn allocator_gives_each_thread_its_own_blocks() {
 fn dma_bus_addresses_stay_inside_the_memory() {
     let mut memory = page();
     let mut dma = Dma {
-        base: memory.0.as_mut_ptr(),
-        len: 4096,
+        memory: Region::over(&mut memory.0),
         address: 0x1000,
     };
     assert_eq!(dma.bus(0), Ok(0x1000));

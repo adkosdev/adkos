@@ -2,7 +2,7 @@
 //! One queue of requests to a disk, whatever its kind, which its driver
 //! serves to the file service and the installer. Each channel opened is a
 //! queue of its own, so each CPU can have one. `block` is the simpler protocol
-//! that the drivers serve today, with no queue.
+//! for a client that lends no memory or needs to know the bus.
 //!
 //! Requests in flight are done in any order and can mix, also two for the
 //! same sectors: a client waits for one before it asks what must come after.
@@ -400,7 +400,7 @@ impl<'a> wire::Wire<'a> for IdentityResponse<'a> {
 
 /// Lends memory for requests, which is named by the number returned.
 /// Refused for memory the client holds for a limited time. One held only
-/// to read serves only for writes. The loan ends when `take_back` is
+/// to read serves only for writes, if the driver takes it. The loan ends when `take_back` is
 /// answered or, once the queue is closed, when the disk can no longer reach
 /// the memory.
 ///

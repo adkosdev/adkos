@@ -37,7 +37,7 @@ const ENTRY_IBRS: u8 = 4;
 /// When the interrupt frame at `rsp` returns to user mode, writes the user
 /// value of `IA32_SPEC_CTRL` if IBRS is set on entry, and clears CPU buffers
 /// with VERW if the CPU needs it. Keeps every register, leaves none on the
-/// stack and changes only the flags, which `iretq` restores. The
+/// stack and changes only the flags, which the return restores. The
 /// `global_asm!` that uses it passes `entry`, `user_spec`, `clear` and
 /// `selector`.
 macro_rules! exit_barrier {

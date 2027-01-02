@@ -5,8 +5,10 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use adkos_console::MAX_AHEAD;
+use adkos_protocols::account;
 use adkos_protocols::directory::Failure;
 use adkos_shell::steps::{Asks, Person};
+use adkos_wire as wire;
 
 use super::*;
 use crate::Ended;
@@ -122,6 +124,21 @@ fn a_line_that_the_log_refuses_is_not_printed() {
     assert_eq!(writeln!(terminal, "one"), Err(fmt::Error));
     assert_eq!(terminal.log(format_args!("one")), Err(fmt::Error));
     assert_eq!(terminal.seen(), pair("", ""));
+}
+
+#[test]
+fn the_longest_words_of_a_recovery_key_go_from_the_keys_to_the_message() {
+    let words = ["abstract"; 24].join(" ");
+    let mut terminal = typing(format!("{words}\r").as_bytes());
+    let mut line = [0; MAX_LINE];
+    let typed = terminal.ask(&mut line, false).unwrap();
+    let recover = account::RecoverRequest::default().with_code(wire::Text(typed));
+    let level = account::SINCE;
+    let mut bytes = [0; adkos_abi::MAX_MESSAGE];
+    let (len, _) = wire::encode(&recover, level, &mut bytes, &mut []).unwrap();
+    let got: account::RecoverRequest<'_> = wire::decode(&bytes[..len], &[], level).unwrap();
+    assert_eq!(got.code.0, words);
+    assert!(!terminal.seen().0.contains("abstract"));
 }
 
 #[test]

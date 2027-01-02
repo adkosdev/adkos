@@ -170,12 +170,7 @@ impl<L: Locks> System<L> {
             return Err(Error::TimedOut);
         }
         self.start_waiting(call.id, objects);
-        if self
-            .processes
-            .get(call.id)
-            .is_some_and(|process| !process.revoked.is_empty())
-            && !self.wakes.contains(&call.id)
-        {
+        if self.revoking.contains(&call.id) && !self.wakes.contains(&call.id) {
             self.wakes.push(call.id);
         }
         Ok(None)
