@@ -52,7 +52,7 @@ spaces other than the plain one and invisible characters are written
 escaped (`\u{3000}`), and so is a plain space at the end of a value and, but in
 the last column, at its start or after another, so no value can fake a column
 or look like another value. A table saved with
-`>` is the same text. The console shows at most 320 bytes of one line and ends
+`>` is the same text. The console shows at most 512 bytes of one line and ends
 one that it cuts in `~`; `>` saves the line whole.
 The columns count characters, so a wide character, such as one of Chinese,
 takes two places on the screen and shifts the columns after it.
@@ -200,6 +200,9 @@ text=<text>` writes one in the "only while unlocked" class, or with `--keep`
 in the "after first unlock" one, and `rm ~/<name>` erases one. `rm`, and
 `set` over a file that exists, are destructive and take `--dry` and
 `--force`. The log and the history keep a `set` below `~` without its text.
+Any other line with twenty words in a row of the list that recovery keys are
+made of, or with six when it is no command, is not run, and neither the log nor
+the history keeps it.
 `ls ~`, `cp` and `mv` to or from `~`, and `|` and `>` after `get ~/<name>`
 are not built yet; a file whose name starts with `~` is written `./~name` (see
 [boot.md](../boot/encrypted-users.md#encrypted-users-and-the-tpm)). `run <program> [number] with

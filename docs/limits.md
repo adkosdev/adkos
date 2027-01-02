@@ -195,7 +195,7 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 4 MiB above what was measured; `opens_the_disk_with_the_least_memory` boots at it in the merge queue and 2 MiB below it anywhere else, so that programs that grow fail there first, and `lacks_memory_cleanly_below_the_least` boots below what was measured, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
+| Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 4 MiB above what was measured; `opens_the_disk_with_the_least_memory` boots at it in the merge queue and 2 MiB below it anywhere else, so that programs that grow fail there first, and `lacks_memory_cleanly_below_the_least` boots below what was measured, where a boot fails cleanly | `xtask/src/little_memory.rs::LEAST_MEMORY_MIB` | `xtask/src/little_memory.rs::each_build_falls_short_only_below_its_least_memory` |
 | Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
 | Pending keys dropped in one call before a question | `libs/adkos/src/input.rs::MAX_DROPPED` | Not tested yet |
 | Entries the shell reads for one line, of a directory or of all below it | `libs/shell/src/steps.rs::MAX_LISTED` | `libs/shell/src/steps/tests.rs::a_directory_with_too_many_entries_is_refused_whole`, `libs/shell/src/steps/tests.rs::a_walk_ends_at_the_most_entries_whatever_their_depth` |
@@ -227,6 +227,7 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Sectors in one block request | `libs/protocols/src/block.rs::MAX_SECTORS` | `libs/serve/tests/limits.rs::a_block_call_moves_up_to_max_bytes_and_refuses_more` |
 | Bytes of block data in one message | `libs/protocols/src/block.rs::MAX_DATA` | `libs/protocols/src/tests/services.rs::the_data_of_a_block_is_bounded` |
+| Bytes of one region lent to the queue of a disk | `libs/serve/src/block_queue.rs::MAX_REGION` | `libs/serve/src/block_queue_tests.rs::regions_are_few_and_a_number_serves_again_once_taken_back` |
 | Bytes of the model name of a disk | `libs/protocols/src/block_queue.rs::MAX_MODEL` | `libs/protocols/src/tests/classes.rs::the_model_of_a_disk_is_bounded` |
 | Bytes of the serial number of a disk | `libs/protocols/src/block_queue.rs::MAX_SERIAL` | `libs/protocols/src/tests/classes.rs::the_serial_number_of_a_disk_is_bounded` |
 | Outputs of a graphics card | `libs/protocols/src/display.rs::MAX_OUTPUTS` | `libs/protocols/src/tests/displays.rs::the_outputs_of_a_card_are_bounded` |
@@ -433,7 +434,7 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `libs/abi/src/lib.rs::MAX_ERROR_CODE`: the largest error code, which splits error results from handles and values.
 - `user/src/tpm_chip/lockout.rs::MAX_TRIES`: the wrong auth values a TPM is told to take; the TPM counts and refuses them, as `user/src/tpm_chip/tests.rs::the_tpm_takes_max_tries_wrong_secrets_and_no_more` shows of one.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
-- `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
+- `libs/hid/src/requests.rs::SET_HUB_DEPTH`: a USB request code.
 - `libs/hid/src/lib.rs::READ_CAPACITY`: a SCSI command.
 - `user/src/bin/block.rs::CAPACITY`: the offset of the disk's size in its virtio configuration.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.

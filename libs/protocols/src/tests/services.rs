@@ -86,7 +86,7 @@ fn a_recovery_code_is_bounded() {
     check(
         |body| decode_as::<account::CreateResponse<'_>>(body),
         account::MAX_CODE,
-        64,
+        256,
         bytes(0, 0),
     );
 }

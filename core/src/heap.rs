@@ -126,10 +126,13 @@ impl Heap {
         if !crate::kasan::heap_mapped(start, end) {
             return false;
         }
-        if !(start..end)
-            .step_by(PAGE)
-            .all(|page| Arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
-        {
+        if !(start..end).step_by(PAGE).all(|page| {
+            Arch::map_page(
+                page,
+                crate::allocate_kernel_table,
+                crate::allocate_kernel_frame,
+            )
+        }) {
             return false;
         }
         self.next = end;

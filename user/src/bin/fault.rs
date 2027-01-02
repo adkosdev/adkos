@@ -67,8 +67,9 @@ fn main(start: u64) -> u64 {
         7 => Fault::Vector,
         8 => Fault::FloatingPoint,
         11 => Fault::Segments,
-        12 => Fault::Syscall,
+        12 => Fault::OldEntry,
         13 => Fault::Sysenter,
+        14 => Fault::SteppedCall,
         SPIN => loop {
             core::hint::spin_loop();
         },

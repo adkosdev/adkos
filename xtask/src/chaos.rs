@@ -16,6 +16,9 @@
 //! - 1 to 2048 bits of the volume flipped after the files are written and
 //!   before the next boot: each file must then read back whole or be
 //!   refused, never with other content;
+//! - 1 to 2048 bits flipped in the newer of two base slots, and one time in
+//!   four in the older one too: the loader refuses what it finds damaged,
+//!   starts the other slot, and with none left stops with an error;
 //! - a disk that fails every read or every write of one sector, or its
 //!   flushes from a drawn one on, once or every time, while the files are
 //!   written and read: each write answers `ok` or an error, and none
@@ -43,21 +46,31 @@
 //!   shell had answered, that of 300 more on a disk that confirmed flushes it
 //!   did not do holds nothing false, and the system boots from one of them;
 //! - a power cut at a drawn moment of the first setup, of the boot after it,
-//!   of a seal to a new TPM or of a new disk password, with the TPM as it was then: the next boot
-//!   asks for the setup or the recovery code again or opens the disk;
+//!   of a seal to a new TPM, of a new disk password, of the first boot of a
+//!   newer release or of an account made, claimed and removed, with the TPM as
+//!   it was then: the next boot asks for the setup or the recovery code again
+//!   or opens the disk, with the TPM's release index raised and the account
+//!   whole or not there;
 //! - 64, 80, 112 or 160 MiB of memory, around the least that opens the
 //!   disk, which the line shows as its memory: the loader stops with
 //!   an error, or the kernel stops and names the service the memory left
 //!   cannot start, or the right password, typed up to four times, opens the
 //!   disk and the shell answers, or each time `users` says it had no
 //!   memory to check it, which counts as no attempt, and the shell asks
-//!   again; never a wrong password, never a wait, nothing faults.
+//!   again; never a wrong password, never a wait, nothing faults;
+//! - one page or page table, drawn from the first 6000 that programs take,
+//!   refused once: a service that could not start is started again, and the
+//!   disk opens or the boot ends as one low on memory does; then at most one
+//!   program fails, and what it took comes back.
 //!
 //! `--seed <n> --shrink` looks for a plainer machine that fails as the
 //! seed's does ([`shrink`]), booting each one `--boots` times, so that a
 //! failure that comes in some boots only is seen too.
 //!
-//! The run ends with one line a script can count, and a failed boot prints
+//! The run ends with one line a script can count: how many machines there
+//! were, how many failed, were skipped or drew a power cut, and of the boots
+//! whose console told it, the fastest, mean and slowest time from the loader
+//! to the start of the drivers. A failed boot prints
 //! the command that boots its machine again and keeps what it printed in
 //! `target/chaos/failed-seed-<seed>.txt`, which stays until it is removed.
 //!
@@ -69,7 +82,7 @@
 //! machine each kept file names, which stays the same when later changes
 //! make the seed draw another; a host test fails if a file names a machine
 //! `--kept` cannot read. A run of the kept seeds ends with
-//! `chaos kept scenarios=<n> failed=<n> skipped=<n>`.
+//! that line, with `chaos kept` in place of `chaos seed=<n>`.
 
 mod shrink;
 
@@ -82,9 +95,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Result;
 use crate::bad_network;
+use crate::broken_slots;
 use crate::build::{self, Profile};
 use crate::flush_cuts;
+use crate::little_memory;
 use crate::qemu::{self, Machine, Session};
+use crate::refused_frame;
 use crate::scenarios::{self, Broken, Failing};
 use crate::setup_cuts::{self, Stage};
 
@@ -151,6 +167,8 @@ const STAGES: &[(&str, Stage)] = &[
     ("boot", Stage::Boot),
     ("seal", Stage::Seal),
     ("renew", Stage::Renew),
+    ("raise", Stage::Raise),
+    ("accounts", Stage::Accounts),
 ];
 /// What a disk may fail to do, as a line names it.
 const FAILING: &[(&str, Failing)] = &[
@@ -188,6 +206,8 @@ enum Interruption {
     /// After the files are written, this many bits of the volume rot before
     /// the next boot, at places this number picks.
     RottenBits(usize, u64),
+    /// Bits of the base slots flip before the boot; this number picks which.
+    BrokenSlots(u64),
     /// The disk fails the reads or the writes that touch one sector, or a
     /// flush, once (`true`) or every time, while the files are written and
     /// read. This number picks the sector or the flush.
@@ -213,11 +233,15 @@ enum Interruption {
     /// The machine has this many MiB, less than the [`MEMORY_MIB`] the system is
     /// built for, in place of the memory drawn for it.
     LowMemory(u32),
+    /// The kernel refuses, once, the page or page table of this number that
+    /// programs take, from the first a service takes as it starts.
+    RefusedFrame(u64),
 }
 
 impl Interruption {
-    /// Every kind is as likely as none. The moment is
-    /// drawn first, so that the draws after it do not depend on the kind.
+    /// Every number drawn for the kind is as likely; some kinds share one. The
+    /// moment is drawn first, so that the draws after it do not depend on the
+    /// kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
         let file = usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES;
@@ -240,6 +264,7 @@ impl Interruption {
                 file,
                 slowest + moment % (fastest - slowest + 1),
             )),
+            5 if moment >> 32 & 1 == 1 => Some(Self::BrokenSlots(next(state))),
             5 => Some(Self::RottenBits(
                 1 << (moment % ROTTEN_BITS_POWERS),
                 next(state),
@@ -261,6 +286,7 @@ impl Interruption {
                 },
                 Duration::from_millis(moment % (latest_tpm_loss_ms + 1)),
             )),
+            9 if moment >> 32 & 1 == 1 => Some(Self::RefusedFrame(1 + moment % LAST_REFUSED_FRAME)),
             9 => Some(Self::LowMemory(pick(&LOW_MEMORY_MIB, state))),
             10 => Some(Self::FlushCuts(moment)),
             11 => Some(Self::SealCut(pick(STAGES, state).1, moment)),
@@ -277,6 +303,10 @@ impl Interruption {
         }
     }
 }
+
+/// The last page or page table that may be refused. The disk is open after
+/// 1900 to 3300, and each program run after it takes some 600.
+const LAST_REFUSED_FRAME: u64 = 6000;
 
 /// The machine one seed draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,6 +347,19 @@ impl Draw {
             Some(layout) => machine.option("-smp", layout),
             None => machine,
         }
+    }
+
+    /// Whether the power goes while this machine sets up, writes or recovers.
+    const fn draws_a_power_cut(&self) -> bool {
+        matches!(
+            self.interruption,
+            Some(
+                Interruption::PowerCut(..)
+                    | Interruption::CutWhileRecovering(..)
+                    | Interruption::FlushCuts(_)
+                    | Interruption::SealCut(..)
+            )
+        )
     }
 
     fn hardware(&self) -> String {
@@ -374,11 +417,15 @@ impl fmt::Display for Draw {
                 write!(formatter, " tpm-storage-lost-after={}ms", after.as_millis())
             }
             Some(Interruption::BadNetwork(draw)) => write!(formatter, " bad-network={draw:x}"),
+            Some(Interruption::BrokenSlots(draw)) => write!(formatter, " broken-slots={draw:x}"),
             Some(Interruption::FlushCuts(draw)) => write!(formatter, " flush-cuts={draw:x}"),
             Some(Interruption::SealCut(stage, draw)) => {
                 write!(formatter, " seal-cut={}@{draw:x}", name_of(STAGES, stage))
             }
             Some(Interruption::LowMemory(_)) => write!(formatter, " low-memory"),
+            Some(Interruption::RefusedFrame(number)) => {
+                write!(formatter, " refused-frame={number}")
+            }
             None => Ok(()),
         }
     }
@@ -431,6 +478,7 @@ impl Interruption {
                 let (file, after) = in_file(text, '+', "ms")?;
                 Self::DiskLost(file, Duration::from_millis(after))
             }
+            ("refused-frame", None) => Self::RefusedFrame(text.parse().ok()?),
             ("disk-full", None) => {
                 let file = text.strip_prefix("file-")?.parse().ok()?;
                 (file < LAST_FILE).then_some(Self::DiskFull(file))?
@@ -451,6 +499,7 @@ impl Interruption {
                 Self::TpmLost(Broken::Storage, Duration::from_millis(number(text, "ms")?))
             }
             ("bad-network", None) => Self::BadNetwork(u64::from_str_radix(text, 16).ok()?),
+            ("broken-slots", None) => Self::BrokenSlots(u64::from_str_radix(text, 16).ok()?),
             ("flush-cuts", None) => Self::FlushCuts(u64::from_str_radix(text, 16).ok()?),
             ("seal-cut", None) => {
                 let (name, draw) = text.split_once('@')?;
@@ -672,14 +721,30 @@ pub fn run(profile: Profile, options: &[String]) -> Result {
         .filter(|end| matches!(end, End::Skipped))
         .count();
     println!(
-        "chaos {from} scenarios={} failed={failed} skipped={skipped}",
-        machines.len()
+        "chaos {from} scenarios={} failed={failed} skipped={skipped} power-cuts={} {}",
+        machines.len(),
+        machines
+            .iter()
+            .filter(|(_, draw)| draw.draws_a_power_cut())
+            .count(),
+        spread(&qemu::take_boot_times())
     );
     if failed == 0 {
         Ok(())
     } else {
         Err(format!("{failed} boots failed").into())
     }
+}
+
+/// How many boots told how long they took to start the drivers, and the
+/// fastest, the mean and the slowest of those `times`, in milliseconds.
+fn spread(times: &[u64]) -> String {
+    let (Some(fastest), Some(slowest)) = (times.iter().min(), times.iter().max()) else {
+        return "booted=0".to_owned();
+    };
+    let boots = times.len();
+    let mean = times.iter().sum::<u64>() / boots as u64;
+    format!("booted={boots} fastest={fastest}ms mean={mean}ms slowest={slowest}ms")
 }
 
 /// The command that boots the machine of `seed` again.
@@ -768,11 +833,13 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
                 scenarios::survives_losing_the_tpm(machine, broken, after)
             }
             Some(Interruption::BadNetwork(draw)) => bad_network::survives(machine, draw),
+            Some(Interruption::BrokenSlots(draw)) => broken_slots::survives(machine, draw),
             Some(Interruption::FlushCuts(draw)) => flush_cuts::survives_drawn_cuts(&machine, draw),
             Some(Interruption::SealCut(stage, draw)) => {
                 setup_cuts::survives_a_drawn_cut(machine, stage, draw)
             }
-            Some(Interruption::LowMemory(_)) => scenarios::opens_or_lacks_memory(machine),
+            Some(Interruption::LowMemory(_)) => little_memory::opens_or_lacks_memory(machine),
+            Some(Interruption::RefusedFrame(number)) => refused_frame::survives(machine, number),
             Some(Interruption::DiskError(failing, once, pick)) => {
                 scenarios::survives_a_disk_error(machine, failing, once, pick)
             }
@@ -858,6 +925,15 @@ mod tests {
     }
 
     #[test]
+    fn says_the_spread_of_the_boot_times() {
+        assert_eq!(spread(&[]), "booted=0");
+        assert_eq!(
+            spread(&[900, 300, 600, 601]),
+            "booted=4 fastest=300ms mean=600ms slowest=900ms"
+        );
+    }
+
+    #[test]
     fn a_seed_keeps_drawing_the_machine_it_drew() {
         for (seed, machine) in [
             (
@@ -882,7 +958,7 @@ mod tests {
             ),
             (
                 9,
-                "cpus=2 online=1 memory=512 cpu=max seal-cut=boot@c8e98cd697316060",
+                "cpus=2 online=1 memory=512 cpu=max seal-cut=accounts@c8e98cd697316060",
             ),
             (
                 11,
@@ -897,18 +973,19 @@ mod tests {
                 "cpus=4 online=2 memory=1024 cpu=qemu64 flush-cuts=3746860b62f45d47",
             ),
             (18, "cpus=2 online=1 memory=224 cpu=qemu64"),
-            (19, "cpus=3 online=3 memory=112 cpu=max low-memory"),
+            (19, "cpus=3 online=3 memory=256 cpu=max refused-frame=3746"),
             (
                 21,
-                "cpus=2 online=2 memory=256 cpu=max seal-cut=seal@a6ad050a0bbb75c1",
+                "cpus=2 online=2 memory=256 cpu=max seal-cut=raise@a6ad050a0bbb75c1",
             ),
+            (25, "cpus=3 online=3 memory=80 cpu=max low-memory"),
             (
                 24,
-                "cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=renew@90de9a11db7fe1f7",
+                "cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=boot@90de9a11db7fe1f7",
             ),
             (
                 30,
-                "cpus=1 online=1 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand rotten-bits=2048@7ad41208056d6fd8",
+                "cpus=1 online=1 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand broken-slots=7ad41208056d6fd8",
             ),
             (
                 32,
@@ -924,6 +1001,14 @@ mod tests {
                 "cpus=3 online=3 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand freeze=file-0+12s",
             ),
             (
+                52,
+                "cpus=2 online=2 memory=256 cpu=max seal-cut=renew@3372e10c0f6ef2d3",
+            ),
+            (
+                98,
+                "cpus=1 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand rotten-bits=1024@94954a56b2611752",
+            ),
+            (
                 103,
                 "cpus=2 online=2 memory=224 cpu=qemu64,+smep,+smap,+umip,+rdrand disk-error=flush-once@32a7ccedb7ba1795",
             ),
@@ -934,6 +1019,10 @@ mod tests {
             (
                 205,
                 "cpus=2 online=1 memory=256 cpu=max disk-error=flush-always@cf3a92b068e52f5d",
+            ),
+            (
+                257,
+                "cpus=2 online=2 memory=256 cpu=qemu64 seal-cut=seal@4d0d6590e615d8ec",
             ),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
@@ -1062,7 +1151,12 @@ mod tests {
             }),
             count(|draw| matches!(draw.interruption, Some(Interruption::Freeze(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::SlowDisk(..)))),
-            count(|draw| matches!(draw.interruption, Some(Interruption::RottenBits(..)))),
+            count(|draw| {
+                matches!(
+                    draw.interruption,
+                    Some(Interruption::RottenBits(..) | Interruption::BrokenSlots(_))
+                )
+            }),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskError(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskLost(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskFull(_)))),
@@ -1073,7 +1167,12 @@ mod tests {
                 )
             }),
             count(|draw| matches!(draw.interruption, Some(Interruption::TpmLost(..)))),
-            count(|draw| matches!(draw.interruption, Some(Interruption::LowMemory(_)))),
+            count(|draw| {
+                matches!(
+                    draw.interruption,
+                    Some(Interruption::LowMemory(_) | Interruption::RefusedFrame(_))
+                )
+            }),
             count(|draw| matches!(draw.interruption, Some(Interruption::FlushCuts(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::SealCut(..)))),
         ];
@@ -1081,8 +1180,14 @@ mod tests {
             kinds.iter().all(|kind| (50..130).contains(kind)),
             "{kinds:?}"
         );
+        let refused =
+            count(|draw| matches!(draw.interruption, Some(Interruption::RefusedFrame(_))));
+        let low = count(|draw| matches!(draw.interruption, Some(Interruption::LowMemory(_))));
+        assert!(refused.min(low) >= 20, "{refused} and {low}");
         assert!(count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))) > 0);
         assert!(count(|draw| matches!(draw.interruption, Some(Interruption::BadNetwork(_)))) > 0);
+        assert!(count(|draw| matches!(draw.interruption, Some(Interruption::RottenBits(..)))) > 0);
+        assert!(count(|draw| matches!(draw.interruption, Some(Interruption::BrokenSlots(_)))) > 0);
         let (slowest, fastest) = SLOW_DISK_IOPS;
         assert!(draws.iter().all(|draw| match draw.interruption {
             Some(Interruption::Freeze(_, pause)) => {
@@ -1097,6 +1202,9 @@ mod tests {
             }
             Some(Interruption::TpmLost(_, after)) => after <= scenarios::LATEST_TPM_LOSS,
             Some(Interruption::LowMemory(mib)) => LOW_MEMORY_MIB.contains(&mib),
+            Some(Interruption::RefusedFrame(number)) => {
+                (1..=LAST_REFUSED_FRAME).contains(&number)
+            }
             _ => true,
         }));
     }

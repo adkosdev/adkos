@@ -19,7 +19,13 @@ use adkos_hid::{
     BLOCK, HUB, Keyboard, Outcome, READ_CAPACITY, REPORT, REQUEST_SENSE, SENSE,
     STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage, Typed, capacity, command_block,
     command_status, control_packet, find_keyboard, find_storage, hub_ports, interface_class,
-    pressed, read_command, refuses, speed_name, write_command,
+    pressed, read_command, refuses,
+    requests::{
+        CLEAR_PORT_FEATURE, CONFIGURATION, DEVICE, GET_DESCRIPTOR, HUB_DESCRIPTOR, PORT_POWER,
+        PORT_STATUS, RESET_PORT, SET_CONFIGURATION, SET_HUB_DEPTH, SET_IDLE, SET_PORT_FEATURE,
+        SET_PROTOCOL, SUPERSPEED_HUB_DESCRIPTOR, USB2_PORT_CHANGES, USB3_PORT_CHANGES, WARM_RESET,
+    },
+    speed_name, write_command,
     xhci::{
         CYCLE, FULL_SPEED, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted, TRB, TRBS, Trb,
         Wanted, capabilities,
@@ -55,6 +61,10 @@ const PAGE_SIZES: usize = 0x08;
 const COMMAND_RING: usize = 0x18;
 const CONTEXTS: usize = 0x30;
 const CONFIGURE: usize = 0x38;
+/// In the command ring register: abort the command that runs and stop, and
+/// whether the ring still runs.
+const ABORT: u64 = 1 << 2;
+const RING_RUNNING: u32 = 1 << 3;
 const PORTS: usize = 0x400;
 const INTERRUPTER: usize = 0x20;
 const RUN: u32 = 1;
@@ -120,6 +130,7 @@ const DISABLE_SLOT: u32 = 10;
 const ADDRESS_DEVICE: u32 = 11;
 const CONFIGURE_ENDPOINT: u32 = 12;
 const EVALUATE_CONTEXT: u32 = 13;
+const NO_OP: u32 = 23;
 const TOGGLE: u32 = 1 << 1;
 const SHORT_OK: u32 = 1 << 2;
 const COMPLETE: u32 = 1 << 5;
@@ -132,38 +143,12 @@ const BULK_IN: u32 = 6;
 const INTERRUPT_IN: u32 = 7;
 const ERRORS: u32 = 3 << 1;
 const HUB_SLOT: u32 = 1 << 26;
-const GET_DESCRIPTOR: u64 = 0x0680;
-const DEVICE: u64 = 0x0100;
-const CONFIGURATION: u64 = 0x0200;
-const HUB_DESCRIPTOR: u64 = 0x06a0 | 0x2900 << 16;
-const SUPERSPEED_HUB_DESCRIPTOR: u64 = 0x06a0 | 0x2a00 << 16;
-const SET_HUB_DEPTH: u64 = 0x0c20;
-const SET_CONFIGURATION: u64 = 0x0900;
-const SET_PROTOCOL: u64 = 0x0b21;
-const SET_IDLE: u64 = 0x0a21;
-const PORT_STATUS: u64 = 0x00a3;
-const SET_PORT_FEATURE: u64 = 0x0323;
-const CLEAR_PORT_FEATURE: u64 = 0x0123;
-const PORT_POWER: u64 = 8;
-const RESET_PORT: u64 = 4;
-const CONNECTION_CHANGE: u64 = 16;
-const RESET_CHANGE: u64 = 20;
-const LINK_STATE_CHANGE: u64 = 25;
-const WARM_RESET: u64 = 28;
-const WARM_RESET_CHANGE: u64 = 29;
-/// The changes a hub port reports after a reset, which are cleared.
-const USB2_PORT_CHANGES: [u64; 2] = [RESET_CHANGE, CONNECTION_CHANGE];
-/// The same for a USB 3 hub's port, after a warm reset.
-const USB3_PORT_CHANGES: [u64; 4] = [
-    RESET_CHANGE,
-    CONNECTION_CHANGE,
-    WARM_RESET_CHANGE,
-    LINK_STATE_CHANGE,
-];
 const HUB_CONNECTED: u16 = 1;
 const HUB_ENABLED: u16 = 1 << 1;
 const HUB_RESETTING: u16 = 1 << 4;
-const DESCRIPTORS: u16 = 256;
+/// The bytes of a configuration asked for at once, as many as Windows asks
+/// for: some devices fail other lengths.
+const DESCRIPTORS: u16 = 255;
 /// The conditions a stick may report once each before its first command
 /// runs: the unit attentions of a reset and of a new medium, and one more.
 const ATTENTIONS: usize = 3;
@@ -208,8 +193,8 @@ struct Controller {
     address_bits: u64,
     ports: usize,
     commands: Ring,
-    /// The command that ran out of time, until its completion comes.
-    late: Option<Wanted>,
+    /// A command ran out of time: it is aborted before the next one.
+    command_stuck: bool,
     events: Ring,
     line: Option<u64>,
     devices: Vec<Device>,
@@ -379,7 +364,7 @@ impl Controller {
             memory,
             scratch: Vec::new(),
             commands: Ring::new(COMMANDS_AT),
-            late: None,
+            command_stuck: false,
             events: Ring::new(EVENTS_AT),
             line: interrupts.then_some(INTERRUPT),
             devices: Vec::new(),
@@ -467,11 +452,7 @@ impl Controller {
         }
         self.operational(CONFIGURE, slots);
         self.wide(self.operational_at(CONTEXTS), self.address_of(SLOTS_AT));
-        link(&mut self.memory, COMMANDS_AT)?;
-        self.wide(
-            self.operational_at(COMMAND_RING),
-            self.address_of(COMMANDS_AT) | u64::from(CYCLE),
-        );
+        self.start_commands()?;
         let mut segment = [0; 16];
         segment[..8].copy_from_slice(&self.address_of(EVENTS_AT).to_le_bytes());
         segment[8..12].copy_from_slice(&(TRBS as u32).to_le_bytes());
@@ -539,9 +520,6 @@ impl Controller {
         let mut patience = Patience::new(LIMIT);
         loop {
             let next = self.event()?;
-            if next.is_some_and(|event| self.late.is_some_and(|late| late.matches(event))) {
-                self.late = None;
-            }
             match next.map(|event| wanted.sort(event)) {
                 Some(Sorted::Done(event)) => return Ok(event),
                 Some(Sorted::Failed(code)) => {
@@ -569,25 +547,54 @@ impl Controller {
         push(&mut self.memory, &mut self.commands, command)?;
         self.doorbell(0, 0);
         let answer = self.expect(wanted);
-        if answer == Err(Error::TimedOut) {
-            self.late = Some(wanted);
-        }
+        self.command_stuck = answer == Err(Error::TimedOut);
         answer.map(Trb::slot)
     }
 
-    /// Waits for the completion of the command that ran out of time, if any:
-    /// until it comes the controller may still read the input context.
+    /// Aborts the command that ran out of time, if any: until it stops the
+    /// controller may still read the input context. A controller that does
+    /// not stop it is asked again before the next command.
     fn settle(&mut self) -> Result<(), Error> {
-        let Some(late) = self.late else {
-            return Ok(());
-        };
-        let code = self.failed_code;
-        let answer = self.expect(late);
-        self.failed_code = code;
-        match answer {
-            Err(Error::TimedOut) => Err(Error::TimedOut),
-            _ => Ok(()),
+        if self.command_stuck {
+            self.abort()?;
         }
+        Ok(())
+    }
+
+    /// Stops the command ring with the command it runs (xHCI specification,
+    /// 4.6.1.2), starts it anew, and says whether the controller told of the
+    /// stop. The ring starts again at addresses used before, so the answers
+    /// to older commands are read first, for a second when it does not tell.
+    fn abort(&mut self) -> Result<bool, Error> {
+        let ring = self.operational_at(COMMAND_RING);
+        self.wide(ring, self.address_of(COMMANDS_AT) | ABORT);
+        wait(None, LIMIT, || {
+            self.registers.read(ring) & RING_RUNNING == 0
+        })?;
+        let told = self.expect(Wanted::RingStopped).is_ok();
+        put(&mut self.memory, COMMANDS_AT, &[0; PAGE])?;
+        self.start_commands()?;
+        self.command_stuck = false;
+        Ok(told)
+    }
+
+    /// Has the controller take commands from the start of the command ring,
+    /// which is clear.
+    fn start_commands(&mut self) -> Result<(), Error> {
+        self.commands = Ring::new(COMMANDS_AT);
+        link(&mut self.memory, COMMANDS_AT)?;
+        let first = self.address_of(COMMANDS_AT) | u64::from(CYCLE);
+        self.wide(self.operational_at(COMMAND_RING), first);
+        Ok(())
+    }
+
+    /// Test mode's proof that the controller stops a command and runs the
+    /// next: it is not told of the first, which so never ends.
+    fn prove_abort(&mut self) -> Result<bool, Error> {
+        let command = Trb::command(0, NO_OP, 0);
+        push(&mut self.memory, &mut self.commands, command)?;
+        let told = self.abort()?;
+        self.command(command).map(|_| told)
     }
 
     /// Clears the input context for the next command, once the controller
@@ -838,12 +845,12 @@ impl Controller {
         .map(drop)
     }
 
-    fn descriptors(
-        &mut self,
-        device: usize,
-    ) -> Result<([u8; 18], [u8; DESCRIPTORS as usize]), Error> {
+    fn identity(&mut self, device: usize) -> Result<[u8; 18], Error> {
         self.request(device, GET_DESCRIPTOR | DEVICE << 16, 18)?;
-        let identity = self.reply::<18>(device)?;
+        self.reply(device)
+    }
+
+    fn configuration(&mut self, device: usize) -> Result<[u8; DESCRIPTORS as usize], Error> {
         self.request(device, GET_DESCRIPTOR | CONFIGURATION << 16, DESCRIPTORS)?;
         let mut configuration = self.reply::<{ DESCRIPTORS as usize }>(device)?;
         let total = usize::from(le::u16([configuration[2], configuration[3]]));
@@ -851,7 +858,7 @@ impl Controller {
         if let Some(unused) = configuration.get_mut(end..) {
             unused.fill(0);
         }
-        Ok((identity, configuration))
+        Ok(configuration)
     }
 
     fn endpoints(
@@ -904,8 +911,8 @@ impl Controller {
 
     /// Resets the port at `socket` and reads what its device is. A device
     /// that fails is given up, so that it can be tried again from the start,
-    /// unless the controller still owes an answer to a command or
-    /// [`RETRIES_MS`] are over.
+    /// unless a command that ran out of time does not stop or [`RETRIES_MS`]
+    /// are over.
     fn try_identify(
         &mut self,
         socket: Socket,
@@ -921,7 +928,7 @@ impl Controller {
                     code: self.failed_code,
                 };
                 let over = error == Error::NoMemory || clock() >= self.retries_end;
-                if over || self.give_up(index).is_err() || self.late.is_some() {
+                if over || self.settle().is_err() || self.give_up(index).is_err() {
                     return Failed::Final(skipped);
                 }
                 say_failed(socket, "attempt failed", &skipped);
@@ -954,7 +961,8 @@ impl Controller {
         if place.speed == FULL_SPEED {
             self.learn_packet_size(device).at("packet size")?;
         }
-        let (identity, configuration) = self.descriptors(device).at("descriptors")?;
+        let identity = self.identity(device).at("identity")?;
+        let configuration = self.configuration(device).at("configuration")?;
         Ok(Some(Identified {
             device,
             place,
@@ -1533,12 +1541,9 @@ impl Disk for StickDisk<'_> {
     }
 
     /// Many sticks refuse to write out their cache, some because they have
-    /// none, so writing goes on: the line of the stick in the log says it.
+    /// none: the line of the stick in the log says it.
     fn flush(&mut self) -> Result<(), Error> {
-        match self.controller.empty_cache(self.stick) {
-            Err(Error::AccessDenied) => Ok(()),
-            done => done,
-        }
+        self.controller.empty_cache(self.stick)
     }
 }
 
@@ -1720,6 +1725,13 @@ fn main(argument: u64) -> u64 {
     let zone = (argument & driver::TEST_MODE != 0)
         .then(|| controller.zone(found.stick, INTERRUPT.saturating_add(interrupts)))
         .flatten();
+    if argument & driver::TEST_MODE != 0 && !controller.devices.is_empty() {
+        let aborted = controller.prove_abort() == Ok(true);
+        say(format_args!(
+            "xhci aborted-command={}",
+            if aborted { "yes" } else { "no" }
+        ));
+    }
     let code = u64::from(controller.run(found.keyboards, zone).is_err());
     controller.operational(COMMAND, 0);
     code

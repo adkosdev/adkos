@@ -13,6 +13,7 @@ mod age;
 mod attack_map;
 mod bad_network;
 mod bench;
+mod broken_slots;
 mod build;
 mod build_time;
 mod chaos;
@@ -47,6 +48,7 @@ mod limits;
 mod listed;
 mod little_memory;
 mod markers;
+mod message_cost;
 mod miri;
 mod mutant_exclusions;
 #[cfg(test)]
@@ -59,6 +61,7 @@ mod qemu;
 mod qemu_aarch64;
 mod raw_bytes;
 mod recorded_disk;
+mod refused_frame;
 mod registers;
 #[cfg(test)]
 mod registries;
@@ -101,6 +104,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask verify-crates <rev>
        cargo xtask semver [--since <rev>]
        cargo xtask size [--since <rev>]
+       cargo xtask idl-unused [--since <rev>]
        cargo xtask age [--since <rev>]
        cargo xtask miri [--shard <n>/<count>] [--since <rev>] | --added <rev>
        cargo xtask miri-packages <rev>
@@ -131,17 +135,19 @@ commands:
              `--boots` says how many: CPUs, threads per core, memory, CPU
              model and whether a reset, a power cut, a second cut while the
              disk recovers, a stop, a slow disk, a disk taken out, one that
-             fills up, rotten bits or a failing sector or flush on it, the
-             network cable out, a network that loses, doubles and reorders
-             packets, the TPM lost or answering errors while the disk is
-             made, or drawn power cuts interrupt a first boot, or the
-             machine has less memory than the system is built for;
-             ends with `chaos seed=<n> scenarios=<n> failed=<n>
-             skipped=<n>`, and a failed boot prints the command that boots
-             its machine again; `--kept` boots instead every seed kept in
-             xtask/chaos-seeds/, one file per seed that once failed and
-             at least one per kind of machine, and
-             ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`;
+             fills up, rotten bits or a failing sector or flush on it,
+             rotten bits in the system it boots, the network cable out, a
+             network that loses, doubles and reorders packets, the TPM
+             lost or answering errors while the disk is made, or drawn
+             power cuts interrupt a first boot, or the machine has less
+             memory than the system is built for; ends with `chaos seed=<n>
+             scenarios=<n> failed=<n> skipped=<n> power-cuts=<n> booted=<n>`
+             and the fastest, mean and slowest time from the loader to the
+             drivers, and a failed boot prints the command that boots its
+             machine again; `--kept` boots instead every seed kept in
+             xtask/chaos-seeds/, one file per seed that once failed and at
+             least one per kind of machine, and ends with the same line,
+             which starts with `chaos kept`;
              `--shrink` looks for a plainer machine that fails as the
              seed's does, booting each `--boots` times, and prints its line
              for that folder
@@ -154,6 +160,9 @@ commands:
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/protocols from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
+  idl-unused list the protocols that no program uses; fail if one was not so at
+             the merge base with <rev> (default origin/main) and its file does
+             not say which queue row it unblocks, or if one is past level 0
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64 and riscv64
@@ -243,7 +252,7 @@ commands:
              stopped passing, more checks failed or a time grew by more
              than 25 %
   ci-fast    conflict markers, hidden characters, doc lines, port use,
-             idl --check, size, guarantees, limits, power cuts, attack map,
+             idl --check, unused protocols, size, guarantees, limits, power cuts, attack map,
              lint, build-time, host unit tests and, last, deny, unused and
              vet, which fail if their tool is missing: minutes, for every
              pull request
@@ -359,6 +368,7 @@ fn check_options(command: Option<&str>, options: &[String]) -> Result {
             "semver"
                 | "report"
                 | "age"
+                | "idl-unused"
                 | "limits"
                 | "limits-mutants"
                 | "chaos"
@@ -425,6 +435,10 @@ fn execute(args: &[String]) -> Result {
         Some("chaos") => chaos::run(profile, options),
         Some("bench") => bench::run(profile, options),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
+        Some("idl-unused") => idl::unused::check(
+            &tracked::texts(&build::workspace())?,
+            Some(since(options, "idl-unused")?),
+        ),
         Some("lint") => lint(),
         Some("size") => size(options),
         Some("fail-open") => fail_open::check(&build::workspace()),
@@ -501,6 +515,7 @@ fn ci_fast() -> Result {
     let since = std::env::var("ADKOS_SIZE_SINCE")
         .ok()
         .filter(|since| !since.is_empty());
+    idl::unused::check(&texts, since.as_deref())?;
     size::check(&build::workspace(), since.as_deref())?;
     if let Some(since) = &since {
         doc_lines::check_against(&build::workspace(), &texts, since)?;

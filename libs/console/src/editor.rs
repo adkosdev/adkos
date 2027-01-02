@@ -18,7 +18,8 @@ use zeroize::Zeroize;
 use crate::typable;
 
 /// The longest line an [`Editor`] holds, in bytes; one with more is [`Missed::End`].
-pub const MAX_LINE: usize = 160;
+/// The 24 words of a recovery key take at most 215.
+pub const MAX_LINE: usize = 256;
 /// How many past lines an [`Editor`] remembers.
 pub const HISTORY: usize = 32;
 

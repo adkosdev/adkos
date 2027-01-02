@@ -23,8 +23,8 @@ use adkos_user::volume_mount::{
     self, New, NotReplaced, Opened, Part, Settled, System, Users, Volume, open,
 };
 use adkos_user::{
-    FOREVER, MAX_MESSAGE, Shared, Text, block, clock, disk_parts, entropy, fill, headers, log,
-    release, volume, wait, wait_any, write,
+    FOREVER, MAX_MESSAGE, Shared, Text, block, block_queue, clock, disk_parts, entropy, fill,
+    headers, log, release, volume, wait, wait_any, write,
 };
 use adkos_vault::header::disk::{self, Held};
 use adkos_wire::{self as wire, Handle, status};
@@ -37,8 +37,8 @@ const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
 /// Milliseconds until a client that had no room for an event is told again.
 const TELL_AGAIN: u64 = 100;
-type Disk = disk_parts::Span<block::Client>;
-type Staging = disk_parts::Staging<block::Client>;
+type Disk = disk_parts::Span<block_queue::Client>;
+type Staging = disk_parts::Staging<block_queue::Client>;
 /// The place of a disk that holds something, its two parts and what it holds.
 type Found = (u64, Disk, Option<Staging>, Held);
 
@@ -225,12 +225,12 @@ fn main(argument: u64) -> u64 {
 /// When there is no memory to open the channel to its driver, which says nothing
 /// of what the disk holds.
 fn look_at(index: u64, token: u64, kernel: &Kernel) -> Result<Option<Found>, Failure> {
-    let client = match block::Client::open(FIRST_DISK.saturating_add(index)) {
+    let client = match block_queue::Client::open(FIRST_DISK.saturating_add(index)) {
         Err(error) if error == adkos_user::Error::NoMemory => return Err(error).step("memory"),
         opened => opened.ok(),
     };
-    let known = client.and_then(|client| client.sectors().map(|sectors| (client, sectors)));
-    Ok(known.and_then(|(client, sectors)| {
+    Ok(client.and_then(|client| {
+        let sectors = client.sectors();
         let (mut disk, staging) = disk_parts::split(client, sectors, token, kernel);
         let held = disk::find(&mut disk)?;
         Some((index, disk, staging, held))

@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use core::fmt::{self, Write};
 use core::ptr::with_exposed_provenance_mut;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::layout::REGISTERS_START;
 use crate::arch::{self, Arch, Chipset, Cpu, InterruptController, Paging, Timer};
@@ -16,8 +16,9 @@ use crate::boot_info::slice;
 use crate::console::{self, Serial};
 #[cfg(kasan)]
 use crate::kasan;
+use crate::registers::{self, Mmio};
 use crate::user::{self, System};
-use crate::{entropy, fadt, heap, iommu, log, pci, registers, scheduler, screen, stop, sync};
+use crate::{entropy, fadt, heap, iommu, log, pci, scheduler, screen, stop, sync};
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, Buses, MemoryRegion, physical_window};
 use adkos_kernel::Message;
@@ -53,6 +54,38 @@ fn freed(address: u64) {
     let _ = address;
 }
 
+/// Which allocation from now on is refused, counting from 1; 0 for none or
+/// once it was.
+static REFUSED: AtomicU64 = AtomicU64::new(0);
+/// Whether a boot scenario asked to refuse an allocation.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this allocation is the one that [`Platform::refuse_frame`] asked to
+/// refuse. Those of the kernel's own half are never counted: [`room_for`]
+/// promised them.
+pub(crate) fn refused() -> bool {
+    cfg!(feature = "scenarios")
+        && REFUSED.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            left.checked_sub(1)
+        }) == Ok(1)
+}
+
+/// Where a boot scenario asked to refuse an allocation: whether it was, and
+/// the KiB that no program holds: free, in the kernel's heap or in its stacks,
+/// which keep what they once took.
+pub(crate) fn refusal() -> Option<(bool, u64)> {
+    (cfg!(feature = "scenarios") && ASKED.load(Ordering::Relaxed)).then(|| {
+        let heap = heap::HEAP.lock().mapped() as u64 / 1024;
+        (
+            REFUSED.load(Ordering::Relaxed) == 0,
+            free_frames()
+                .kib()
+                .saturating_add(heap)
+                .saturating_add(scheduler::stacks_kib()),
+        )
+    })
+}
+
 fn allocate(purpose: Use) -> Option<u64> {
     let address = FRAMES.lock().as_mut()?.allocate(purpose)?.address();
     Some(handed_out(address, FRAME_SIZE as u64))
@@ -60,6 +93,9 @@ fn allocate(purpose: Use) -> Option<u64> {
 
 /// A frame a program or a device may write.
 pub(crate) fn allocate_frame() -> Option<u64> {
+    if refused() {
+        return None;
+    }
     allocate(Use::Program)
 }
 
@@ -68,12 +104,23 @@ pub(crate) fn allocate_kernel_frame() -> Option<u64> {
     allocate(Use::Kernel)
 }
 
-/// A frame for a page table or an IOMMU table.
+/// A frame for a page table of a program or an IOMMU table.
 pub(crate) fn allocate_table() -> Option<u64> {
+    if refused() {
+        return None;
+    }
+    allocate(Use::Table)
+}
+
+/// A frame for a page table of the kernel's own half.
+pub(crate) fn allocate_kernel_table() -> Option<u64> {
     allocate(Use::Table)
 }
 
 pub(crate) fn allocate_contiguous(pages: u32, purpose: Use) -> Option<u64> {
+    if refused() {
+        return None;
+    }
     let address = FRAMES
         .lock()
         .as_mut()?
@@ -85,6 +132,9 @@ pub(crate) fn allocate_contiguous(pages: u32, purpose: Use) -> Option<u64> {
 }
 
 pub(crate) fn allocate_large() -> Option<u64> {
+    if refused() {
+        return None;
+    }
     let address = FRAMES.lock().as_mut()?.allocate_large()?;
     Some(handed_out(address, arch::LARGE))
 }
@@ -188,6 +238,11 @@ impl Platform for Machine {
 
     fn yield_now(&mut self) {
         scheduler::yield_now();
+    }
+
+    fn refuse_frame(&mut self, number: u64) {
+        REFUSED.store(number, Ordering::Relaxed);
+        ASKED.store(true, Ordering::Relaxed);
     }
 
     fn inject(&mut self, fault: Fault) -> ! {
@@ -295,9 +350,10 @@ impl Platform for Machine {
 
     fn read_indexed_register(&mut self, select: u64, index: u32) -> Option<u32> {
         let select = map_register_page(select)?;
-        select.register(4)?;
-        select.write(0, index);
-        Some(select.read(4))
+        select.holds::<u32>(4).then(|| {
+            select.write(0, index);
+            select.read(4)
+        })
     }
 
     fn bypass_iommu(&mut self, pci: &adkos_kernel::process::Pci) {
@@ -376,52 +432,20 @@ fn place_registers(random: Option<u64>) {
     REGISTERS_NEXT.store(start, Ordering::Relaxed);
 }
 
-/// Maps the page of device registers at `physical` and returns the place
-/// of `physical` in it.
-pub(crate) fn map_register_page(physical: u64) -> Option<RegisterPage> {
+/// Maps the page of device registers at `physical`, uncached for the rest of
+/// the boot, and returns its registers from `physical` on.
+pub(crate) fn map_register_page(physical: u64) -> Option<Mmio> {
     let page = REGISTERS_NEXT.fetch_add(PAGE, Ordering::Relaxed);
     let end = REGISTERS
         .load(Ordering::Relaxed)
         .saturating_add(REGISTERS_SIZE);
-    (page < end && Arch::map_registers(page, physical & !(PAGE - 1), allocate_table))
-        .then_some(RegisterPage(page.saturating_add(physical % PAGE)))
-}
-
-/// A place in a page of device registers that `map_register_page` mapped
-/// uncached for the rest of the boot; it reaches only the 32-bit registers
-/// that lie after it in that page.
-#[derive(Clone, Copy)]
-pub(crate) struct RegisterPage(u64);
-
-impl RegisterPage {
-    /// Where the place lies in the kernel's address space.
-    pub(crate) const fn address(self) -> u64 {
-        self.0
-    }
-
-    fn register(self, offset: u64) -> Option<*mut u32> {
-        let at = self.0.checked_add(offset)?;
-        let in_page = at / PAGE == self.0 / PAGE && at % PAGE <= PAGE - 4;
-        (in_page && at.is_multiple_of(4)).then(|| with_exposed_provenance_mut(at as usize))
-    }
-
-    /// The little-endian register `offset` bytes on, or all ones outside
-    /// the page.
-    fn read(self, offset: u64) -> u32 {
-        self.register(offset).map_or(u32::MAX, |register| {
-            // SAFETY: `register` is an aligned register inside a page `map_register_page` mapped uncached and never unmaps.
-            u32::from_le(unsafe { register.read_volatile() })
+    let skipped = physical % PAGE;
+    (page < end && Arch::map_registers(page, physical.saturating_sub(skipped), allocate_table))
+        .then(|| {
+            let base = page.saturating_add(skipped) as usize;
+            // SAFETY: the page was just mapped at `page`, for registers, and is never unmapped; `skipped` is below its size.
+            unsafe { Mmio::at(base, PAGE.saturating_sub(skipped) as usize) }
         })
-    }
-
-    /// Writes the little-endian register `offset` bytes on, if it lies in
-    /// the page.
-    fn write(self, offset: u64, value: u32) {
-        if let Some(register) = self.register(offset) {
-            // SAFETY: `register` is an aligned register inside a page `map_register_page` mapped uncached and never unmaps.
-            unsafe { register.write_volatile(value.to_le()) };
-        }
-    }
 }
 
 pub(crate) struct Firmware<'a> {
@@ -492,6 +516,7 @@ fn discover(
     memory: &[MemoryRegion],
     info: &BootInfo,
     framebuffer: bool,
+    one_cpu: bool,
 ) -> Option<Hardware> {
     let rsdp = info.acpi_rsdp;
     let firmware = Firmware {
@@ -574,7 +599,8 @@ fn discover(
             say!(machine, "adkos: no timer: {reason}");
         })
         .ok()?;
-    let online = start_processors(machine, memory, &processors);
+    let others = if one_cpu { &[] } else { &*processors };
+    let online = start_processors(machine, memory, others);
     log_state(machine);
     Some(Hardware {
         processors: topology.processors,
@@ -633,7 +659,7 @@ fn start_tpm(found: adkos_acpi::Tpm, memory: &[MemoryRegion]) -> Result<Tpm, &'s
     let mut page = None;
     Tpm::new(found.control, interface, memory, |offset| {
         let control = *page.get_or_insert_with(|| map_register_page(found.control));
-        control.map_or(u32::MAX, |control| control.read(offset))
+        control.map_or(u32::MAX, |control| control.read(offset as usize))
     })
 }
 
@@ -873,7 +899,8 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
         Arch::halt()
     }
     log_self_checks(&mut machine);
-    let hardware = discover(&mut machine, memory, info, framebuffer);
+    let one_cpu = adkos_kernel::one_cpu(command_line);
+    let hardware = discover(&mut machine, memory, info, framebuffer, one_cpu);
     if let Some(ms) = info
         .loader_started()
         .and_then(|started| Arch::milliseconds_between(started, entered))
