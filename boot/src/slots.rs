@@ -1,4 +1,7 @@
-//! Attack: `fuzz base_slot`, `fuzz gpt_table`
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+//!
+//! Clocks: unpaired, the counter only marks the start and `Stall` only holds an error on the screen
 
 use core::ops::Range;
 

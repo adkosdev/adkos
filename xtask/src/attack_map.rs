@@ -189,6 +189,7 @@ const STARTING_PENDING: &[&str] = &[
     "boot/src/iommu.rs",
     "boot/src/main.rs",
     "boot/src/release.rs",
+    "boot/src/slots.rs",
     "boot/src/uefi.rs",
     "boot/src/usb.rs",
     "core/src/arch/x86_64/interrupts.rs",
