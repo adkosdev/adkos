@@ -24,6 +24,7 @@ mod region;
 pub mod screen;
 pub mod socket;
 pub mod time;
+pub mod udp;
 pub mod wait_set;
 mod waiting;
 
