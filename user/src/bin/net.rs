@@ -621,7 +621,8 @@ impl Net<'_> {
         }
     }
 
-    /// Answers the next message of each socket, and returns whether any came.
+    /// Answers the next message of each socket, goes on with the connections that
+    /// look for their way, and returns whether any message came.
     fn serve_sockets(&mut self) -> bool {
         self.sockets.send_again();
         let mut served = false;
@@ -634,6 +635,12 @@ impl Net<'_> {
             };
             served |= self.sockets.serve(now, channel);
         }
+        let now = Now {
+            stack: self.stack,
+            link: &mut Out(self.card),
+            clock: clock(),
+        };
+        self.sockets.look(now, || self.pool.next().ok());
         served
     }
 

@@ -36,6 +36,34 @@ impl TcpPeer {
         Some(peer)
     }
 
+    /// Takes the connection that `frame` of the stack asks the router for; `None`
+    /// if it asks for none.
+    pub fn take(stack: &mut Stack, frame: &[u8]) -> Option<Self> {
+        let peer = Self::asked(frame)?;
+        peer.send(stack, SYN | ACK, &[]);
+        Some(Self {
+            next: peer.next.wrapping_add(1),
+            ..peer
+        })
+    }
+
+    /// Takes no connection on the port that `frame` of the stack asks for.
+    pub fn reject(stack: &mut Stack, frame: &[u8]) -> Option<()> {
+        Self::asked(frame)?.send(stack, RST | ACK, &[]);
+        Some(())
+    }
+
+    fn asked(frame: &[u8]) -> Option<Self> {
+        let packet = parse_ipv4(frame.get(ETHERNET..)?)?;
+        let segment = (packet.protocol == PROTOCOL).then(|| parse(&packet))??;
+        (segment.flags == SYN).then(|| Self {
+            port: segment.local,
+            local: segment.port,
+            next: 100,
+            expected: segment.seq.wrapping_add(1),
+        })
+    }
+
     /// Sends `data`, and returns the frame that answers it.
     pub fn say(&mut self, stack: &mut Stack, data: &[u8]) -> Vec<u8> {
         let answer = self.send(stack, ACK, data);

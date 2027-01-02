@@ -1,17 +1,22 @@
 //! The `tcp_listener` and `tcp` protocols of the ports and connections that
-//! `internet` opened. `accept`, `read`, `write` and `ready` are served yet.
+//! `internet` opened. `accept`, `ends`, `read`, `write`, `finish` and `ready` are
+//! served yet.
 //!
 //! Attack: `fuzz serve_internet`
 
-use adkos_net::{Broken, FRAME, Owner, Stack};
+use alloc::vec::Vec;
+
+use adkos_net::{Broken, FRAME, Owner, Stack, Status};
 use adkos_protocols::tcp::{
-    self, MAX_DATA, ReadRequest, ReadResponse, WriteRequest, WriteResponse,
+    self, EndsResponse, FinishResponse, MAX_DATA, ReadRequest, ReadResponse, WriteRequest,
+    WriteResponse,
 };
 use adkos_protocols::tcp_listener::{self, AcceptResponse, Address, Place};
 use adkos_wire::{self as wire, Bytes, Handle, Header, status};
 
 use crate::directory::Pairs;
 use crate::internet::{Link, Service};
+use crate::udp::is_elsewhere;
 
 /// How long until a channel for a connection is tried again, in milliseconds.
 const PAUSE: u64 = 1000;
@@ -50,12 +55,38 @@ impl Listener {
     }
 }
 
+/// How long a connection waits for the network to be up, in milliseconds.
+const NO_NETWORK: u64 = 10_000;
+/// How many times it asks where the machine is that it goes through, and how
+/// long it waits for each answer.
+const ASKS: u8 = 3;
+const ASKING: u64 = 1000;
+
+/// What there is of a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// It looks for the way there.
+    Looking(Search),
+    /// The stack has it.
+    Has(u16),
+    /// It never opened.
+    Failed(tcp::Failure),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Search {
+    to: (adkos_net::Address, u16),
+    /// Until when it waits for the network, or for an answer.
+    until: u64,
+    asks: u8,
+}
+
 /// A connection that a client has.
 #[derive(Debug)]
 pub struct Connection {
-    /// The owner of the port that it came to.
+    /// The owner of the port that it came to, or its own if it goes out.
     pub(crate) owner: Owner,
-    pub(crate) id: u16,
+    phase: Phase,
     /// Whether the client waits for bytes to read or for an end, and for room to
     /// write.
     waits_to_read: bool,
@@ -65,24 +96,64 @@ pub struct Connection {
 }
 
 impl Connection {
-    const fn new(owner: Owner, id: u16) -> Self {
+    const fn new(owner: Owner, phase: Phase) -> Self {
         Self {
             owner,
-            id,
+            phase,
             waits_to_read: true,
             waits_to_write: true,
             seen: 0,
         }
     }
 
+    /// A connection of `owner` that goes out `to` a place.
+    pub(crate) const fn outgoing(owner: Owner, to: (adkos_net::Address, u16), now: u64) -> Self {
+        let until = now.saturating_add(NO_NETWORK);
+        let asks = 0;
+        Self::new(owner, Phase::Looking(Search { to, until, asks }))
+    }
+
+    /// A connection of `owner` to where this machine cannot go.
+    pub(crate) const fn unreachable(owner: Owner) -> Self {
+        Self::new(owner, Phase::Failed(tcp::Failure::Unreachable))
+    }
+
+    /// The number that the stack knows it by, and what it tells of it, once it
+    /// opened; else why it did not.
+    fn opened(&self, stack: &Stack) -> Result<(u16, Status), tcp::Failure> {
+        let id = match self.phase {
+            Phase::Looking(_) => return Err(tcp::Failure::Opening),
+            Phase::Failed(failure) => return Err(failure),
+            Phase::Has(id) => id,
+        };
+        let status = stack.status(self.owner, id).ok_or(tcp::Failure::Reset)?;
+        match status.broken {
+            _ if status.is_opening => Err(tcp::Failure::Opening),
+            Some(broken @ (Broken::Rejected | Broken::Unanswered)) => Err(failure(broken)),
+            _ => Ok((id, status)),
+        }
+    }
+
+    /// As [`Self::opened`], and remembers to tell a client that came too early.
+    fn open(&mut self, stack: &Stack) -> Result<(u16, Status), tcp::Failure> {
+        let opened = self.opened(stack);
+        if opened == Err(tcp::Failure::Opening) {
+            (self.waits_to_read, self.waits_to_write) = (true, true);
+        }
+        opened
+    }
+
     /// As [`Listener::tell`]. Room is told once half of it is free, so that the
     /// client does not write a little at a time.
     pub(crate) fn tell(&mut self, stack: &Stack, send: impl FnOnce() -> bool) {
-        let is_ready = stack.status(self.owner, self.id).is_none_or(|status| {
-            let has_news = status.unread > self.seen || status.has_ended;
-            let has_room = status.room >= adkos_net::BUFFER / 2 || status.broken.is_some();
-            (self.waits_to_read && has_news) || (self.waits_to_write && has_room)
-        });
+        let is_ready = self.opened(stack).map_or_else(
+            |failure| failure != tcp::Failure::Opening,
+            |(_, status)| {
+                let has_news = status.unread > self.seen || status.has_ended;
+                let has_room = status.room >= adkos_net::BUFFER / 2 || status.broken.is_some();
+                (self.waits_to_read && has_news) || (self.waits_to_write && has_room)
+            },
+        );
         let waits = self.waits_to_read || self.waits_to_write;
         if waits && is_ready && send() {
             (self.waits_to_read, self.waits_to_write) = (false, false);
@@ -90,11 +161,21 @@ impl Connection {
     }
 }
 
+/// An address and a port, where a connection ends.
+type End = (adkos_net::Address, u16);
+
+/// The same in the words of `tcp`.
+fn place((address, port): &End) -> tcp::Place<'_> {
+    let address = tcp::Address::default().with_ip(Bytes(address));
+    tcp::Place::default().with_address(address).with_port(*port)
+}
+
 /// Why nothing more can be done with a connection that broke off.
 const fn failure(broken: Broken) -> tcp::Failure {
     match broken {
+        Broken::Rejected => tcp::Failure::Rejected,
         Broken::Reset => tcp::Failure::Reset,
-        Broken::TimedOut => tcp::Failure::TimedOut,
+        Broken::Unanswered | Broken::TimedOut => tcp::Failure::TimedOut,
     }
 }
 
@@ -158,7 +239,7 @@ impl<P: Pairs + Link> Service<'_, P> {
             self.pairs.close(given);
             return Err(tcp_listener::Failure::None);
         };
-        let connection = Connection::new(owner, id);
+        let connection = Connection::new(owner, Phase::Has(id));
         self.sockets.connections.insert(own, connection);
         Ok((given, address, remote))
     }
@@ -192,11 +273,117 @@ impl<P: Pairs + Link> Service<'_, P> {
                 let written = written.as_ref().map_err(|failure| failure.value());
                 wire::answer(header, written, level, bytes, &mut [])
             }
+            tcp::Request::Finish(_) => {
+                let finished = self.finish(channel);
+                let finished = finished.as_ref().map_err(|failure| failure.value());
+                wire::answer(header, finished, level, bytes, &mut [])
+            }
+            tcp::Request::Ends(_) => {
+                let ends = self.ends(channel);
+                let ends = ends.as_ref().map(|(here, peer)| {
+                    EndsResponse::default()
+                        .with_here(place(here))
+                        .with_peer(place(peer))
+                });
+                let ends = ends.as_ref().map_err(|failure| failure.value());
+                wire::answer(header, ends, level, bytes, &mut [])
+            }
             _ => {
                 let unknown = Err::<&u32, _>(status::UNKNOWN_METHOD);
                 wire::answer(header, unknown, level, bytes, &mut [])
             }
         }
+    }
+
+    /// Goes on with the connections that look for their way. `seed` gives a
+    /// number that nobody can guess, other each time; without one they wait.
+    pub fn look(&mut self, mut seed: impl FnMut() -> Option<u32>) {
+        let channels: Vec<u64> = self.sockets.connections.keys().copied().collect();
+        for channel in channels {
+            let Some(connection) = self.sockets.connections.get(&channel) else {
+                continue;
+            };
+            if let Phase::Looking(search) = connection.phase {
+                let phase = self.search(connection.owner, search, &mut seed);
+                if let Some(connection) = self.sockets.connections.get_mut(&channel) {
+                    connection.phase = phase;
+                }
+            }
+        }
+    }
+
+    /// What becomes of a connection of `owner` that looks for its way.
+    fn search(
+        &mut self,
+        owner: Owner,
+        search: Search,
+        seed: &mut impl FnMut() -> Option<u32>,
+    ) -> Phase {
+        let is_late = self.now >= search.until;
+        let Some(lease) = self.stack.lease() else {
+            return if is_late {
+                Phase::Failed(tcp::Failure::NoNetwork)
+            } else {
+                Phase::Looking(search)
+            };
+        };
+        let Some(is_known) = self
+            .stack
+            .reaches(search.to.0)
+            .filter(|_| is_elsewhere(search.to.0, lease) == Some(true))
+        else {
+            return Phase::Failed(tcp::Failure::Unreachable);
+        };
+        if !is_known && search.asks > 0 && !is_late {
+            return Phase::Looking(search);
+        }
+        if !is_known && search.asks >= ASKS {
+            return Phase::Failed(tcp::Failure::Unreachable);
+        }
+        let Some(seed) = seed() else {
+            return Phase::Looking(search);
+        };
+        self.stack.seed(seed);
+        let mut frame = [0; FRAME];
+        let (id, sent) = self.stack.connect(owner, search.to, &mut frame);
+        self.send_frame(&frame, sent);
+        match id {
+            Some(id) => Phase::Has(id),
+            None if is_known => Phase::Failed(tcp::Failure::Full),
+            None => Phase::Looking(Search {
+                until: self.now.saturating_add(ASKING),
+                asks: search.asks.saturating_add(1),
+                ..search
+            }),
+        }
+    }
+
+    /// The places that a connection joins: here, and the peer's.
+    fn ends(&mut self, channel: u64) -> Result<(End, End), tcp::Failure> {
+        let connection = self.sockets.connections.get_mut(&channel);
+        let connection = connection.ok_or(tcp::Failure::Refused)?;
+        let (id, _) = connection.open(self.stack)?;
+        let ends = self.stack.ends(connection.owner, id);
+        let (port, peer) = ends.ok_or(tcp::Failure::Reset)?;
+        let here = self.stack.lease().map_or([0; 4], |lease| lease.address);
+        Ok(((here, port), peer))
+    }
+
+    /// Ends what the client writes.
+    fn finish(&mut self, channel: u64) -> Result<FinishResponse, tcp::Failure> {
+        let connection = self.sockets.connections.get_mut(&channel);
+        let connection = connection.ok_or(tcp::Failure::Refused)?;
+        let (id, status) = connection.open(self.stack)?;
+        if let Some(broken) = status.broken {
+            return Err(failure(broken));
+        }
+        if status.has_finished {
+            return Err(tcp::Failure::Closed);
+        }
+        let mut frame = [0; FRAME];
+        let sent = self.stack.finish(connection.owner, id, &mut frame);
+        self.send_frame(&frame, sent);
+        Ok(FinishResponse::default())
     }
 
     /// Reads to `data`, and returns how many bytes and whether no more come. Of a
@@ -210,8 +397,8 @@ impl<P: Pairs + Link> Service<'_, P> {
     ) -> Result<(usize, bool), tcp::Failure> {
         let connection = self.sockets.connections.get_mut(&channel);
         let connection = connection.ok_or(tcp::Failure::Refused)?;
-        let (owner, id) = (connection.owner, connection.id);
-        let status = self.stack.status(owner, id).ok_or(tcp::Failure::Reset)?;
+        let owner = connection.owner;
+        let (id, status) = connection.open(self.stack)?;
         let most = usize::try_from(asked.most).unwrap_or(MAX_DATA);
         let len = most.min(MAX_DATA).min(status.unread);
         if most == 0 {
@@ -247,10 +434,13 @@ impl<P: Pairs + Link> Service<'_, P> {
     ) -> Result<WriteResponse, tcp::Failure> {
         let connection = self.sockets.connections.get_mut(&channel);
         let connection = connection.ok_or(tcp::Failure::Refused)?;
-        let (owner, id) = (connection.owner, connection.id);
-        let status = self.stack.status(owner, id).ok_or(tcp::Failure::Reset)?;
+        let owner = connection.owner;
+        let (id, status) = connection.open(self.stack)?;
         if let Some(broken) = status.broken {
             return Err(failure(broken));
+        }
+        if status.has_finished {
+            return Err(tcp::Failure::Closed);
         }
         let (taken, rest) = asked.data.0.split_at(status.room.min(asked.data.0.len()));
         connection.waits_to_write |= !rest.is_empty();
@@ -271,9 +461,10 @@ impl<P: Pairs + Link> Service<'_, P> {
     /// still sent.
     pub(crate) fn end_connection(&mut self, connection: &Connection) {
         let mut frame = [0; FRAME];
-        let (owner, id) = (connection.owner, connection.id);
-        let (sent, _) = self.stack.close(owner, id, &mut frame);
-        self.send_frame(&frame, sent);
+        if let Phase::Has(id) = connection.phase {
+            let (sent, _) = self.stack.close(connection.owner, id, &mut frame);
+            self.send_frame(&frame, sent);
+        }
     }
 
     /// Takes no more connections on a port whose client closed its channel, and

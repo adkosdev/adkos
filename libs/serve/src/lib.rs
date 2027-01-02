@@ -46,6 +46,8 @@ mod network_tests;
 #[cfg(test)]
 mod open_file_tests;
 #[cfg(test)]
+mod outgoing_tests;
+#[cfg(test)]
 mod sealed_tests;
 #[cfg(test)]
 mod tcp_tests;

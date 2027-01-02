@@ -12,7 +12,7 @@ use adkos_protocols::{internet, tcp, tcp_listener, udp};
 use adkos_serve::directory::Pairs;
 use adkos_serve::internet::{Kind as Socket, Link, Opener, Service, Sockets};
 use adkos_wire::arbitrary::{Arbitrary, Source};
-use adkos_wire::{Header, Kind, MAX_MESSAGE};
+use adkos_wire::{Bytes, Header, Kind, MAX_MESSAGE};
 use libfuzzer_sys::fuzz_target;
 
 const OWNERS: Owner = 4;
@@ -21,12 +21,17 @@ const PORTS: usize = 4;
 const GRANT: Limit = Limit::new(4, 4);
 
 #[derive(Default)]
-struct Out(u64);
+struct Out {
+    ends: u64,
+    /// The last frame that went out.
+    last: Vec<u8>,
+}
 
 impl Pairs for Out {
     fn pair(&mut self) -> Option<[u64; 2]> {
-        self.0 += 2;
-        (!self.0.is_multiple_of(16)).then_some([self.0, self.0 + 1])
+        self.ends += 2;
+        let is_out = self.ends.is_multiple_of(16);
+        (!is_out).then_some([self.ends, self.ends + 1])
     }
 
     fn close(&mut self, _end: u64) {}
@@ -35,6 +40,7 @@ impl Pairs for Out {
 impl Link for Out {
     fn send(&mut self, frame: &[u8]) {
         assert!((1..=FRAME).contains(&frame.len()));
+        self.last = frame.to_vec();
     }
 }
 
@@ -86,6 +92,16 @@ fn answer(
     assert!(answer.is_ok(), "a request has no answer");
 }
 
+/// Starts a connection `to` a place.
+fn answer_connect(service: &mut Service<'_, Out>, opener: Opener, to: internet::Place<'_>) {
+    let asked = internet::ConnectRequest::default().with_to(to);
+    let request = internet::Request::Connect(asked);
+    let asked = (&header(internet::PROTOCOL, request.method()), &request);
+    let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; 1]);
+    let into = (internet::SINCE, &mut bytes[..], &mut handles[..]);
+    assert!(service.answer(opener, asked, into).is_ok());
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut source = Source::new(data);
     let mut stack = leased(GRANT);
@@ -111,6 +127,20 @@ fuzz_target!(|data: &[u8]| {
             let (sent, _) = stack.tick(now, &mut [0; FRAME]);
             assert!(sent <= FRAME);
             sockets.settle(&mut stack);
+            let mut service = Service {
+                stack: &mut stack,
+                sockets: &mut sockets,
+                pairs: &mut out,
+                now,
+            };
+            let seed = u32::arbitrary(&mut source, 0);
+            service.look(|| (seed % 8 > 0).then_some(seed));
+            let asked = core::mem::take(&mut out.last);
+            if takes {
+                peers.extend(TcpPeer::take(&mut stack, &asked));
+            } else {
+                let _ = TcpPeer::reject(&mut stack, &asked);
+            }
             continue;
         }
         let mut service = Service {
@@ -135,7 +165,11 @@ fuzz_target!(|data: &[u8]| {
                 let peer = peers.len().max(1);
                 match peers.get_mut(source.below(peer)) {
                     Some(peer) if step == 5 => play(peer, service.stack, &mut source),
-                    _ => peers.extend(TcpPeer::open(service.stack, u16::arbitrary(&mut source, 0), port)),
+                    _ => peers.extend(TcpPeer::open(
+                        service.stack,
+                        u16::arbitrary(&mut source, 0),
+                        port,
+                    )),
                 }
             }
             (7.., Some(channel)) => answer(&mut service, channel, &mut source, &mut bytes),
@@ -147,7 +181,15 @@ fuzz_target!(|data: &[u8]| {
                     socket: issued,
                     seed: u32::arbitrary(&mut source, 0),
                 };
-                let request = if step == 6 {
+                let request = if step == 6 && bool::arbitrary(&mut source, 0) {
+                    let ip = [10, 0, 2, u8::arbitrary(&mut source, 0) % 4];
+                    let address = internet::Address::default().with_ip(Bytes(&ip));
+                    let to = internet::Place::default()
+                        .with_address(address)
+                        .with_port(80);
+                    answer_connect(&mut service, opener, to);
+                    continue;
+                } else if step == 6 {
                     let port = u16::try_from(source.below(PORTS)).unwrap_or(0);
                     let asked = internet::ListenRequest::default()
                         .with_at(internet::Place::default().with_port(port))

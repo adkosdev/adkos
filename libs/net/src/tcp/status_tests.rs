@@ -45,6 +45,8 @@ fn a_status_tells_what_waits_and_what_there_is_room_for() {
         unread: 0,
         room: BUFFER,
         has_ended: false,
+        is_opening: false,
+        has_finished: false,
         broken: None,
     };
     assert_eq!(stack.status(PROGRAM, id), Some(quiet));
@@ -113,6 +115,8 @@ fn a_status_tells_how_it_broke_off() {
         unread: 5,
         room: 0,
         has_ended: true,
+        is_opening: false,
+        has_finished: false,
         broken: Some(Broken::Reset),
     };
     assert_eq!(stack.status(PROGRAM, id), Some(broken));

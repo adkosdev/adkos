@@ -1,5 +1,6 @@
 //! The `internet` protocol, which opens sockets that are each a channel of its
-//! own, served by `net` over its TCP/IP stack. `bind` and `listen` are served yet.
+//! own, served by `net` over its TCP/IP stack. `connect`, `listen` and
+//! `bind` are served yet.
 //!
 //! Attack: `fuzz serve_internet`
 
@@ -8,7 +9,7 @@ use alloc::vec::Vec;
 
 use adkos_net::{Address, Limit, Owner, Stack};
 use adkos_protocols::internet::{
-    BindResponse, Failure, ListenRequest, ListenResponse, Place, Request,
+    BindResponse, ConnectResponse, Failure, ListenRequest, ListenResponse, Place, Request,
 };
 use adkos_wire::{self as wire, Handle, Header, status};
 
@@ -40,8 +41,8 @@ pub struct Sockets {
     pub(crate) udp: BTreeMap<u64, Socket>,
     pub(crate) listeners: BTreeMap<u64, Listener>,
     pub(crate) connections: BTreeMap<u64, Connection>,
-    /// The owners of ports whose listener closed, which keep their share until
-    /// their last connection ends.
+    /// The owners of ports and connections that closed, which keep their share
+    /// until their last connection ends.
     pub(crate) ending: Vec<Owner>,
 }
 
@@ -101,8 +102,16 @@ impl Sockets {
         }
     }
 
-    /// Gives back the share of each port that closed and whose last connection
-    /// ended.
+    /// Remembers that `owner` has one thing less open, and gives back its share
+    /// later if that was the last.
+    fn ends(&mut self, owner: Owner) {
+        if !self.has(owner) {
+            self.ending.push(owner);
+        }
+    }
+
+    /// Gives back the share of each port and connection that closed, once the
+    /// last connection ended.
     pub fn settle(&mut self, stack: &mut Stack) {
         self.ending.retain(|owner| {
             let is_used = stack.connections_of(*owner) > 0;
@@ -158,6 +167,13 @@ impl<P: Pairs + Link> Service<'_, P> {
         (level, bytes, handles): (u32, &mut [u8], &mut [u64]),
     ) -> Result<(usize, usize), wire::Error> {
         match request {
+            Request::Connect(connect) => {
+                let connection = self.connect(opener, &connect.to).map(|channel| {
+                    ConnectResponse::default().with_connection(Handle::new(channel))
+                });
+                let connection = connection.as_ref().map_err(|failure| failure.value());
+                wire::answer(header, connection, level, bytes, handles)
+            }
             Request::Bind(bind) => {
                 let bound = self.bind(opener, &bind.at).map(|(channel, port)| {
                     BindResponse::default()
@@ -181,6 +197,28 @@ impl<P: Pairs + Link> Service<'_, P> {
                 wire::answer(header, unknown, level, bytes, handles)
             }
         }
+    }
+
+    /// Starts a connection `to` a place: the end of its channel for the client,
+    /// which is told there how it goes.
+    fn connect(&mut self, opener: Opener, to: &Place<'_>) -> Result<u64, Failure> {
+        let connection = match Ip::read(to.address.ip.0).ok_or(Failure::Refused)? {
+            Ip::Any | Ip::V4([0 | 224..=255, ..]) => return Err(Failure::Refused),
+            _ if to.port == 0 => return Err(Failure::Refused),
+            Ip::V4(address) if to.address.network == 0 => {
+                Connection::outgoing(opener.socket, (address, to.port), self.now)
+            }
+            Ip::V4(_) | Ip::V6 => Connection::unreachable(opener.socket),
+        };
+        let share = Limit::new(1, 0);
+        let lent = self.stack.lend(opener.owner, opener.socket, share);
+        let pair = (lent == share).then(|| self.pairs.pair());
+        let Some([own, given]) = pair.flatten() else {
+            self.stack.release(opener.socket);
+            return Err(Failure::Full);
+        };
+        self.sockets.connections.insert(own, connection);
+        Ok(given)
     }
 
     /// Opens a port for connections: the end of its channel for the client, and
@@ -210,8 +248,8 @@ impl<P: Pairs + Link> Service<'_, P> {
         Ok((given, port))
     }
 
-    /// Opens a socket at `at`, a port of the share of the client: the end of its channel for the client, and its
-    /// port.
+    /// Opens a socket at `at`, a port of the share of the client: the end of its
+    /// channel for the client, and its port.
     fn bind(&mut self, opener: Opener, at: &Place<'_>) -> Result<(u64, u16), Failure> {
         self.is_here(at)?;
         let port = self.free_port(at.port, opener.seed, Stack::is_bound)?;
@@ -272,10 +310,11 @@ impl<P: Pairs + Link> Service<'_, P> {
         }
         if let Some(connection) = self.sockets.connections.remove(&channel) {
             self.end_connection(&connection);
+            self.sockets.ends(connection.owner);
         }
         if let Some(listener) = self.sockets.listeners.remove(&channel) {
             self.end_listener(&listener);
-            self.sockets.ending.push(listener.owner);
+            self.sockets.ends(listener.owner);
         }
         self.pairs.close(channel);
         self.sockets.settle(self.stack);

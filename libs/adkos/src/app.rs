@@ -5,15 +5,15 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_bytes::le;
-use adkos_protocols::program;
-use adkos_wire::{Bytes, Text, Wire};
+use adkos_protocols::{internet, program};
+use adkos_wire::{Text, Wire};
 
 use crate::files::File;
-use crate::protocol::{self, patience};
+use crate::protocol::{self, Fault, patience};
+use crate::tcp::{self, Connection};
 use crate::time::{self, Dates};
 use crate::{
-    Error, MAX_MESSAGE,
+    Error, MAX_MESSAGE, clock,
     lane::{self, Lane},
     log, release, socket,
 };
@@ -138,98 +138,72 @@ impl Network {
         Ok(found.address.to_le_bytes())
     }
 
-    pub fn connect(&self, address: Address, port: u16) -> Result<Stream<'_>, Error> {
-        let request = socket::Request::Connect(
-            socket::ConnectRequest::default()
-                .with_address(le::u32(address))
-                .with_port(port)
-                .with_patience(PATIENCE_MS),
-        );
-        let opened: socket::ConnectResponse = self.call(&request, &mut [0; lane::MESSAGE])?;
-        Ok(Stream {
-            network: self,
-            id: opened.id,
-        })
+    /// Opens a connection to `port` of `address`, which the peer took when this
+    /// returns.
+    pub fn connect(&self, address: Address, port: u16) -> Result<Stream, Error> {
+        let started = Connection::start(self.0.raw(), address, port);
+        let connection = started.map_err(|fault| match fault {
+            Fault::Channel(error) => error,
+            Fault::Failed(internet::Failure::Full) => Error::NoMemory,
+            _ => Error::AccessDenied,
+        })?;
+        let until = clock().saturating_add(PATIENCE_MS.into());
+        while !connection.is_open().map_err(error)? {
+            connection.wait(until)?;
+        }
+        Ok(Stream(connection))
     }
 }
 
+/// An open connection, closed when dropped.
 #[derive(Debug)]
-pub struct Stream<'a> {
-    network: &'a Network,
-    id: u16,
-}
+pub struct Stream(Connection);
 
-impl Stream<'_> {
+impl Stream {
     pub fn write_all(&self, bytes: &[u8]) -> Result<(), Error> {
-        let mut reply = [0; lane::MESSAGE];
         let mut rest = bytes;
         while !rest.is_empty() {
-            let chunk = rest.get(..socket::MAX_DATA).unwrap_or(rest);
-            let request = socket::Request::Write(
-                socket::WriteRequest::default()
-                    .with_id(self.id)
-                    .with_data(Bytes(chunk)),
-            );
-            let written: socket::WriteResponse = self
-                .network
-                .call(&request, &mut reply)
-                .map_err(|_| Error::PeerClosed)?;
-            let written = usize::from(written.written);
-            if written > chunk.len() {
-                return Err(Error::BadAddress);
-            }
+            let written = self.0.write(rest).map_err(error)?;
             rest = rest.get(written..).ok_or(Error::BadAddress)?;
-            if !rest.is_empty() {
-                let request = socket::Request::Writable(
-                    socket::WritableRequest::default()
-                        .with_id(self.id)
-                        .with_patience(PATIENCE_MS),
-                );
-                let room: socket::WritableResponse = self
-                    .network
-                    .call(&request, &mut reply)
-                    .map_err(|_| Error::PeerClosed)?;
-                if room.room == 0 {
-                    return Err(Error::TimedOut);
-                }
+            if written == 0 {
+                self.wait()?;
             }
         }
         Ok(())
     }
 
+    /// What the peer writes until it ends, at most 1 MiB.
     pub fn read_to_end(&self) -> Result<Vec<u8>, Error> {
         let mut received = Vec::new();
-        let mut reply = [0; lane::MESSAGE];
-        let request = socket::Request::Read(
-            socket::ReadRequest::default()
-                .with_id(self.id)
-                .with_patience(PATIENCE_MS),
-        );
+        let mut data = [0; tcp::MAX_DATA];
         loop {
-            match self
-                .network
-                .call::<socket::ReadResponse<'_>>(&request, &mut reply)
-            {
-                Ok(read) if read.data.0.is_empty() => return Err(Error::TimedOut),
-                Ok(read) if read.data.0.len() <= LARGEST.saturating_sub(received.len()) => {
-                    received.extend_from_slice(read.data.0);
-                }
-                Ok(_) => return Err(Error::NoMemory),
-                Err(_) => return Ok(received),
+            let (len, has_ended) = self.0.read(&mut data).map_err(error)?;
+            if len > LARGEST.saturating_sub(received.len()) {
+                return Err(Error::NoMemory);
+            }
+            received.extend(data.iter().take(len));
+            if has_ended {
+                return Ok(received);
+            }
+            if len == 0 {
+                self.wait()?;
             }
         }
     }
+
+    fn wait(&self) -> Result<(), Error> {
+        self.0.wait(clock().saturating_add(PATIENCE_MS.into()))
+    }
 }
 
-impl Drop for Stream<'_> {
-    fn drop(&mut self) {
-        let request = socket::Request::Close(socket::CloseRequest::default().with_id(self.id));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the network service also closes the connection when its channel does"
-        )]
-        let _ = self
-            .network
-            .call::<socket::CloseResponse>(&request, &mut [0; lane::MESSAGE]);
+/// What a program is told when a call on a connection fails.
+fn error(fault: tcp::Fault) -> Error {
+    match fault {
+        Fault::Channel(error) => error,
+        Fault::Failed(tcp::Failure::TimedOut | tcp::Failure::NoNetwork) => Error::TimedOut,
+        Fault::Failed(tcp::Failure::Unreachable | tcp::Failure::NotFound) => Error::NotFound,
+        Fault::Failed(tcp::Failure::Full) => Error::NoMemory,
+        Fault::Failed(tcp::Failure::Refused) => Error::AccessDenied,
+        _ => Error::PeerClosed,
     }
 }

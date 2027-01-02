@@ -41,6 +41,10 @@ pub struct Closed;
 /// How a connection broke off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Broken {
+    /// It never opened: the peer does not take it.
+    Rejected,
+    /// It never opened: the peer did not answer.
+    Unanswered,
     /// The peer broke it off.
     Reset,
     /// The peer stopped answering.
@@ -56,6 +60,10 @@ pub struct Status {
     pub room: usize,
     /// Whether no more than those come: the peer ended, or it is broken.
     pub has_ended: bool,
+    /// Whether it is still to open.
+    pub is_opening: bool,
+    /// Whether its program ended its writing.
+    pub has_finished: bool,
     pub broken: Option<Broken>,
 }
 
@@ -369,9 +377,7 @@ impl Stack {
     /// What can be done with a connection, if `owner` has it.
     #[must_use]
     pub fn status(&self, owner: Owner, handle: u16) -> Option<Status> {
-        let connection = self.connections.iter().find(|connection| {
-            connection.id == handle && connection.accepted && connection.owner == Some(owner)
-        })?;
+        let connection = self.held(owner, handle)?;
         let takes = matches!(connection.state, State::Established | State::CloseWait);
         let room = BUFFER.saturating_sub(connection.pending.len());
         Some(Status {
@@ -381,16 +387,30 @@ impl Stack {
                 connection.state,
                 State::Free | State::CloseWait | State::LastAck
             ),
+            is_opening: connection.state == State::SynSent,
+            has_finished: connection.fin_sent,
             broken: connection.broken,
+        })
+    }
+
+    /// The port of this machine and the place of the peer that a connection
+    /// joins, if `owner` has it.
+    #[must_use]
+    pub fn ends(&self, owner: Owner, handle: u16) -> Option<(u16, (Address, u16))> {
+        let connection = self.held(owner, handle)?;
+        Some((connection.local, (connection.address, connection.port)))
+    }
+
+    fn held(&self, owner: Owner, handle: u16) -> Option<&Connection> {
+        self.connections.iter().find(|connection| {
+            connection.id == handle && connection.accepted && connection.owner == Some(owner)
         })
     }
 
     /// The bytes that wait to be read, which stay.
     #[must_use]
     pub fn unread(&self, owner: Owner, handle: u16) -> &[u8] {
-        let connection = self.connections.iter().find(|connection| {
-            connection.id == handle && connection.accepted && connection.owner == Some(owner)
-        });
+        let connection = self.held(owner, handle);
         connection.map_or(&[], |connection| &connection.incoming)
     }
 
@@ -470,25 +490,22 @@ impl Stack {
             return (0, None);
         };
         connection.accepted = false;
-        let state = match connection.state {
-            State::Established if connection.incoming.is_empty() => State::FinWait,
-            State::CloseWait if connection.incoming.is_empty() => State::LastAck,
-            State::Free => return (0, None),
-            _ => {
-                let seq = connection.next;
-                let sent = local.send(connection, seq, RST, &[], out);
-                return (sent, Some(connection.free()));
-            }
-        };
-        connection.state = state;
-        connection.fin_sent = true;
         connection.closed_at = Some(now);
-        if connection.next == connection.unacked {
-            connection.sent_at = now;
+        if connection.state == State::Free {
+            return (0, None);
         }
-        let seq = connection.next;
-        connection.next = seq.wrapping_add(1);
-        (local.send(connection, seq, ACK | FIN, &[], out), None)
+        if connection.state == State::SynSent || !connection.incoming.is_empty() {
+            let sent = local.send(connection, connection.next, RST, &[], out);
+            return (sent, Some(connection.free()));
+        }
+        (finish(connection, &local, now, out), None)
+    }
+
+    /// Ends what is written to a connection, which can still be read.
+    pub fn finish(&mut self, owner: Owner, handle: u16, out: &mut [u8; FRAME]) -> usize {
+        let (local, now) = (self.local(), self.now);
+        let connection = self.connection(owner, handle);
+        connection.map_or(0, |connection| finish(connection, &local, now, out))
     }
 
     pub fn tick(&mut self, now: u64, out: &mut [u8; FRAME]) -> (usize, Option<Event>) {
@@ -505,7 +522,12 @@ impl Stack {
             let is_due = connection.next != connection.unacked && waiting >= RETRANSMIT;
             if is_late || (is_due && connection.retries >= RETRIES) {
                 let sent = local.send(connection, connection.next, RST, &[], out);
-                return (sent, Some(connection.break_off(Broken::TimedOut)));
+                let broken = if connection.state == State::SynSent {
+                    Broken::Unanswered
+                } else {
+                    Broken::TimedOut
+                };
+                return (sent, Some(connection.break_off(broken)));
             }
             if !is_due {
                 continue;
@@ -527,6 +549,23 @@ impl Stack {
         }
         (0, None)
     }
+}
+
+/// Sends the FIN after what was written, unless it was sent or there is nobody
+/// to hear it, and returns the length of the frame.
+fn finish(connection: &mut Connection, local: &Local, now: u64, out: &mut [u8; FRAME]) -> usize {
+    connection.state = match connection.state {
+        State::Established => State::FinWait,
+        State::CloseWait => State::LastAck,
+        _ => return 0,
+    };
+    connection.fin_sent = true;
+    if connection.next == connection.unacked {
+        connection.sent_at = now;
+    }
+    let seq = connection.next;
+    connection.next = seq.wrapping_add(1);
+    local.send(connection, seq, ACK | FIN, &[], out)
 }
 
 #[cfg(any(test, feature = "peer"))]

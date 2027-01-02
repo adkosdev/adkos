@@ -86,6 +86,12 @@ impl LentSockets {
         all.filter(|channel| !self.unsent.contains_key(channel))
     }
 
+    /// Goes on with the connections that look for their way, with numbers from
+    /// `seed`.
+    pub fn look<L: Link>(&mut self, now: Now<'_, L>, seed: impl FnMut() -> Option<u32>) {
+        with(&mut self.sockets, now, |service| service.look(seed));
+    }
+
     /// Sends the answers that did not fit before, if they fit now.
     pub fn send_again(&mut self) {
         let unsent = core::mem::take(&mut self.unsent).into_iter();

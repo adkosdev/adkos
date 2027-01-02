@@ -257,13 +257,21 @@ pub(crate) fn peer(place: &Place<'_>, lease: Lease) -> Result<(Address, u16), Fa
         Some(Ip::V4(_) | Ip::V6) => return Err(Failure::Unreachable),
         _ => return Err(Failure::Refused),
     };
+    match is_elsewhere(address, lease) {
+        Some(true) if place.port != 0 => Ok((address, place.port)),
+        Some(false) if place.port != 0 => Err(Failure::Unreachable),
+        _ => Err(Failure::Refused),
+    }
+}
+
+/// Whether `address` is that of a machine other than this one, which has
+/// `lease`; `None` if it is not that of one machine.
+pub(crate) fn is_elsewhere(address: Address, lease: Lease) -> Option<bool> {
     let [ip, own, mask] = [address, lease.address, lease.mask].map(be::u32);
     let is_everyone_here = !mask > 1 && ip == own | !mask;
     match address {
-        [0 | 224..=255, ..] => Err(Failure::Refused),
-        _ if place.port == 0 || is_everyone_here => Err(Failure::Refused),
-        [127, ..] => Err(Failure::Unreachable),
-        _ if address == lease.address => Err(Failure::Unreachable),
-        _ => Ok((address, place.port)),
+        [0 | 224..=255, ..] => None,
+        _ if is_everyone_here => None,
+        _ => Some(address[0] != 127 && address != lease.address),
     }
 }

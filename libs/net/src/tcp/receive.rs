@@ -104,7 +104,7 @@ fn on_segment(
         let acceptable = segment.flags & ACK != 0 && segment.ack == connection.next;
         if segment.flags & RST != 0 || !acceptable || segment.flags & SYN == 0 {
             let reset = segment.flags & RST != 0 && acceptable;
-            return (0, reset.then(|| connection.break_off(Broken::Reset)));
+            return (0, reset.then(|| connection.break_off(Broken::Rejected)));
         }
         connection.expected = segment.seq.wrapping_add(1);
         connection.unacked = segment.ack;

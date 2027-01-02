@@ -8,9 +8,7 @@ use std::vec::Vec;
 use adkos_net::peer::{SERVER, TcpPeer, tcp_of};
 use adkos_net::{BUFFER, FRAME, Limit};
 use adkos_protocols::internet::{self, Failure as Refusal, ListenRequest, ListenResponse};
-use adkos_protocols::tcp::{
-    self, Failure, FinishRequest, ReadRequest, ReadResponse, WriteRequest, WriteResponse,
-};
+use adkos_protocols::tcp::{self, Failure, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use adkos_protocols::tcp_listener::{self, AcceptRequest, AcceptResponse, PlaceRequest};
 use adkos_wire::{Bytes, Header, MAX_MESSAGE, Wire, reply, status};
 
@@ -60,7 +58,7 @@ impl Served {
         })
     }
 
-    fn ask_tcp<'a, T: Wire<'a>>(
+    pub(crate) fn ask_tcp<'a, T: Wire<'a>>(
         &'a mut self,
         on: u64,
         request: &tcp::Request<'_>,
@@ -76,14 +74,19 @@ impl Served {
         reply(&head, body, &[], 0).unwrap()
     }
 
-    fn read(&mut self, on: u64, most: u32, keep: bool) -> Result<(Vec<u8>, bool), Failure> {
+    pub(crate) fn read(
+        &mut self,
+        on: u64,
+        most: u32,
+        keep: bool,
+    ) -> Result<(Vec<u8>, bool), Failure> {
         let asked = ReadRequest::default().with_most(most).with_keep(keep);
         let read = self.ask_tcp::<ReadResponse<'_>>(on, &tcp::Request::Read(asked));
         read.map(|read| (read.data.0.to_vec(), read.ended))
             .map_err(|code| Failure::from_value(code).unwrap())
     }
 
-    fn write(&mut self, on: u64, data: &[u8]) -> Result<u32, Failure> {
+    pub(crate) fn write(&mut self, on: u64, data: &[u8]) -> Result<u32, Failure> {
         let asked = tcp::Request::Write(WriteRequest::default().with_data(Bytes(data)));
         let written = self.ask_tcp::<WriteResponse>(on, &asked);
         written
@@ -383,8 +386,8 @@ fn other_calls_are_unknown_methods() {
     let place = tcp_listener::Request::Place(PlaceRequest::default());
     let answer = served.ask_listener(listener, place);
     assert_eq!(answer, Err(status::UNKNOWN_METHOD));
-    let finish = tcp::Request::Finish(FinishRequest::default());
-    let answer = served.ask_tcp::<WriteResponse>(connection, &finish);
+    let options = tcp::Request::Options(tcp::OptionsRequest::default());
+    let answer = served.ask_tcp::<WriteResponse>(connection, &options);
     assert_eq!(answer.map(drop), Err(status::UNKNOWN_METHOD));
 }
 

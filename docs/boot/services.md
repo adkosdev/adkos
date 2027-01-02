@@ -244,9 +244,12 @@ before keeps its channel, without a lane, until it closes it. A program that end
 its slot and its lane's mapping back.
 
 **Sockets with a channel of their own.** On the same channel `net` answers
-`bind` and `listen` of `idl/internet.adl`, which give a channel for one UDP or
-TCP port ([the network](../network.md)), and each connection that a TCP port
-takes is a channel too. Whoever holds one calls there, one request and one answer
+`bind`, `listen` and `connect` of `idl/internet.adl`, which give a channel for one
+UDP or TCP port or for a connection to another machine ([the network](../network.md)),
+and each connection that a TCP port takes is a channel too. A connection that goes
+out is there at once and tells when it opened or why it did not: it waits 10
+seconds for the address of this machine, asks three times, a second apart, where
+the machine is that it goes through, and then asks the peer for about 9 seconds. Whoever holds one calls there, one request and one answer
 at a time, and an answer that finds no room in the channel waits there for it, as
 what it tells is done. The holder waits for the channel with whatever else it
 waits for: `net` sends `ready` once there is something to take after it answered

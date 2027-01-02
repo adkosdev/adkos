@@ -4,9 +4,13 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
-use adkos_protocols::internet::{self, ListenRequest, ListenResponse};
+use adkos_protocols::internet::Address;
+use adkos_protocols::internet::{
+    self, ConnectRequest, ConnectResponse, ListenRequest, ListenResponse,
+};
 use adkos_protocols::tcp::{
-    self as tcp, ReadRequest, ReadResponse, Request, WriteRequest, WriteResponse,
+    self as tcp, EndsRequest, EndsResponse, FinishRequest, FinishResponse, ReadRequest,
+    ReadResponse, Request, WriteRequest, WriteResponse,
 };
 pub use adkos_protocols::tcp::{Failure, MAX_DATA};
 use adkos_protocols::tcp_listener::{self, AcceptRequest, AcceptResponse};
@@ -69,10 +73,7 @@ impl Listener {
             tcp_listener::Failure::from_value,
         );
         match taken {
-            Ok(taken) => {
-                let speaks = (tcp::PROTOCOL, tcp::SINCE, tcp::READY);
-                Ok(Some(Connection(Ready::new(taken.connection.raw(), speaks))))
-            }
+            Ok(taken) => Ok(Some(Connection::on(taken.connection.raw()))),
             Err(NotTaken::Failed(tcp_listener::Failure::None | tcp_listener::Failure::NoRoom)) => {
                 self.0.dries(TAKE);
                 Ok(None)
@@ -94,6 +95,57 @@ impl Listener {
 pub struct Connection(Ready);
 
 impl Connection {
+    /// Starts a connection to `port` of `address`, in IPv4, through `channel`,
+    /// which speaks `internet`. [`Self::is_open`] tells how it goes.
+    pub fn start(channel: u64, address: [u8; 4], port: u16) -> Result<Self, NotOpened> {
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let address = Address::default().with_ip(Bytes(&address));
+        let to = internet::Place::default()
+            .with_address(address)
+            .with_port(port);
+        let request = internet::Request::Connect(ConnectRequest::default().with_to(to));
+        let started: ConnectResponse = protocol::ask(
+            channel,
+            patience::NET,
+            |call, bytes, handles| request.encode(call, internet::SINCE, bytes, handles),
+            (&mut buffer, &mut slot),
+            internet::SINCE,
+            internet::Failure::from_value,
+        )?;
+        Ok(Self::on(started.connection.raw()))
+    }
+
+    const fn on(channel: u64) -> Self {
+        Self(Ready::new(channel, (tcp::PROTOCOL, tcp::SINCE, tcp::READY)))
+    }
+
+    /// Whether it opened, or why it never will. Until then [`Self::wait`] tells
+    /// when to ask again.
+    pub fn is_open(&self) -> Result<bool, Fault> {
+        if self.0.is_dry(GIVE).map_err(Fault::Channel)? {
+            return Ok(false);
+        }
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let request = Request::Ends(EndsRequest::default());
+        match self.ask::<EndsResponse<'_>>(&request, (&mut buffer, &mut slot)) {
+            Ok(_) => Ok(true),
+            Err(Fault::Failed(Failure::Opening)) => {
+                self.0.dries(GIVE | TAKE);
+                Ok(false)
+            }
+            Err(fault) => Err(fault),
+        }
+    }
+
+    /// Ends what this side writes, which the peer reads to its end. It can still
+    /// be read.
+    pub fn finish(&self) -> Result<(), Fault> {
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let request = Request::Finish(FinishRequest::default());
+        let finished = self.ask(&request, (&mut buffer, &mut slot));
+        finished.map(|FinishResponse { .. }| ())
+    }
+
     /// Reads as many bytes as there are into `data`, at most [`MAX_DATA`], and
     /// returns how many and whether no more come after them. When they are fewer
     /// than it has room for, [`Self::wait`] tells when more came.
