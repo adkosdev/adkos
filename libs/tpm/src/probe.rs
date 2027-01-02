@@ -9,7 +9,7 @@
 //! manufacturers' CAs, and the values of PCRs 0 to 7 only to compare them
 //! with the event log.
 //!
-//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/tpm/src/*.rs`
 
 use alloc::format;
 use alloc::string::String;
