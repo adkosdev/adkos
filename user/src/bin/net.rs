@@ -395,6 +395,7 @@ fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
             net.card.send(filled(net.out, len));
         }
     }
+    net.sockets.leave(net.stack, gone.owner);
     net.stack.release(gone.owner);
 }
 

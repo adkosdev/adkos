@@ -31,6 +31,8 @@ pub struct Ready {
 pub(crate) const TAKE: u8 = 1;
 /// Room to give.
 pub(crate) const GIVE: u8 = 2;
+/// A connection that opened.
+pub(crate) const OPEN: u8 = 4;
 
 impl Ready {
     pub(crate) const fn new(channel: u64, speaks: (u32, u32, u32)) -> Self {
@@ -73,6 +75,11 @@ impl Ready {
     /// Remembers that there was no `what`, until the service tells `ready`.
     pub(crate) fn dries(&self, what: u8) {
         self.dry.set(self.dry.get() | what);
+    }
+
+    /// Forgets that there was no `what`, which will not come.
+    pub(crate) fn asks_again(&self, what: u8) {
+        self.dry.set(self.dry.get() & !what);
     }
 
     /// Whether there is still no `what`, without asking the service.
@@ -167,6 +174,10 @@ mod tests {
         socket.dries(TAKE);
         assert!(!socket.hears(&others[0]));
         assert_eq!((socket.is_dry(GIVE), socket.dry.get()), (Ok(false), TAKE));
+        socket.dries(GIVE);
+        socket.asks_again(TAKE);
+        assert_eq!(socket.dry.get(), GIVE);
+        socket.dries(TAKE);
         assert!(socket.hears(&header(Kind::Event, 7, 4)));
         assert!(!socket.hears(&others[0]) && socket.told.get());
         assert_eq!(socket.is_dry(TAKE), Ok(false));

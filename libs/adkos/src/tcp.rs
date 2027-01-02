@@ -17,7 +17,7 @@ use adkos_protocols::tcp_listener::{self, AcceptRequest, AcceptResponse};
 use adkos_wire::{Bytes, Wire};
 
 use super::protocol::{self, patience};
-use super::ready::{self, GIVE, Ready, TAKE};
+use super::ready::{self, GIVE, OPEN, Ready, TAKE};
 pub use super::udp::NotOpened;
 use super::{Error, MAX_MESSAGE};
 
@@ -122,7 +122,7 @@ impl Connection {
     /// Whether it opened, or why it never will. Until then [`Self::wait`] tells
     /// when to ask again.
     pub fn is_open(&self) -> Result<bool, Fault> {
-        if self.0.is_dry(GIVE).map_err(Fault::Channel)? {
+        if self.0.is_dry(OPEN).map_err(Fault::Channel)? {
             return Ok(false);
         }
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
@@ -130,7 +130,7 @@ impl Connection {
         match self.ask::<EndsResponse<'_>>(&request, (&mut buffer, &mut slot)) {
             Ok(_) => Ok(true),
             Err(Fault::Failed(Failure::Opening)) => {
-                self.0.dries(GIVE | TAKE);
+                self.0.dries(OPEN | GIVE | TAKE);
                 Ok(false)
             }
             Err(fault) => Err(fault),
@@ -143,7 +143,7 @@ impl Connection {
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
         let request = Request::Finish(FinishRequest::default());
         let finished = self.ask(&request, (&mut buffer, &mut slot));
-        finished.map(|FinishResponse { .. }| ())
+        finished.map(|FinishResponse { .. }| self.0.asks_again(GIVE))
     }
 
     /// Reads as many bytes as there are into `data`, at most [`MAX_DATA`], and

@@ -11,7 +11,8 @@
 //!
 //! It ends when all its channels closed. What was written is still sent, for a
 //! minute at most, unless something was left to read: then, as after that
-//! minute, the peer is told that it broke off. Until then it counts in its share.
+//! minute, the peer is told that it broke off. Until then it counts in the share
+//! of its program, as long as that runs.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 

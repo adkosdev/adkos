@@ -86,6 +86,11 @@ impl LentSockets {
         all.filter(|channel| !self.unsent.contains_key(channel))
     }
 
+    /// The program `gone` ended: what it leaves closing counts in no share.
+    pub fn leave(&mut self, stack: &mut Stack, gone: adkos_net::Owner) {
+        self.sockets.leave(stack, gone);
+    }
+
     /// Goes on with the connections that look for their way, with numbers from
     /// `seed`.
     pub fn look<L: Link>(&mut self, now: Now<'_, L>, seed: impl FnMut() -> Option<u32>) {

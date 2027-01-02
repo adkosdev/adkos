@@ -48,7 +48,7 @@ UTF-8 text without NUL bytes, tells no date and takes no `copy`.
 
 Resolving, connecting, reading and writing block in the kernel until the
 network service answers, with no polling, and give up after 5 s with
-`TimedOut`; `write_all` waits for send room with `WRITABLE` under `WAIT` while
+`TimedOut`; `write_all` waits until `net` tells that there is send room, while
 the send buffer is full. The shell lends each program 4 TCP connections and 4
 ports out of its own, so one program cannot starve the others.
 

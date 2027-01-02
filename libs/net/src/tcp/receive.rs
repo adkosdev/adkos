@@ -145,7 +145,7 @@ fn on_segment(
             connection.state = State::Established;
             bytes = bytes.saturating_sub(1);
         }
-        if connection.fin_sent && segment.ack == connection.next {
+        if connection.ended.own && segment.ack == connection.next {
             bytes = bytes.saturating_sub(1);
         }
         let bytes = bytes.min(connection.pending.len());
@@ -178,6 +178,7 @@ fn on_segment(
     let mut event = None;
     if fin && taken.len() == segment.data.len() {
         connection.expected = connection.expected.wrapping_add(1);
+        connection.ended.peer = true;
         if connection.state == State::FinWait && connection.unacked == connection.next {
             let seq = connection.next;
             let sent = local.send(connection, seq, ACK, &[], out);

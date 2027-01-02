@@ -430,6 +430,12 @@ impl Stack {
         given
     }
 
+    /// Who lent `owner` what it has.
+    #[must_use]
+    pub fn lender(&self, owner: Owner) -> Option<Owner> {
+        self.lenders.get(&owner).copied()
+    }
+
     /// Returns what `owner`, which ended, was lent, and leaves its closing
     /// connections to finish on their own.
     pub fn release(&mut self, owner: Owner) {

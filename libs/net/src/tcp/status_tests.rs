@@ -5,8 +5,8 @@ extern crate std;
 use std::vec::Vec;
 
 use super::peer::{TcpPeer, tcp_of};
-use super::{ACK, BUFFER, Broken, FIN, RST, Status};
-use crate::peer::leased;
+use super::{ACK, BUFFER, Broken, FIN, RETRIES, RST, SYN, Status};
+use crate::peer::{GIVEN, SERVER, leased, udp_frame};
 use crate::{FRAME, Limit, Owner, Stack};
 
 const PROGRAM: Owner = 1;
@@ -114,7 +114,7 @@ fn a_status_tells_how_it_broke_off() {
     let broken = Status {
         unread: 5,
         room: 0,
-        has_ended: true,
+        has_ended: false,
         is_opening: false,
         has_finished: false,
         broken: Some(Broken::Reset),
@@ -145,4 +145,72 @@ fn a_port_closes_only_for_its_owner_and_breaks_off_who_waits() {
     assert_eq!(tcp_of(&frame[..len]).unwrap().0 & RST, RST);
     assert_eq!(stack.reset_unheard(&mut frame), None);
     assert!(TcpPeer::open(&mut stack, 5002, 7).is_none());
+}
+
+/// A connection that [`PROGRAM`] asks the router for, and the frame that asks.
+fn asked() -> (Stack, u16, Vec<u8>) {
+    let mut stack = leased(Limit::new(1, 0));
+    stack.receive(&udp_frame((SERVER, GIVEN), (1, 1), b""), &mut [0; FRAME]);
+    let mut frame = [0; FRAME];
+    let (id, len) = stack.connect(PROGRAM, (SERVER, 80), &mut frame);
+    assert_eq!(tcp_of(&frame[..len]), Some((SYN, &b""[..])));
+    (stack, id.unwrap(), frame[..len].to_vec())
+}
+
+#[test]
+fn a_connection_that_goes_out_is_opening_until_the_peer_takes_it() {
+    let (mut stack, id, frame) = asked();
+    let told = stack.status(PROGRAM, id).unwrap();
+    assert!(told.is_opening && !told.has_finished && told.room == 0);
+    assert_eq!(stack.finish(PROGRAM, id, &mut [0; FRAME]), 0);
+    assert!(TcpPeer::take(&mut stack, b"no frame").is_none());
+    TcpPeer::take(&mut stack, &frame).unwrap();
+    let told = stack.status(PROGRAM, id).unwrap();
+    assert!(!told.is_opening && told.room == BUFFER);
+    let (local, peer) = stack.ends(PROGRAM, id).unwrap();
+    assert!(local >= 49152 && peer == (SERVER, 80));
+    assert_eq!(stack.ends(OTHER, id), None);
+}
+
+#[test]
+fn a_connection_that_never_opens_tells_why() {
+    let (mut stack, id, frame) = asked();
+    TcpPeer::reject(&mut stack, &frame).unwrap();
+    let told = stack.status(PROGRAM, id).unwrap();
+    assert_eq!(told.broken, Some(Broken::Rejected));
+    let (mut stack, id, _) = asked();
+    for second in 1..=u64::from(RETRIES) + 1 {
+        assert_eq!(stack.status(PROGRAM, id).unwrap().broken, None);
+        stack.tick(second * 1000, &mut [0; FRAME]);
+    }
+    let told = stack.status(PROGRAM, id).unwrap();
+    assert!(!told.is_opening);
+    assert_eq!(told.broken, Some(Broken::Unanswered));
+}
+
+#[test]
+fn each_side_ends_on_its_own_and_the_end_is_kept() {
+    for peer_first in [false, true] {
+        let (mut stack, mut peer, id) = connected();
+        let mut frame = [0; FRAME];
+        if peer_first {
+            peer.ends(&mut stack);
+        }
+        let len = stack.finish(PROGRAM, id, &mut frame);
+        assert_eq!(tcp_of(&frame[..len]).unwrap().0, ACK | FIN);
+        assert_eq!(stack.finish(PROGRAM, id, &mut frame), 0);
+        let told = stack.status(PROGRAM, id).unwrap();
+        assert!(told.has_finished && told.has_ended == peer_first && told.room == 0);
+        peer.hears(&mut stack, 1);
+        if !peer_first {
+            peer.ends(&mut stack);
+        }
+        let told = stack.status(PROGRAM, id).unwrap();
+        assert!(told.has_finished && told.has_ended && told.broken.is_none());
+    }
+    let (mut stack, mut peer, id) = connected();
+    peer.ends(&mut stack);
+    peer.breaks_off(&mut stack);
+    let told = stack.status(PROGRAM, id).unwrap();
+    assert!(told.has_ended && told.broken == Some(Broken::Reset));
 }

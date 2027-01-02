@@ -143,6 +143,53 @@ fn a_finished_connection_stays_open_to_be_read_until_it_closes() {
 }
 
 #[test]
+fn what_the_peer_said_whole_is_whole_if_the_connection_breaks_after() {
+    let (mut served, connection, mut peer) = Served::joined();
+    peer.say(&mut served.stack, b"answer");
+    peer.ends(&mut served.stack);
+    served.write(connection, b"more").unwrap();
+    peer.breaks_off(&mut served.stack);
+    assert_eq!(
+        served.read(connection, 3, false),
+        Ok((b"ans".to_vec(), false))
+    );
+    assert_eq!(
+        served.read(connection, 9, false),
+        Ok((b"wer".to_vec(), true))
+    );
+    assert_eq!(served.read(connection, 9, false), Ok((Vec::new(), true)));
+    assert_eq!(served.write(connection, b"more"), Err(Failure::Reset));
+}
+
+#[test]
+fn one_who_waits_for_room_is_told_when_it_finishes() {
+    let (mut served, connection, _) = Served::joined();
+    assert!(served.is_told(connection));
+    while served.write(connection, &[7; 4000]) != Ok(0) {}
+    assert!(!served.is_told(connection));
+    served.finish(connection).unwrap();
+    assert!(served.is_told(connection) && !served.is_told(connection));
+    assert_eq!(served.write(connection, b"more"), Err(Failure::Closed));
+}
+
+#[test]
+fn a_program_that_ended_gets_its_share_back_at_once() {
+    let (mut served, closing, mut peer) = Served::joined();
+    let lent = served.connect(&SERVER, 80).unwrap();
+    assert_eq!(served.after(0).len(), 1);
+    served.service().close(closing);
+    peer.hears(&mut served.stack, 1);
+    assert_eq!(served.stack.limit(PROGRAM), Limit::new(0, 0));
+    served.sockets.leave(&mut served.stack, PROGRAM + 1);
+    assert_eq!(served.stack.limit(PROGRAM), Limit::new(0, 0));
+    served.sockets.leave(&mut served.stack, PROGRAM);
+    assert_eq!(served.stack.limit(PROGRAM), Limit::new(1, 0));
+    assert_eq!(served.ends(lent), Err(Failure::Opening));
+    served.service().close(lent);
+    assert_eq!(served.stack.limit(PROGRAM), Limit::new(2, 0));
+}
+
+#[test]
 fn a_connection_that_the_peer_does_not_take_says_so() {
     let mut served = Served::outgoing();
     let connection = served.connect(&SERVER, 81).unwrap();

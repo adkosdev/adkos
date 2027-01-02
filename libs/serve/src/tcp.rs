@@ -149,8 +149,10 @@ impl Connection {
         let is_ready = self.opened(stack).map_or_else(
             |failure| failure != tcp::Failure::Opening,
             |(_, status)| {
-                let has_news = status.unread > self.seen || status.has_ended;
-                let has_room = status.room >= adkos_net::BUFFER / 2 || status.broken.is_some();
+                let has_news = status.unread > self.seen || status.is_over();
+                let has_room = status.room >= adkos_net::BUFFER / 2
+                    || status.has_finished
+                    || status.broken.is_some();
                 (self.waits_to_read && has_news) || (self.waits_to_write && has_room)
             },
         );
@@ -405,12 +407,13 @@ impl<P: Pairs + Link> Service<'_, P> {
             return Err(tcp::Failure::Refused);
         }
         let wants_more = asked.keep && len < most;
-        if (status.unread == 0 || wants_more)
+        if !status.has_ended
+            && (status.unread == 0 || wants_more)
             && let Some(broken) = status.broken
         {
             return Err(failure(broken));
         }
-        let ended = len == status.unread && status.has_ended && status.broken.is_none();
+        let ended = len == status.unread && status.has_ended;
         connection.waits_to_read |= len < most && !ended;
         let data = data.get_mut(..len).ok_or(tcp::Failure::Refused)?;
         if asked.keep {

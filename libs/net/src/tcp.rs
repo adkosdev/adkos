@@ -60,13 +60,28 @@ pub struct Status {
     pub unread: usize,
     /// How many more the service takes to send.
     pub room: usize,
-    /// Whether no more than those come: the peer ended, or it is broken.
+    /// Whether the peer ended, so that no more than those come.
     pub has_ended: bool,
     /// Whether it is still to open.
     pub is_opening: bool,
     /// Whether its program ended its writing.
     pub has_finished: bool,
     pub broken: Option<Broken>,
+}
+
+impl Status {
+    /// Whether nothing more comes from the peer.
+    #[must_use]
+    pub const fn is_over(&self) -> bool {
+        self.has_ended || self.broken.is_some()
+    }
+}
+
+/// Which sides said that they send no more.
+#[derive(Debug, Clone, Copy)]
+struct Ended {
+    own: bool,
+    peer: bool,
 }
 
 #[derive(Debug)]
@@ -77,7 +92,7 @@ pub struct Connection {
     owner: Option<Owner>,
     /// Its program ended, and it is still closing.
     orphan: bool,
-    fin_sent: bool,
+    ended: Ended,
     closed_at: Option<u64>,
     mac: Mac,
     address: Address,
@@ -102,7 +117,10 @@ impl Connection {
         accepted: false,
         owner: None,
         orphan: false,
-        fin_sent: false,
+        ended: Ended {
+            own: false,
+            peer: false,
+        },
         closed_at: None,
         mac: [0; 6],
         address: [0; 4],
@@ -385,12 +403,9 @@ impl Stack {
         Some(Status {
             unread: connection.incoming.len(),
             room: if takes { room } else { 0 },
-            has_ended: matches!(
-                connection.state,
-                State::Free | State::CloseWait | State::LastAck
-            ),
+            has_ended: connection.ended.peer,
             is_opening: connection.state == State::SynSent,
-            has_finished: connection.fin_sent,
+            has_finished: connection.ended.own,
             broken: connection.broken,
         })
     }
@@ -543,7 +558,7 @@ impl Stack {
                 flags = SYN;
             } else if connection.state == State::SynReceived {
                 flags |= SYN;
-            } else if connection.fin_sent && data.len() == connection.pending.len() {
+            } else if connection.ended.own && data.len() == connection.pending.len() {
                 flags |= FIN;
             }
             let reply = local.reply(connection, connection.unacked, flags, window, data);
@@ -561,7 +576,7 @@ fn finish(connection: &mut Connection, local: &Local, now: u64, out: &mut [u8; F
         State::CloseWait => State::LastAck,
         _ => return 0,
     };
-    connection.fin_sent = true;
+    connection.ended.own = true;
     if connection.next == connection.unacked {
         connection.sent_at = now;
     }

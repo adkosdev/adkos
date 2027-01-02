@@ -4,7 +4,7 @@
 //!
 //! Attack: `fuzz serve_internet`
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use adkos_net::{Address, Limit, Owner, Stack};
@@ -44,6 +44,9 @@ pub struct Sockets {
     /// The owners of ports and connections that closed, which keep their share
     /// until their last connection ends.
     pub(crate) ending: Vec<Owner>,
+    /// The owners of sockets whose program ended, which give their share back as
+    /// soon as they close.
+    left: Vec<Owner>,
 }
 
 /// What the channel of a socket speaks.
@@ -102,6 +105,20 @@ impl Sockets {
         }
     }
 
+    /// The program `gone` ended, before `stack` releases it: nobody waits for the
+    /// connections that it leaves closing, which finish on their own, and their
+    /// share goes back at once.
+    pub fn leave(&mut self, stack: &mut Stack, gone: Owner) {
+        let sockets = self.udp.values().map(|socket| socket.owner);
+        let listeners = self.listeners.values().map(|listener| listener.owner);
+        let connections = self.connections.values().map(|connection| connection.owner);
+        let owners = sockets.chain(listeners).chain(connections);
+        let owners = owners.chain(self.ending.iter().copied());
+        let lent = owners.filter(|owner| stack.lender(*owner) == Some(gone));
+        self.left.extend(lent.collect::<BTreeSet<Owner>>());
+        self.settle(stack);
+    }
+
     /// Remembers that `owner` has one thing less open, and gives back its share
     /// later if that was the last.
     fn ends(&mut self, owner: Owner) {
@@ -114,12 +131,14 @@ impl Sockets {
     /// last connection ended.
     pub fn settle(&mut self, stack: &mut Stack) {
         self.ending.retain(|owner| {
-            let is_used = stack.connections_of(*owner) > 0;
+            let is_used = stack.connections_of(*owner) > 0 && !self.left.contains(owner);
             if !is_used {
                 stack.release(*owner);
             }
             is_used
         });
+        let left = core::mem::take(&mut self.left).into_iter();
+        self.left = left.filter(|owner| self.has(*owner)).collect();
     }
 }
 
