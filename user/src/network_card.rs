@@ -70,7 +70,9 @@ enum Heard<'b> {
 }
 
 impl Peer {
-    fn new(channel: u64) -> Self {
+    /// The end `channel`, whose messages bring at most `most` handles.
+    fn new(channel: u64, most: usize) -> Self {
+        protocol::limit(channel, most);
         Self {
             channel,
             session: protocol::Session::default(),
@@ -211,7 +213,7 @@ pub fn serve(hardware: &mut impl Hardware, channel: u64) -> Result<(), Error> {
     let mut server = Server {
         hardware,
         card,
-        client: Peer::new(channel),
+        client: Peer::new(channel, network::MESSAGE_HANDLES),
         sending: None,
         receiving: None,
         slots: [Slot::Free; SLOTS],
@@ -330,7 +332,7 @@ impl<H: Hardware> Server<'_, H> {
             _ => Some(Receiver::new(open.depth, open.size).ok_or(network::Failure::Refused)?),
         };
         let (own, other) = channel().map_err(|_| network::Failure::Failed)?;
-        let peer = Peer::new(own);
+        let peer = Peer::new(own, queue::MESSAGE_HANDLES);
         let response = network::OpenResponse::default().with_queue(Handle::new(other));
         let (channel, header) = (self.client.channel, &caller.header);
         let sent = header.transaction != 0
