@@ -56,10 +56,10 @@ pub trait Timer {
     /// How many CPUs have taken at least one tick.
     fn ticking_cpus() -> u64;
 
-    /// Stops this idle CPU's periodic tick and takes one `periods` ticks later instead, or
+    /// Stops this idle CPU's periodic tick and takes one `milliseconds` later instead, or
     /// sooner where the timer cannot wait as long. Called again, it starts that wait over.
     /// Call it with interrupts masked.
-    fn rest(periods: u64);
+    fn rest(milliseconds: u64);
 
     /// Starts this CPU's periodic tick again after [`Self::rest`], the time since counted as idle.
     /// Call it with interrupts masked.

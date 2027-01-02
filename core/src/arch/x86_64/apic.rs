@@ -182,11 +182,12 @@ fn start_periodic() {
     write(INITIAL_COUNT, PERIOD.load(Ordering::Relaxed));
 }
 
-/// Stops this CPU's periodic tick, for one tick `periods` later, or sooner if the timer cannot
+/// Stops this CPU's periodic tick, for one tick `milliseconds` later, or sooner if the timer cannot
 /// count that far.
-pub fn rest(periods: u64) {
+pub fn rest(milliseconds: u64) {
     super::usage::rest(true);
-    let count = u64::from(PERIOD.load(Ordering::Relaxed)).saturating_mul(periods);
+    let count = u64::from(PERIOD.load(Ordering::Relaxed)).saturating_mul(milliseconds)
+        / crate::pc::MILLISECONDS_PER_TICK;
     write(TIMER, u32::from(TIMER_VECTOR));
     write(INITIAL_COUNT, u32::try_from(count).unwrap_or(u32::MAX));
 }

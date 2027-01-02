@@ -9,19 +9,18 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::{QUEUE, expire, idle, run_if_idle};
 use crate::arch::{Arch, Cpu, MAX_CPUS, Timer};
-use crate::pc::MILLISECONDS_PER_TICK;
 
 /// The CPU that ends the timed waits.
 pub const TIMEKEEPER: usize = 0;
 /// The longest rest, in milliseconds, so that no count of the time a CPU rested overflows.
 const LONGEST: u64 = 60_000;
 /// The timer and the clock agree within a hundredth: a rest that ends this part of it early, and
-/// goes on for what is left, never ends a wait later than a tick would.
+/// goes on for what is left, ends a wait less than a millisecond late.
 const EARLY: u64 = 64;
 
 static ALLOWED: AtomicBool = AtomicBool::new(false);
 /// When the resting timekeeper wakes to end a wait, or zero while it ticks; set under the
-/// queue's lock.
+/// queue's lock, and cleared without it: a wait added then at most interrupts it for nothing.
 static DUE: AtomicU64 = AtomicU64::new(0);
 
 /// What a CPU notes for itself, with interrupts disabled. Aligned so that no two CPUs write one
@@ -32,7 +31,7 @@ struct Notes {
     ran: AtomicBool,
     /// Its periodic tick is stopped.
     resting: AtomicBool,
-    /// Its tick started again and has not come yet.
+    /// Its tick started again and it has run threads ever since.
     restarted: AtomicBool,
 }
 
@@ -60,9 +59,8 @@ pub fn allow() {
 
 /// Called as a tick begins: whether this CPU was idle since the one before.
 pub fn was_idle() -> bool {
-    let notes = notes();
-    notes.restarted.store(false, Ordering::Relaxed);
-    !notes.ran.swap(false, Ordering::Relaxed) && idle()
+    let idle = idle();
+    !notes().ran.swap(!idle, Ordering::Relaxed) && idle
 }
 
 /// Rests this CPU, or goes on resting, unless it ran a thread since [`was_idle`]. Call it on a
@@ -84,8 +82,8 @@ pub fn rest() {
     } else {
         longest
     };
-    let ticks = until.saturating_sub(now).div_ceil(MILLISECONDS_PER_TICK);
-    Arch::rest(ticks.saturating_sub(ticks / EARLY).max(1));
+    let left = until.saturating_sub(now);
+    Arch::rest(left.saturating_sub(left / EARLY).max(1));
 }
 
 /// Called on a CPU that another interrupted, to run a ready thread if it is idle. A resting
@@ -114,8 +112,8 @@ pub fn end() {
     }
 }
 
-/// Called as this CPU goes back to its idle thread. The first tick after a rest comes a whole
-/// period after the work began, so work that ends sooner is counted here.
+/// Called as this CPU goes back to its idle thread. A rest starts the tick again as work begins,
+/// so its ticks would always miss the end of that work: it is counted here.
 pub fn no_work() {
     if notes().restarted.swap(false, Ordering::Relaxed) {
         Arch::count_busy();

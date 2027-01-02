@@ -17,6 +17,7 @@ const WINDOWS: u32 = 4;
 /// How many times `hello 2` runs, which keeps one CPU busy and then sleeps for some milliseconds.
 /// Only on a CPU other than the one that ends the sleeps can it find that one at rest.
 const RUNS: u32 = 12;
+
 /// With the disk open and nothing running, four CPUs wake at most [`MOST_WAKES`] times a second,
 /// and a program that sleeps then still wakes on time.
 pub fn rests_when_idle(esp: &Path) -> Result {

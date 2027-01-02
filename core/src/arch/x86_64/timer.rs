@@ -28,8 +28,8 @@ impl Timer for Arch {
         apic::ticking_cpus()
     }
 
-    fn rest(periods: u64) {
-        apic::rest(periods);
+    fn rest(milliseconds: u64) {
+        apic::rest(milliseconds);
     }
 
     fn tick_again() {
