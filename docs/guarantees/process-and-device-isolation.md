@@ -105,6 +105,12 @@ Part of the [guarantees](../guarantees.md).
   `scenario refuses_dma_without_interrupt_remapping`,
   `scenario refuses_dma_without_an_iommu`,
   `scenario stops_on_a_pci_segment_other_than_0`.
+- A driver of the network card that crashes takes nothing but packets with it:
+  the kernel starts it again, and the network service, which holds no
+  hardware, keeps its address and its open connections, three times over:
+  `scenario keeps_connections_when_the_card_driver_restarts`. Programs that
+  read none of their answers leave it a message for the driver:
+  `scenario uses_the_network_in_test_mode`.
 - A virtio device whose DMA bypasses the IOMMU (one that does not offer
   `VIRTIO_F_ACCESS_PLATFORM`) is never counted as isolated and gets DMA
   only in test mode or without an IOMMU; one that offers it is isolated

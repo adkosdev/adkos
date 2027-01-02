@@ -10,22 +10,16 @@ use adkos_protocols::block_queue::{
     Description, Failure, LendRequest, ReadRequest, Request, TakeBackRequest, WriteRequest, on_lane,
 };
 
-use crate::block::{Disk, Identity, Page, SECTOR};
+use crate::block::{Disk, Identity, SECTOR};
+use crate::regions::Regions;
+pub use crate::regions::{MAX_REGION, Region};
 
 /// How many regions a queue keeps at once.
 pub const REGIONS: usize = 2;
-/// The most bytes of one region.
-pub const MAX_REGION: u64 = 2 << 20;
-
-/// Memory a client lent.
-pub trait Region: Page {
-    fn bytes(&self) -> u64;
-}
-
 /// The regions a client lent its queue, each at the place its number names.
 #[derive(Debug)]
 pub struct Queue<R> {
-    regions: [Option<R>; REGIONS],
+    regions: Regions<R, REGIONS>,
     /// Room for the sectors of the longest request so far.
     buffer: Vec<u8>,
     /// A durable write met a disk that failed to flush: the writes before it
@@ -52,7 +46,7 @@ pub enum Answer {
 impl<R: Region> Default for Queue<R> {
     fn default() -> Self {
         Self {
-            regions: [const { None }; REGIONS],
+            regions: Regions::default(),
             buffer: Vec::new(),
             lost: false,
         }
@@ -66,18 +60,7 @@ impl<R: Region> Queue<R> {
     ///
     /// `Refused` for a region too long, or with [`REGIONS`] kept.
     pub fn lend(&mut self, region: R) -> Result<u32, Failure> {
-        let free = self
-            .regions
-            .iter_mut()
-            .zip(0..)
-            .find(|(at, _)| at.is_none());
-        match free {
-            Some((at, number)) if region.bytes() <= MAX_REGION => {
-                *at = Some(region);
-                Ok(number)
-            }
-            _ => Err(Failure::Refused),
-        }
+        self.regions.lend(region).ok_or(Failure::Refused)
     }
 
     /// Answers `request`; `carried` says it came on the lane.
@@ -91,7 +74,9 @@ impl<R: Region> Queue<R> {
                     .map_or(Answer::Failed(Failure::Failed), Answer::Identity);
             }
             Request::Lend(LendRequest { memory, .. }) => return Answer::Lend(memory.raw()),
-            Request::TakeBack(TakeBackRequest { region, .. }) => self.take_back(region),
+            Request::TakeBack(TakeBackRequest { region, .. }) => {
+                self.regions.take_back(region).ok_or(Failure::Refused)
+            }
             Request::Read(read) => self.read(disk, &read),
             Request::Write(write) => self.write(disk, &write),
             Request::Flush(_) => flush(disk).and_then(|()| {
@@ -102,14 +87,6 @@ impl<R: Region> Queue<R> {
             _ => return Answer::Unknown,
         };
         done.map_or_else(Answer::Failed, |()| Answer::Done)
-    }
-
-    fn take_back(&mut self, number: u32) -> Result<(), Failure> {
-        usize::try_from(number)
-            .ok()
-            .and_then(|number| self.regions.get_mut(number)?.take())
-            .map(drop)
-            .ok_or(Failure::Refused)
     }
 
     fn read(&mut self, disk: &mut impl Disk, read: &ReadRequest) -> Result<(), Failure> {
@@ -149,21 +126,13 @@ impl<R: Region> Queue<R> {
 /// The region `number` and where in it `bytes` from `offset` start, if all of
 /// them lie there and it starts at a multiple of a sector.
 fn place<R: Region>(
-    regions: &[Option<R>; REGIONS],
+    regions: &Regions<R, REGIONS>,
     (number, offset): (u32, u64),
     bytes: usize,
 ) -> Result<(&R, usize), Failure> {
-    let region = usize::try_from(number)
-        .ok()
-        .and_then(|number| regions.get(number)?.as_ref())
-        .ok_or(Failure::Refused)?;
-    let inside = offset
-        .checked_add(bytes as u64)
-        .is_some_and(|end| end <= region.bytes());
-    usize::try_from(offset)
-        .ok()
-        .filter(|start| inside && start.is_multiple_of(SECTOR))
-        .map(|start| (region, start))
+    regions
+        .place(number, offset, bytes as u64)
+        .filter(|(_, start)| start.is_multiple_of(SECTOR))
         .ok_or(Failure::Refused)
 }
 

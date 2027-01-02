@@ -1,3 +1,6 @@
+//! The network service: the stack over the card its driver serves, and the
+//! sockets of every program.
+//!
 //! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
 //! card answers
 
@@ -21,25 +24,20 @@ use adkos_net::{
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    CHANNEL_DEPTH, Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Patience, SERVICE_MESSAGES, Text, clock,
-    deadline,
+    CHANNEL_DEPTH, Error, MAX_MAPPINGS, MAX_MESSAGE, SERVICE_MESSAGES, Text, clock, deadline,
     driver::{self, Step},
     entropy,
     lane::{self, Bell, Lane},
-    pause, protocol, receive, release, send,
-    transmit::{Outgoing, Transmitter},
-    virtio::{DEVICE_WRITES, Device, Queue},
-    wait_any, write, yield_now,
+    network_client::Client as Card,
+    protocol, receive, release, send, wait_any, write,
 };
 use adkos_wire::{Header, Kind, status};
 
 adkos_user::entry!(main);
 
-const DEVICE: u64 = 0;
-const MEMORY: u64 = 1;
-const CONSOLE: u64 = 2;
-const FIXED: [u64; 2] = [3, 4];
-const CONFIG: u64 = 5;
+const CONSOLE: u64 = 0;
+const FIXED: [u64; 2] = [1, 2];
+const CARD: u64 = 3;
 /// Programs served at once besides the fixed clients; past it, a new one is
 /// refused. Each maps its lane, so it stays below the mappings a process may
 /// hold, and all of them, reading none of their answers, leave the messages
@@ -58,20 +56,11 @@ const EPHEMERAL_PORTS: u32 = u16::MAX as u32 + 1 - EPHEMERAL;
 const WAITING: usize = 264;
 const LONGEST_WAIT: u64 = 30_000;
 const _: () = assert!(protocol::patience::NET >= 2 * LONGEST_WAIT);
-const MAC_FEATURE: u32 = 1 << 5;
-/// A `virtio_net_hdr` with its `num_buffers` field, always there once
-/// `VIRTIO_F_VERSION_1` is accepted.
-const HEADER: usize = 12;
-const SLOT: usize = 2048;
-const SLOT_LEN: u32 = 2048;
-/// Frames taken in one turn, as many as the receive queue has slots: each
-/// turn may send a question for every client, and answers left behind would
-/// fill the queue and be lost.
-const FRAMES: u64 = 16;
-const RECEIVE_BYTES: u64 = FRAMES * SLOT as u64;
+/// Frames taken in one turn, as many as the queue of the card holds: each turn
+/// may send a question for every client, and answers that came slower than
+/// that would wait longer and longer.
+const FRAMES: u64 = 32;
 const RETRY: u64 = 2000;
-const INTERRUPT: u64 = 6;
-const LIMIT: u64 = 2000;
 const PAUSE: u64 = 10;
 
 struct Hardware(Mac);
@@ -92,145 +81,6 @@ impl Display for Ip {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let [a, b, c, d] = self.0;
         write!(out, "{a}.{b}.{c}.{d}")
-    }
-}
-
-struct Card {
-    device: Device,
-    receive: Queue,
-    transmit: Queue,
-    slots: Dma,
-    outgoing: Dma,
-    transmitter: Transmitter,
-    line: Option<u64>,
-}
-
-impl Card {
-    fn open(interrupts: bool) -> Result<(Self, Mac), driver::Failure> {
-        let device = Device::open(DEVICE, CONFIG).step("registers")?;
-        let (device, (mac, receive, transmit, slots, outgoing)) =
-            device.set_up(|device| Self::start(device, interrupts))?;
-        Ok((
-            Self {
-                device,
-                receive,
-                transmit,
-                slots,
-                outgoing,
-                transmitter: Transmitter::default(),
-                line: interrupts.then_some(INTERRUPT),
-            },
-            mac,
-        ))
-    }
-
-    /// Negotiates the features, reads the address, opens both queues,
-    /// says the driver is ready and only then posts every receive buffer,
-    /// since a driver must not notify the device before that.
-    fn start(
-        device: &mut Device,
-        interrupts: bool,
-    ) -> Result<(Mac, Queue, Queue, Dma, Dma), driver::Failure> {
-        let features = device.begin(MAC_FEATURE).step("features")?;
-        if features & MAC_FEATURE == 0 {
-            return Err(Error::NotFound).step("features");
-        }
-        let mut mac = [0; 6];
-        for (offset, byte) in (0..).zip(&mut mac) {
-            *byte = device.config_byte(offset).step("address")?;
-        }
-        let mut receive = Queue::open(device, MEMORY, 0, interrupts).step("queues")?;
-        let transmit = Queue::open(device, MEMORY, 1, interrupts).step("queues")?;
-        let slots = Dma::allocate(MEMORY, RECEIVE_BYTES).step("memory")?;
-        let outgoing = Dma::allocate(MEMORY, SLOT as u64).step("memory")?;
-        let count = u16::try_from(slots.len() / SLOT)
-            .map_err(|_| Error::BadAddress)
-            .step("memory")?
-            .min(receive.size());
-        device.ready();
-        for slot in 0..count {
-            let address = slots
-                .bus(usize::from(slot).saturating_mul(SLOT))
-                .step("receive buffers")?;
-            if !receive.describe(slot, address, SLOT_LEN, DEVICE_WRITES) {
-                return Err(Error::BadAddress).step("receive buffers");
-            }
-            receive.offer(device, slot).step("receive buffers")?;
-        }
-        Ok((mac, receive, transmit, slots, outgoing))
-    }
-
-    fn send(&mut self, frame: &[u8]) -> Result<(), Error> {
-        let mut outgoing = Sending {
-            device: &mut self.device,
-            queue: &mut self.transmit,
-            memory: &mut self.outgoing,
-            line: self.line,
-            patience: Patience::new(LIMIT),
-        };
-        self.transmitter.send(&mut outgoing, frame)
-    }
-
-    /// The length of the next frame, copied to `frame`, if there is one. A
-    /// card that names a slot past its queue or the buffers is broken, which
-    /// ends the driver.
-    fn receive(&mut self, frame: &mut [u8; FRAME]) -> Result<Option<usize>, Error> {
-        let Some((slot, len)) = self.receive.take() else {
-            return Ok(None);
-        };
-        let len = len.saturating_sub(HEADER).min(FRAME);
-        if slot >= self.receive.size() {
-            return Err(Error::BadAddress);
-        }
-        let at = usize::from(slot).saturating_mul(SLOT);
-        let whole = at..at.saturating_add(SLOT);
-        self.slots.take_back(whole.clone())?;
-        let start = at.saturating_add(HEADER);
-        #[expect(clippy::indexing_slicing, reason = "len is at most FRAME")]
-        if !self.slots.read_into(start, &mut frame[..len]) {
-            return Err(Error::BadAddress);
-        }
-        self.slots.hand_over(whole)?;
-        self.receive.offer(&mut self.device, slot)?;
-        Ok(Some(len))
-    }
-}
-
-/// The transmit queue and the memory its one frame leaves from, for one send,
-/// whose waits share its patience.
-struct Sending<'c> {
-    device: &'c mut Device,
-    queue: &'c mut Queue,
-    memory: &'c mut Dma,
-    line: Option<u64>,
-    patience: Patience,
-}
-
-impl Outgoing for Sending<'_> {
-    fn offer(&mut self, frame: &[u8]) -> Result<(), Error> {
-        let len = HEADER
-            .checked_add(frame.len())
-            .and_then(|len| u32::try_from(len).ok())
-            .ok_or(Error::BadAddress)?;
-        let address = self.memory.bus(0)?;
-        if !(self.memory.write(0, &[0; HEADER])
-            && self.memory.write(HEADER, frame)
-            && self.queue.describe(0, address, len, 0))
-        {
-            return Err(Error::BadAddress);
-        }
-        self.memory.hand_over(0..self.memory.len())?;
-        self.queue.offer(self.device, 0)
-    }
-
-    fn sent(&mut self) -> bool {
-        while self.queue.take().is_none() {
-            if self.patience.ran_out() {
-                return false;
-            }
-            pause(self.line, PAUSE);
-        }
-        self.memory.take_back(0..self.memory.len()).is_ok()
     }
 }
 
@@ -257,7 +107,8 @@ fn report(
                 Ip(lease.router)
             ))?;
             let len = stack.resolve(lease.router, out);
-            card.send(filled(out, len))
+            card.send(filled(out, len));
+            Ok(())
         }
         Some(Event::Resolved(address, found)) => say(format_args!(
             "net neighbor {} mac={}",
@@ -299,7 +150,8 @@ impl Pool {
 /// Drives the card and serves the sockets. The address is asked for with
 /// DHCP only once a program sends a request, or at once in test mode
 /// (`wanted`); until then received frames are dropped unread, so a machine
-/// nobody uses the network on sends nothing.
+/// nobody uses the network on sends nothing. It ends only with an error, such
+/// as that of a driver that is gone.
 fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
     let mut pool = Pool {
         bytes: [0; 256],
@@ -326,16 +178,17 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
     let (mut incoming, mut outgoing) = ([0; FRAME], [0; FRAME]);
     let mut asked = None;
     loop {
+        card.tend()?;
         let now = clock();
         let due = asked.is_none_or(|at| now.wrapping_sub(at) >= RETRY);
         if wanted && stack.lease().is_none() && due {
             asked = Some(now);
             let len = stack.start(&mut outgoing);
-            card.send(filled(&outgoing, len))?;
+            card.send(filled(&outgoing, len));
         }
         let (len, event) = stack.tick(now, &mut outgoing);
         if len > 0 {
-            card.send(filled(&outgoing, len))?;
+            card.send(filled(&outgoing, len));
         }
         report(event, mac, &stack, card, &mut outgoing)?;
         resolver.retry(now, &mut clients, (&stack, card, &mut outgoing));
@@ -362,7 +215,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
         settle(&mut clients, &mut net);
         let mut heard = false;
         for _ in 0..FRAMES {
-            let Some(len) = card.receive(&mut incoming)? else {
+            let Some(len) = card.receive(&mut incoming) else {
                 break;
             };
             heard = true;
@@ -372,13 +225,13 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             stack.seed(pool.next()?);
             let (reply, event) = stack.receive(filled(&incoming, len), &mut outgoing);
             if reply > 0 {
-                card.send(filled(&outgoing, reply))?;
+                card.send(filled(&outgoing, reply));
             }
             report(event, mac, &stack, card, &mut outgoing)?;
             resolver.hear(now, &mut clients, &mut stack);
         }
         if !served && !heard {
-            idle(card.line, now, &clients);
+            idle(card, now, &clients);
         }
     }
 }
@@ -517,11 +370,7 @@ fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
     }
     while let Some(len) = net.stack.abandon(gone.owner, net.out) {
         if len > 0 {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a frame the card does not take is lost as on the wire, and the peer finds out from its own timers"
-            )]
-            let _ = net.card.send(filled(net.out, len));
+            net.card.send(filled(net.out, len));
         }
     }
     net.stack.release(gone.owner);
@@ -707,8 +556,8 @@ impl Net<'_> {
                 }
                 let mut frame = 0;
                 let answer = handle((self.stack, owner), request, data, (self.out, &mut frame));
-                if frame > 0 && self.card.send(filled(self.out, frame)).is_err() {
-                    return Err(Failure::Refused);
+                if frame > 0 {
+                    self.card.send(filled(self.out, frame));
                 }
                 answer
             }
@@ -792,21 +641,17 @@ impl Resolver {
         }
     }
 
-    /// Sends again the queries of every client that got no answer, up to the
-    /// first that does not leave: each may take the card's whole patience. The
-    /// rest count as sent.
+    /// Sends again the queries of every client that got no answer.
     fn retry(
         &self,
         now: u64,
         clients: &mut [Client],
         (stack, card, out): (&Stack, &mut Card, &mut [u8; FRAME]),
     ) {
-        let mut target = self.target(stack);
+        let target = self.target(stack);
         for client in clients {
             client.names.retry(now, |id, name| {
-                target = target.filter(|&target| {
-                    query((id, name), (self.port, target), stack, card, out).is_some()
-                });
+                target.and_then(|target| query((id, name), (self.port, target), stack, card, out));
             });
         }
     }
@@ -824,25 +669,20 @@ fn query(
     let len = dns::query(id, name, &mut packet)?;
     let (_, frame) = stack.send_to(RESOLVER, own, target, filled(&packet, len), out);
     if frame > 0 {
-        card.send(filled(out, frame)).ok()?;
+        card.send(filled(out, frame));
     }
     Some(())
 }
 
-fn idle(line: Option<u64>, now: u64, clients: &[Client]) {
-    match line {
-        Some(line) => {
-            let mut handles = Vec::with_capacity(clients.len().saturating_add(1));
-            handles.push(line);
-            handles.extend(clients.iter().map(|client| client.channel));
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a wait that ends early or fails only makes the loop look again sooner"
-            )]
-            let _ = wait_any(&handles, now.saturating_add(PAUSE));
-        }
-        None => yield_now(),
-    }
+fn idle(card: &Card, now: u64, clients: &[Client]) {
+    let mut handles = Vec::with_capacity(clients.len().saturating_add(2));
+    handles.extend(card.channels());
+    handles.extend(clients.iter().map(|client| client.channel));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a wait that ends early or fails only makes the loop look again sooner"
+    )]
+    let _ = wait_any(&handles, now.saturating_add(PAUSE));
 }
 
 /// The first `len` bytes of `buffer`, where the network stack, the card or
@@ -856,16 +696,13 @@ fn filled(buffer: &[u8], len: usize) -> &[u8] {
 }
 
 fn main(argument: u64) -> u64 {
-    let (mut card, mac) = match Card::open(argument & !driver::TEST_MODE == 1) {
-        Ok(opened) => opened,
+    let mut card = match Card::open(CARD).step("the card") {
+        Ok(card) => card,
         Err(failure) => {
             driver::report(CONSOLE, "net", failure);
             return 1;
         }
     };
-    let failed = run(&mut card, mac, argument & driver::TEST_MODE != 0).is_err();
-    if card.device.reset().is_err() || failed {
-        return 1;
-    }
-    0
+    let mac = card.address();
+    u64::from(run(&mut card, mac, argument & driver::TEST_MODE != 0).is_err())
 }

@@ -12,7 +12,9 @@ use adkos_bootinfo::PAGE_SIZE;
 
 use crate::lock::Locks;
 use crate::process;
-use crate::{FILES, FreeFrames, Platform, SELFTEST, SERVICE, SHELL, TIME, USERS, UserCheckError};
+use crate::{
+    CARD, FILES, FreeFrames, Platform, SELFTEST, SERVICE, SHELL, TIME, USERS, UserCheckError,
+};
 
 /// The process of the user-mode check that launches a copy of itself.
 pub(crate) const HELLO: u32 = 1;
@@ -37,6 +39,14 @@ const PASSWORD_PAGES: u64 = (64 << 20) / PAGE_SIZE;
 const FEW: process::Quota = process::Quota {
     handles: 16,
     messages: 3 * adkos_abi::CHANNEL_DEPTH as u64,
+    ..SERVICE
+};
+
+/// What the driver of the network card holds at once: what it was given and two
+/// queues, which it opens again after each time it is started again. What the
+/// network service left unread when it ended counts against its messages.
+const CARD_DRIVER: process::Quota = process::Quota {
+    handles: 32,
     ..SERVICE
 };
 
@@ -76,7 +86,11 @@ pub(crate) fn service(free: FreeFrames, ids: &[u32], id: u32) -> (process::Quota
             HELLO => 1,
             _ => 0,
         },
-        ..if id == TIME { FEW } else { SERVICE }
+        ..match id {
+            TIME => FEW,
+            CARD => CARD_DRIVER,
+            _ => SERVICE,
+        }
     };
     let weights =
         NonZeroU64::new(ids.iter().map(|&id| weight(id)).sum()).unwrap_or(NonZeroU64::MIN);
@@ -248,6 +262,12 @@ mod tests {
         assert_eq!((quota.handles, quota.messages), (16, 48));
         assert!(quota.handles < SERVICE.handles && quota.messages < SERVICE.messages);
         assert!(quota.pages > 0);
+    }
+
+    #[test]
+    fn the_driver_of_the_card_holds_what_it_is_given_again() {
+        let (quota, _) = service(frames(1 << 20), &[SHELL, NET, CARD], CARD);
+        assert_eq!((quota.handles, quota.messages), (32, SERVICE.messages));
     }
 
     #[test]

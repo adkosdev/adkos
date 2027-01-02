@@ -724,6 +724,8 @@ const FILES: u32 = 14;
 const NET: u32 = 15;
 const ECHO: u32 = 16;
 const USB: u32 = 17;
+/// The driver of the network card that [`NET`] uses.
+const CARD: u32 = 21;
 /// The process ids of the `xhci` drivers past the first, [`USB`]: one per
 /// further USB controller, up to the first id the shell's programs take.
 const MORE_USB: core::ops::Range<u32> = 26..process::FIRST_LAUNCHED;
@@ -744,7 +746,7 @@ const REPORTS_COUNT: u32 = 16;
 const SELFTEST_TPM: u32 = 32;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
-/// Set in the argument of `xhci`, `net`, `display`, `nvme`, `ahci` and
+/// Set in the argument of `xhci`, `virtio-net`, `net`, `display`, `nvme`, `ahci` and
 /// `block`, above their interrupt count, in test mode: `xhci` is then handed
 /// a channel to serve the reports zone of a USB stick on, `net` asks for an
 /// address at once, to check the network, `display` times its drawing, and
@@ -827,7 +829,7 @@ fn driver(id: u32, pci: &process::Pci) -> &'static str {
         _ if id == late_dma::PROCESS => "fault",
         NVME_CLASS => "nvme",
         AHCI_CLASS => "ahci",
-        _ if id == NET => "net",
+        _ if id == CARD => "virtio-net",
         _ if is_usb(id) => "xhci",
         _ => "block",
     }
@@ -967,8 +969,7 @@ fn start_drivers(
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
         system.grant(SHELL, client, both);
-        let [sockets, shell_sockets] = system.channel();
-        system.grant(SHELL, shell_sockets, both);
+        grant_net(system, echo);
         system.keep_tpm(tpm);
         let files_ends = users(system, tpm.ok(), mode);
         let done = terminal::shell_waits(system);
@@ -981,10 +982,7 @@ fn start_drivers(
         for &function in &functions {
             system.register("pci", Object::Pci(function));
         }
-        if echo {
-            system.grant(ECHO, Object::Console, Rights::WRITE);
-        }
-        grant_hardware(system, &hardware, keys, sockets, mode);
+        grant_hardware(system, &hardware, keys, mode);
         grant_ends(system, files_ends);
         for &(id, interrupt) in &interrupts {
             system.grant(id, Object::Interrupt { number: interrupt }, Rights::READ);
@@ -1001,6 +999,7 @@ fn start_drivers(
         (TIME, boot.clock.map_or(0, adkos_bootinfo::Clock::digits)),
         (DISPLAY, driver(DISPLAY)),
         (SHELL, mode as u64),
+        (NET, driver(NET)),
         (late_dma::PROCESS, late_dma::ARGUMENT),
         (ANSWERS, ANSWERS_ARGUMENT),
     ]);
@@ -1019,15 +1018,36 @@ fn start_drivers(
     ))
 }
 
+/// Grants `net` the console and a channel to each of `echo`, which gets the
+/// console too if it starts, and the shell; its channel to the driver of the
+/// card follows.
+fn grant_net<L: Locks>(system: &mut process::System<L>, echo: bool) {
+    use process::{Object, Rights};
+    let both = Rights::READ.with(Rights::WRITE);
+    system.grant(NET, Object::Console, Rights::WRITE);
+    if echo {
+        system.grant(ECHO, Object::Console, Rights::WRITE);
+    }
+    for client in [ECHO, SHELL] {
+        let [own, peer] = system.channel();
+        system.grant(NET, own, both);
+        system.grant(client, peer, both);
+    }
+}
+
+/// The service that the driver `id` of a card or a disk serves.
+const fn served_by(id: u32) -> u32 {
+    if id == CARD { NET } else { FILES }
+}
+
 /// Grants each driver its device, DMA and the console, and a channel to the
-/// service it serves: `xhci` sends keys, `net` serves `echo` and the
-/// sockets, and the disk drivers serve `files`. A virtio driver also reads
-/// its device's configuration space, to find its registers.
+/// service it serves: `xhci` sends keys, `virtio-net` serves `net`, and the
+/// disk drivers serve `files`. A virtio driver also reads its device's
+/// configuration space, to find its registers.
 fn grant_hardware<L: Locks>(
     system: &mut process::System<L>,
     hardware: &[Driven],
     keys: process::Object,
-    sockets: process::Object,
     mode: Mode,
 ) {
     use process::{Object, Rights};
@@ -1047,10 +1067,7 @@ fn grant_hardware<L: Locks>(
         }
         let [own, peer] = system.channel();
         system.grant(id, own, both);
-        system.grant(if id == NET { ECHO } else { FILES }, peer, both);
-        if id == NET {
-            system.grant(id, sockets, both);
-        }
+        system.grant(served_by(id), peer, both);
         if is_virtio(&pci) {
             system.grant(id, Object::Record(process::Record::Config), Rights::READ);
         }
@@ -1107,6 +1124,9 @@ fn services(
         services.push((DISPLAY, "display"));
     }
     services.extend(hardware.iter().map(|&(id, _, pci)| (id, driver(id, &pci))));
+    if hardware.iter().any(|&(id, ..)| id == CARD) {
+        services.push((NET, "net"));
+    }
     if echo {
         services.push((ECHO, "echo"));
     }
@@ -1310,7 +1330,7 @@ fn hardware(
     let blocks = hardware.len();
     let net = claim_virtio(platform, claims, functions, (VIRTIO_NET, 1))
         .pop()
-        .map(|(registers, pci)| hardware.push((NET, registers, pci)))
+        .map(|(registers, pci)| hardware.push((CARD, registers, pci)))
         .is_some();
     let controllers = usb_controllers(platform, &present, &hardware, claims);
     for ((registers, pci), id) in controllers.into_iter().zip(usb_ids()) {
@@ -2556,7 +2576,7 @@ mod tests {
         }
         platform.iommu = Some(vec![5]);
         platform.user_flaw = Some(UserFlaw::Running);
-        let names = ["input", "shell", "selftest", "fault", "net"];
+        let names = ["input", "shell", "selftest", "fault", "virtio-net", "net"];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
         let boot = Boot {
             memory: &MEMORY,
@@ -2582,6 +2602,11 @@ mod tests {
     }
 
     #[test]
+    fn the_card_serves_the_network_and_a_disk_the_files() {
+        assert_eq!([CARD, BLOCK].map(served_by), [NET, FILES]);
+    }
+
+    #[test]
     fn test_mode_starts_no_files_or_users() {
         let ids = |mode| {
             services(&[], false, false, mode)
@@ -2596,7 +2621,7 @@ mod tests {
         }
         assert!(selftest.contains(&SELFTEST));
         assert!((BLOCK..BLOCK + 4).all(is_disk));
-        assert!(![FILES, NET, USB].into_iter().any(is_disk));
+        assert!(![FILES, NET, CARD, USB].into_iter().any(is_disk));
     }
 
     #[test]
@@ -3231,10 +3256,10 @@ mod tests {
         };
         let claims = &mut pci::Claims::new(&[], Vec::new());
         assert_eq!(
-            interrupt(&mut platform, claims, &(NET, registers, pci)),
+            interrupt(&mut platform, claims, &(CARD, registers, pci)),
             Some(48)
         );
-        assert_eq!(platform.tables, [(0x1_febd_3000, NET)]);
+        assert_eq!(platform.tables, [(0x1_febd_3000, CARD)]);
         assert_eq!(platform.config[&at(0x60)] >> 30, 0b10);
         assert_eq!(platform.config[&at(0x04)], 0x0000_0007);
         platform.config.insert(at(0x04), 0x0010_0007);
@@ -3242,7 +3267,7 @@ mod tests {
         assert_eq!(platform.config[&at(0x60)] >> 30, 0);
         platform.config.insert(at(0x04), 0x0000_0005);
         assert_eq!(
-            interrupt(&mut platform, claims, &(NET, registers, pci)),
+            interrupt(&mut platform, claims, &(CARD, registers, pci)),
             None
         );
         assert_eq!(platform.tables.len(), 2);
@@ -3373,7 +3398,7 @@ mod tests {
             base: 0xc000,
             count: 0x20,
         };
-        (NET, ports, pci)
+        (CARD, ports, pci)
     }
 
     #[test]
@@ -3591,7 +3616,7 @@ mod tests {
     fn usb_ids_take_no_other_fixed_id_or_a_launched_one() {
         let fixed = PROCESSES.iter().chain(stress::STRESS).map(|entry| entry.0);
         let services = [
-            DISPLAY, INPUT, SHELL, FILES, NET, ECHO, USERS, SELFTEST, TIME,
+            DISPLAY, INPUT, SHELL, FILES, NET, CARD, ECHO, USERS, SELFTEST, TIME,
         ];
         let mut taken: Vec<u32> = fixed.chain(services).collect();
         taken.extend((BLOCK..).take(MAX_BLOCKS));

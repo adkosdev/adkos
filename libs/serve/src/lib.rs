@@ -19,7 +19,10 @@ pub mod block_queue;
 pub mod channels;
 pub mod directory;
 mod names;
+pub mod network;
+pub mod network_queue;
 pub mod open_file;
+pub mod regions;
 pub mod sealed;
 pub mod socket;
 pub mod time;
@@ -31,6 +34,10 @@ pub const NO_DATE: u64 = 0;
 mod block_queue_tests;
 #[cfg(test)]
 mod directory_tests;
+#[cfg(test)]
+mod network_queue_tests;
+#[cfg(test)]
+mod network_tests;
 #[cfg(test)]
 mod open_file_tests;
 #[cfg(test)]
