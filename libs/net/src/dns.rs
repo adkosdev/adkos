@@ -9,6 +9,11 @@ pub mod names;
 pub const PORT: u16 = 53;
 pub const LONGEST: usize = 253;
 const HEADER: usize = 12;
+/// What a question adds to its name: the size of the first label, the end of the
+/// name, its type and its class.
+const AROUND: usize = 2 + 4;
+/// The bytes of the longest query.
+pub const QUERY: usize = HEADER + LONGEST + AROUND;
 const RECURSE: u16 = 0x0100;
 const ANSWER: u16 = 0x8000;
 /// The answer did not fit.
@@ -43,7 +48,7 @@ pub fn valid(name: &[u8]) -> bool {
 
 #[must_use]
 pub fn query(id: u16, name: &[u8], out: &mut [u8]) -> Option<usize> {
-    let len = name.len().checked_add(HEADER + 2 + 4)?;
+    let len = name.len().checked_add(HEADER + AROUND)?;
     if !valid(name) || out.len() < len {
         return None;
     }

@@ -8,7 +8,7 @@ use std::string::String;
 use std::vec::Vec;
 
 use adkos_net::peer::{GIVEN, OWN, SERVER, TcpPeer, leased, udp_frame};
-use adkos_net::{Address, FRAME, Limit, Stack};
+use adkos_net::{Address, FRAME, Limit, Stack, dns};
 use adkos_protocols::internet::{
     self, ConnectNameRequest, ConnectNameResponse, Failure, RESOLVE, ResolveResponse,
 };
@@ -210,6 +210,14 @@ fn a_name_of_the_internet_never_leads_to_the_local_network() {
     for address in public {
         assert_eq!(served.leads("adkos.dev", address), Ok(address.to_vec()));
     }
+}
+
+#[test]
+fn the_longest_name_is_asked_for() {
+    let (long, short) = ("a".repeat(63), "b".repeat(57));
+    let name = format!("{long}.{long}.{long}.{short}.dev");
+    assert_eq!(name.len(), dns::LONGEST);
+    assert_eq!(Served::new().leads(&name, PUBLIC), Ok(PUBLIC.to_vec()));
 }
 
 #[test]
