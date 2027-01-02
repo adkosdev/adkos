@@ -64,7 +64,7 @@ fn known_answers() -> [(&'static str, bool); 7] {
         ("SHA-384", is(&sha384(b"abc"), SHA384)),
         ("HMAC-SHA-512", is(&hmac(b"key", &[FOX]), HMAC)),
         ("BLAKE2b", is(&keyed, BLAKE2B)),
-        ("Argon2id", argon2id_holds(b"password")),
+        ("Argon2id", argon2id_holds(3)),
     ]
 }
 
@@ -119,16 +119,15 @@ fn xts_holds(key: &[u8; 64]) -> bool {
     (answers, data) == ([true; 2], plain)
 }
 
-/// Whether Argon2id of `password` gives the answer known for the password
-/// `password`.
-fn argon2id_holds(password: &[u8]) -> bool {
+/// Whether Argon2id in so many `passes` gives the answer known for three.
+fn argon2id_holds(passes: u32) -> bool {
     let cost = Cost {
         memory_kib: 64,
-        passes: 3,
+        passes,
         lanes: 1,
     };
     let mut out = [0; 32];
-    argon2id(password, b"saltsaltsalt", cost, &mut out).is_ok() && is(&out, ARGON2ID)
+    argon2id(b"password", b"saltsaltsalt", cost, &mut out).is_ok() && is(&out, ARGON2ID)
 }
 
 /// The keys and the identity of the volume, which opens under one `superblock`
@@ -276,7 +275,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "Argon2id takes too long")]
     fn a_cipher_or_a_password_hash_with_another_answer_does_not_hold() {
         assert!(!xts_holds(&[0; 64]));
-        assert!(!argon2id_holds(b"passwore"));
+        assert!(!argon2id_holds(2));
     }
 
     #[test]
