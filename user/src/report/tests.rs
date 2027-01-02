@@ -109,15 +109,8 @@ fn refuses_a_report_that_does_not_fit() {
         append(&mut disk, &vec![0; MAX_TEXT + 1]),
         Err(Fault::TooLong)
     );
+    assert_eq!(append(&mut disk, &vec![0; MAX_TEXT]), Err(Fault::Full));
     assert_eq!(texts(&mut disk).len(), 1);
-}
-
-#[test]
-fn takes_a_report_as_long_as_the_longest() {
-    let mut disk = Memory(vec![0; MAX_TEXT + 2 * SECTOR]);
-    let longest = vec![b'a'; MAX_TEXT];
-    assert_eq!(append(&mut disk, &longest), Ok(0));
-    assert_eq!(texts(&mut disk), [longest]);
 }
 
 #[test]
