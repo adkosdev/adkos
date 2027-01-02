@@ -32,10 +32,7 @@ pub fn check() -> Result {
         )
         .into());
     }
-    let idle = idle(
-        &attack_map::quoted_list(&config, "examine_globs = "),
-        &list(&[])?,
-    );
+    let idle = idle(&examined(&config)?, &list(&[])?);
     if !idle.is_empty() {
         return Err(format!(
             "these entries of examine_globs in .cargo/mutants.toml give no mutant: \
@@ -59,6 +56,15 @@ fn list(options: &[&str]) -> Result<String> {
         return Err(format!("cargo mutants --list failed: {error}").into());
     }
     Ok(String::from_utf8(listed.stdout)?)
+}
+
+/// The `examine_globs` list of `config`, which must not be empty.
+fn examined(config: &str) -> Result<Vec<String>> {
+    let globs = attack_map::quoted_list(config, "examine_globs = ");
+    if globs.is_empty() {
+        return Err("no examine_globs list found in .cargo/mutants.toml".into());
+    }
+    Ok(globs)
 }
 
 /// The `globs` that no mutant of the list `mutants` is in.
@@ -171,6 +177,8 @@ other = []
     #[test]
     fn a_config_without_the_list_or_with_a_broken_pattern_fails() {
         assert!(patterns("examine_globs = [\n]\n").is_err());
+        assert!(examined("examine_globs = [\n]\n").is_err());
+        assert!(examined("exclude_re = [\n    \"text\",\n]\n").is_err());
         assert!(patterns("exclude_re = [\n    'literal',\n]\n").is_err());
         let long = "a line\n".repeat(100_000);
         let error = stale(&["(".into()], &long).unwrap_err().to_string();

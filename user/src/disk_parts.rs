@@ -79,7 +79,7 @@ pub fn split<C: Driver>(
     system: &impl System,
 ) -> (Span<C>, Option<Staging<C>>) {
     let mut whole = Span::whole(client, sectors);
-    let mut buffer = alloc::vec![0; TABLE_BUFFER];
+    let mut buffer = vec![0; TABLE_BUFFER];
     let Some(mut table) = Table::load(&mut whole, &mut buffer) else {
         return (whole, None);
     };

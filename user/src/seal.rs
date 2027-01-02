@@ -95,7 +95,7 @@ pub fn kept(slot: Option<&Slot>, profile: Option<&TpmProfile>) -> Vec<u8> {
     };
     profile
         .and_then(|profile| blob(profile, sealed))
-        .unwrap_or_else(|| alloc::vec![0])
+        .unwrap_or_else(|| vec![0])
 }
 
 /// The mode a header `recorded`: `strict` (0) when it records none, and `None`

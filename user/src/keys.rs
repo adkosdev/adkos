@@ -190,6 +190,15 @@ mod tests {
     }
 
     #[test]
+    fn the_first_key_is_sent_as_typed() {
+        let mut typing = Typing::default();
+        assert_eq!(
+            typing.next_byte(|| Ok::<_, ()>(Typed::Byte(b'x'))),
+            Ok(b'x')
+        );
+    }
+
+    #[test]
     fn keys_send_all_their_bytes_in_order() {
         let mut typing = Typing::default();
         assert!(!typing.stops(press(UP, false)));

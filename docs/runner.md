@@ -91,8 +91,8 @@ same command and runs only on the schedule and by hand. The secret-flow check ru
 Each pull request, and the queue again, runs cargo mutants on the lines the change touches in
 the files of `.cargo/mutants.toml` and in every other file of the kernel,
 the libraries and the services' logic in `user/src`, whose host tests cover them; not the boot loader, `core`,
-`xtask`, or the files that only boot scenarios run, which `exclude_globs` lists, the
-programs themselves among them (`cargo xtask mutants --in-diff <diff> --file ...`;
+`xtask`, or the code that only boot scenarios run, which `exclude_globs` and `exclude_re`
+list, the programs themselves among it (`cargo xtask mutants --in-diff <diff> --file ...`;
 the nightly runs them all in three parts, each with as many mutants at a
 time as its runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.

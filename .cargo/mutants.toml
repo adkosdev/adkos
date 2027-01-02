@@ -112,8 +112,8 @@ examine_globs = [
 ]
 
 # Test, fuzz and proof modules beside the examined code, and the files that
-# are mostly system calls or device registers, which only the boot scenarios
-# run: the programs, and some of the library for programs and of the services.
+# are only system calls, which the boot scenarios run: the programs, and some
+# of the library for programs and of the services.
 exclude_globs = [
     "libs/adkos/src/arch/**",
     "libs/adkos/src/app.rs",
@@ -124,15 +124,11 @@ exclude_globs = [
     "libs/adkos/src/screen.rs",
     "libs/adkos/src/socket.rs",
     "user/src/bin/**",
-    "user/src/block.rs",
-    "user/src/block_queue.rs",
     "user/src/dma_memory.rs",
     "user/src/handles.rs",
     "user/src/headers.rs",
     "user/src/lent_files.rs",
     "user/src/measure.rs",
-    "user/src/tpm.rs",
-    "user/src/virtio.rs",
     "**/tests.rs",
     "**/fuzz.rs",
     "**/proofs.rs",
@@ -250,13 +246,17 @@ exclude_re = [
     # mutants can only report as a timeout.
     "^libs/bootinfo/src/lib\\.rs:\\d+:24: replace <= with > in separate$",
     "^libs/bootinfo/src/lib\\.rs:\\d+:5: replace insert_sorted with \\(\\)$",
+    # user: the system calls and device registers of files whose other functions
+    # have host tests; the boot scenarios run them.
+    "^user/src/block\\.rs:.* (in|replace) (<impl |(Client|Lent|Peer|Server)::|(announce|serve)( |$))",
+    "^user/src/block_queue\\.rs:.* (in|replace) (<impl |Client::)",
+    "^user/src/tpm\\.rs:.* (in|replace) (<impl |(ReadOnly|Tpm)::)",
+    "^user/src/virtio\\.rs:.* (in|replace) (Device|Queue)::",
     # adkos: only system calls, which the boot scenarios run.
     "^libs/adkos/src/lane\\.rs:\\d+:\\d+: replace (<impl Bells for Channel>::ring|Lane::(offer|push|call)) ",
-    # Loops that then never advance: the scopes or the keys to send never end, a
-    # device entry takes no bytes, or the message that wakes the service stays.
-    "^user/src/keys\\.rs:\\d+:9: replace Sent::take -> Option<u8> with Some\\([01]\\)$",
+    # Loops that then never advance: the scopes or the keys of a terminal never
+    # end, or a device entry takes no bytes.
     "^user/src/terminal\\.rs:\\d+:9: replace <impl Keys for Terminal<D>>::next -> Option<u8> with Some\\([01]\\)$",
-    "^user/src/volume_desk/serving\\.rs:\\d+:9: replace VolumeDesk<F, S, T>::(serve_session with \\(\\)|serve_one -> Result<\\(\\), Error> with Ok\\(\\(\\)\\))$",
     "^libs/acpi/src/lib\\.rs:\\d+:9: replace <impl Iterator for Scopes<'a>>::next -> Option<Self::Item> with Some\\(Default::default\\(\\)\\)$",
     "^libs/acpi/src/lib\\.rs:\\d+:5: replace device_entry_len -> usize with 0$",
 ]
