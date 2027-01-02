@@ -1,5 +1,4 @@
-//! Attack: none, a scenario-only test program that hears only from the shell
-//! and `net`, the services it tests
+//! Attack: `fuzz protocol_bytes`
 //!
 //! Crowds the network service, for the boot scenarios. First it checks that it
 //! may not lend channels itself. Next it asks questions on every channel it can
