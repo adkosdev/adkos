@@ -531,6 +531,8 @@ pub(crate) mod peer;
 mod receive;
 mod segment;
 #[cfg(test)]
+mod status_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(kani)]

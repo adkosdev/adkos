@@ -11,7 +11,7 @@ use adkos_protocols::udp::{
 use adkos_wire::{Bytes, Wire};
 
 use super::protocol::{self, patience};
-use super::ready::{self, Ready};
+use super::ready::{self, Ready, TAKE};
 use super::{Error, MAX_MESSAGE};
 
 /// Why a call did not succeed.
@@ -61,10 +61,16 @@ impl Socket {
         buffer: &'b mut [u8; MAX_MESSAGE],
         slot: &'b mut u64,
     ) -> Result<Option<ReceiveResponse<'b>>, Fault> {
+        if self.0.is_dry(TAKE).map_err(Fault::Channel)? {
+            return Ok(None);
+        }
         let request = Request::Receive(ReceiveRequest::default());
         match self.ask(&request, (buffer, slot)) {
             Ok(message) => Ok(Some(message)),
-            Err(Fault::Failed(Failure::None)) => Ok(None),
+            Err(Fault::Failed(Failure::None)) => {
+                self.0.dries(TAKE);
+                Ok(None)
+            }
             Err(fault) => Err(fault),
         }
     }

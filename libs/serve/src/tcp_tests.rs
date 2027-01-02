@@ -14,7 +14,7 @@ use adkos_protocols::tcp::{
 use adkos_protocols::tcp_listener::{self, AcceptRequest, AcceptResponse, PlaceRequest};
 use adkos_wire::{Bytes, Header, MAX_MESSAGE, Wire, reply, status};
 
-use crate::internet::EPHEMERAL;
+use crate::internet::{EPHEMERAL, Kind};
 use crate::internet_tests::{PROGRAM, Served};
 
 const FIN: u8 = 1;
@@ -327,12 +327,28 @@ fn other_calls_are_unknown_methods() {
 #[test]
 fn owners_are_known_until_their_last_connection_ends() {
     let (mut served, listener, connection, peer) = Served::connected();
+    let (quiet, _) = served.listen(8, 1).unwrap();
     let owner = served.sockets.listeners[&listener].owner;
-    assert!(served.sockets.has(owner) && !served.sockets.has(owner + 1));
-    assert_eq!(served.sockets.channels().count(), 2);
+    let other = served.sockets.listeners[&quiet].owner;
+    let held = |served: &Served| [owner, other, other + 1].map(|owner| served.sockets.has(owner));
+    assert_eq!(held(&served), [true, true, false]);
+    let kinds = [listener, connection, quiet, 99].map(|channel| served.sockets.kind(channel));
+    let port = Some(Kind::Listener);
+    assert_eq!(kinds, [port, Some(Kind::Connection), port, None]);
+    assert_eq!(served.sockets.channels().count(), 3);
     served.service().close(listener);
-    assert!(served.sockets.has(owner));
+    assert_eq!(held(&served), [true, true, false]);
+    served.sockets.ending.clear();
+    assert_eq!(held(&served), [true, true, false]);
+    served.sockets.ending.push(owner);
     peer.breaks_off(&mut served.stack);
     served.service().close(connection);
-    assert!(!served.sockets.has(owner));
+    assert_eq!(held(&served), [false, true, false]);
+    served.stack.grant(PROGRAM, Limit::new(2, 2));
+    let bound = internet::BindRequest::default();
+    let bound = served.open::<internet::BindResponse>(&internet::Request::Bind(bound));
+    let socket = bound.unwrap().socket.raw() ^ 1;
+    assert_eq!(served.sockets.kind(socket), Some(Kind::Udp));
+    let owner = served.sockets.udp[&socket].owner;
+    assert!(served.sockets.has(owner));
 }

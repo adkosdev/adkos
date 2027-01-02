@@ -42,7 +42,7 @@ pub struct Sockets {
     pub(crate) connections: BTreeMap<u64, Connection>,
     /// The owners of ports whose listener closed, which keep their share until
     /// their last connection ends.
-    ending: Vec<Owner>,
+    pub(crate) ending: Vec<Owner>,
 }
 
 /// What the channel of a socket speaks.
@@ -104,10 +104,8 @@ impl Sockets {
     /// Gives back the share of each port that closed and whose last connection
     /// ended.
     pub fn settle(&mut self, stack: &mut Stack) {
-        let held = &self.connections;
         self.ending.retain(|owner| {
-            let is_used = stack.connections_of(*owner) > 0
-                || held.values().any(|connection| connection.owner == *owner);
+            let is_used = stack.connections_of(*owner) > 0;
             if !is_used {
                 stack.release(*owner);
             }

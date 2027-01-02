@@ -20,7 +20,15 @@ pub struct Ready {
     /// The protocol, its level and its `ready` event.
     speaks: (u32, u32, u32),
     told: Cell<bool>,
+    /// What had nothing or no room since then, so that asking again would tell
+    /// the same.
+    dry: Cell<u8>,
 }
+
+/// Something to take, for [`Ready::dries`].
+pub(crate) const TAKE: u8 = 1;
+/// Room to give.
+pub(crate) const GIVE: u8 = 2;
 
 impl Ready {
     pub(crate) const fn new(channel: u64, speaks: (u32, u32, u32)) -> Self {
@@ -28,6 +36,7 @@ impl Ready {
             channel,
             speaks,
             told: Cell::new(false),
+            dry: Cell::new(0),
         }
     }
 
@@ -50,11 +59,27 @@ impl Ready {
         )
     }
 
+    /// Remembers that there was no `what`, until the service tells `ready`.
+    pub(crate) fn dries(&self, what: u8) {
+        self.dry.set(self.dry.get() | what);
+    }
+
+    /// Whether there is still no `what`, without asking the service.
+    pub(crate) fn is_dry(&self, what: u8) -> Result<bool, Error> {
+        if self.dry.get() & what != 0 {
+            self.hear()?;
+        }
+        Ok(self.dry.get() & what != 0)
+    }
+
     /// Whether `header` is of `ready`, which is remembered.
     fn hears(&self, header: &Header) -> bool {
         let (protocol, _, ready) = self.speaks;
         let is_it = (header.kind, header.protocol, header.method) == (Kind::Event, protocol, ready);
-        self.told.set(self.told.get() || is_it);
+        if is_it {
+            self.told.set(true);
+            self.dry.set(0);
+        }
         is_it
     }
 
@@ -116,7 +141,11 @@ mod tests {
         ];
         assert!(others.iter().all(|other| !socket.hears(other)));
         assert!(!socket.told.get());
+        socket.dries(TAKE);
+        assert!(!socket.hears(&others[0]));
+        assert_eq!((socket.is_dry(GIVE), socket.dry.get()), (Ok(false), TAKE));
         assert!(socket.hears(&header(Kind::Event, 7, 4)));
         assert!(!socket.hears(&others[0]) && socket.told.get());
+        assert_eq!(socket.is_dry(TAKE), Ok(false));
     }
 }

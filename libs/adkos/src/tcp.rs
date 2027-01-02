@@ -13,7 +13,7 @@ use adkos_protocols::tcp_listener::{self, AcceptRequest, AcceptResponse};
 use adkos_wire::{Bytes, Wire};
 
 use super::protocol::{self, patience};
-use super::ready::{self, Ready};
+use super::ready::{self, GIVE, Ready, TAKE};
 pub use super::udp::NotOpened;
 use super::{Error, MAX_MESSAGE};
 
@@ -58,6 +58,9 @@ impl Listener {
     /// Takes the next connection; `None` when none waits or as many as asked
     /// for are open, and [`Self::wait`] tells when to try again.
     pub fn accept(&self) -> Result<Option<Connection>, NotTaken> {
+        if self.0.is_dry(TAKE).map_err(NotTaken::Channel)? {
+            return Ok(None);
+        }
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
         let request = tcp_listener::Request::Accept(AcceptRequest::default());
         let taken: Result<AcceptResponse<'_>, _> = self.0.ask(
@@ -71,6 +74,7 @@ impl Listener {
                 Ok(Some(Connection(Ready::new(taken.connection.raw(), speaks))))
             }
             Err(NotTaken::Failed(tcp_listener::Failure::None | tcp_listener::Failure::NoRoom)) => {
+                self.0.dries(TAKE);
                 Ok(None)
             }
             Err(fault) => Err(fault),
@@ -95,12 +99,19 @@ impl Connection {
     /// than it has room for, [`Self::wait`] tells when more came.
     pub fn read(&self, data: &mut [u8]) -> Result<(usize, bool), Fault> {
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-        let most = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        let room = data.len().min(MAX_DATA);
+        if room == 0 || self.0.is_dry(TAKE).map_err(Fault::Channel)? {
+            return Ok((0, false));
+        }
+        let most = u32::try_from(room).unwrap_or(u32::MAX);
         let request = Request::Read(ReadRequest::default().with_most(most));
         let read: ReadResponse<'_> = self.ask(&request, (&mut buffer, &mut slot))?;
         let into = data.get_mut(..read.data.0.len());
         into.ok_or(Fault::Failed(Failure::Refused))?
             .copy_from_slice(read.data.0);
+        if read.data.0.len() < room && !read.ended {
+            self.0.dries(TAKE);
+        }
         Ok((read.data.0.len(), read.ended))
     }
 
@@ -109,10 +120,17 @@ impl Connection {
     /// [`Self::wait`] tells when there is room again.
     pub fn write(&self, data: &[u8]) -> Result<usize, Fault> {
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        if self.0.is_dry(GIVE).map_err(Fault::Channel)? {
+            return Ok(0);
+        }
         let data = data.get(..MAX_DATA).unwrap_or(data);
         let request = Request::Write(WriteRequest::default().with_data(Bytes(data)));
         let written: WriteResponse = self.ask(&request, (&mut buffer, &mut slot))?;
-        Ok(usize::try_from(written.written).map_or(data.len(), |written| written.min(data.len())))
+        let written = usize::try_from(written.written).unwrap_or(data.len());
+        if written < data.len() {
+            self.0.dries(GIVE);
+        }
+        Ok(written.min(data.len()))
     }
 
     /// Waits until it is worth trying again, or until `deadline`, which is
