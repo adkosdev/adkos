@@ -337,6 +337,7 @@ fn halt_and_reset(registers: &mut Registers, operational: usize) -> Result<(), E
 
 impl Controller {
     fn open(interrupts: bool, test_mode: bool) -> Result<Self, Failure> {
+        let interrupts = driver::interrupts(interrupts, &[INTERRUPT]).step("interrupt")?;
         let mut registers = Registers::map(REGISTERS).step("registers")?;
         let first = registers.read(0);
         let operational = capabilities::operational_offset(first);
@@ -366,7 +367,7 @@ impl Controller {
             commands: Ring::new(COMMANDS_AT),
             command_stuck: false,
             events: Ring::new(EVENTS_AT),
-            interrupts: interrupts.then(|| Interrupts::new(&[INTERRUPT])),
+            interrupts,
             devices: Vec::new(),
             spare: None,
             retries_end: 0,

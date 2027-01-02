@@ -22,7 +22,7 @@ const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const CLIENT: u64 = 3;
 const CONFIG: u64 = 4;
-const INTERRUPT: u64 = 5;
+const INTERRUPT: u64 = CONFIG + 1;
 const MAC_FEATURE: u32 = 1 << 5;
 /// A `virtio_net_hdr` with its `num_buffers` field, always there once
 /// `VIRTIO_F_VERSION_1` is accepted.
@@ -58,12 +58,13 @@ struct Parts {
 
 impl Card {
     fn open(interrupts: bool) -> Result<Self, driver::Failure> {
+        let interrupts = driver::interrupts(interrupts, &[INTERRUPT]).step("interrupt")?;
         let device = Device::open(DEVICE, CONFIG).step("registers")?;
-        let (device, parts) = device.set_up(|device| Self::start(device, interrupts))?;
+        let (device, parts) = device.set_up(|device| Self::start(device, interrupts.is_some()))?;
         Ok(Self {
             device,
             parts,
-            interrupts: interrupts.then(|| Interrupts::new(&[INTERRUPT])),
+            interrupts,
             stopped: 0,
         })
     }

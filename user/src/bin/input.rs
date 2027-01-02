@@ -8,7 +8,7 @@
 use adkos_hid::{Press, Scancodes, Typed};
 use adkos_user::keyboard_controller::{self, Controller, READY};
 use adkos_user::{
-    Error, FOREVER, Interrupts, deadline, input, keys, port_in, port_out, release, sleep,
+    Error, FOREVER, Interrupts, deadline, driver, input, keys, port_in, port_out, release, sleep,
 };
 
 adkos_user::entry!(main);
@@ -86,6 +86,10 @@ fn serial() -> Option<u8> {
 fn main(argument: u64) -> u64 {
     let wanted = usize::try_from(argument).unwrap_or(0);
     let lines = LINES.get(..wanted).unwrap_or(&LINES);
+    let (interrupts, lines) = match driver::interrupts(!lines.is_empty(), lines) {
+        Ok(Some(interrupts)) => (interrupts, lines),
+        _ => (Interrupts::new(&[]), &[][..]),
+    };
     let has_keyboard = port_in(KEYBOARD_STATUS, 0).is_ok();
     let has_serial = port_in(SERIAL, LINE_STATUS).is_ok();
     let wanted = has_keyboard && !lines.is_empty();
@@ -97,7 +101,6 @@ fn main(argument: u64) -> u64 {
                 .filter(|&has| has)
                 .count();
     let mut state = Scancodes::default();
-    let interrupts = Interrupts::new(lines);
     loop {
         let typed = keyboard(&mut state).map(Typed::Press);
         let received = serial().map(Typed::Byte);

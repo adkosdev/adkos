@@ -1893,6 +1893,8 @@ mod tests {
         legacy: Vec<(u8, u32)>,
         lines: Lines,
         masks: HashMap<u32, u32>,
+        /// Bits of configuration registers that no write clears.
+        fixed: HashMap<u32, u32>,
         launched: Vec<(u32, u64)>,
         iommu: Option<Vec<u8>>,
         dma: DmaRules,
@@ -2026,7 +2028,9 @@ mod tests {
         fn pci_write(&mut self, address: u32, value: u32) {
             if self.config.contains_key(&address) {
                 let mask = self.masks.get(&address).filter(|_| value == u32::MAX);
-                self.config.insert(address, mask.copied().unwrap_or(value));
+                let fixed = self.fixed.get(&address).copied().unwrap_or(0);
+                self.config
+                    .insert(address, mask.copied().unwrap_or(value) | fixed);
             }
         }
     }
@@ -2561,6 +2565,131 @@ mod tests {
         let nvme = platform.launched.iter().find(|entry| entry.0 == BLOCK);
         assert_eq!(nvme.map(|entry| entry.1 & TEST_MODE), Some(TEST_MODE));
         assert!(!platform.launched.iter().any(|entry| entry.0 == FILES));
+    }
+
+    /// The devices of each kind of driver, each with an interrupt of its own.
+    fn one_device_of_each_kind(platform: &mut FakePlatform) {
+        let devices = 2_u8..7;
+        for (device, ids, class) in [
+            (
+                2,
+                u32::from(VIRTIO_BLOCK[1]) << 16 | u32::from(VIRTIO),
+                0x0100_0000,
+            ),
+            (
+                3,
+                u32::from(VIRTIO_NET[1]) << 16 | u32::from(VIRTIO),
+                0x0200_0000,
+            ),
+            (4, 0x0010_1b36, 0x0108_0200),
+            (5, 0x2922_8086, 0x0106_0100),
+            (6, 0x000d_1b36, 0x0c03_3000),
+        ] {
+            let base = 0xfe00_0000 | u32::from(device) << 20;
+            virtio_disk(platform, device, base, true);
+            let is_virtio = ids & 0xffff == u32::from(VIRTIO);
+            let first = if is_virtio { 0x40 } else { 0x60 };
+            let bar = if class == 0x0106_0100 { 0x24 } else { 0x10 };
+            let address = 0x8000_0000 | u32::from(device) << 11;
+            for (offset, value) in [
+                (0x00, ids),
+                (0x08, class),
+                (0x10, 0),
+                (bar, base),
+                (0x34, first),
+                (0x40, 0x0110_6009),
+                (0x60, if is_virtio { 0x11 } else { 0x05 }),
+                (0x64, 0x1000),
+            ] {
+                platform.config.insert(address | offset, value);
+            }
+            platform.masks.remove(&(address | 0x10));
+            platform.masks.insert(address | bar, 0xffff_c000);
+            platform.fixed.insert(address | 0x04, 0x0010_0000);
+        }
+        platform.iommu = Some(devices.collect());
+    }
+
+    /// What `id` was granted, in the order that gives each handle its number.
+    fn granted(system: &process::System<lock::host::Host>, id: u32) -> Vec<&'static str> {
+        use process::{Object, Record};
+        let name = |object| match object {
+            Object::Registers { .. } => "registers",
+            Object::Dma => "dma",
+            Object::Console => "console",
+            Object::Channel { .. } => "channel",
+            Object::Record(Record::Config) => "config",
+            Object::Interrupt { .. } => "interrupt",
+            _ => "other",
+        };
+        system.held(id).into_iter().map(name).collect()
+    }
+
+    /// Every driver in `user/src/bin` has its handles as constants: a change
+    /// here changes them there.
+    #[test]
+    #[cfg_attr(miri, ignore = "boots two machines, which takes minutes under Miri")]
+    fn drivers_get_their_handles_in_the_order_they_number_them() {
+        let names = [
+            "input",
+            "shell",
+            "files",
+            "users",
+            "time",
+            "programs",
+            "selftest",
+            "fault",
+            "block",
+            "net",
+            "virtio-net",
+            "nvme",
+            "ahci",
+            "xhci",
+        ];
+        let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
+        for (mode, zone) in [(Mode::Normal, None), (Mode::SelfTest, Some("channel"))] {
+            let mut platform = FakePlatform::new();
+            one_device_of_each_kind(&mut platform);
+            platform.user_flaw = Some(UserFlaw::Running);
+            let boot = Boot {
+                memory: &MEMORY,
+                command_line: "",
+                initrd: keep(adkos_initrd::archive(&files).unwrap()),
+                program_keys: &[],
+                base_slot: 0,
+                display: None,
+                hardware: None,
+                machine: &[],
+                clock: None,
+                release: None,
+                secure_boot: None,
+                event_log: &[],
+                loader: &[],
+                install_image: false,
+                install_mode: Some(adkos_bootinfo::STRICT),
+                serial: None,
+            };
+            start_drivers(&mut platform, &boot, mode).unwrap();
+            platform.system(&mut |system| {
+                let first = ["registers", "dma", "console", "channel"];
+                let virtio = [&first[..], &["config", "interrupt"]].concat();
+                let disk = [&first[..], &["interrupt"]].concat();
+                let net = [&["console"][..], &["channel"; 3]].concat();
+                let xhci = disk.iter().copied().chain(zone).collect::<Vec<_>>();
+                assert_eq!(granted(system, BLOCK), virtio);
+                assert_eq!(granted(system, CARD), virtio);
+                assert_eq!(granted(system, BLOCK + 1), disk);
+                assert_eq!(granted(system, BLOCK + 2), disk);
+                assert_eq!(granted(system, NET), net);
+                let channel = |id, handle: usize| match system.held(id).get(handle) {
+                    Some(process::Object::Channel { id, .. }) => Some(*id),
+                    _ => None,
+                };
+                assert_eq!(channel(NET, 3), channel(CARD, 3));
+                assert!(channel(CARD, 3).is_some());
+                assert_eq!(granted(system, USB), xhci);
+            });
+        }
     }
 
     #[test]

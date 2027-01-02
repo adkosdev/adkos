@@ -115,6 +115,7 @@ struct Port {
 
 impl Port {
     fn open(interrupts: bool) -> Result<Option<Self>, Failure> {
+        let interrupts = driver::interrupts(interrupts, &[INTERRUPT]).step("interrupt")?;
         let (registers, control) = take_controller()?;
         let linked = linked_ports(&registers);
         if linked == 0 {
@@ -144,10 +145,10 @@ impl Port {
             Err(Error::NotFound) => return Ok(None),
             started => started.step("port start")?,
         }
-        if interrupts {
+        if interrupts.is_some() {
             port.write(PORT_ENABLE, COMPLETIONS);
             port.registers.write(CONTROL, control | INTERRUPTS_ON);
-            port.interrupts = Some(Interrupts::new(&[INTERRUPT]));
+            port.interrupts = interrupts;
         }
         Ok(Some(port))
     }
