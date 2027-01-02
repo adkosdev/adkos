@@ -2,8 +2,9 @@
 # parsers, the kernel's process code, the boot screen's text, the encrypted
 # volume, Secure Boot and the key lists, so a run fits in the night. Widen as tests catch up. Pull
 # requests and the merge queue also mutate the changed lines of every file of
-# the kernel and the libraries (see `mutants` in ci-full.yml), so
-# code outside this list does not merge with mutants alive either.
+# the kernel, the libraries and the services' logic in user/src (see `mutants`
+# in ci-full.yml), so code outside this list does not merge with mutants alive
+# either. Every run fails while an entry below gives no mutant.
 # A test run may take four minutes before it counts as a hang. The kernel
 # fuzzer fails once a thousand of its rounds take far longer than its fastest
 # thousand, or its first thousand take over 30 s (`paced` in
@@ -107,8 +108,9 @@ examine_globs = [
     "kernel/src/process/*.rs",
 ]
 
-# Test, fuzz and proof modules beside the examined code, and the files of the
-# library for programs whose system calls only the boot scenarios run.
+# Test, fuzz and proof modules beside the examined code, and the files that
+# are mostly system calls or device registers, which only the boot scenarios
+# run: the programs, and some of the library for programs and of the services.
 exclude_globs = [
     "libs/adkos/src/arch/**",
     "libs/adkos/src/app.rs",
@@ -118,6 +120,16 @@ exclude_globs = [
     "libs/adkos/src/protocol.rs",
     "libs/adkos/src/screen.rs",
     "libs/adkos/src/socket.rs",
+    "user/src/bin/**",
+    "user/src/block.rs",
+    "user/src/block_queue.rs",
+    "user/src/dma_memory.rs",
+    "user/src/handles.rs",
+    "user/src/headers.rs",
+    "user/src/lent_files.rs",
+    "user/src/measure.rs",
+    "user/src/tpm.rs",
+    "user/src/virtio.rs",
     "**/tests.rs",
     "**/fuzz.rs",
     "**/proofs.rs",
@@ -231,8 +243,10 @@ exclude_re = [
     "^libs/bootinfo/src/lib\\.rs:\\d+:5: replace insert_sorted with \\(\\)$",
     # adkos: only system calls, which the boot scenarios run.
     "^libs/adkos/src/lane\\.rs:\\d+:\\d+: replace (<impl Bells for Channel>::ring|Lane::(offer|push|call)) ",
-    # Loops that then never advance: the scopes never end, or a device entry
-    # takes no bytes.
+    # Loops that then never advance: the scopes or the keys to send never end, a
+    # device entry takes no bytes, or the message that wakes the service stays.
+    "^user/src/keys\\.rs:\\d+:9: replace Sent::take -> Option<u8> with Some\\([01]\\)$",
+    "^user/src/volume_desk/serving\\.rs:\\d+:9: replace VolumeDesk<F, S, T>::(serve_session with \\(\\)|serve_one -> Result<\\(\\), Error> with Ok\\(\\(\\)\\))$",
     "^libs/acpi/src/lib\\.rs:\\d+:9: replace <impl Iterator for Scopes<'a>>::next -> Option<Self::Item> with Some\\(Default::default\\(\\)\\)$",
     "^libs/acpi/src/lib\\.rs:\\d+:5: replace device_entry_len -> usize with 0$",
 ]

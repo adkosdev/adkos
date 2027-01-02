@@ -285,6 +285,11 @@ fn a_long_line_is_cut_at_a_whole_character_and_the_next_is_not() {
     // fill.
     let lines = printed(&[&fits, "éb", "\nnext\n"]);
     assert_eq!(lines, [format!("{fits}~").as_str(), "next"]);
+    // Three bytes are left: the face takes four, and the `b` after it would
+    // fit but is cut with it.
+    let short = "a".repeat(MAX_PRINTED - 3);
+    let lines = printed(&[&short, "\u{1f600}b\n"]);
+    assert_eq!(lines, [format!("{short}~")]);
     let two = "é".repeat(MAX_PRINTED);
     let lines = printed(&[&two, "\n"]);
     assert_eq!(lines, [format!("{}~", "é".repeat(MAX_PRINTED / 2 - 1))]);
