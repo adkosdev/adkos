@@ -192,6 +192,16 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "without a cycle counter there is nothing to time; the round trips already passed",
     ),
     (
+        "libs/serve/src/resolver.rs",
+        "let Some(found) = found else",
+        "`true` only keeps the question waiting for its answer",
+    ),
+    (
+        "libs/serve/src/resolver.rs",
+        "let sent = answer.is_none_or(&mut deliver);",
+        "an answer that does not encode is never sent, so its question waits no more",
+    ),
+    (
         "user/src/bin/echo.rs",
         "Ok(()) | Err(udp::Fault::Failed(_)) => Ok(true),",
         "`true` only tells that a message came; one with no way back is lost",
