@@ -10,7 +10,7 @@
 //! service looks the names up. If only a name is allowed, so are the addresses
 //! that `resolve` told of it, for as long as they hold or a socket uses them,
 //! and with them whatever else is served there. A name of the internet never
-//! leads to an address of the local network.
+//! leads to an address that only a local network has, such as `192.168.1.1`.
 //!
 //! The addresses that a machine has for itself, such as `127.0.0.1`, reach only
 //! what the same capsule opened, unless the profile says more.

@@ -78,7 +78,10 @@ impl Served {
         questions.answer(
             &self.resolver,
             way,
-            || Some(7),
+            || {
+                self.seed = self.seed.wrapping_add(1);
+                Some(self.seed)
+            },
             |bytes| {
                 told.borrow_mut().push(decoded(bytes));
                 true
@@ -158,7 +161,12 @@ fn a_name_is_asked_once_and_answered_to_each_question() {
 #[test]
 fn a_name_of_the_internet_never_leads_to_the_local_network() {
     let mut served = Served::new();
-    let local: [Address; 13] = [
+    let local: [Address; 18] = [
+        [192, 0, 0, 1],
+        [192, 0, 2, 1],
+        [198, 18, 0, 1],
+        [198, 19, 255, 255],
+        [203, 0, 113, 1],
         [0, 1, 2, 3],
         [10, 0, 0, 1],
         [100, 64, 0, 1],
@@ -188,7 +196,10 @@ fn a_name_of_the_internet_never_leads_to_the_local_network() {
             }
         }
     }
-    let public: [Address; 6] = [
+    let public: [Address; 9] = [
+        [192, 0, 1, 1],
+        [198, 17, 255, 255],
+        [198, 20, 0, 1],
         PUBLIC,
         [100, 63, 255, 255],
         [100, 128, 0, 1],
@@ -266,6 +277,50 @@ fn a_name_without_an_address_or_an_answer_says_which() {
     let silent = [(2, Err(Failure::TimedOut))];
     assert_eq!(served.answers(&mut questions), silent);
     assert!(served.queries().is_empty());
+}
+
+#[test]
+fn a_slow_name_is_found_while_others_are_asked_for() {
+    let mut served = Served::new();
+    let mut questions = Questions::default();
+    assert!(served.ask_name(&mut questions, 1, "slow.dev"));
+    assert_eq!(served.answers(&mut questions), []);
+    let slow = answer(&served.queries()[0], Some(PUBLIC));
+    for call in 2..40 {
+        assert!(served.ask_name(&mut questions, call, &format!("fast{call}.dev")));
+        assert_eq!(served.answers(&mut questions), []);
+        let queries = served.queries();
+        assert_eq!(queries.len(), 1);
+        let packet = answer(&queries[0], Some(PUBLIC));
+        served.says((SERVER, 53), &packet, &mut questions);
+        assert_eq!(served.answers(&mut questions)[0].0, call);
+    }
+    served.says((SERVER, 53), &slow, &mut questions);
+    let found = [(1, Ok((PUBLIC.to_vec(), 60)))];
+    assert_eq!(served.answers(&mut questions), found);
+}
+
+#[test]
+fn a_server_that_cannot_tell_is_asked_again() {
+    let mut served = Served::new();
+    let mut questions = Questions::default();
+    assert!(served.ask_name(&mut questions, 1, "adkos.dev"));
+    assert_eq!(served.answers(&mut questions), []);
+    let query = served.queries().remove(0);
+    for (high, low) in [(0x81, 0x82), (0x81, 0x85), (0x83, 0x80)] {
+        let mut packet = answer(&query, None);
+        (packet[2], packet[3]) = (high, low);
+        served.says((SERVER, 53), &packet, &mut questions);
+        assert_eq!(served.answers(&mut questions), []);
+    }
+    served.now += 1000;
+    assert_eq!(served.answers(&mut questions), []);
+    assert_eq!(served.queries().len(), 1);
+    let mut packet = answer(&query, None);
+    packet[3] = 0x80;
+    served.says((SERVER, 53), &packet, &mut questions);
+    let missing = [(1, Err(Failure::NotFound))];
+    assert_eq!(served.answers(&mut questions), missing);
 }
 
 #[test]

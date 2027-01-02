@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::net::Ipv4Addr;
 
 use adkos_bytes::le;
-use adkos_net::dns::names::{Names, Resolution};
+use adkos_net::dns::names::{NAMES, Names, Resolution};
 use adkos_net::dns::{self, LONGEST};
 use adkos_net::{DATAGRAM, FRAME, Lease, Limit, Owner, Stack};
 use adkos_protocols::internet::{Address, Failure, ResolveResponse};
@@ -20,6 +20,8 @@ use crate::internet::{Link, NO_NETWORK};
 pub const RESOLVER: Owner = Owner::MAX;
 /// The questions of one client that wait for an answer; past them it is `full`.
 pub const MAX_QUESTIONS: usize = 8;
+/// What a client asked for keeps its place in the table while it waits.
+const _: () = assert!(NAMES > MAX_QUESTIONS);
 /// How long a question waits, in milliseconds.
 const PATIENCE: u64 = 30_000;
 
@@ -80,15 +82,15 @@ pub(crate) fn given(name: &str) -> Result<(&str, Given), Failure> {
     }
 }
 
-/// Whether `address` is not one of the whole internet.
+/// Whether `address` is not one of the whole internet, by the registry of IANA for
+/// special addresses.
 fn is_local(address: adkos_net::Address) -> bool {
     let ip = Ipv4Addr::from(address);
-    let is_shared = matches!(address, [100, 64..=127, ..]);
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || is_shared
-        || matches!(address, [0 | 224..=255, ..])
+    let is_special = matches!(
+        address,
+        [0 | 224..=255, ..] | [100, 64..=127, ..] | [192, 0, 0, _] | [198, 18 | 19, ..]
+    );
+    is_special || ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_documentation()
 }
 
 /// Asks the name server.

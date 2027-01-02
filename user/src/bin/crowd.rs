@@ -8,7 +8,8 @@
 //! get and reads no answer, and checks that `net` still answers its parent.
 //! Then it resolves names on one channel while all the others flood `net`
 //! with questions, and checks that none waits long. After that it asks its
-//! parent for as many channels to `net` as its argument says, holds them all, checks that each one it got answers, and says how
+//! parent for as many channels to `net` as its argument says, each with its
+//! lane, holds them all, checks that each one it got answers, and says how
 //! many it got and how many were refused. Last, it lets go of them and checks
 //! that it can get one again. The scenario sets `net`'s resolver first, so
 //! that `adkos.test` has an answer.
@@ -31,7 +32,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use adkos_user::app::{Network, PARENT};
-use adkos_user::lane::Lane;
+use adkos_user::lane::{self, Lane};
 use adkos_user::{
     CHANNEL_DEPTH, Error, FOREVER, MAX_MESSAGE, PAGE, clock, close, duplicate_until, protocol,
     receive, release, rights, say, share, sleep, socket, wait,
@@ -78,7 +79,7 @@ fn main(start: u64) -> u64 {
     let mut refused = 0_u64;
     for _ in 0..asks {
         let asked = clock();
-        match Network::ask() {
+        match OnLane::ask() {
             Ok(network) => held.push(network),
             Err(Error::AccessDenied) if clock().saturating_sub(asked) > PROMPT_MS => return 6,
             Err(Error::AccessDenied) if !held.is_empty() => refused = refused.saturating_add(1),
@@ -89,7 +90,7 @@ fn main(start: u64) -> u64 {
             }
         }
     }
-    if held.iter().any(|network| network.resolve(NAME).is_err()) {
+    if !held.iter().all(OnLane::resolves) {
         return 4;
     }
     say!("crowd held {} networks, {refused} refused", held.len());
@@ -102,6 +103,34 @@ fn main(start: u64) -> u64 {
     }
     say!("crowd got a network again");
     0
+}
+
+/// A channel to `net` with a lane.
+struct OnLane(u64, Lane);
+
+impl OnLane {
+    fn ask() -> Result<Self, Error> {
+        let channel = network_channel()?;
+        Lane::open(channel)
+            .map(|lane| Self(channel, lane))
+            .inspect_err(|_| release(channel))
+    }
+
+    fn resolves(&self) -> bool {
+        let mut question = socket::ResolveRequest::default().with_patience(LOOKUP_MS);
+        question.name.0 = NAME;
+        let request = socket::Request::Resolve(question);
+        let mut reply = [0; lane::MESSAGE];
+        let found: Result<socket::ResolveResponse, _> =
+            socket::call_lane((&self.1, self.0), &request, &mut reply);
+        found.is_ok()
+    }
+}
+
+impl Drop for OnLane {
+    fn drop(&mut self) {
+        release(self.0);
+    }
 }
 
 /// Memory `net` must not serve a lane on: too small for the two rings, which

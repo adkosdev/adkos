@@ -11,6 +11,11 @@ pub const LONGEST: usize = 253;
 const HEADER: usize = 12;
 const RECURSE: u16 = 0x0100;
 const ANSWER: u16 = 0x8000;
+/// The answer did not fit.
+const CUT: u16 = 0x0200;
+/// Why the server does not say, or [`NO_NAME`].
+const FAILURE: u16 = 0xf;
+const NO_NAME: u16 = 3;
 const A: u16 = 1;
 const IN: u16 = 1;
 const POINTER: u8 = 0xc0;
@@ -87,6 +92,8 @@ fn asked<'a>(packet: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     (*question == [0, 0, 1, 0, 1]).then_some(rest)
 }
 
+/// What `packet` says of `name`, or `None` if it does not answer that question or
+/// the server could not tell.
 #[must_use]
 pub fn answer(id: u16, name: &[u8], packet: &[u8]) -> Option<Answer> {
     let flags = be16(packet, 2)?;
@@ -94,8 +101,10 @@ pub fn answer(id: u16, name: &[u8], packet: &[u8]) -> Option<Answer> {
         return None;
     }
     let mut rest = asked(packet, name)?;
-    if flags & 0xf != 0 {
-        return Some(Answer::Missing);
+    match flags & FAILURE {
+        0 => {}
+        NO_NAME => return Some(Answer::Missing),
+        _ => return None,
     }
     for _ in 0..be16(packet, 6)? {
         let (record, tail) = skip(rest)?.split_first_chunk::<10>()?;
@@ -108,5 +117,5 @@ pub fn answer(id: u16, name: &[u8], packet: &[u8]) -> Option<Answer> {
         }
         rest = tail;
     }
-    Some(Answer::Missing)
+    (flags & CUT == 0).then_some(Answer::Missing)
 }

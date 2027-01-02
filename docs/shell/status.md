@@ -137,7 +137,7 @@ out of the shell's own (16 and 32), returned when the program ends; a program
 that opens a channel of its own can lend at most what it holds. `ping <host>:<port>` connects to a TCP
 peer, by address or by name, prints how long it took to answer and sends it
 nothing. `get net dns <name>`
-resolves a name through the DNS server the DHCP lease names, and `set net dns
+resolves a name through the DNS server the DHCP lease names ([not every name or address](../boot/services.md)), and `set net dns
 server=<address>:<port>` replaces that server. The rest of `net` is not built
 yet, and the shell says which lines are. `set dev input layout=es` makes the
 keys write what a Spanish keyboard prints on them until the machine stops, and

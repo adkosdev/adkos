@@ -51,9 +51,9 @@ Part of the [guarantees](../guarantees.md).
   before them, and the kernel's free memory is within 1 KiB per round of it,
   so a page kept per round fails:
   `scenario gives_back_what_every_lifecycle_takes`. Programs that use the
-  network give back the same way: after 16 warm-up runs of a program with
-  its own lane to the network service and a warm-up of one that holds as
-  many channels to it as it serves and more, 624 more runs of the first and
+  network give back the same way: after 16 warm-up runs of a program that
+  looks a name up and connects to it, and a warm-up of one that holds as
+  many channels to the network service, each with a lane, as it serves and more, 624 more runs of the first and
   another of the second, in test mode,
   where QEMU's card reaches the network:
   `scenario uses_the_network_in_test_mode`. The file service answers

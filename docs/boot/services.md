@@ -210,7 +210,7 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   program that ended first are dropped.
 - **DNS.** Names of up to 253 bytes resolve to an IPv4 address (A records)
   through the server the DHCP lease names, which `set net dns` can replace.
-  `net` keeps the last eight names each channel asked for in a table of its
+  `net` keeps the last 12 names each channel asked for in a table of its
   own, which goes when the channel closes: a program that asks for many names
   never drops the lookup another waits for, and `net` does not tell it which
   names others asked for.
@@ -271,7 +271,7 @@ three times, a second apart; 8 of one channel may wait at once, and then it is
 `full`. No server is asked for names that end in `localhost`, `local`, `onion`
 or `invalid`, which it has no business to know: they are `not_found`. A name of
 the internet never leads to an address that is not of the whole internet (a
-private one, one of this machine, or one of a single network), so that no page
+private one, one of this machine, or another that IANA keeps for a special use), so that no page
 or server out there can point a program at the router or the printer: only names
 of one word, or that end in `test`, `internal`, `home.arpa`, `lan`, `home`,
 `corp` or `intranet` may. What is written as an address is no name, and is

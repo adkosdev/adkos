@@ -13,7 +13,7 @@ use adkos_serve::directory::Pairs;
 use adkos_serve::internet::{Kind as Socket, Link, Opener, Service, Sockets};
 use adkos_serve::resolver::{MAX_QUESTIONS, Questions, Resolver};
 use adkos_wire::arbitrary::{Arbitrary, Source};
-use adkos_wire::{Bytes, Header, Kind, MAX_MESSAGE, Text};
+use adkos_wire::{Bytes, Header, Kind, MAX_MESSAGE, Text, reply};
 use libfuzzer_sys::fuzz_target;
 
 const OWNERS: Owner = 4;
@@ -21,7 +21,8 @@ const OWNERS: Owner = 4;
 const PORTS: usize = 4;
 /// The port that the name server is asked from.
 const ASKS_FROM: u16 = 60_000;
-const NAMES: [&str; 5] = ["adkos.test", "adkos.dev", "a.local", "1.2", "router"];
+const PUBLIC_NAME: &str = "adkos.dev";
+const NAMES: [&str; 5] = ["adkos.test", PUBLIC_NAME, "a.local", "1.2", "router"];
 const GRANT: Limit = Limit::new(4, 4);
 
 #[derive(Default)]
@@ -110,8 +111,21 @@ fn say_names(out: &Out, source: &mut Source<'_>) -> Vec<u8> {
     packet[2] = 0x81;
     packet[7] = 1;
     packet.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
-    packet.extend([10, 0, 2, u8::arbitrary(source, 0) % 4]);
+    let first = if bool::arbitrary(source, 0) { 10 } else { 93 };
+    packet.extend([first, 0, 2, u8::arbitrary(source, 0) % 4]);
     packet
+}
+
+/// Checks that the answer to a question for [`PUBLIC_NAME`] has no address of a
+/// local network.
+fn check_address(bytes: &[u8]) {
+    let (header, body) = Header::decode(bytes).expect("an answer");
+    let found = reply::<internet::ResolveResponse<'_>>(&header, body, &[], internet::SINCE);
+    if let Ok(found) = found.expect("an answer that decodes") {
+        let address = found.addresses.as_slice()[0].ip.0;
+        let is_public = NAMES[header.transaction as usize - 1] == PUBLIC_NAME;
+        assert!(!is_public || address[0] == 93, "{address:?}");
+    }
 }
 
 /// Starts a connection to a name.
@@ -187,7 +201,7 @@ fuzz_target!(|data: &[u8]| {
             service.look(&resolver, some);
             let (mut told, way) = (0, (&stack, &mut out, now));
             questions.answer(&resolver, way, some, |bytes| {
-                assert!(Header::decode(bytes).is_ok());
+                check_address(bytes);
                 told += 1;
                 takes
             });
@@ -239,11 +253,15 @@ fuzz_target!(|data: &[u8]| {
                     seed: u32::arbitrary(&mut source, 0),
                 };
                 if step == 6 && bool::arbitrary(&mut source, 0) {
-                    let name = NAMES[source.below(NAMES.len())];
+                    let nth = source.below(NAMES.len());
+                    let name = NAMES[nth];
                     if bool::arbitrary(&mut source, 0) {
                         answer_connect_name(&mut service, opener, name);
                     } else {
-                        let header = header(internet::PROTOCOL, internet::RESOLVE);
+                        let header = Header {
+                            transaction: nth as u32 + 1,
+                            ..header(internet::PROTOCOL, internet::RESOLVE)
+                        };
                         let _ = questions.ask(header, internet::SINCE, name, now);
                     }
                     continue;

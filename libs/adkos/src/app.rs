@@ -18,6 +18,8 @@ use crate::{Error, MAX_MESSAGE, clock, log, release, socket};
 pub const CONSOLE: u64 = 0;
 pub const PARENT: u64 = 1;
 const PATIENCE_MS: u64 = 5000;
+/// The same with a name to look up first.
+const NAME_PATIENCE_MS: u64 = 15_000;
 const LARGEST: usize = 1 << 20;
 
 #[macro_export]
@@ -124,19 +126,22 @@ impl Network {
     /// Opens a connection to `port` of `address`, which the peer took when this
     /// returns.
     pub fn connect(&self, address: Address, port: u16) -> Result<Stream, Error> {
-        opened(Connection::start(self.0.raw(), address, port))
+        opened(Connection::start(self.0.raw(), address, port), PATIENCE_MS)
     }
 
     /// As [`Self::connect`], to `port` of `name`.
     pub fn connect_name(&self, name: &str, port: u16) -> Result<Stream, Error> {
-        opened(Connection::start_to(self.0.raw(), name, port))
+        opened(
+            Connection::start_to(self.0.raw(), name, port),
+            NAME_PATIENCE_MS,
+        )
     }
 }
 
-/// What was `started`, once the peer took it.
-fn opened(started: Result<Connection, NotOpened>) -> Result<Stream, Error> {
+/// What was `started`, once the peer took it, for `patience` milliseconds at most.
+fn opened(started: Result<Connection, NotOpened>, patience: u64) -> Result<Stream, Error> {
     let connection = started.map_err(not_opened)?;
-    let until = clock().saturating_add(PATIENCE_MS);
+    let until = clock().saturating_add(patience);
     while !connection.is_open().map_err(error)? {
         connection.wait(until)?;
     }

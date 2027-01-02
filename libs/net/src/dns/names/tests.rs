@@ -55,6 +55,21 @@ fn a_program_that_asks_for_many_names_keeps_only_the_newest() {
 }
 
 #[test]
+fn a_name_that_waits_for_its_answer_is_kept_while_others_come_and_go() {
+    let mut names = Names::new();
+    names.asked(b"slow.test", 1, 0);
+    for index in 0..NAMES * 10 {
+        let name = format!("fast-{index}.test");
+        names.asked(name.as_bytes(), 2, 0);
+        names.answered(&reply(2, name.as_bytes(), Some(60)), 0);
+    }
+    assert_eq!(names.known(b"slow.test", 0), Some(Resolution::Waiting));
+    names.answered(&reply(1, b"slow.test", Some(60)), 0);
+    let found = Some(Resolution::Known(ADDRESS, 60_000));
+    assert_eq!(names.known(b"slow.test", 0), found);
+}
+
+#[test]
 fn a_name_asked_for_again_is_the_newest_and_takes_no_more_room() {
     let mut names = Names::new();
     flood(&mut names, NAMES);

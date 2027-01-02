@@ -9,8 +9,9 @@ use alloc::vec::Vec;
 use super::{Answer, answer};
 use crate::Address;
 
-/// The names kept for one channel; past them, its oldest goes.
-pub const NAMES: usize = 8;
+/// The names kept for one channel; past them, its oldest that is not being asked
+/// for goes.
+pub const NAMES: usize = 12;
 /// How long a query waits for its answer before it is sent again.
 pub const ASK_AGAIN: u64 = 1000;
 /// How many times a query is sent before its name counts as unanswered.
@@ -74,7 +75,9 @@ impl Names {
     pub fn asked(&mut self, name: &[u8], id: u16, now: u64) {
         self.0.retain(|each| each.text != name);
         if self.0.len() >= NAMES {
-            self.0.remove(0);
+            let is_answered = |each: &Name| !matches!(each.lookup, Lookup::Pending { .. });
+            let oldest = self.0.iter().position(is_answered);
+            self.0.remove(oldest.unwrap_or(0));
         }
         self.0.push(Name {
             text: name.to_vec(),

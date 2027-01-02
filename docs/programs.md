@@ -47,11 +47,12 @@ file that is not there starts nothing. An item of a person's account, lent with
 UTF-8 text without NUL bytes, tells no date and takes no `copy`.
 
 Resolving, connecting, reading and writing block in the kernel until the network
-service answers, with no polling, and give up after 5 s with `TimedOut`, or
-after 10 s for a name while there is no network; `write_all` waits until `net`
-tells that there is send room, while the send buffer is full. The shell lends
-each program 4 TCP connections and 4 ports out of its own, so one program cannot
-starve the others.
+service answers, with no polling, and give up with `TimedOut`: after 5 s, or 15
+s for a connection to a name. `resolve` gives up 3 s after it asked a server
+that does not answer, and after 10 s without a network; `write_all` waits until
+`net` tells that there is send room, while the send buffer is full. The shell
+lends each program 4 TCP connections and 4 ports out of its own, so one program
+cannot starve the others.
 
 ```rust
 #![no_std]
