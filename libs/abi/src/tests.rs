@@ -5,7 +5,8 @@ use std::vec;
 use std::vec::Vec;
 
 use super::{
-    DmaOptions, Error, LARGE_DMA, MAX_DMA, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE, PAGE, rights,
+    DmaOptions, Error, LARGE_DMA, MAX_DMA, MAX_ERROR_CODE, MAX_IMAGE, MAX_MESSAGE,
+    MAX_MESSAGE_HANDLES, NO_HANDLE, PAGE, message, rights,
 };
 
 #[test]
@@ -270,7 +271,8 @@ fn the_calls_of_one_architecture_have_the_numbers_of_its_range() {
 fn only_the_arguments_a_call_reads_may_be_nonzero() {
     use super::call;
     let read = [
-        1, 3, 3, 1, 0, 4, 4, 0, 4, 2, 4, 4, 4, 0, 2, 2, 3, 1, 4, 4, 0, 1, 1, 0, 1, 2, 4, 4, 4, 4, 1,
+        1, 3, 3, 1, 0, 4, 4, 0, 4, 2, 4, 4, 4, 0, 2, 2, 3, 1, 4, 4, 0, 1, 1, 0, 1, 2, 4, 4, 4, 4,
+        1, 3, 1,
     ];
     for (number, read) in (0..).zip(read) {
         assert_eq!(call::arguments(number), read, "call {number}");
@@ -287,6 +289,34 @@ fn only_the_arguments_a_call_reads_may_be_nonzero() {
     assert!(!call::unused_are_zero(call::CLOSE, &[0, 0, 0, 1]));
     assert!(!call::unused_are_zero(call::YIELD, &[1, 0, 0, 0]));
     assert!(call::unused_are_zero(call::SEND, &[u64::MAX; 4]));
+}
+
+#[test]
+fn a_message_word_counts_bytes_and_handles_in_their_bits() {
+    assert_eq!(message::word(4096, 16), 0x4_1000);
+    for bytes in [0, 1, 32, MAX_MESSAGE, 8191] {
+        for handles in 0..=MAX_MESSAGE_HANDLES {
+            let word = message::word(bytes, handles);
+            assert_eq!(message::counts(word), Some((bytes, handles)));
+        }
+    }
+}
+
+#[test]
+fn a_message_word_past_its_bits_is_refused() {
+    for handles in [MAX_MESSAGE_HANDLES + 1, 31, 160, usize::MAX] {
+        assert_eq!(
+            message::counts(message::word(1, handles)),
+            None,
+            "{handles}"
+        );
+    }
+    assert_eq!(message::word(usize::MAX, usize::MAX), message::LARGEST);
+    let most = message::counts(message::word(usize::MAX, 0));
+    assert!(most.is_some_and(|(bytes, _)| bytes > MAX_MESSAGE));
+    for bit in (13..14).chain(19..64) {
+        assert_eq!(message::counts(1 << bit), None, "bit {bit}");
+    }
 }
 
 #[test]

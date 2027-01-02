@@ -350,8 +350,8 @@ a code the program does not know reads as `Unknown`, never as a value.
   handles that carry rights: `write` (up to 4 KiB, to the console), `fill`
   (up to 4 KiB into shared memory at an offset), `duplicate` (rights can only shrink,
   and an optional clock deadline revokes the copy and closes the memory
-  mapped through it), `narrow` (fewer rights or an earlier deadline for the handle itself, which needs no right and leaves what it mapped before as it was), `close`, `send`,
-  `receive` (which also returns the protocol's half of the rights of the handle the message was sent through), `wait`, `wait_set` (makes a set of what the caller waits for), `register` and `unregister` (a handle, the signals to watch and a word of the caller's own, once each or for as long as they last), `collect` (up to 64 events of the set, at a cost that follows what is ready and not what is registered), `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
+  mapped through it), `narrow` (fewer rights or an earlier deadline for the handle itself, which needs no right and leaves what it mapped before as it was), `close`, `send` (up to 4 KiB and 16 handles, all or nothing; until they arrive they count in the sender's quota),
+  `discard` (drops the next message and closes its handles), `receive` (which also returns the protocol's half of the rights of the handle the message was sent through), `wait`, `wait_set` (makes a set of what the caller waits for), `register` and `unregister` (a handle, the signals to watch and a word of the caller's own, once each or for as long as they last), `collect` (up to 64 events of the set, at a cost that follows what is ready and not what is registered), `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
   bytes), `query`, `read` (up to 4 KiB of a boot record from an offset, on its
   handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` (only in test mode,
   for the test programs of the boot archive) and `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
@@ -462,8 +462,8 @@ a code the program does not know reads as `Unknown`, never as a value.
   `users` also mixes the TPM's `GetRandom` into every secret it draws.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB,
   refusing more as a bad address (larger data goes through shared memory),
-  and can move one handle with the `transfer` right to the other side, where
-  `receive` installs it. A sender keeps at most 16 messages queued in
+  and moves up to 16 handles with the `transfer` right to the other side, all
+  or none, where `receive` installs them. A sender keeps at most 16 messages queued in
   each direction of a channel, so a peer that reads slowly cannot take its
   sender's whole message quota from the sender's other channels, and a
   sender flooding an end it shares leaves the others their room. It queues a
