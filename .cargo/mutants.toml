@@ -125,6 +125,7 @@ exclude_globs = [
     "libs/adkos/src/protocol.rs",
     "libs/adkos/src/screen.rs",
     "libs/adkos/src/socket.rs",
+    "libs/adkos/src/tcp.rs",
     "user/src/bin/**",
     "user/src/dma_memory.rs",
     "user/src/handles.rs",
@@ -295,6 +296,7 @@ exclude_re = [
     # adkos: only system calls, which the boot scenarios run.
     "^libs/adkos/src/lane\\.rs:\\d+:\\d+: replace (<impl Bells for Channel>::ring|Lane::(offer|push|call)) ",
     "^libs/adkos/src/udp\\.rs:.* (in|replace) (Socket::|<impl Drop for Socket>)",
+    "^libs/adkos/src/ready\\.rs:.* (in|replace) (Ready::(ask|hear)|<impl Drop for Ready>::drop|wait)( |$)",
     "^libs/adkos/src/interrupts\\.rs:\\d+:\\d+: replace (Interrupts::wait|confirm_and_wait|pause) ",
     # Loops that then never advance: the scopes or the keys of a terminal never
     # end, or a device entry takes no bytes.
