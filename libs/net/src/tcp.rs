@@ -351,17 +351,6 @@ impl Stack {
         (Ok(taken), sent)
     }
 
-    pub fn writable(&mut self, owner: Owner, handle: u16) -> Result<usize, Closed> {
-        let connection = self.connection(owner, handle).ok_or(Closed)?;
-        match connection.state {
-            State::SynSent => Ok(0),
-            State::Established | State::CloseWait => {
-                Ok(BUFFER.saturating_sub(connection.pending.len()))
-            }
-            _ => Err(Closed),
-        }
-    }
-
     pub fn write(
         &mut self,
         owner: Owner,

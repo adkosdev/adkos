@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use adkos_bytes::le;
 use adkos_protocols::install;
+use adkos_serve::internet::NO_NETWORK;
 use adkos_shell::steps::{Entry, Files, Kind, LARGEST};
 use adkos_wire as wire;
 
@@ -140,8 +141,9 @@ impl Installer for Installs {
     }
 }
 
-/// How long a `ping` waits for the peer, in milliseconds.
-const PING_PATIENCE: u64 = 5000;
+/// How long a `ping` waits for the peer, in milliseconds: longer than what
+/// `net` waits for a network before it says that there is none.
+const PING_PATIENCE: u64 = NO_NETWORK + 2000;
 
 /// The network service, on the shell's channel to it.
 pub struct Net;

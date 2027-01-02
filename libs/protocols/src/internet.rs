@@ -2,8 +2,7 @@
 //! What a program may reach of the network, local or beyond, served by the
 //! network service of the base. The one who holds this gets sockets, each one
 //! an object of its own that it can wait for and lend. `docs/network.md` says how
-//! `std` and `mio` use them. It takes the place of `socket`, which programs use
-//! until all of this is served.
+//! `std` and `mio` use them.
 //!
 //! Which names, addresses and ports it may reach or open is up to the profile:
 //! what goes past is `refused`, and nothing leaves the machine for it. The

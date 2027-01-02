@@ -17,7 +17,7 @@ use adkos_bytes::{Fields, le};
 use adkos_net::dns::names::Names;
 use adkos_net::{Address, Event, FRAME, Limit, Mac, Owner, Stack};
 use adkos_protocols::internet;
-use adkos_serve::internet::{EPHEMERAL, Link, Opener};
+use adkos_serve::internet::{EPHEMERAL, Link, Opener, needs_network};
 use adkos_serve::resolver::{PATIENCE, RESOLVER, Resolver};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
@@ -141,7 +141,7 @@ impl Pool {
 }
 
 /// Drives the card and serves the sockets. The address is asked for with
-/// DHCP only once a program sends a request, or at once in test mode
+/// DHCP only once a program asks for a socket or a name, or at once in test mode
 /// (`wanted`); until then received frames are dropped unread, so a machine
 /// nobody uses the network on sends nothing. It ends only with an error, such
 /// as that of a driver that is gone.
@@ -332,7 +332,7 @@ fn serve_internet(
     net: &mut Net<'_>,
     (header, body, moved): (&Header, &[u8], Option<u64>),
 ) {
-    *net.wanted = true;
+    *net.wanted |= needs_network(header.method);
     let socket = net.fresh(clients);
     let lent = clients.iter().filter(|client| !client.is_fixed()).count();
     let client = &mut clients[index];

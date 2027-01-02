@@ -11,8 +11,9 @@ use adkos_shell::net::{Ask, Host, Peer};
 use crate::internet::{self, Share};
 use crate::{Error, socket, tcp};
 
-/// The connections and ports a program gets of the shell's share.
-const LENT: (u32, u32) = (4, 4);
+/// The connections, the ports for connections that come in and the others that
+/// a program gets of the shell's share.
+const LENT: (u32, u32, u32) = (4, 2, 2);
 
 /// Why a step did not succeed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,11 +44,11 @@ pub trait Network {
 
 /// A new channel to the network service, with a share of the shell's.
 pub fn share(network: &impl Network) -> Option<u64> {
-    let (connections, ports) = LENT;
+    let (connections, listeners, others) = LENT;
     let share = Share::default()
         .with_connections(Some(connections))
-        .with_listeners(Some(0))
-        .with_others(Some(ports));
+        .with_listeners(Some(listeners))
+        .with_others(Some(others));
     network.lend(share)
 }
 
@@ -95,9 +96,11 @@ const fn explain(fault: Fault) -> &'static str {
         Fault::Internet(Failed(Internet::TimedOut)) => {
             "the DNS server did not answer; to ask another, type set net dns server=<address>:<port>"
         }
-        Fault::Internet(Failed(Internet::NoNetwork))
-        | Fault::Connection(Failed(Tcp::NoNetwork)) => {
+        Fault::Internet(Failed(Internet::NoNetwork)) => {
             "there is no network, or no DNS server is known; type set net dns server=<address>:<port>"
+        }
+        Fault::Connection(Failed(Tcp::NoNetwork)) => {
+            "the machine has no address on any network; check the cable and try again"
         }
         Fault::Internet(Failed(Internet::Full)) | Fault::Connection(Failed(Tcp::Full)) => {
             "too much is open on the network; end a program that uses it"

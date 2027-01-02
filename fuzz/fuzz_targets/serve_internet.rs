@@ -1,9 +1,9 @@
 //! Requests for sockets and on sockets built by the IDL's generated code, from
 //! four owners with the limits `net` grants, answered by the code `net` runs
 //! over a stack with a lease, between frames from the network and the passing of
-//! time. Nothing may panic, every answer must encode, each socket has a port of
-//! its own, no owner has more than its grant, and at the end every loan is
-//! back.
+//! time. Who is lent a channel asks too, until it ends. Nothing may panic, every
+//! answer must encode, each socket has a port of its own, all that is open is
+//! never more than the grants, and at the end every loan is back.
 #![no_main]
 
 use adkos_net::peer::{GIVEN, SERVER, TcpPeer, leased, udp_frame};
@@ -128,6 +128,14 @@ fn check_address(bytes: &[u8]) {
     }
 }
 
+/// Who asks: one of the four owners or of the clients that they lent a channel.
+fn asker(lent: &[Owner], source: &mut Source<'_>) -> Owner {
+    let nth = source.below(usize::from(OWNERS) + lent.len());
+    let first = Owner::try_from(nth).unwrap_or(0);
+    let borrower = nth.checked_sub(usize::from(OWNERS));
+    borrower.map_or(first, |nth| lent[nth])
+}
+
 /// Starts a connection to a name.
 fn answer_connect_name(service: &mut Service<'_, Out>, opener: Opener, name: &str) {
     let asked = internet::ConnectNameRequest::default()
@@ -159,11 +167,23 @@ fuzz_target!(|data: &[u8]| {
     let mut questions = Questions::default();
     let mut out = Out::default();
     let mut peers: Vec<TcpPeer> = Vec::new();
+    let mut lent: Vec<Owner> = Vec::new();
     let mut issued = 100;
     let mut now = 0;
     let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; 1]);
     while !source.is_empty() {
-        let step = source.below(10);
+        let open = sockets.channels().count();
+        assert!(open <= usize::from(OWNERS) * usize::from(GRANT.ports + GRANT.connections));
+        lent.extend(sockets.lent.drain(..).map(|lent| lent.owner));
+        let step = source.below(11);
+        if step == 10 {
+            if !lent.is_empty() {
+                let gone = lent.swap_remove(source.below(lent.len()));
+                sockets.leave(&mut stack, gone);
+                stack.release(gone);
+            }
+            continue;
+        }
         let nth = source.below(sockets.channels().count().max(1));
         let channel = sockets.channels().nth(nth);
         if step == 0 {
@@ -246,7 +266,7 @@ fuzz_target!(|data: &[u8]| {
             (7.., Some(channel)) => answer(&mut service, channel, &mut source, &mut bytes),
             _ => {
                 issued += 1;
-                let owner = Owner::try_from(source.below(usize::from(OWNERS))).unwrap_or(0);
+                let owner = asker(&lent, &mut source);
                 let opener = Opener {
                     owner,
                     socket: issued,
@@ -291,11 +311,12 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
-    for lent in core::mem::take(&mut sockets.lent) {
-        stack.release(lent.owner);
+    lent.extend(sockets.lent.drain(..).map(|lent| lent.owner));
+    for gone in lent {
+        sockets.leave(&mut stack, gone);
+        stack.release(gone);
     }
     let open: Vec<u64> = sockets.channels().collect();
-    assert!(open.len() <= usize::from(OWNERS) * usize::from(GRANT.ports + GRANT.connections));
     for channel in open {
         let mut service = Service {
             stack: &mut stack,

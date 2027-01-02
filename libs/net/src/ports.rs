@@ -1,6 +1,6 @@
 //! The UDP ports that are bound and the messages that wait on them.
 //!
-//! Attack: `fuzz net_frames`, `fuzz serve_socket`
+//! Attack: `fuzz net_frames`, `fuzz serve_internet`
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;

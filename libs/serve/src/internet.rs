@@ -25,7 +25,15 @@ use crate::udp::Socket;
 pub const EPHEMERAL: u16 = 49152;
 
 /// How long what goes out waits for the network to be up, in milliseconds.
-pub(crate) const NO_NETWORK: u64 = 10_000;
+pub const NO_NETWORK: u64 = 10_000;
+
+/// Whether what `method` asks for needs an address of the machine: a channel
+/// that is lent does not until somebody uses it.
+#[must_use]
+pub const fn needs_network(method: u32) -> bool {
+    use adkos_protocols::internet::{BIND, CONNECT, CONNECT_NAME, LISTEN, RESOLVE};
+    matches!(method, BIND | CONNECT | CONNECT_NAME | LISTEN | RESOLVE)
+}
 
 /// Where frames for the network go.
 pub trait Link {

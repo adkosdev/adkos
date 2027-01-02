@@ -20,7 +20,7 @@ use adkos_protocols::udp::{
 use adkos_wire::{Bytes, Header, Kind, MAX_MESSAGE, Wire, reply, status};
 
 use crate::directory::Pairs;
-use crate::internet::{EPHEMERAL, Link, Opener, Service, Sockets};
+use crate::internet::{EPHEMERAL, Link, Opener, Service, Sockets, needs_network};
 use crate::resolver::Resolver;
 use crate::udp::{ASKING, MAX_ASKED, MAX_BURST, peer};
 
@@ -543,6 +543,15 @@ fn lent(served: &mut Served, share: Share) -> Result<Limit, Option<Refusal>> {
     let lent = served.sockets.lent.pop().unwrap();
     assert!(lent.channel == given - 1 && served.sockets.lent.is_empty());
     Ok(served.stack.limit(lent.owner))
+}
+
+#[test]
+fn only_a_socket_or_a_name_puts_the_machine_on_the_network() {
+    let needing: Vec<u32> = (0..=u32::from(u8::MAX))
+        .filter(|method| needs_network(*method))
+        .collect();
+    assert_eq!(needing, [1, 2, 3, 4, 5]);
+    assert!(!needs_network(internet::LEND));
 }
 
 #[test]

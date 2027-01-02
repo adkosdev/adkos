@@ -558,7 +558,7 @@ const STARVED_LOOPS: usize = 4;
 const SCREEN_FILLING_ASKS: usize = 12;
 /// Programs that use the network one after another: ten times the 64
 /// mappings a process may hold at once, so that `net` must let go of each
-/// one's lane, and a slot kept by each would run out ten times over.
+/// one's place, and a slot kept by each would run out ten times over.
 const NETWORK_PROGRAMS: u32 = 640;
 /// The time each of those programs adds to the session.
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
@@ -3556,7 +3556,7 @@ pub fn connects_out(session: &mut Session) -> Result {
         return Err(format!("a ping sent {sent:?}").into());
     }
     session.type_serial("ping 10.0.2.2:1\r")?;
-    session.sees("adkos: process 9 says error: the peer closed the connection")?;
+    session.sees("adkos: process 9 says error: nothing takes connections at that port")?;
     Ok(())
 }
 
@@ -3640,7 +3640,7 @@ fn resolves_and_lends(session: &mut Session) -> Result {
         "process 9 says adkos.test 10.0.2.2",
         "process 9 says error: the name has no address",
         "process 9 says ok",
-        "process 9 says error: the name has no address",
+        "process 9 says error: the DNS server did not answer",
         "process 9 says ok",
         &format!("process 9 says port {port} answered in "),
         "says fetch resolved adkos.test to 10.0.2.2",
@@ -3662,7 +3662,7 @@ fn resolves_and_lends(session: &mut Session) -> Result {
 }
 
 /// Runs `fetch` against a closed port in program after program, each with
-/// its own lane to `net`, then `crowd`, and then `fetch` once more against
+/// its own channel to `net`, then `crowd`, and then `fetch` once more against
 /// `port`, which `net` must still serve. Past the first
 /// [`LIFECYCLE_WARM_ROUNDS`] programs and a first `crowd`, which let `net`
 /// reach its size, the rest and a second `crowd` must give back every
@@ -3700,7 +3700,7 @@ fn fetches_from_a_closed_port(session: &mut Session, round: u32) -> Result {
     Ok(())
 }
 
-/// Runs `crowd`, which opens a lane on too little memory, leaves every
+/// Runs `crowd`, which leaves every
 /// answer `net` can queue for it unread, and then holds as many channels
 /// to `net` as it can get: first [`CROWD_ASKS`], which learns how many
 /// programs `net` serves at once, then exactly that many and one more.

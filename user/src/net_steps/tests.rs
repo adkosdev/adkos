@@ -80,7 +80,7 @@ fn error(fault: Fault) -> String {
 fn a_program_gets_a_share_of_the_shells() {
     let network = Scripted::default();
     assert_eq!(share(&network), Some(9));
-    assert_eq!(network.calls.take(), ["lend Some(4) Some(0) Some(4)"]);
+    assert_eq!(network.calls.take(), ["lend Some(4) Some(2) Some(2)"]);
 }
 
 #[test]
