@@ -661,13 +661,22 @@ mod tests {
 
     use super::{
         ACPI_STARTED_TPM, CONTROL_SHIFT, CRB_TPM, FIFO_TPM, certificate_checks, crb_locality,
-        installed_mode, may_be_a_chip, measured_mode, refusal_reason, verdict,
+        handle_count, installed_mode, may_be_a_chip, measured_mode, refusal_reason, verdict,
     };
     use super::{
         Failure, NO_CERTIFICATE, UNREADABLE_CERTIFICATE, chain_report, issuer_text,
         read_certificate,
     };
     use super::{SEPARATE_CHIP, chain_report_against, endorsement_proof};
+
+    #[test]
+    fn a_program_expects_the_handles_that_its_tpm_has() {
+        let control = 0x40 << CONTROL_SHIFT;
+        for (interface, handles) in [(FIFO_TPM, 1), (CRB_TPM, 3), (ACPI_STARTED_TPM, 3), (0, 0)] {
+            assert_eq!(handle_count(interface), handles);
+            assert_eq!(handle_count(interface | control), handles);
+        }
+    }
 
     #[test]
     fn each_mode_is_known_by_what_it_extends_and_boot_options_match_none() {

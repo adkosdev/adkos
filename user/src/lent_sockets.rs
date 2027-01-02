@@ -38,6 +38,7 @@ struct Kernel<'l, L>(&'l mut L);
 impl<L> adkos_serve::directory::Pairs for Kernel<'_, L> {
     fn pair(&mut self) -> Option<[u64; 2]> {
         let (end, given) = crate::channel().ok()?;
+        protocol::limit(end, udp::MESSAGE_HANDLES);
         Some([end, given])
     }
 

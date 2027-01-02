@@ -210,6 +210,18 @@ impl Writer<'_> {
         since.filter(|since| *since > self.protocol.since)
     }
 
+    /// The most handles any message of the protocol brings, among them the
+    /// memory that opens its lane.
+    fn message_handles(&self) -> u64 {
+        let lane = |decl: &Decl| matches!(decl, Decl::Lane { .. });
+        let opening = u64::from(self.protocol.decls.iter().any(lane));
+        methods(self.protocol)
+            .flat_map(|method| [Some(&method.params), method.reply.as_ref()])
+            .flatten()
+            .map(|fields| self.context.fields(fields).handles)
+            .fold(opening, u64::max)
+    }
+
     /// Whether the floor is above the protocol's first level.
     fn has_floor(&self) -> bool {
         self.protocol
@@ -246,10 +258,11 @@ impl Writer<'_> {
         );
         let _ = writeln!(
             self.out,
-            "\n#[cfg(feature = \"arbitrary\")]\nmod arbitrary;\n\nuse adkos_wire as wire;\n\n/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.\n#[derive(Debug)]\npub enum Endpoint {{}}\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};\n/// The first API level with this protocol.\npub const SINCE: u32 = {};\n/// The lowest API level still safe to serve.\npub const FLOOR: u32 = {};\n",
+            "\n#[cfg(feature = \"arbitrary\")]\nmod arbitrary;\n\nuse adkos_wire as wire;\n\n/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.\n#[derive(Debug)]\npub enum Endpoint {{}}\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};\n/// The first API level with this protocol.\npub const SINCE: u32 = {};\n/// The lowest API level still safe to serve.\npub const FLOOR: u32 = {};\n/// The most handles a message of this protocol brings, for `call::ADMIT`.\npub const MESSAGE_HANDLES: usize = {};\n",
             literal(protocol.id),
             protocol.since,
-            protocol.floor.unwrap_or(protocol.since)
+            protocol.floor.unwrap_or(protocol.since),
+            self.message_handles()
         );
         self.speaks();
         for (name, _) in TYPES.iter().zip(&self.types) {

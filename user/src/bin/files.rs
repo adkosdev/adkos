@@ -16,7 +16,7 @@ use adkos_protocols::sealed;
 use adkos_serve::NO_DATE;
 use adkos_serve::sealed::SealedMemory;
 use adkos_user::driver::{Failure, Step, report};
-use adkos_user::lent_files::LentFiles;
+use adkos_user::lent_files::{self, LentFiles};
 use adkos_user::protocol::{self, Beside, patience};
 use adkos_user::time::{self, Dates};
 use adkos_user::volume_mount::{
@@ -368,6 +368,9 @@ impl Beside for StagingClient {
     }
 }
 
+/// `users` also speaks `sealed` on its channel.
+const _: () = assert!(sealed::MESSAGE_HANDLES <= lent_files::MESSAGE_HANDLES);
+
 /// The time service on `channel` tells that the time changed: dates go by the new
 /// one, or by the old if it does not answer. False once the channel failed.
 fn hears_the_time(channel: u64, kernel: &mut Kernel) -> bool {
@@ -394,6 +397,9 @@ fn serve(
     mut staging: Option<StagingClient>,
     (time, mut kernel): (u64, Kernel),
 ) -> u64 {
+    for client in clients {
+        protocol::limit(client, lent_files::MESSAGE_HANDLES);
+    }
     let mut request = [0; MAX_MESSAGE];
     let mut keyed = protocol::Session::default();
     let mut lent = LentFiles::new(clients[0], clients[1]);
