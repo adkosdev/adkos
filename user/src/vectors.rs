@@ -33,11 +33,17 @@ const TEXT: &[u8] = b"adkos test mode writes this line, and no other, in its vol
 /// names the first algorithm or property that did not hold.
 #[must_use]
 pub fn proof() -> String {
-    let volume = volume_holds() == Ok(true);
-    let checks = known_answers()
-        .into_iter()
-        .chain([("sealed volume", volume)]);
-    match checks.into_iter().find(|(_, held)| !held) {
+    let volume = volume_holds([1; KEY], read_back) == Ok(true);
+    verdict(
+        known_answers()
+            .into_iter()
+            .chain([("sealed volume", volume)]),
+    )
+}
+
+/// What [`proof`] says of `checks`, each a name and whether it held.
+fn verdict(mut checks: impl Iterator<Item = (&'static str, bool)>) -> String {
+    match checks.find(|(_, held)| !held) {
         Some((name, _)) => format!("failed: {name}"),
         None => String::from(
             "computed: known answers right; a sealed volume in memory never gave altered data",
@@ -53,12 +59,12 @@ fn known_answers() -> [(&'static str, bool); 7] {
     blake2b_keyed(&mut keyed, &key, &[b"abc"]);
     [
         ("AES-256", is(&Aes256::new(&key).encrypt(&block), AES)),
-        ("AES-256-XTS", xts_holds()),
+        ("AES-256-XTS", xts_holds(&counting())),
         ("SHA-256", is(&sha256(b"abc"), SHA256)),
         ("SHA-384", is(&sha384(b"abc"), SHA384)),
         ("HMAC-SHA-512", is(&hmac(b"key", &[FOX]), HMAC)),
         ("BLAKE2b", is(&keyed, BLAKE2B)),
-        ("Argon2id", argon2id_holds()),
+        ("Argon2id", argon2id_holds(b"password")),
     ]
 }
 
@@ -100,25 +106,29 @@ fn is(bytes: &[u8], hex: &str) -> bool {
             .all(|(byte, pair)| format!("{byte:02x}").as_bytes() == pair)
 }
 
-fn xts_holds() -> bool {
-    let xts = Xts::new(&counting());
+/// Whether XTS under `key` gives the answers known for the key `0..=63`, and
+/// the data back.
+fn xts_holds(key: &[u8; 64]) -> bool {
+    let xts = Xts::new(key);
     let plain = counting::<512>();
     let mut data = plain;
     xts.encrypt(5, &mut data);
-    let encrypted = data.get(..16).is_some_and(|first| is(first, XTS_FIRST));
-    let whole = is(&sha256(&data), XTS_WHOLE);
+    let first = data.first_chunk::<16>().copied().unwrap_or_default();
+    let answers = [is(&first, XTS_FIRST), is(&sha256(&data), XTS_WHOLE)];
     xts.decrypt(5, &mut data);
-    encrypted && whole && data == plain
+    (answers, data) == ([true; 2], plain)
 }
 
-fn argon2id_holds() -> bool {
+/// Whether Argon2id of `password` gives the answer known for the password
+/// `password`.
+fn argon2id_holds(password: &[u8]) -> bool {
     let cost = Cost {
         memory_kib: 64,
         passes: 3,
         lanes: 1,
     };
     let mut out = [0; 32];
-    argon2id(b"password", b"saltsaltsalt", cost, &mut out).is_ok() && is(&out, ARGON2ID)
+    argon2id(password, b"saltsaltsalt", cost, &mut out).is_ok() && is(&out, ARGON2ID)
 }
 
 /// The keys and the identity of the volume, which opens under one `superblock`
@@ -139,12 +149,27 @@ fn described(superblock: [u8; KEY]) -> (Keys, Identity) {
     (keys, identity)
 }
 
-/// Whether a volume in memory gives back the file written to it, stores none
-/// of its first bytes in the clear, does not open under another superblock key
-/// and, with a bit changed in any one block it wrote or that block as it was
-/// before the last write, never gives back another text and refuses at
-/// least one change of each kind.
-fn volume_holds() -> Result<bool, Error> {
+/// Whether a volume in memory, read with `read`, gives back the file written
+/// to it, stores none of its first bytes in the clear, does not open under the
+/// superblock key `other` and, once altered, never gives back another text and
+/// refuses at least one change of each kind.
+fn volume_holds(
+    other: [u8; KEY],
+    read: impl Fn(&mut Memory) -> Result<Vec<u8>, Error>,
+) -> Result<bool, Error> {
+    let (before, mut disk) = written()?;
+    let properties = [
+        !shows(&disk, TEXT),
+        read(&mut disk)? == TEXT,
+        mounted(&mut disk, other).is_err(),
+        refusals(&before, &disk, read).is_some_and(|counts| !counts.contains(&0)),
+    ];
+    Ok(properties == [true; 4])
+}
+
+/// A volume in memory with [`OLD`] in its file, and the same one once the file
+/// was written again with [`TEXT`].
+fn written() -> Result<(Memory, Memory), Error> {
     let mut disk = Memory::new(BLOCKS);
     let new = New {
         name_key: counting(),
@@ -161,34 +186,46 @@ fn volume_holds() -> Result<bool, Error> {
     let (file, _) = files.lookup(FILE)?;
     files.replace(file, TEXT, 0)?;
     drop(files);
-    let hidden = !disk
-        .blocks
+    Ok((before, disk))
+}
+
+/// Whether a block of `disk` has the first 16 bytes of `text` in the clear.
+fn shows(disk: &Memory, text: &[u8]) -> bool {
+    disk.blocks
         .values()
-        .any(|block| block.windows(16).any(|part| TEXT.starts_with(part)));
-    let whole = read_back(&mut disk)? == TEXT;
-    let locked = mounted(&mut disk, [1; KEY]).is_err();
-    let (mut flips, mut replays) = (0_u32, 0_u32);
+        .any(|block| block.windows(16).any(|part| text.starts_with(part)))
+}
+
+/// How many times `read` refused `disk` with one block changed: with a bit of it
+/// flipped, and as it was in `before`. `None` if it ever gave back
+/// another text.
+fn refusals(
+    before: &Memory,
+    disk: &Memory,
+    read: impl Fn(&mut Memory) -> Result<Vec<u8>, Error>,
+) -> Option<[u32; 2]> {
+    let mut refused = [0_u32; 2];
     let mut altered = disk.clone();
     for (at, now) in &disk.blocks {
         let mut flipped = now.clone();
         if let Some(byte) = flipped.first_mut() {
             *byte ^= 1;
         }
-        let old = before.blocks.get(at);
-        for (other, refused) in [(Some(&flipped), &mut flips), (old, &mut replays)] {
+        let changes = [Some(&flipped), before.blocks.get(at)];
+        for (other, refused) in changes.into_iter().zip(&mut refused) {
             let Some(other) = other.filter(|other| *other != now) else {
                 continue;
             };
             altered.blocks.insert(*at, other.clone());
-            match read_back(&mut altered) {
+            match read(&mut altered) {
                 Ok(text) if text == TEXT => {}
-                Ok(_) => return Ok(false),
+                Ok(_) => return None,
                 Err(_) => *refused = refused.saturating_add(1),
             }
             altered.blocks.clone_from(&disk.blocks);
         }
     }
-    Ok(hidden && whole && locked && flips > 0 && replays > 0)
+    Some(refused)
 }
 
 /// The files of the volume in `disk`, opened with the key `superblock`.
@@ -201,13 +238,16 @@ fn mounted(disk: &mut Memory, superblock: [u8; KEY]) -> Result<Files<&mut Memory
 fn read_back(disk: &mut Memory) -> Result<Vec<u8>, Error> {
     let mut files = mounted(disk, counting())?;
     let (file, _) = files.lookup(FILE)?;
-    let mut text = [0; 2 * TEXT.len()];
+    let mut text = [0; 128];
     let read = files.read(file, 0, &mut text)?;
     Ok(Vec::from(text.get(..read).unwrap_or_default()))
 }
 
 #[cfg(test)]
 mod tests {
+    use alloc::boxed::Box;
+    use alloc::collections::BTreeMap;
+
     use super::*;
 
     #[test]
@@ -218,6 +258,8 @@ mod tests {
             .filter(|(_, held)| !held)
             .collect();
         assert_eq!(failed, []);
+        let names = known_answers().map(|(name, _)| name);
+        assert_eq!(names[..3], ["AES-256", "AES-256-XTS", "SHA-256"]);
         let proof = proof();
         assert!(proof.starts_with("computed: "), "{proof}");
         assert!(proof.len() <= adkos_report::MAX_VALUE);
@@ -228,5 +270,71 @@ mod tests {
         assert!(is(&[0x0a, 0xff], "0aff"));
         assert!(!is(&[0x0a, 0xfe], "0aff"));
         assert!(!is(&[0x0a], "0aff") && !is(&[0x0a, 0xff], "0a"));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Argon2id takes too long")]
+    fn a_cipher_or_a_password_hash_with_another_answer_does_not_hold() {
+        assert!(!xts_holds(&[0; 64]));
+        assert!(!argon2id_holds(b"passwore"));
+    }
+
+    #[test]
+    fn the_first_check_that_fails_is_named() {
+        let checks = [("a", true), ("b", false), ("c", false)];
+        assert_eq!(verdict(checks.into_iter()), "failed: b");
+    }
+
+    #[test]
+    fn a_text_stored_in_the_clear_shows() {
+        let mut disk = Memory::new(BLOCKS);
+        let mut clear = [0; 4096];
+        clear[7..][..TEXT.len()].copy_from_slice(TEXT);
+        disk.blocks.insert(3, Box::new(clear));
+        assert!(shows(&disk, TEXT));
+        assert!(!shows(&disk, OLD));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "a sealed volume takes too long")]
+    fn a_volume_that_fails_one_property_does_not_hold() {
+        assert_eq!(volume_holds([1; KEY], read_back), Ok(true));
+        assert_eq!(volume_holds(counting(), read_back), Ok(false), "any key");
+        let never_refuses = |_: &mut Memory| Ok(TEXT.to_vec());
+        assert_eq!(volume_holds([1; KEY], never_refuses), Ok(false));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "a sealed volume takes too long")]
+    fn altered_data_given_back_is_told_from_a_refusal() {
+        let (before, disk) = written().unwrap();
+        let intact = disk.blocks.clone();
+        let gives_altered = |disk: &mut Memory| {
+            let text = if disk.blocks == intact { TEXT } else { OLD };
+            Ok(text.to_vec())
+        };
+        assert_eq!(refusals(&before, &disk, gives_altered), None);
+        let refuses_old = |altered: &mut Memory| {
+            let old = |(at, block)| before.blocks.get(at) == Some(block) && intact[at] != *block;
+            if altered.blocks.iter().any(old) {
+                return Err(Error::Device);
+            }
+            let bytes = |blocks: &BTreeMap<_, Box<[u8; 4096]>>| {
+                blocks
+                    .values()
+                    .flat_map(|block| **block)
+                    .collect::<Vec<u8>>()
+            };
+            let (new, was) = (bytes(&altered.blocks), bytes(&intact));
+            let flipped = new
+                .iter()
+                .zip(&was)
+                .map(|(new, was)| (new ^ was).count_ones());
+            assert_eq!(flipped.sum::<u32>(), 1, "one bit");
+            Ok(TEXT.to_vec())
+        };
+        let [flipped, replayed] = refusals(&before, &disk, refuses_old).unwrap();
+        assert_eq!(flipped, 0);
+        assert!(replayed > 0);
     }
 }
