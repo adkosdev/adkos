@@ -204,7 +204,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "user/src/bin/echo.rs",
         "Ok(()) | Err(udp::Fault::Failed(_)) => Ok(true),",
-        "`true` only tells that a message came; one with no way back is lost",
+        "`true` only tells that a message came; one that cannot go back now is lost",
     ),
     (
         "user/src/bin/net.rs",
