@@ -44,6 +44,7 @@ struct Talk {
     until: Cell<u64>,
     /// The handles closed, each with how many answers came before.
     released: RefCell<Vec<(u64, usize)>>,
+    limits: RefCell<Vec<(u64, usize)>>,
     /// The channel it said was ready, until its message is taken.
     speaking: Cell<Option<u64>>,
 }
@@ -73,6 +74,10 @@ impl<'t> Channels for &'t Talk {
 
     fn channel(&self, handle: u64) -> Channel<'t> {
         Channel(self, handle)
+    }
+
+    fn limit(&self, channel: u64, most: usize) {
+        self.limits.borrow_mut().push((channel, most));
     }
 
     fn ready(&self, channels: &[u64], until: u64) -> Result<Option<usize>, Error> {
@@ -192,6 +197,7 @@ fn the_shell_and_each_session_get_their_own_answers() {
     let waited = talk.waited.borrow();
     assert_eq!(waited.len(), 3, "the shell and two sessions");
     assert_eq!(waited[0], SHELL);
+    assert_eq!(*talk.limits.borrow(), [(SHELL, 1)]);
     let answers = talk.answers.borrow();
     let to: Vec<_> = answers.iter().map(|(channel, _)| *channel).collect();
     let (eva, ana) = (waited[1], waited[2]);

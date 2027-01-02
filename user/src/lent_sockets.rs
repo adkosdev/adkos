@@ -14,6 +14,11 @@ use adkos_wire::{self as wire, Header, Kind, status};
 use crate::protocol::{self, Session};
 use crate::{Error, MAX_MESSAGE, release, send};
 
+/// The most handles a message brings on the channel of a socket of any kind.
+const MOST_HANDLES: usize = tcp::MESSAGE_HANDLES;
+const _: () = assert!(udp::MESSAGE_HANDLES == MOST_HANDLES);
+const _: () = assert!(tcp_listener::MESSAGE_HANDLES == MOST_HANDLES);
+
 /// A message from a client: its header, its body and its handle, which is closed
 /// once it is answered.
 type Message<'m> = (&'m Header, &'m [u8], Option<u64>);
@@ -64,6 +69,7 @@ struct Kernel<'l, L>(&'l mut L);
 impl<L> adkos_serve::directory::Pairs for Kernel<'_, L> {
     fn pair(&mut self) -> Option<[u64; 2]> {
         let (end, given) = crate::channel().ok()?;
+        protocol::limit(end, MOST_HANDLES);
         Some([end, given])
     }
 

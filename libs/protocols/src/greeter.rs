@@ -19,6 +19,8 @@ pub const PROTOCOL: u32 = 0xe000_0000;
 pub const SINCE: u32 = 1;
 /// The lowest API level still safe to serve.
 pub const FLOOR: u32 = 1;
+/// The most handles a message of this protocol brings, for `call::ADMIT`.
+pub const MESSAGE_HANDLES: usize = 0;
 
 /// The name a `hello` on this protocol carries, which servers check
 /// before they serve anything.

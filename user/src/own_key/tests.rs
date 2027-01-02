@@ -94,6 +94,10 @@ impl System for Machine {
         unreachable!("no session is opened")
     }
 
+    fn limit(&self, _: u64, _: usize) {
+        unreachable!("no session is opened")
+    }
+
     fn release(&self, _: u64) {}
 
     /// As short as the console's lines are.
