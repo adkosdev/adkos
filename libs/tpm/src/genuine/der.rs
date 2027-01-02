@@ -6,7 +6,7 @@
 //!
 //! Crypto: ours: EK certificate DER
 //!
-//! Attack: `fuzz ek_chain`
+//! Attack: `fuzz ek_chain`, `mutants libs/tpm/src/genuine/*.rs`
 
 use alloc::vec::Vec;
 
