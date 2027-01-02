@@ -13,7 +13,7 @@
 //!
 //! Crypto: wraps adkos-crypto
 //!
-//! Attack: `fuzz tpm_responses`, `mutants libs/tpm/src/endorsement.rs`
+//! Attack: `fuzz tpm_responses`, `mutants libs/tpm/src/*.rs`
 
 use alloc::vec::Vec;
 
