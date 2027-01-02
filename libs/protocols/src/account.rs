@@ -26,6 +26,8 @@ pub const PROTOCOL: u32 = 8;
 pub const SINCE: u32 = 0;
 /// The lowest API level still safe to serve.
 pub const FLOOR: u32 = 0;
+/// The most handles a message of this protocol brings, for `call::ADMIT`.
+pub const MESSAGE_HANDLES: usize = 1;
 
 /// What a server of this protocol speaks that knows its levels up to `MAX`,
 /// which does not compile below the floor.

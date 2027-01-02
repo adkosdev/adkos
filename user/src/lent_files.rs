@@ -50,6 +50,13 @@ impl Kernel {
     }
 }
 
+/// The most handles a message brings on a channel to a directory or a file.
+pub const MESSAGE_HANDLES: usize = if directory::MESSAGE_HANDLES > open_file::MESSAGE_HANDLES {
+    directory::MESSAGE_HANDLES
+} else {
+    open_file::MESSAGE_HANDLES
+};
+
 impl LentFiles {
     /// Serves the whole volume on the channel of `shell`, but for the tree of
     /// the users service, and that tree on the channel of `users`.
@@ -196,6 +203,7 @@ fn refuse(
 impl Pairs for Kernel {
     fn pair(&mut self) -> Option<[u64; 2]> {
         let (end, given) = crate::channel().ok()?;
+        protocol::limit(end, MESSAGE_HANDLES);
         Some([end, given])
     }
 
