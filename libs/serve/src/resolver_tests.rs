@@ -188,7 +188,8 @@ fn a_name_of_the_internet_never_leads_to_the_local_network() {
         [255; 4],
         GIVEN,
     ];
-    for address in local {
+    let each = if cfg!(miri) { 6 } else { 1 };
+    for address in local.into_iter().step_by(each) {
         for name in [
             "adkos.dev",
             "test.adkos.dev",
