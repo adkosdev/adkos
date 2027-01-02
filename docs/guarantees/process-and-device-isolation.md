@@ -67,7 +67,9 @@ Part of the [guarantees](../guarantees.md).
   the same requests over and over in the memory it took for the first: `libs/serve/tests/steady.rs::files_answer_the_same_requests_forever_in_the_memory_of_the_first`.
 - No ambient authority: a program gets only the handles it is given, a bad
   handle, address or call is an error, and devices are reached only through
-  their rights:
+  their rights; the calls that work without a handle are a closed list
+  (`call::WITHOUT_HANDLE`):
+  `kernel/src/process/tests.rs::only_the_listed_calls_work_without_a_handle`,
   `kernel/src/process/tests.rs::launched_programs_receive_the_handles_they_are_given`,
   `kernel/src/process/tests.rs::bad_handles_addresses_calls_and_objects_are_errors`,
   `kernel/src/process/tests.rs::devices_are_reached_only_through_their_rights`,
