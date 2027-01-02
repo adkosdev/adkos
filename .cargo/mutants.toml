@@ -134,6 +134,10 @@ exclude_globs = [
 # entry is checked again.
 # Harness first, then equivalent mutants.
 exclude_re = [
+    # abi, kernel: a wait set's three signals are different bits, and none asks
+    # for CLOSED, so joining them with | or ^ gives the same set.
+    "^libs/abi/src/lib\\.rs:\\d+:\\d+: replace \\| with \\^ in wait_set::Registration::decode$",
+    "^kernel/src/process/waits\\.rs:\\d+:\\d+: replace \\| with \\^ in (System<L>::signals|WaitSet::note)$",
     # gpt: the state of a slot is cleared before its fields go in, and those of
     # a slot and of a GUID's version and variant share no bit.
     "^libs/gpt/src/lib\\.rs:\\d+:13: replace \\| with \\^ in Slot::attributes$",

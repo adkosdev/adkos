@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use crate::lock::Locks;
 
-use super::{Message, Object, Quota, System, peer};
+use super::{Message, Object, Quota, System, peer, wait_set};
 
 impl<L: Locks> System<L> {
     pub(super) fn retain(&mut self, object: Object) {
@@ -94,6 +94,7 @@ impl<L: Locks> System<L> {
             match object {
                 Object::Memory { id } => self.drop_memory(id),
                 Object::Process { id } => self.drop_exit(id),
+                Object::WaitSet { id } => self.drop_set(id),
                 _ => {}
             }
             let Object::Channel { id, end } = object else {
@@ -109,6 +110,7 @@ impl<L: Locks> System<L> {
             if left == 0 {
                 orphaned = true;
                 self.notify(Object::Channel { id, end: peer(end) });
+                self.signal(Object::Channel { id, end: peer(end) }, wait_set::CLOSED);
             }
             let Some(slot) = self.channels.get_mut(id) else {
                 continue;

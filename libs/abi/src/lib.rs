@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 35;
+pub const VERSION: u64 = 36;
 /// Memory is counted in bytes, always a multiple of this: another size is
 /// `BadAddress` as an argument and `BadCall` in options, and is never
 /// rounded, since a program that grows or frees a block computes where it
@@ -134,6 +134,30 @@ pub mod call {
     /// mapped or sent through the handle before stays as it was, and so do
     /// its copies: this revokes nothing.
     pub const NARROW: u64 = 31;
+    /// 32 to 38 are reserved.
+    ///
+    /// Makes a wait set, which remembers what its maker waits for, so that
+    /// waiting costs by what happened and not by how much is watched
+    /// ([`super::wait_set`]). Its handle is never copied or handed on.
+    pub const WAIT_SET: u64 = 39;
+    /// Adds to the wait set of the first argument what the
+    /// [`super::wait_set::Registration`] at the second asks for, and returns
+    /// a number that names it, never zero and never given again by that set.
+    /// A source that is ready already is reported at once. Each registration
+    /// takes one handle of the caller's quota, of which at most
+    /// [`super::wait_set::MAX_WATCHES`] watch one source, and ends, without an event,
+    /// with its handle, with its set, which a restart of its program ends, or
+    /// when `NARROW` takes away a right it needs.
+    pub const REGISTER: u64 = 40;
+    /// Ends the registration of the second argument, and drops what it had
+    /// still to report, an interrupt already taken for it included.
+    pub const UNREGISTER: u64 = 41;
+    /// Writes the events of a wait set at the second argument, as
+    /// [`super::wait_set::Event`] words, and returns how many; it waits for
+    /// the first until the time of the fourth. The low half of the third is
+    /// how many fit, of which at most [`super::wait_set::MAX_EVENTS`] are
+    /// written; its high half is reserved.
+    pub const COLLECT: u64 = 42;
 
     /// The first number of the calls only `architecture` has
     /// ([`super::architecture`]). On any other they are `BadCall`.
@@ -155,9 +179,9 @@ pub mod call {
     #[must_use]
     pub const fn arguments(number: u64) -> usize {
         match number {
-            YIELD | VERSION | CLOCK | CHANNEL | SUBMIT => 0,
+            YIELD | VERSION | CLOCK | CHANNEL | SUBMIT | WAIT_SET => 0,
             EXIT | CLOSE | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
-            DESCRIBE | ENTROPY | ALLOCATE | FREE => 2,
+            DESCRIBE | ENTROPY | ALLOCATE | FREE | REGISTER | UNREGISTER => 2,
             WRITE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
             _ => 4,
         }
@@ -535,6 +559,122 @@ pub mod map {
     /// DMA memory as [`super::DmaOptions`] ask, at the address the second
     /// argument gives. 3, 6 and 7 are reserved.
     pub const DMA_WITHIN: u64 = 8;
+}
+
+/// What a wait set watches and what it reports.
+pub mod wait_set {
+    use super::Error;
+
+    /// A message, the end of a process, a pressure level or an interrupt
+    /// can be taken.
+    pub const READABLE: u64 = 1;
+    /// The end of a channel has room for a message, and its holder may send
+    /// one more: what a `SEND` refused with `WouldBlock` waits for.
+    pub const WRITABLE: u64 = 2;
+    /// The other side is gone. It is reported whether asked for or not, and
+    /// it lasts, so a [`LEVEL`] registration reports it until it ends.
+    pub const CLOSED: u64 = 4;
+
+    /// The most events one call writes; more stay for the next, so a call
+    /// that wrote fewer than fit does not mean that nothing is left. It may
+    /// grow.
+    pub const MAX_EVENTS: usize = 64;
+
+    /// The most registrations of one process that watch one source, in all
+    /// its sets: whoever signals the source pays for each. An interrupt,
+    /// which each set looks at itself, has no such limit. Whoever takes a
+    /// message gives its sender a place to send again, and pays for each
+    /// [`WRITABLE`] registration of the sender that waits for one, which its
+    /// quota of handles bounds.
+    pub const MAX_WATCHES: usize = 8;
+
+    /// Reports a signal once each time it comes, until it comes again: at
+    /// each message, each time a full channel has room again, whether or not
+    /// a `SEND` was refused, and each time the pressure rises above the
+    /// level its process last read. Several that come before a `COLLECT` are
+    /// one event, and one that no longer holds then is none.
+    pub const EDGE: u64 = 0;
+    /// Reports a signal at every call for as long as it lasts. An interrupt
+    /// does not last, so it is refused with `BadCall`: it is taken by the
+    /// first set of a process that collects it.
+    pub const LEVEL: u64 = 1;
+
+    /// What to watch, passed by pointer as [`super::MAX_OPTIONS`] says, with
+    /// the fields in the order below.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct Registration {
+        pub handle: u64,
+        /// The caller's own word, given back with each event.
+        pub key: u64,
+        /// [`READABLE`], [`WRITABLE`] or both.
+        pub signals: u64,
+        /// [`EDGE`] or [`LEVEL`].
+        pub mode: u64,
+    }
+
+    impl Registration {
+        /// The bytes of the options this build knows, the size word included.
+        pub const SIZE: usize = 40;
+
+        #[must_use]
+        pub const fn words(self) -> [u64; Self::SIZE / 8] {
+            [
+                Self::SIZE as u64,
+                self.handle,
+                self.key,
+                self.signals,
+                self.mode,
+            ]
+        }
+
+        /// Reads options of the size [`super::options_size`] says, all of
+        /// them, and refuses with `BadCall` any value a field does not allow.
+        pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+            let word = super::options(bytes, Self::SIZE)?;
+            let asked = Self {
+                handle: word(8),
+                key: word(16),
+                signals: word(24),
+                mode: word(32),
+            };
+            ((1..=READABLE | WRITABLE).contains(&asked.signals) && asked.mode <= LEVEL)
+                .then_some(asked)
+                .ok_or(Error::BadCall)
+        }
+    }
+
+    /// One event, four little-endian words in the order below.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct Event {
+        pub key: u64,
+        /// What came or lasts. A program ignores the bits it does not know:
+        /// later kernels may set more.
+        pub signals: u64,
+        /// Reserved for what a source says of itself; zero so far.
+        pub value: u64,
+        /// The number `REGISTER` gave, which tells an event of a registration
+        /// that ended from one of the next with the same key.
+        pub registration: u64,
+    }
+
+    impl Event {
+        pub const WORDS: usize = 4;
+
+        #[must_use]
+        pub const fn words(self) -> [u64; Self::WORDS] {
+            [self.key, self.signals, self.value, self.registration]
+        }
+
+        #[must_use]
+        pub const fn decode([key, signals, value, registration]: [u64; Self::WORDS]) -> Self {
+            Self {
+                key,
+                signals,
+                value,
+                registration,
+            }
+        }
+    }
 }
 
 pub mod display {

@@ -1,6 +1,6 @@
 # Fixed quotas and waits
 
-Quotas fixed for services started at boot; a wait covers up to the handle quota; `kill` takes effect at the next system call or tick.
+Quotas fixed for services started at boot; `WAIT` covers up to the handle quota and looks at every handle of its list on each call, and the programs of the base use it, not yet a wait set, whose registrations each take one handle of that quota; `kill` takes effect at the next system call or tick.
 
 - Class: Minor
 - Why: Bounded; the delay is at most one 10 ms tick and stays by design

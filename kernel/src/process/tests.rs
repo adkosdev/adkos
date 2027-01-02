@@ -24,6 +24,8 @@ mod extreme;
 mod message_slots;
 mod quotas;
 mod unread_answers;
+mod waits;
+mod waits_random;
 
 #[derive(Default)]
 struct User {

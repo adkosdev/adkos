@@ -49,6 +49,8 @@ struct Machine {
     calls: CallQueue,
     queue: Vec<u8>,
     now: u64,
+    /// The words at [`REGISTRATION_AT`].
+    registration: [u64; 5],
 }
 
 impl Machine {
@@ -82,11 +84,27 @@ impl Machine {
         self.store(word, 0);
     }
 
+    /// Chooses what [`REGISTRATION_AT`] asks for, most often of a handle
+    /// `caller` holds.
+    fn watch_any(&mut self, random: &mut Random, system: &System, caller: u32) {
+        let handle = random.pick(&VALUES);
+        self.registration = [
+            40,
+            perhaps_held(random, system, caller, handle),
+            random.next(),
+            random.pick(&[1, 2, 3]),
+            random.next() % 2,
+        ];
+    }
+
     fn load(&mut self, word: u64) -> u64 {
         self.page(queue_address(word), 8)
             .map_or(0, |bytes| le::u64(bytes.try_into().unwrap_or_default()))
     }
 }
+
+/// Where a caller's memory holds what the round asks a wait set to watch.
+const REGISTRATION_AT: u64 = 0x4000;
 
 /// Where a caller's memory holds valid `DmaOptions`.
 const DMA_OPTIONS_AT: u64 = 0x3000;
@@ -102,6 +120,10 @@ impl UserAccess for Machine {
         }
         if address == DMA_OPTIONS_AT {
             let words = [32, 1, 32, 0].map(u64::to_le_bytes);
+            return words.as_flattened().get(..len).map(<[u8]>::to_vec);
+        }
+        if address == REGISTRATION_AT {
+            let words = self.registration.map(u64::to_le_bytes);
             return words.as_flattened().get(..len).map(<[u8]>::to_vec);
         }
         (address >= 0x1000 && len <= LARGEST_READ).then(|| vec![0x5a; len])
@@ -238,7 +260,7 @@ fn perhaps_held(random: &mut Random, system: &System, caller: u32, value: u64) -
         .unwrap_or(value)
 }
 
-const VALUES: [u64; 21] = [
+const VALUES: [u64; 22] = [
     0,
     1,
     2,
@@ -251,6 +273,7 @@ const VALUES: [u64; 21] = [
     0x1000,
     0x2000,
     DMA_OPTIONS_AT,
+    REGISTRATION_AT,
     0xffff_8000_0000_0000,
     8,
     64,
@@ -356,6 +379,13 @@ const GRANTED: [Object; 7] = [
     Object::Record(Record::Config),
 ];
 
+const QUOTA: Quota = Quota {
+    pages: UNBOUNDED,
+    handles: 256,
+    messages: 64,
+    programs: 16,
+};
+
 #[test]
 fn random_system_calls_never_panic_or_leak() {
     finishes_rounds(|rounds| {
@@ -363,15 +393,7 @@ fn random_system_calls_never_panic_or_leak() {
         let mut system = System::new();
         system.programs(&[], None);
         for id in [a, b] {
-            system.create(
-                id,
-                Quota {
-                    pages: UNBOUNDED,
-                    handles: 256,
-                    messages: 64,
-                    programs: 16,
-                },
-            );
+            system.create(id, QUOTA);
             system.grant(id, Object::Console, Rights::ALL);
         }
         system.keep_secure_boot(None, b"tcg events", b"MZ loader");
@@ -395,6 +417,7 @@ fn random_system_calls_never_panic_or_leak() {
             calls: CallQueue::default(),
             queue: vec![0; QUEUE_BYTES],
             now: 0,
+            registration: [40, 0, 0, 1, 0],
         };
         for id in [a, b] {
             let placed = machine.enter(&mut system, id, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
@@ -413,6 +436,7 @@ fn random_system_calls_never_panic_or_leak() {
             let arguments = [(); 4]
                 .map(|()| argument())
                 .map(|value| perhaps_held(&mut random, &system, caller, value));
+            machine.watch_any(&mut random, &system, caller);
             match random.next() % 32 {
                 0 => {
                     let number = any_call(&mut random);
@@ -450,6 +474,7 @@ fn random_system_calls_never_panic_or_leak() {
                 }
             }
             assert!(waiters_match(&system) && unread_match(&system));
+            assert!(system.wait_sets_agree());
         }
         let ids: Vec<u32> = system.processes.keys().collect();
         for id in ids {
@@ -457,5 +482,6 @@ fn random_system_calls_never_panic_or_leak() {
         }
         assert_eq!(system.live(), (0, 0));
         assert!(system.memories.iter().all(Option::is_none));
+        assert!(system.wait_sets.iter().all(Option::is_none));
     });
 }

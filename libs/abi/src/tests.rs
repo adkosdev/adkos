@@ -276,6 +276,10 @@ fn only_the_arguments_a_call_reads_may_be_nonzero() {
         assert_eq!(call::arguments(number), read, "call {number}");
     }
     assert_eq!(call::arguments(call::UNMAP), 1);
+    assert_eq!(call::arguments(call::WAIT_SET), 0);
+    assert_eq!(call::arguments(call::REGISTER), 2);
+    assert_eq!(call::arguments(call::UNREGISTER), 2);
+    assert_eq!(call::arguments(call::COLLECT), 4);
     assert_eq!(call::arguments(call::PORT_IN), 3);
     assert_eq!(call::arguments(call::PORT_OUT), 4);
     assert_eq!(call::arguments(u64::MAX), 4);
@@ -291,4 +295,54 @@ fn the_protocol_has_the_high_half_of_the_rights_and_the_kernel_the_low_one() {
     assert_eq!(rights::PROTOCOL.leading_ones(), 32);
     assert_eq!(rights::PROTOCOL & rights::ALL, 0);
     assert_eq!(rights::DEBUG & (rights::PROTOCOL | rights::ALL), 0);
+}
+
+#[test]
+fn a_registration_reads_back_and_refuses_what_it_does_not_know() {
+    use super::wait_set::{CLOSED, EDGE, LEVEL, READABLE, Registration, WRITABLE};
+    let decode = |words: &[u64]| {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        Registration::decode(&bytes)
+    };
+    for signals in [READABLE, WRITABLE, READABLE | WRITABLE] {
+        for mode in [EDGE, LEVEL] {
+            let asked = Registration {
+                handle: 5,
+                key: u64::MAX,
+                signals,
+                mode,
+            };
+            assert_eq!(decode(&asked.words()), Ok(asked));
+        }
+    }
+    assert_eq!(
+        decode(&[32, 5, 6, READABLE]).map(|asked| asked.mode),
+        Ok(EDGE)
+    );
+    assert!(decode(&[48, 5, 6, READABLE, LEVEL, 0]).is_ok());
+    for refused in [
+        [40, 5, 6, 0, EDGE].as_slice(),
+        &[40, 5, 6, CLOSED, EDGE],
+        &[40, 5, 6, CLOSED | READABLE, EDGE],
+        &[40, 5, 6, u64::MAX, EDGE],
+        &[40, 5, 6, READABLE, 2],
+        &[40, 5, 6, READABLE],
+        &[24, 5, 6],
+        &[48, 5, 6, READABLE, LEVEL, 1],
+    ] {
+        assert_eq!(decode(refused), Err(Error::BadCall), "{refused:?}");
+    }
+}
+
+#[test]
+fn an_event_reads_back() {
+    use super::wait_set::Event;
+    let event = Event {
+        key: 1,
+        signals: 2,
+        value: 3,
+        registration: 4,
+    };
+    assert_eq!(event.words(), [1, 2, 3, 4]);
+    assert_eq!(Event::decode(event.words()), event);
 }

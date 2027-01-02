@@ -14,7 +14,7 @@ use core::ops::Range;
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
     Error, FOREVER, MAX_ALLOCATION, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED, NO_HANDLE,
-    PROGRAM_DOMAIN, VERSION, call, options_size, pressure, queue,
+    PROGRAM_DOMAIN, VERSION, call, options_size, pressure, queue, wait_set,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};
@@ -28,6 +28,7 @@ mod launch;
 mod memory;
 mod processes;
 mod query;
+mod waits;
 
 use audit::Quiet;
 pub use calls::{CallQueue, answer_alone};
@@ -37,6 +38,7 @@ use crate::lock::{Locks, Rank, Ranked};
 pub use processes::MAX_PROCESSES;
 use processes::Processes;
 pub use query::GrantedPort;
+use waits::{WaitSet, Watcher};
 
 use crate::speculation;
 
@@ -45,7 +47,9 @@ pub(crate) const FIRST_LAUNCHED: u32 = 100;
 /// Kernel heap bytes that one handle of a quota can take at most: its slot,
 /// its place in a wait list and on the waited channel end's list of waiters,
 /// arrays that grow by doubling and leave their old blocks in the kernel
-/// heap, and its share of a channel or exit.
+/// heap, and its share of a channel or exit. A registration in a wait set
+/// takes a handle of the quota instead, and its places in the trees that
+/// list it take less.
 const HANDLE_BYTES: u64 = 768;
 /// Kernel heap bytes that one message slot takes: a body that always
 /// holds `MAX_MESSAGE` bytes, so every body reuses blocks of one size, and
@@ -126,7 +130,7 @@ pub struct Quota {
 }
 
 /// One past the highest number of the calls every architecture has.
-const CALLS: u64 = call::NARROW + 1;
+const CALLS: u64 = call::COLLECT + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -176,6 +180,7 @@ pub enum Object {
     Registers { base: u64, size: u64 },
     Process { id: usize },
     Pressure { id: u32, serial: u64 },
+    WaitSet { id: usize },
     Record(Record),
 }
 
@@ -431,6 +436,8 @@ struct Channel {
     /// The processes waiting on each end, each once, so a message wakes
     /// them without looking at any other waiter.
     waiters: [Vec<u32>; 2],
+    /// The registrations in wait sets that watch each end.
+    watchers: [BTreeSet<Watcher>; 2],
 }
 
 /// Puts `value` in the first empty slot of `slots`, or in a new one, and
@@ -480,6 +487,10 @@ impl Channel {
 
     fn waiters_mut(&mut self, end: usize) -> &mut Vec<u32> {
         &mut self.waiters[end]
+    }
+
+    fn watchers_mut(&mut self, end: usize) -> &mut BTreeSet<Watcher> {
+        &mut self.watchers[end]
     }
 
     /// Whether no handle names the end that sends to `end`.
@@ -541,6 +552,20 @@ struct Process<L: Locks> {
     reserved: Vec<(u64, u64)>,
     heap: BTreeMap<u64, u64>,
     seen: BTreeMap<u64, u64>,
+    /// Its registrations in wait sets: the handle each watches, the set and
+    /// the number there.
+    registered: BTreeSet<(u64, usize, u64)>,
+    /// Those of channels where none of its messages wait, until it has
+    /// `messages` to send again.
+    starved: BTreeSet<Watcher>,
+    /// Those of channels where some do, until more `messages` are left than
+    /// `unread` ones wait, or none waits there.
+    crowded: BTreeSet<Watcher>,
+    /// The registrations in wait sets that watch its memory pressure.
+    watchers: BTreeSet<Watcher>,
+    /// Its memory pressure when last looked at, so that those hear of a
+    /// level once each time it is reached.
+    level: u64,
     quiet: Quiet,
 }
 
@@ -609,6 +634,8 @@ struct Exit {
     child: Option<u32>,
     report: Option<Vec<u8>>,
     references: usize,
+    /// The registrations in wait sets that watch it.
+    watchers: BTreeSet<Watcher>,
 }
 
 #[derive(Debug, Default)]
@@ -621,6 +648,7 @@ pub struct System<L: Locks> {
     supervised: BTreeMap<u32, Supervision>,
     waiting: BTreeMap<u32, Vec<Object>>,
     wakes: Vec<u32>,
+    wait_sets: Vec<Option<WaitSet>>,
     memories: Vec<Option<Memory>>,
     freed: Vec<u64>,
     programs: &'static [u8],
@@ -698,6 +726,7 @@ impl<L: Locks> System<L> {
             supervised: BTreeMap::new(),
             waiting: BTreeMap::new(),
             wakes: Vec::new(),
+            wait_sets: Vec::new(),
             memories: Vec::new(),
             freed: Vec::new(),
             programs: &[],
@@ -749,6 +778,11 @@ impl<L: Locks> System<L> {
                 reserved: Vec::new(),
                 heap: BTreeMap::new(),
                 seen: BTreeMap::new(),
+                registered: BTreeSet::new(),
+                starved: BTreeSet::new(),
+                crowded: BTreeSet::new(),
+                watchers: BTreeSet::new(),
+                level: pressure::NONE,
                 quiet: Quiet::new(),
             },
         );
@@ -865,6 +899,7 @@ impl<L: Locks> System<L> {
         process.used = process.lent;
         (process.owned, process.overhead, process.tables) = (0, 0, 0);
         process.heap.clear();
+        process.seen.clear();
         self.doomed.remove(&id);
         let mut mapped = core::mem::take(&mut process.mapped);
         mapped.append(&mut process.revoked);
@@ -873,9 +908,16 @@ impl<L: Locks> System<L> {
         supervision.left = supervision.left.saturating_sub(1);
         let attempt = supervision.attempts.saturating_sub(supervision.left);
         let attempts = supervision.attempts;
+        let sets = process
+            .handles
+            .with(|handles| handles.take_all(|object| matches!(object, Object::WaitSet { .. })));
         for mapping in mapped {
             self.release(Object::Memory { id: mapping.memory });
         }
+        for set in sets {
+            self.release(set);
+        }
+        self.pressure_changed(id);
         Some((attempt, attempts))
     }
 
@@ -977,23 +1019,25 @@ impl<L: Locks> System<L> {
             self.release(Object::Process { id: launched.exit });
             let kept = self.hand_over(id, launched.parent);
             let lent = Quota {
+                pages: launched.lent.pages.saturating_sub(kept.pages),
                 messages: launched.lent.messages.saturating_sub(kept.messages),
                 ..launched.lent
             };
-            self.repay(launched.parent, lent);
             self.repay_tables(launched.parent, launched.tables);
             if let Some(parent) = self
                 .processes
                 .get_mut(launched.parent.0)
                 .filter(|parent| parent.serial == launched.parent.1)
             {
-                parent.used = parent.used.saturating_add(kept.pages);
-                parent.lent = parent.lent.saturating_add(kept.pages);
                 parent.unread = parent.unread.saturating_add(kept.messages);
             }
+            self.repay(launched.parent, lent);
         }
         self.doomed.remove(&id);
         let serial = self.processes.get(id).map(|process| process.serial);
+        if let Some(serial) = serial {
+            self.signal(Object::Pressure { id, serial }, wait_set::CLOSED);
+        }
         self.remove(id);
         if let Some(serial) = serial {
             for process in self.processes.values_mut() {
@@ -1126,6 +1170,7 @@ impl<L: Locks> System<L> {
         process
             .handles
             .with(|handles| handles.narrow(handle, rights, expires))?;
+        self.forget_lost(call.id, handle);
         self.expiry = self.expiry.min(expires);
         Ok(0)
     }
@@ -1171,6 +1216,7 @@ impl<L: Locks> System<L> {
             expired.extend(objects);
         }
         for id in affected {
+            self.forget_expired(id);
             if self.stop_waiting(id) {
                 self.wakes.push(id);
             }

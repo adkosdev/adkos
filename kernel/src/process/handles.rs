@@ -223,17 +223,24 @@ impl<T: Copy> Table<T> {
     }
 
     pub fn expire(&mut self, now: u64) -> Vec<T> {
-        let mut expired = Vec::new();
+        self.take_entries(|&(_, _, until)| until <= now && until != FOREVER)
+    }
+
+    /// Ends every handle to an object `wanted` holds for.
+    pub fn take_all(&mut self, wanted: impl Fn(&T) -> bool) -> Vec<T> {
+        self.take_entries(|(object, _, _)| wanted(object))
+    }
+
+    fn take_entries(&mut self, wanted: impl Fn(&Entry<T>) -> bool) -> Vec<T> {
+        let mut taken = Vec::new();
         for slot in &mut self.slots {
-            if let Some((object, _, _)) =
-                slot.empty_if(|&mut (_, _, until)| until <= now && until != FOREVER)
-            {
-                expired.push(object);
+            if let Some((object, _, _)) = slot.empty_if(|entry| wanted(entry)) {
+                taken.push(object);
             }
         }
-        self.held = self.held.saturating_sub(expired.len());
+        self.held = self.held.saturating_sub(taken.len());
         self.check_count();
-        expired
+        taken
     }
 
     pub fn next_expiry(&self) -> u64 {
