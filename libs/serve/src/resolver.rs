@@ -28,9 +28,9 @@ const PATIENCE: u64 = 30_000;
 /// What names that no name server is asked end in, so that nobody learns of
 /// them: they are of this machine, of its network without a server, or of Tor
 /// (RFC 6761, 6762 and 7686).
-const NEVER_ASKED: [&str; 4] = ["localhost", "local", "onion", "invalid"];
+const NEVER_ASKED: &[&str] = &["localhost", "local", "onion", "invalid"];
 /// What names end in that only a local network gives, as do those of one word.
-const LOCAL: [&str; 7] = [
+const LOCAL: &[&str] = &[
     "test",
     "internal",
     "home.arpa",
