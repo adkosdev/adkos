@@ -212,3 +212,41 @@ fn one_interrupt_is_told_once_however_many_registrations_watch_it() {
         assert_eq!(waiting.collect(4), []);
     }
 }
+
+#[test]
+fn a_registration_left_ready_tells_nothing_of_an_interrupt_already_served() {
+    let mut waiting = Waiting::new();
+    let object = Object::Interrupt { number: LINE };
+    let line = waiting.system.grant(B, object, Rights::READ).unwrap();
+    waiting.register(line, 7, READABLE, EDGE);
+    waiting.register(line, 8, READABLE, EDGE);
+    waiting.user.interrupts = vec![LINE];
+    assert_eq!(waiting.collect(1), [(7, READABLE)]);
+    assert_eq!(waiting.b(call::CONFIRM, [line, 0, 0, 0]), 0);
+    assert_eq!(waiting.collect(1), []);
+}
+
+#[test]
+fn interrupts_that_come_before_the_first_is_given_are_one() {
+    let (mut waiting, [_, line], _) = one_of_two();
+    waiting.user.interrupts = vec![51];
+    assert_eq!(waiting.collect(4), [(line, READABLE)]);
+    assert_eq!(waiting.b(call::CONFIRM, [line, 0, 0, 0]), 0);
+    assert_eq!(waiting.collect(4), []);
+}
+
+#[test]
+fn an_interrupt_found_but_not_given_goes_with_its_driver() {
+    let (mut waiting, [_, line], _) = one_of_two();
+    assert_eq!(waiting.b(call::CLOSE, [line, 0, 0, 0]), 0);
+    assert!(!waiting.system.interrupts.contains_key(&51));
+
+    let (mut waiting, ..) = one_of_two();
+    waiting.system.finish(B, crate::UserRun::default());
+    assert!(waiting.system.interrupts.is_empty());
+
+    let (mut waiting, ..) = one_of_two();
+    waiting.system.supervise(B, None, 1);
+    assert!(waiting.system.restart(B, true).is_some());
+    assert!(waiting.system.interrupts.is_empty());
+}

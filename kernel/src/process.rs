@@ -658,7 +658,7 @@ pub struct System<L: Locks> {
     waiting: BTreeMap<u32, Vec<Object>>,
     wakes: Vec<u32>,
     wait_sets: Vec<Option<WaitSet>>,
-    /// The interrupts that arrived and are not confirmed yet.
+    /// The interrupts that a wait found and that are not confirmed yet.
     interrupts: BTreeMap<u32, Service>,
     memories: Vec<Option<Memory>>,
     freed: Vec<u64>,

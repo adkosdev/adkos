@@ -220,10 +220,16 @@ impl<L: Locks> System<L> {
         call: &mut Call<'_, impl UserAccess>,
         number: u32,
     ) -> bool {
-        if !self.interrupts.contains_key(&number) && call.user.interrupted(number) {
-            self.interrupts.insert(number, Service::Arrived);
+        let found = self.interrupts.get(&number);
+        if found == Some(&Service::Given) {
+            return false;
         }
-        self.interrupts.get(&number) == Some(&Service::Arrived)
+        let found = found.is_some();
+        if call.user.interrupted(number) {
+            self.interrupts.insert(number, Service::Arrived);
+            return true;
+        }
+        found
     }
 
     /// Ends the service of an interrupt, so that it can be given again.
