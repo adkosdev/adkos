@@ -1,10 +1,11 @@
 # cargo mutants, run by `cargo xtask mutants` and the nightly run: only the
 # parsers, the kernel's process code, the boot screen's text, the encrypted
-# volume, the partition table, the signatures, the TPM, Secure Boot and the
-# key lists, so a run fits in the night. Widen as tests catch up. Pull
+# volume, the partition table, the signatures, the TPM, the IOMMU, Secure
+# Boot and the key lists, so a run fits in the night. Widen as tests catch up. Pull
 # requests and the merge queue also mutate the changed lines of every file of
-# the kernel and the libraries (see `mutants` in ci-full.yml), so
-# code outside this list does not merge with mutants alive either.
+# the kernel, the libraries and the services' logic in user/src (see `mutants`
+# in ci-full.yml), so code outside this list does not merge with mutants alive
+# either. Every run fails while an entry below gives no mutant.
 # A test run may take four minutes before it counts as a hang. The kernel
 # fuzzer fails once a thousand of its rounds take far longer than its fastest
 # thousand, or its first thousand take over 30 s (`paced` in
@@ -39,7 +40,8 @@ examine_globs = [
     "libs/gpt/src/*.rs",
     "libs/hid/src/xhci/capabilities.rs",
     "libs/initrd/src/lib.rs",
-    "libs/iommu/src/bus.rs",
+    "libs/iommu/src/*.rs",
+    "libs/iommu/src/amd/*.rs",
     "libs/keys/src/lib.rs",
     "libs/keys/src/verdict.rs",
     "libs/net/src/dns.rs",
@@ -111,8 +113,9 @@ examine_globs = [
     "kernel/src/process/*.rs",
 ]
 
-# Test, fuzz and proof modules beside the examined code, and the files of the
-# library for programs whose system calls only the boot scenarios run.
+# Test, fuzz and proof modules beside the examined code, and the files that
+# are only system calls, which the boot scenarios run: the programs, and some
+# of the library for programs and of the services.
 exclude_globs = [
     "libs/adkos/src/arch/**",
     "libs/adkos/src/app.rs",
@@ -122,6 +125,11 @@ exclude_globs = [
     "libs/adkos/src/protocol.rs",
     "libs/adkos/src/screen.rs",
     "libs/adkos/src/socket.rs",
+    "user/src/bin/**",
+    "user/src/dma_memory.rs",
+    "user/src/handles.rs",
+    "user/src/headers.rs",
+    "user/src/lent_files.rs",
     "**/tests.rs",
     "libs/net/src/peer.rs",
     "libs/net/src/tcp/peer.rs",
@@ -172,6 +180,32 @@ exclude_re = [
     "^libs/hid/src/xhci\\.rs:\\d+:\\d+: replace \\| with \\^ in Place::below$",
     # hid: the high scratchpad bits sit above the low ones, never on them.
     "^libs/hid/src/xhci/capabilities\\.rs:\\d+:\\d+: replace \\| with \\^ in scratchpad_pages$",
+    # iommu: the fields of a register, a descriptor (the *_DESCRIPTOR constants)
+    # or an entry lie on disjoint bits, ONE_SHOT clears FLUSH_WRITES from a status
+    # before it is added, and the low word of an entry has an even index.
+    "^libs/iommu/src/lib\\.rs:\\d+:(32|33|35|41): replace \\| with \\^$",
+    "^libs/iommu/src/lib\\.rs:\\d+:50: replace \\| with \\^ in Iommu::(point|flush_writes)$",
+    "^libs/iommu/src/lib\\.rs:\\d+:(36|62): replace \\| with \\^ in Iommu::can_remap$",
+    "^libs/iommu/src/lib\\.rs:\\d+:(43|50): replace \\| with \\^ in Iommu::start_remapping$",
+    "^libs/iommu/src/lib\\.rs:\\d+:58: replace \\| with \\^ in Iommu::remap$",
+    "^libs/iommu/src/lib\\.rs:\\d+:15: replace \\| with \\^ in Iommu::drain$",
+    "^libs/iommu/src/lib\\.rs:\\d+:(34|42|49|52): replace \\| with \\^ in Iommu::invalidate$",
+    "^libs/iommu/src/amd\\.rs:\\d+:(25|40|51): replace \\| with \\^ in AmdIommu::take_over$",
+    "^libs/iommu/src/amd\\.rs:\\d+:49: replace \\| with \\^ in AmdIommu::remap$",
+    # iommu: the entries of a table of the lowest level are pages, which release
+    # skips.
+    "^libs/iommu/src/amd\\.rs:\\d+:14: replace > with >= in release$",
+    # iommu: an entry's flags lie below the address of its frame, each on its bit.
+    "^libs/iommu/src/entry\\.rs:\\d+:28: replace \\| with \\^ in RootEntry::pointing_at$",
+    "^libs/iommu/src/entry\\.rs:\\d+:30: replace \\| with \\^ in PageEntry::present$",
+    "^libs/iommu/src/entry\\.rs:\\d+:(20|33): replace \\| with \\^ in PageEntry::read_write$",
+    # iommu: the fields of an entry, a command or a register lie on disjoint bits.
+    # The two without a name are BLOCKED and ALL_PAGES.
+    "^libs/iommu/src/amd/format\\.rs:\\d+:(36|50): replace \\| with \\^$",
+    "^libs/iommu/src/amd/format\\.rs:\\d+:\\d+: replace \\| with \\^ in device::(translated|interrupts_remapped)$",
+    "^libs/iommu/src/amd/format\\.rs:\\d+:\\d+: replace \\| with \\^ in PageEntry::(table|page)$",
+    "^libs/iommu/src/amd/format\\.rs:\\d+:\\d+: replace \\| with \\^ in command::(wait|invalidate_(device|pages|interrupts))$",
+    "^libs/iommu/src/amd/registers\\.rs:\\d+:10: replace \\| with \\^ in with_(table_pages|ring_length)$",
     # iommu: the flag of a large page lies below the address of its frame, which
     # carries no other bit there.
     "^libs/iommu/src/entry\\.rs:\\d+:26: replace \\| with \\^ in PageEntry::page$",
@@ -182,6 +216,8 @@ exclude_re = [
     "^libs/pci/src/registers\\.rs:\\d+:29: replace \\| with \\^ in Bar::memory$",
     # vault: a recovery code's two hex digits share no bit.
     "^libs/vault/src/disk_secret\\.rs:\\d+:31: replace \\| with \\^ in parse_code$",
+    # user: each sealed PCR sets a bit of its own.
+    "^user/src/seal\\.rs:\\d+:47: replace \\| with \\^ in sealed_pcrs$",
     # secure-boot: a DER tag's class bits and its number, at most 30 in a
     # one-byte tag, share no bit.
     "^libs/secure-boot/src/der\\.rs:\\d+:10: replace \\| with \\^ in context(_primitive)?$",
@@ -247,11 +283,19 @@ exclude_re = [
     # mutants can only report as a timeout.
     "^libs/bootinfo/src/lib\\.rs:\\d+:24: replace <= with > in separate$",
     "^libs/bootinfo/src/lib\\.rs:\\d+:5: replace insert_sorted with \\(\\)$",
+    # user: the system calls and device registers of files that also hold code
+    # the host can test; the boot scenarios run them.
+    "^user/src/block\\.rs:.* (in|replace) (<impl (Page|Region|crate::disk_parts::Driver) |<impl adkos_gpt::Disk for Sectors<'_, D>>::(write|flush) |(Client|Lent|Peer|Server)::|(announce|serve)( |$))",
+    "^user/src/block_queue\\.rs:.* (in|replace) (<impl |Client::)",
+    "^user/src/measure\\.rs:.* (in|replace) (cycles_of|cycles_per_microsecond|next_tick)( |$)",
+    "^user/src/tpm\\.rs:.* (in|replace) (<impl |(ReadOnly|Tpm)::)",
+    "^user/src/virtio\\.rs:.* (in|replace) (Device|Queue)::",
     # adkos: only system calls, which the boot scenarios run.
     "^libs/adkos/src/lane\\.rs:\\d+:\\d+: replace (<impl Bells for Channel>::ring|Lane::(offer|push|call)) ",
     "^libs/adkos/src/interrupts\\.rs:\\d+:\\d+: replace (Interrupts::wait|confirm_and_wait|pause) ",
-    # Loops that then never advance: the scopes never end, or a device entry
-    # takes no bytes.
+    # Loops that then never advance: the scopes or the keys of a terminal never
+    # end, or a device entry takes no bytes.
+    "^user/src/terminal\\.rs:\\d+:9: replace <impl Keys for Terminal<D>>::next -> Option<u8> with Some\\([01]\\)$",
     "^libs/acpi/src/lib\\.rs:\\d+:9: replace <impl Iterator for Scopes<'a>>::next -> Option<Self::Item> with Some\\(Default::default\\(\\)\\)$",
     "^libs/acpi/src/lib\\.rs:\\d+:5: replace device_entry_len -> usize with 0$",
 ]

@@ -34,6 +34,13 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/process/tests.rs::a_narrowed_handle_keeps_its_rights_when_it_moves_and_never_outlives_its_end`,
   `kernel/src/process/tests.rs::expired_handles_are_revoked_and_release_their_objects`,
   `kernel/src/process/tests.rs::duplicates_never_outlive_the_handle_they_come_from`.
+- A message takes all its handles or none, those on their way stay in the
+  quota of who sent them, and one the receiver has no room for can be
+  dropped:
+  `kernel/src/process/tests/many_handles.rs::a_refused_message_leaves_every_handle_with_its_sender`,
+  `kernel/src/process/tests/many_handles.rs::handles_on_their_way_count_in_the_senders_quota_until_received_or_discarded`,
+  `kernel/src/process/tests/many_handles.rs::handles_an_ended_child_left_on_their_way_stay_charged_to_its_parent`,
+  `kernel/src/process/tests/many_handles.rs::a_receiver_without_room_loses_nothing_and_discards_to_go_on`.
 - A peer that reads slowly holds at most 16 of a sender's messages, so
   the sender's other channels and the quota it lends its programs keep
   working, and a sender that floods an end shared with others leaves them

@@ -13,7 +13,10 @@ use crate::test_modules::{attributes_above, split_attributes};
 /// The directories of the crates whose files cargo-mutants examines: the
 /// `examine_globs` of `.cargo/mutants.toml` and the `--file` patterns of the
 /// `mutants` job in `ci-full.yml`.
-const MUTATED: &[&str] = &["kernel/", "libs/"];
+const MUTATED: &[&str] = &["kernel/", "libs/", "user/src/"];
+
+/// The programs under `user/src`, which `exclude_globs` leaves out.
+const PROGRAMS: &str = "user/src/bin/";
 
 /// Whether `item`, a line without its attributes, takes the `alloc` crate.
 fn takes_alloc(item: &str) -> bool {
@@ -58,6 +61,7 @@ fn mutated_crates_bring_vec_into_scope() {
         .iter()
         .filter(|(path, _)| {
             MUTATED.iter().any(|dir| path.starts_with(dir))
+                && !path.starts_with(PROGRAMS)
                 && std::path::Path::new(path)
                     .extension()
                     .is_some_and(|extension| extension == "rs")

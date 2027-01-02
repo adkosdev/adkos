@@ -13,8 +13,9 @@ use core::ops::Range;
 
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
-    Error, FOREVER, MAX_ALLOCATION, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED, NO_HANDLE,
-    PROGRAM_DOMAIN, VERSION, call, options_size, pressure, queue, wait_set,
+    Error, FOREVER, MAX_ALLOCATION, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE, MAX_MESSAGE_HANDLES,
+    MAX_SHARED, NO_HANDLE, PROGRAM_DOMAIN, VERSION, call, message, options_size, pressure, queue,
+    wait_set,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};
@@ -46,11 +47,12 @@ use crate::speculation;
 pub(crate) const FIRST_LAUNCHED: u32 = 100;
 /// Kernel heap bytes that one handle of a quota can take at most: its slot,
 /// its place in a wait list and on the waited channel end's list of waiters,
+/// its place in a message that carries it,
 /// arrays that grow by doubling and leave their old blocks in the kernel
 /// heap, and its share of a channel or exit. A registration in a wait set
 /// takes a handle of the quota instead, and its places in the trees that
 /// list it take less.
-const HANDLE_BYTES: u64 = 768;
+const HANDLE_BYTES: u64 = 832;
 /// Kernel heap bytes that one message slot takes: a body that always
 /// holds `MAX_MESSAGE` bytes, so every body reuses blocks of one size, and
 /// its place in an inbox or among its sender's spare slots.
@@ -382,12 +384,18 @@ type Owner = (u32, u64);
 /// slot moves between lists without the kernel heap.
 type Inbox = LinkedList<Message>;
 
+/// The handles a message carries, `None` for one that expired on its way:
+/// one block for each, all of one size, so that lists of every length reuse
+/// the same blocks.
+type Carried = LinkedList<Option<Handle>>;
+
 /// A queued message. Its bytes are wiped when it is dropped, received or
 /// not, so a secret it carried is not left in the kernel's freed heap.
 #[derive(Debug)]
 struct Message {
     bytes: Vec<u8>,
-    handle: Option<Handle>,
+    /// They count in its sender's quota, which pays for this list.
+    handles: Carried,
     sender: Option<Owner>,
     /// The rights of the handle it was sent through.
     rights: Rights,
@@ -398,17 +406,18 @@ impl Message {
     fn slot() -> Self {
         Self {
             bytes: Vec::with_capacity(MAX_MESSAGE),
-            handle: None,
+            handles: Carried::new(),
             sender: None,
             rights: Rights::NONE,
         }
     }
 
-    /// Wipes the body and forgets the handle and sender, keeping the room.
+    /// Wipes the body and forgets the handles and sender, keeping the room
+    /// for the body alone.
     fn wipe(&mut self) {
         self.bytes.as_mut_slice().zeroize();
         self.bytes.clear();
-        self.handle = None;
+        self.handles.clear();
         self.sender = None;
         self.rights = Rights::NONE;
     }
@@ -467,7 +476,8 @@ impl Channel {
         self.inbox
             .iter()
             .flatten()
-            .filter_map(|message| message.handle.map(|(_, _, until)| until))
+            .flat_map(|message| message.handles.iter().flatten())
+            .map(|&(_, _, until)| until)
             .min()
     }
 
@@ -1038,6 +1048,7 @@ impl<L: Locks> System<L> {
             let kept = self.hand_over(id, launched.parent);
             let lent = Quota {
                 pages: launched.lent.pages.saturating_sub(kept.pages),
+                handles: launched.lent.handles.saturating_sub(kept.handles),
                 messages: launched.lent.messages.saturating_sub(kept.messages),
                 ..launched.lent
             };
@@ -1244,10 +1255,9 @@ impl<L: Locks> System<L> {
             .iter_mut()
             .flatten()
             .flat_map(|channel| &mut channel.get_mut().inbox);
-        for message in inboxes.flatten() {
-            if let Some((object, ..)) = message
-                .handle
-                .take_if(|&mut (_, _, until)| until <= now && until != FOREVER)
+        for handle in inboxes.flatten().flat_map(|message| &mut message.handles) {
+            if let Some((object, ..)) =
+                handle.take_if(|&mut (_, _, until)| until <= now && until != FOREVER)
             {
                 expired.push(object);
             }

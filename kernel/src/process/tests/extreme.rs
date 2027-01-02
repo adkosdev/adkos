@@ -26,7 +26,7 @@ fn queued(system: &System) -> usize {
 }
 
 fn receive(system: &mut System, user: &mut User) -> u64 {
-    call(system, user, B, call::RECEIVE, [0, 0x3000, 16, 0x4000])
+    call(system, user, B, call::RECEIVE, [0, 0x3000, one(16), 0x4000])
 }
 
 /// Sends `count` one-byte messages from `A` on its first channel and
@@ -85,7 +85,7 @@ fn a_sender_with_an_unbounded_quota_still_queues_only_the_channel_depth() {
                 &mut user,
                 C,
                 call::SEND,
-                [flooder, 0x2000, 1, NO_HANDLE],
+                [flooder, 0x2000, 1, 0],
             )
         })
         .filter(|&result| result == 1)
@@ -106,21 +106,16 @@ fn a_sender_with_an_unbounded_quota_still_queues_only_the_channel_depth() {
 fn messages_far_over_the_largest_are_refused_without_charge() {
     let (mut system, mut user) = connected();
     user.memory.insert(0x2000, vec![7; MAX_MESSAGE * 10]);
-    for len in [
-        MAX_MESSAGE as u64 + 1,
-        MAX_MESSAGE as u64 * 10,
-        u64::from(u32::MAX),
-        u64::MAX,
+    for (len, refused) in [
+        (MAX_MESSAGE as u64 + 1, Error::BadAddress),
+        (message::word(MAX_MESSAGE * 10, 0), Error::BadAddress),
+        (MAX_MESSAGE as u64 * 10, Error::BadCall),
+        (u64::from(u32::MAX), Error::BadCall),
+        (u64::MAX, Error::BadCall),
     ] {
         assert_eq!(
-            call(
-                &mut system,
-                &mut user,
-                A,
-                call::SEND,
-                [1, 0x2000, len, NO_HANDLE]
-            ),
-            Error::BadAddress.code(),
+            call(&mut system, &mut user, A, call::SEND, [1, 0x2000, len, 0]),
+            refused.code(),
             "{len}"
         );
     }
@@ -132,7 +127,7 @@ fn messages_far_over_the_largest_are_refused_without_charge() {
             &mut user,
             A,
             call::SEND,
-            [1, 0x2000, MAX_MESSAGE as u64, NO_HANDLE]
+            [1, 0x2000, MAX_MESSAGE as u64, 0]
         ),
         MAX_MESSAGE as u64
     );
