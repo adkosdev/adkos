@@ -52,6 +52,10 @@ const DISCONNECT: u16 = 2;
 const FLUSH: u16 = 3;
 const INVALID: u32 = 22;
 
+/// A longer write is recorded in parts of these bytes, as the power may go
+/// between any two of its sectors and a block of the volume is this long.
+const PART: usize = 4096;
+
 /// What the machine asked of the disk that a power cut may undo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Event {
@@ -185,11 +189,17 @@ impl Contents {
         (is_whole && end <= self.seen.len()).then_some(start..end)
     }
 
-    fn write(&mut self, at: u64, bytes: Vec<u8>) -> Option<()> {
+    fn write(&mut self, at: u64, bytes: &[u8]) -> Option<()> {
         let place = self.place(at, u32::try_from(bytes.len()).ok()?)?;
         let at = place.start;
-        self.seen[place].copy_from_slice(&bytes);
-        self.record.events.push(Event::Write { at, bytes });
+        self.seen[place].copy_from_slice(bytes);
+        let parts = bytes.chunks(PART).enumerate();
+        self.record
+            .events
+            .extend(parts.map(|(index, part)| Event::Write {
+                at: at + index * PART,
+                bytes: part.to_vec(),
+            }));
         Some(())
     }
 }
@@ -361,7 +371,7 @@ fn answer(stream: &mut UnixStream, contents: &Mutex<Contents>) -> io::Result<boo
         }
         WRITE => {
             let bytes = bytes(stream, len)?;
-            lock(contents).write(at, bytes).map(|()| Vec::new())
+            lock(contents).write(at, &bytes).map(|()| Vec::new())
         }
         FLUSH => {
             thread::sleep(FLUSH_TIME);

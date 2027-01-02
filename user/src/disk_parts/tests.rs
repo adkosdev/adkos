@@ -13,8 +13,9 @@ use super::*;
 const SIZES: [u64; PARTITIONS] = [64, 64, 64, 32, 100];
 
 /// A disk in memory, whose blocks are zeros until they are written.
-#[derive(Default)]
 pub(super) struct Ram {
+    /// The most blocks it moves at once.
+    most: usize,
     blocks: RefCell<BTreeMap<u64, [u8; BLOCK]>>,
     /// The first block and the number of them in each transfer.
     moved: RefCell<Vec<(u64, u64)>>,
@@ -29,10 +30,29 @@ pub(super) struct Ram {
     pub(super) writes: RefCell<Vec<Option<u64>>>,
 }
 
+impl Default for Ram {
+    fn default() -> Self {
+        Self {
+            most: MAX_SECTORS,
+            blocks: RefCell::default(),
+            moved: RefCell::default(),
+            left: Cell::default(),
+            dead: Cell::default(),
+            stuck: Cell::default(),
+            unread: Cell::default(),
+            writes: RefCell::default(),
+        }
+    }
+}
+
 impl Driver for Rc<Ram> {
+    fn most(&self) -> usize {
+        self.most.saturating_mul(BLOCK)
+    }
+
     fn transfer(&self, write: bool, sector: u64, data: &mut [u8]) -> bool {
         let (blocks, rest) = data.as_chunks_mut::<BLOCK>();
-        assert!(rest.is_empty() && (1..=MAX_SECTORS).contains(&blocks.len()));
+        assert!(rest.is_empty() && (1..=self.most).contains(&blocks.len()));
         if self.dead.get() || (write && !self.spend()) {
             return false;
         }
@@ -171,21 +191,21 @@ fn nothing_past_the_end_of_a_part_is_reached() {
 
 #[test]
 fn a_long_transfer_goes_in_pieces_and_arrives_whole() {
-    for count in [
-        1,
-        MAX_SECTORS - 1,
-        MAX_SECTORS,
-        MAX_SECTORS + 1,
-        10 * MAX_SECTORS + 3,
-    ] {
-        let ram = Rc::new(Ram::default());
+    let pieces = [MAX_SECTORS, 2 * MAX_SECTORS]
+        .into_iter()
+        .flat_map(|most| [1, most - 1, most, most + 1, 3 * most + 3].map(|count| (most, count)));
+    for (most, count) in pieces {
+        let ram = Rc::new(Ram {
+            most,
+            ..Ram::default()
+        });
         let mut part = span(&ram, 5, 4000);
         let written: Vec<u8> = (0..count * BLOCK)
             .map(|at| (at / 7).to_le_bytes()[0])
             .collect();
         let offset = 3 * BLOCK_BYTES;
         assert!(disk::Disk::write(&mut part, offset, &written));
-        assert_eq!(ram.moved.borrow().len(), count.div_ceil(MAX_SECTORS));
+        assert_eq!(ram.moved.borrow().len(), count.div_ceil(most));
         assert_eq!(ram.blocks.borrow().len(), count);
         assert!(ram.blocks.borrow().contains_key(&8));
         let mut read = vec![0; count * BLOCK];

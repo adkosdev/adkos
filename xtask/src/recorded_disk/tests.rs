@@ -156,3 +156,24 @@ fn a_client_reads_what_it_wrote_and_every_change_is_recorded() -> Result {
     assert!(!socket.exists());
     Ok(())
 }
+
+#[test]
+fn a_long_write_is_recorded_in_parts_a_cut_can_part() {
+    let mut contents = Contents {
+        seen: vec![0; 4 * PART],
+        record: Record::new(vec![0; 4 * PART]),
+    };
+    let bytes = [vec![1; PART], vec![2; PART], vec![3; SECTOR]].concat();
+    contents.write(SECTOR as u64, &bytes).unwrap();
+    assert_eq!(contents.record.cached(contents.record.len()), 3);
+    let whole = Cut {
+        after: 3,
+        lies: 0,
+        landing: Landing::All,
+    };
+    assert_eq!(contents.record.after(whole), contents.seen);
+    assert_eq!(&contents.seen[SECTOR..][..bytes.len()], bytes);
+    let parted = contents.record.after(Cut { after: 2, ..whole });
+    assert_eq!(parted[SECTOR..][..2 * PART], bytes[..2 * PART]);
+    assert_eq!(parted[SECTOR + 2 * PART], 0);
+}
