@@ -330,9 +330,7 @@ impl Stack {
     /// connections waiting on its ports go too, as no program can accept them.
     pub fn abandon(&mut self, owner: Owner, out: &mut [u8; FRAME]) -> Option<usize> {
         self.listening.retain(|slot| slot.1 != owner);
-        self.bound.retain(|slot| slot.1 != owner);
-        let bound = &self.bound;
-        self.datagrams.retain(|slot| open(bound, slot.port));
+        self.bound.retain(|_, holder| holder != owner);
         let held = self
             .connections
             .iter()

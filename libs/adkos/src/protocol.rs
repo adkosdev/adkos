@@ -296,7 +296,8 @@ pub fn call(
     encode: impl FnOnce(u32, &mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
     buffer: &mut [u8; MAX_MESSAGE],
 ) -> Result<(Header, &[u8], Option<u64>), Error> {
-    call_on(&mut Channel(channel), (channel, limit), encode, buffer)
+    let line = &mut Channel(channel);
+    call_on(line, (channel, limit), encode, buffer, |_| false)
 }
 
 /// Like [`call`], waiting on `line`, that of `channel`.
@@ -305,26 +306,32 @@ fn call_on<'b>(
     (channel, limit): (u64, u64),
     encode: impl FnOnce(u32, &mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
     buffer: &'b mut [u8; MAX_MESSAGE],
+    hears: impl Fn(&Header) -> bool,
 ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
     let transaction = next_transaction(super::clock)?;
     send_with(channel, |bytes, handles| {
         encode(transaction, bytes, handles)
     })?;
-    answer_to(transaction, line, limit, buffer)
+    answer_to(transaction, line, limit, buffer, hears)
 }
 
 /// Waits up to `limit` milliseconds on `line` for the answer to
 /// `transaction`, passing over late answers to other calls, and that the time
-/// changed: `now` tells the new one. Any other event ends the wait, as its caller
-/// would lose it.
+/// changed: `now` tells the new one. Any other event that `hears` does not take
+/// ends the wait, as its caller would lose it.
 fn answer_to<'b>(
     transaction: u32,
     line: &mut impl Line,
     limit: u64,
     buffer: &'b mut [u8; MAX_MESSAGE],
+    hears: impl Fn(&Header) -> bool,
 ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
     let received = next_within(line, limit, buffer, |message| {
-        is_arguments(message) || is_time_change(message) || is_late(message, transaction)
+        is_arguments(message)
+            || is_time_change(message)
+            || is_late(message, transaction)
+            || Header::decode(message)
+                .is_ok_and(|(header, _)| header.kind == Kind::Event && hears(&header))
     })?;
     let (header, body, handle) = decoded(buffer, received)?;
     if !is_answer(&header) {
@@ -392,6 +399,22 @@ pub fn ask<'b, T: Wire<'b>, F>(
     read_answer(answer, slot, level, failure)
 }
 
+/// Like [`ask`], of a service that also sends events: each that comes before
+/// the answer goes to `hears`, which is false for one it does not know.
+pub fn ask_hearing<'b, T: Wire<'b>, F>(
+    channel: u64,
+    limit: u64,
+    encode: impl FnOnce(u32, &mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
+    (buffer, slot): (&'b mut [u8; MAX_MESSAGE], &'b mut u64),
+    level: u32,
+    failure: fn(u32) -> Option<F>,
+    hears: impl Fn(&Header) -> bool,
+) -> Result<T, Fault<F>> {
+    let line = &mut Channel(channel);
+    let answer = call_on(line, (channel, limit), encode, buffer, hears);
+    read_answer(answer, slot, level, failure)
+}
+
 /// The next message on `channel` as the answer to a call sent with
 /// [`send_with`]: a fault with [`Error::WouldBlock`] when there is none. It
 /// does not look at which call it answers, so `channel` must have only one
@@ -419,7 +442,7 @@ pub fn ask_beside<'b, T: Wire<'b>, F>(
         channel: Channel(channel),
         beside,
     };
-    let answer = call_on(&mut line, (channel, FOREVER), encode, buffer);
+    let answer = call_on(&mut line, (channel, FOREVER), encode, buffer, |_| false);
     read_answer(answer, slot, level, failure)
 }
 
@@ -545,14 +568,28 @@ mod tests {
         ];
         let mut buffer = [0; MAX_MESSAGE];
         let mut line = Queued(late.into(), 0);
-        let (header, ..) = answer_to(8, &mut line, 1000, &mut buffer).unwrap();
+        let (header, ..) = answer_to(8, &mut line, 1000, &mut buffer, |_| false).unwrap();
         assert_eq!((header.kind, header.transaction), (Kind::Response, 8));
         let mut line = Queued(late[..2].iter().copied().collect(), 0);
-        let none = answer_to(8, &mut line, 1000, &mut buffer).map(|_| ());
+        let none = answer_to(8, &mut line, 1000, &mut buffer, |_| false).map(|_| ());
         assert_eq!(none, Err(Error::TimedOut));
         let mut line = Queued([message(Kind::Request, 8)].into(), 0);
-        let asked = answer_to(8, &mut line, 1000, &mut buffer).map(|_| ());
+        let asked = answer_to(8, &mut line, 1000, &mut buffer, |_| false).map(|_| ());
         assert_eq!(asked, Err(Error::WrongObject));
+    }
+
+    #[test]
+    fn an_event_that_its_caller_hears_does_not_end_the_wait() {
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let wait = |kind, hears: fn(&Header) -> bool| {
+            let mut buffer = [0; MAX_MESSAGE];
+            let mut line = Queued([message(kind, 0), message(Kind::Response, 8)].into(), 0);
+            answer_to(8, &mut line, 1000, &mut buffer, hears).map(|(header, ..)| header.kind)
+        };
+        assert_eq!(wait(Kind::Event, |_| true), Ok(Kind::Response));
+        let lost = Err(Error::WrongObject);
+        assert_eq!(wait(Kind::Event, |_| false), lost);
+        assert_eq!(wait(Kind::Request, |_| true), lost);
     }
 
     #[test]
@@ -567,7 +604,7 @@ mod tests {
                 transaction: 0,
             };
             let mut line = Queued([event.encode(), message(Kind::Response, 8)].into(), 0);
-            answer_to(8, &mut line, 1000, &mut buffer).map(|(header, ..)| header.kind)
+            answer_to(8, &mut line, 1000, &mut buffer, |_| false).map(|(header, ..)| header.kind)
         };
         assert_eq!(heard(time::PROTOCOL, time::CHANGED), Ok(Kind::Response));
         let lost = Err(Error::WrongObject);

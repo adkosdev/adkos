@@ -21,13 +21,16 @@ use adkos_net::{
         names::{Names, Resolution},
     },
 };
+use adkos_protocols::internet;
+use adkos_serve::internet::{Link, Opener};
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    CHANNEL_DEPTH, Error, MAX_MAPPINGS, MAX_MESSAGE, SERVICE_MESSAGES, Text, clock, deadline,
+    Error, MAX_MAPPINGS, MAX_MESSAGE, SERVICE_MESSAGES, Text, clock, deadline,
     driver::{self, Step},
     entropy,
     lane::{self, Bell, Lane},
+    lent_sockets::{LentSockets, Now},
     network_client::Client as Card,
     protocol, receive, release, send, wait_any, write,
 };
@@ -40,14 +43,17 @@ const FIXED: [u64; 2] = [1, 2];
 const CARD: u64 = 3;
 /// Programs served at once besides the fixed clients; past it, a new one is
 /// refused. Each maps its lane, so it stays below the mappings a process may
-/// hold, and all of them, reading none of their answers, leave the messages
-/// that answer the fixed clients.
+/// hold. With the sockets that each may open, one for each port granted, they
+/// are less than half as many as the messages of a service, so that there is
+/// always one for each channel, whatever the others leave unread
+/// ([`SERVICE_MESSAGES`]).
 const LENT_CLIENTS: usize = 14;
 const _: () = assert!(LENT_CLIENTS < MAX_MAPPINGS);
-const _: () = assert!((LENT_CLIENTS + FIXED.len()) * CHANNEL_DEPTH <= SERVICE_MESSAGES);
+const _: () = assert!((LENT_CLIENTS + FIXED.len() + PORTS) * 2 <= SERVICE_MESSAGES);
 const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
+const PORTS: usize = GRANTS[0].ports as usize + GRANTS[1].ports as usize;
 const RESOLVING: Limit = Limit::new(0, 1);
 /// The levels of `socket` this service answers.
 const LEVELS: protocol::Speaks = socket::speaks::<{ socket::SINCE }>();
@@ -170,11 +176,13 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             pending: None,
             lane: None,
             session: protocol::Session::default(),
+            internet: protocol::Session::default(),
             names: Names::new(),
             heard: false,
         })
         .collect();
     let mut issued = SHELL;
+    let mut sockets = LentSockets::default();
     let (mut incoming, mut outgoing) = ([0; FRAME], [0; FRAME]);
     let mut asked = None;
     loop {
@@ -200,6 +208,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             out: &mut outgoing,
             resolver: &mut resolver,
             issued: &mut issued,
+            sockets: &mut sockets,
             wanted: &mut wanted,
         };
         for index in (0..clients.len()).rev() {
@@ -213,6 +222,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             }
         }
         settle(&mut clients, &mut net);
+        served |= net.serve_sockets();
         let mut heard = false;
         for _ in 0..FRAMES {
             let Some(len) = card.receive(&mut incoming) else {
@@ -230,8 +240,16 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             report(event, mac, &stack, card, &mut outgoing)?;
             resolver.hear(now, &mut clients, &mut stack);
         }
+        sockets.tell(&stack, now);
         if !served && !heard {
-            idle(card, now, &clients);
+            idle(
+                card,
+                now,
+                clients
+                    .iter()
+                    .map(|client| client.channel)
+                    .chain(sockets.channels()),
+            );
         }
     }
 }
@@ -243,6 +261,7 @@ struct Net<'a> {
     out: &'a mut [u8; FRAME],
     resolver: &'a mut Resolver,
     issued: &'a mut Owner,
+    sockets: &'a mut LentSockets,
     /// Whether a program has asked for something on the network.
     wanted: &'a mut bool,
 }
@@ -334,6 +353,8 @@ struct Client {
     pending: Option<Deferred>,
     lane: Option<Lane>,
     session: protocol::Session,
+    /// The level of `internet` on its channel.
+    internet: protocol::Session,
     /// The names it asked for, which go with it.
     names: Names,
     /// Whether it sent anything `net` took, which may have left it answers
@@ -396,7 +417,7 @@ fn open(
         release(channel);
         return Err(Failure::Refused);
     }
-    let child = fresh(clients, net.issued);
+    let child = net.fresh(clients);
     net.stack.lend(owner, child, limit);
     clients.push(Client {
         channel,
@@ -404,19 +425,54 @@ fn open(
         pending: None,
         lane: None,
         session: protocol::Session::default(),
+        internet: protocol::Session::default(),
         names: Names::new(),
         heard: false,
     });
     Ok(Outcome::Done)
 }
 
-fn fresh(clients: &[Client], issued: &mut Owner) -> Owner {
-    loop {
-        *issued = issued.wrapping_add(1).max(SHELL + 1);
-        if *issued != RESOLVER && clients.iter().all(|client| client.owner != *issued) {
-            return *issued;
-        }
-    }
+/// Answers a message from the client at `index`, which is below
+/// `clients.len()`, if it is of `internet`, and returns whether it was.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the caller passes an index below clients.len()"
+)]
+fn serve_internet(
+    clients: &mut [Client],
+    index: usize,
+    net: &mut Net<'_>,
+    (bytes, moved): (&[u8], Option<u64>),
+) -> bool {
+    let decoded = Header::decode(bytes).ok();
+    let Some((header, body)) = decoded.filter(|(header, _)| header.protocol == internet::PROTOCOL)
+    else {
+        return false;
+    };
+    *net.wanted = true;
+    let socket = net.fresh(clients);
+    let client = &mut clients[index];
+    let Ok(seed) = net.pool.next() else {
+        moved.into_iter().for_each(release);
+        return true;
+    };
+    let opener = Opener {
+        owner: client.owner,
+        socket,
+        seed,
+    };
+    let now = Now {
+        stack: net.stack,
+        link: &mut Out(net.card),
+        clock: clock(),
+    };
+    let from = (client.channel, opener, &mut client.internet);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a client that stops draining its channel only loses its own answers"
+    )]
+    let _ = net.sockets.answer(now, from, (&header, body, moved));
+    true
 }
 
 /// Serves one message from the client at `index`, which is below
@@ -459,6 +515,9 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         None => (Some(message), false),
     };
     clients[index].heard = true;
+    if !carried && bytes.is_some_and(|bytes| serve_internet(clients, index, net, (bytes, moved))) {
+        return Served::Busy;
+    }
     let decoded = bytes
         .and_then(|bytes| Header::decode(bytes).ok())
         .filter(|(header, _)| header.protocol == socket::PROTOCOL && header.kind == Kind::Request);
@@ -538,7 +597,43 @@ fn set_server(
     Outcome::Done
 }
 
+/// The card, as the way out of what a socket sends.
+struct Out<'c>(&'c mut Card);
+
+impl Link for Out<'_> {
+    fn send(&mut self, frame: &[u8]) {
+        self.0.send(frame);
+    }
+}
+
 impl Net<'_> {
+    /// An owner that no client and no socket has.
+    fn fresh(&mut self, clients: &[Client]) -> Owner {
+        loop {
+            *self.issued = self.issued.wrapping_add(1).max(SHELL + 1);
+            let owner = *self.issued;
+            let is_taken = clients.iter().any(|client| client.owner == owner);
+            if owner != RESOLVER && !is_taken && !self.sockets.has(owner) {
+                return owner;
+            }
+        }
+    }
+
+    /// Answers the next message of each socket, and returns whether any came.
+    fn serve_sockets(&mut self) -> bool {
+        let mut served = false;
+        let channels: Vec<u64> = self.sockets.channels().collect();
+        for channel in channels {
+            let now = Now {
+                stack: self.stack,
+                link: &mut Out(self.card),
+                clock: clock(),
+            };
+            served |= self.sockets.serve(now, channel);
+        }
+        served
+    }
+
     fn answer<'r>(
         &mut self,
         (owner, names): (Owner, &mut Names),
@@ -674,10 +769,8 @@ fn query(
     Some(())
 }
 
-fn idle(card: &Card, now: u64, clients: &[Client]) {
-    let mut handles = Vec::with_capacity(clients.len().saturating_add(2));
-    handles.extend(card.channels());
-    handles.extend(clients.iter().map(|client| client.channel));
+fn idle(card: &Card, now: u64, clients: impl Iterator<Item = u64>) {
+    let handles: Vec<u64> = card.channels().into_iter().chain(clients).collect();
     #[expect(
         clippy::let_underscore_must_use,
         reason = "a wait that ends early or fails only makes the loop look again sooner"

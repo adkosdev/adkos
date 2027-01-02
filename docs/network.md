@@ -1,8 +1,11 @@
 # The network that programs reach
 
-Four protocols, defined and not served yet. Until they are, programs use
-[`socket`](../idl/socket.adl), IPv4 only and with numbers for ports and
-connections ([writing programs](programs.md)).
+Four protocols, which `net` serves in part: `bind` of `internet`, and `send`,
+`receive` and `ready` of `udp`, for one machine at a time over IPv4. The other
+calls are answered as unknown, and what of these is not served is `refused`
+([Known debt](debt/network-protocols-served-in-part.md)). Until the rest is, programs
+also use [`socket`](../idl/socket.adl), IPv4 only and with numbers for ports
+and connections ([writing programs](programs.md)).
 
 - [`internet`](../idl/internet.adl): what a program may reach. Whoever holds it
   opens the other three.
@@ -36,7 +39,7 @@ when they are served.
 | --- | --- | --- |
 | Connections that wait for one to take them, for each port | 128 | New ones are not answered, so the peer tries again |
 | Bytes read ahead, and written and not sent yet, for each connection | 64 KiB each way at the start; more as the connection needs it, up to what the profile gives | The peer waits; `write` takes fewer |
-| Messages that wait in a UDP socket | 256 KiB | The new ones are dropped, and counted |
+| Messages that wait in a UDP socket | 256 KiB, each counted with 64 bytes more than its data; 16 KiB while those of all the sockets of the machine pass 1 MiB | The new ones are dropped, and counted |
 | Regions of memory lent by one channel of a socket | 8 | `full`, `too_many` |
 | Seconds that a port without channels waits for the next start | 60 | `refused` |
 | Groups that a UDP socket is in | 16 | `too_many` |

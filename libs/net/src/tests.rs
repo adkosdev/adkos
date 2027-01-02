@@ -2,43 +2,15 @@ extern crate std;
 
 use std::vec::Vec;
 
+pub(crate) use super::peer::{GIVEN, OWN, ROUTER, SERVER};
+use super::peer::{ID, leased, reply, udp_frame};
 use super::{
-    ACK, ANY, Address, BOOTP, BROADCAST, COOKIE, ETHERNET, EVERYONE, Event, FRAME, IP, IPV4, Lease,
-    Limit, Mac, OFFER, Phase, Stack, UDP_DATA, checksum, dns, ethernet, ipv4, option, parse_ipv4,
-    parse_udp, udp,
+    ACK, ANY, BOOTP, BROADCAST, ETHERNET, EVERYONE, Event, FRAME, IP, IPV4, Lease, Limit, OFFER,
+    Phase, Stack, UDP_DATA, checksum, dns, ethernet, ipv4, option, parse_ipv4, parse_udp,
 };
-
-pub(crate) const OWN: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
-pub(crate) const ROUTER: Mac = [0x52, 0x55, 10, 0, 2, 2];
-pub(crate) const GIVEN: Address = [10, 0, 2, 15];
-pub(crate) const SERVER: Address = [10, 0, 2, 2];
-const ID: u32 = 0x1234_5678;
 
 fn frame(out: &[u8; FRAME], len: usize) -> Vec<u8> {
     out[..len].to_vec()
-}
-
-fn udp_frame(route: (Address, Address), ports: (u16, u16), data: &[u8]) -> Vec<u8> {
-    let mut out = [0; FRAME];
-    ethernet(&mut out, OWN, ROUTER, IPV4);
-    let len = udp(&mut out, route, ports, data);
-    frame(&out, len)
-}
-
-fn reply(kind: u8, id: u32) -> Vec<u8> {
-    let mut body = std::vec![0; BOOTP];
-    body[..4].copy_from_slice(&[2, 1, 6, 0]);
-    body[4..8].copy_from_slice(&id.to_be_bytes());
-    body[16..20].copy_from_slice(&GIVEN);
-    body[28..34].copy_from_slice(&OWN);
-    body.extend(COOKIE);
-    body.extend([53, 1, kind, 54, 4]);
-    body.extend(SERVER);
-    body.extend([1, 4, 255, 255, 255, 0, 3, 4]);
-    body.extend(SERVER);
-    body.extend([6, 8, 10, 0, 2, 3, 8, 8, 8, 8]);
-    body.push(255);
-    udp_frame((SERVER, [255; 4]), (67, 68), &body)
 }
 
 fn dhcp_type(sent: &[u8]) -> Option<u8> {
@@ -61,11 +33,7 @@ pub(crate) fn granted() -> Stack {
 }
 
 pub(crate) fn bound() -> Stack {
-    let mut stack = granted();
-    let mut out = [0; FRAME];
-    stack.start(&mut out);
-    stack.receive(&reply(OFFER, ID), &mut out);
-    stack.receive(&reply(ACK, ID), &mut out);
+    let stack = leased(Limit::new(4, 8));
     assert!(stack.lease().is_some());
     stack
 }
@@ -457,7 +425,7 @@ fn datagrams_queue_per_port_in_order_and_go_with_their_port() {
     }
     let mut buffer = [0; super::DATAGRAM];
     for port in 1..=2 {
-        for byte in 0..4 {
+        for byte in 0..6 {
             let got = stack.receive_from(3, port, &mut buffer);
             assert_eq!((got, buffer[0]), (Some((SERVER, 99, 600)), byte));
         }
@@ -465,7 +433,40 @@ fn datagrams_queue_per_port_in_order_and_go_with_their_port() {
     }
     assert_eq!(stack.receive_from(4, 3, &mut buffer), None);
     assert_eq!(stack.abandon(3, &mut out), None);
-    assert!(stack.datagrams.is_empty());
+    assert!(stack.bind(4, 3));
+    assert_eq!(stack.waiting(4, 3), None);
+}
+
+#[test]
+fn only_who_holds_a_port_sees_what_waits_there_or_lets_it_go() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    assert!(stack.bind(3, 7) && stack.bind(3, 8));
+    for _ in 0..=super::MAX_WAITING / 600 {
+        stack.receive(&udp_frame((SERVER, GIVEN), (99, 7), &[1; 600]), &mut out);
+    }
+    assert_eq!(stack.waiting(4, 7), None);
+    assert_eq!(stack.waiting(3, 7), Some(((SERVER, 99), &[1; 600][..])));
+    assert_eq!(stack.take_dropped(4, 7), 0);
+    assert!(stack.take_dropped(3, 7) > 0);
+    stack.unbind(4, 7);
+    assert!(stack.is_bound(7));
+    stack.unbind(3, 7);
+    assert!(!stack.is_bound(7) && stack.is_bound(8));
+    assert!(stack.bind(4, 7));
+    assert_eq!(stack.waiting(4, 7), None);
+}
+
+#[test]
+fn a_way_is_known_apart_from_whether_it_is_open_now() {
+    let mut stack = Stack::new(OWN, ID);
+    assert_eq!(stack.reaches(SERVER), None);
+    stack = bound();
+    assert_eq!(stack.reaches([10, 0, 2, 9]), Some(false));
+    let mut out = [0; FRAME];
+    stack.receive(&udp_frame((SERVER, GIVEN), (99, 7), b"hi"), &mut out);
+    assert_eq!(stack.reaches(SERVER), Some(true));
+    assert_eq!(stack.reaches([8, 8, 8, 8]), Some(true));
 }
 
 #[test]

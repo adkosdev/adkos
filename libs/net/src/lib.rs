@@ -16,6 +16,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 pub const FRAME: usize = 1514;
+use ports::Ports;
+pub use ports::{MAX_WAITING, MAX_WAITING_IN_ALL, MIN_WAITING};
 pub use tcp::{BUFFER, Closed, RETRANSMIT};
 pub const DATAGRAM: usize = FRAME - UDP_DATA;
 const NEIGHBORS: usize = 16;
@@ -88,8 +90,7 @@ pub struct Stack {
     connections: Vec<tcp::Connection>,
     issued: u16,
     listening: Vec<(u16, Owner)>,
-    bound: Vec<(u16, Owner)>,
-    datagrams: Vec<Datagram>,
+    bound: Ports,
     neighbors: [(Address, Mac); NEIGHBORS],
     now: u64,
     seed: u32,
@@ -137,13 +138,6 @@ impl Limit {
             self.ports.saturating_add(other.ports),
         )
     }
-}
-
-#[derive(Debug)]
-struct Datagram {
-    port: u16,
-    from: (Address, u16),
-    data: Vec<u8>,
 }
 
 fn claim(ports: &mut Vec<(u16, Owner)>, owner: Owner, port: u16, room: bool) -> bool {
@@ -328,8 +322,7 @@ impl Stack {
             connections: Vec::new(),
             issued: 0,
             listening: Vec::new(),
-            bound: Vec::new(),
-            datagrams: Vec::new(),
+            bound: Ports::new(),
             neighbors: [(ANY, [0; 6]); NEIGHBORS],
             now: 0,
             seed: id | 1,
@@ -457,33 +450,86 @@ impl Stack {
         let held = self
             .listening
             .iter()
-            .chain(&self.bound)
             .filter(|slot| slot.1 == owner)
-            .count();
+            .count()
+            .saturating_add(self.bound.held_by(owner));
         held < usize::from(self.limit(owner).ports)
     }
 
+    /// Binds `port` for `owner`, unless another has it or the grant is used up.
+    /// It is true too when `owner` has it already.
     pub fn bind(&mut self, owner: Owner, port: u16) -> bool {
-        let room = self.room(owner);
-        claim(&mut self.bound, owner, port, room)
+        if let Some(holder) = self.bound.owner(port) {
+            return holder == owner;
+        }
+        let free = port != 0 && self.room(owner);
+        if free {
+            self.bound.bind(owner, port);
+        }
+        free
     }
 
+    #[must_use]
+    pub fn is_bound(&self, port: u16) -> bool {
+        self.bound.owner(port).is_some()
+    }
+
+    /// Lets go of `port`, if it is of `owner`, and of what waits there.
+    pub fn unbind(&mut self, owner: Owner, port: u16) {
+        self.bound
+            .retain(|number, holder| (number, holder) != (port, owner));
+    }
+
+    /// Takes the next message that waits on `port`, if it is of `owner`, or as
+    /// much of it as fits in `buffer`.
     pub fn receive_from(
         &mut self,
         owner: Owner,
         port: u16,
         buffer: &mut [u8],
     ) -> Option<(Address, u16, usize)> {
-        if !held(&self.bound, owner, port) {
-            return None;
-        }
-        let at = self.datagrams.iter().position(|slot| slot.port == port)?;
-        let slot = self.datagrams.remove(at);
-        let len = slot.data.len().min(buffer.len());
-        for (to, from) in buffer.iter_mut().zip(&slot.data) {
+        let ((address, remote), data) = self.waiting(owner, port)?;
+        let len = data.len().min(buffer.len());
+        for (to, from) in buffer.iter_mut().zip(data) {
             *to = *from;
         }
-        Some((slot.from.0, slot.from.1, len))
+        self.bound.drop_first(port);
+        Some((address, remote, len))
+    }
+
+    /// The next message that waits on `port`, if it is of `owner`, which stays
+    /// there, and who sent it.
+    #[must_use]
+    pub fn waiting(&self, owner: Owner, port: u16) -> Option<((Address, u16), &[u8])> {
+        self.bound.first(port).filter(|_| self.holds(owner, port))
+    }
+
+    /// Lets go of the next message that waits on `port`, if it is of `owner`.
+    pub fn drop_first(&mut self, owner: Owner, port: u16) {
+        if self.holds(owner, port) {
+            self.bound.drop_first(port);
+        }
+    }
+
+    /// How many messages to `port` had no room since the last time it was asked.
+    pub fn take_dropped(&mut self, owner: Owner, port: u16) -> u32 {
+        if self.holds(owner, port) {
+            self.bound.take_dropped(port)
+        } else {
+            0
+        }
+    }
+
+    fn holds(&self, owner: Owner, port: u16) -> bool {
+        self.bound.owner(port) == Some(owner)
+    }
+
+    /// Whether there is a way to `address`, and whether the machine that it goes
+    /// through is known, so that a message to it leaves now.
+    #[must_use]
+    pub fn reaches(&self, address: Address) -> Option<bool> {
+        self.next_hop(address)?;
+        Some(self.route(address).is_ok())
     }
 
     /// Where a frame for `address` goes: to the address itself inside the
@@ -518,7 +564,7 @@ impl Stack {
     ) -> (bool, usize) {
         let Some(lease) = self
             .lease()
-            .filter(|_| held(&self.bound, owner, port) && data.len() <= DATAGRAM)
+            .filter(|_| self.holds(owner, port) && data.len() <= DATAGRAM)
         else {
             return (false, 0);
         };
@@ -579,19 +625,8 @@ impl Stack {
                 };
                 match ports {
                     (DHCP_SERVER, DHCP_CLIENT) => self.on_dhcp(data, out),
-                    (from, port) if for_us && open(&self.bound, port) => {
-                        let queued = self
-                            .datagrams
-                            .iter()
-                            .filter(|slot| slot.port == port)
-                            .count();
-                        if queued < BACKLOG {
-                            self.datagrams.push(Datagram {
-                                port,
-                                from: (packet.source, from),
-                                data: data.to_vec(),
-                            });
-                        }
+                    (from, port) if for_us => {
+                        self.bound.put(port, (packet.source, from), data);
                         (0, None)
                     }
                     _ => (0, None),
@@ -709,6 +744,9 @@ fn parse_udp<'a>(packet: &Ipv4<'a>) -> Option<((u16, u16), &'a [u8])> {
 }
 
 pub mod dns;
+#[cfg(any(test, feature = "peer"))]
+pub mod peer;
+mod ports;
 mod tcp;
 
 #[cfg(test)]
