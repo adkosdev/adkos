@@ -280,14 +280,15 @@ impl Client {
 }
 
 /// The sectors of the first partition of type `kind` on `disk`, if its GPT
-/// table lists one: its first sector and how many.
+/// table lists one: its first sector and how many. All are on the disk, since
+/// a table whose usable sectors go past its end does not load.
 #[must_use]
 pub fn find_partition(disk: &mut impl Disk, kind: [u8; 16]) -> Option<(u64, u64)> {
     let mut buffer = vec![0; adkos_gpt::TABLE_BUFFER];
     let table = adkos_gpt::Table::load(&mut Sectors(disk), &mut buffer)?;
     let (_, found) = table.of_kind(kind).next()?;
     let sectors = found.last.checked_sub(found.first)?.checked_add(1)?;
-    (found.last < disk.sectors()).then_some((found.first, sectors))
+    Some((found.first, sectors))
 }
 
 /// A disk seen one sector at a time, as GPT tables read it.

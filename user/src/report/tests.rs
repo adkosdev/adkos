@@ -207,6 +207,11 @@ fn finds_the_reports_zone_in_the_partition_table() {
     disk.0[2 * SECTOR..2 * SECTOR + entries.len()].copy_from_slice(&entries);
     let found = crate::block::find_partition(&mut disk, adkos_gpt::REPORTS);
     assert_eq!(found, Some((100, 120)));
+    for sectors in [219, 220, 255] {
+        let mut shorter = Memory(disk.0[..sectors * SECTOR].to_vec());
+        let found = crate::block::find_partition(&mut shorter, adkos_gpt::REPORTS);
+        assert_eq!(found, None, "table of a longer disk, {sectors}");
+    }
     assert_eq!(
         crate::block::find_partition(&mut disk, adkos_gpt::SLOT),
         None

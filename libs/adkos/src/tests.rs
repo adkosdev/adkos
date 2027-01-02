@@ -2,7 +2,9 @@ extern crate std;
 
 use adkos_bytes::le;
 
-use super::{Dma, Error, Framebuffer, Global, Patience, RUN, Region, Registers, Shared, Text};
+use super::{
+    Dma, Error, Framebuffer, Global, Patience, RUN, Region, Registers, Sealed, Shared, Text,
+};
 use core::alloc::{GlobalAlloc, Layout};
 use core::fmt::Write;
 use core::ptr::NonNull;
@@ -115,6 +117,16 @@ fn shared_moves_bytes_across_words() {
     assert_eq!(shared.write_bytes(16, &[9]), 0);
     assert_eq!(shared.read_bytes(usize::MAX, &mut out), 0);
     assert_eq!(shared.words().len(), 4);
+}
+
+#[test]
+fn sealed_bytes_are_the_whole_memory() {
+    let words = [0x0403_0201, 0x0807_0605].map(|word| AtomicU32::new(u32::to_le(word)));
+    let sealed = core::mem::ManuallyDrop::new(Sealed(Shared {
+        base: words.as_ptr(),
+        words: words.len(),
+    }));
+    assert_eq!(sealed.bytes(), [1, 2, 3, 4, 5, 6, 7, 8]);
 }
 
 /// Every copy of up to 13 bytes at every offset of 16, and past their end,

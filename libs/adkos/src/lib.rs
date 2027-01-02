@@ -733,6 +733,9 @@ impl Shared {
         Ok((handle, shared))
     }
 
+    /// Maps memory with the rights of `handle`. A write to it ends this
+    /// program when the handle has no write right or the memory is sealed, so
+    /// memory of a peer to write in takes [`Self::map_lent`].
     pub fn map(handle: u64) -> Result<Self, Error> {
         Self::map_as(handle, map::MEMORY)
     }
@@ -742,6 +745,15 @@ impl Shared {
     /// using it would sooner or later end this program.
     pub fn map_lent(handle: u64) -> Result<Self, Error> {
         Self::map_as(handle, map::LENT)
+    }
+
+    /// Unmaps this memory, whose `handle` is the one it was created with, and
+    /// makes it read-only for good, for every handle to it; see `call::SEAL`.
+    /// It is [`Error::WouldBlock`] while a peer still has it mapped to write;
+    /// this mapping is gone all the same.
+    pub fn seal(self, handle: u64) -> Result<u64, Error> {
+        drop(self);
+        checked(call::SEAL, [handle, 0, 0, 0])
     }
 
     fn map_as(handle: u64, kind: u64) -> Result<Self, Error> {
@@ -834,6 +846,27 @@ impl Shared {
     pub fn words(&self) -> &[AtomicU32] {
         // SAFETY: the kernel mapped `words` aligned words at `base` until this value is dropped, or until the handle it was mapped through expires, after which the range stays reserved and an access faults and ends the process; the kernel only touches them through atomics shared with other processes.
         unsafe { core::slice::from_raw_parts(self.base, self.words) }
+    }
+}
+
+/// Shared memory that nobody writes any more, which [`Shared::seal`] made so:
+/// what a program checks in it stays as it was, so it needs no copy.
+#[derive(Debug)]
+pub struct Sealed(Shared);
+
+impl Sealed {
+    /// Maps memory a peer sealed. One it may still write, or lent for a time,
+    /// is [`Error::AccessDenied`].
+    pub fn map(handle: u64) -> Result<Self, Error> {
+        Shared::map_as(handle, map::SEALED).map(Self)
+    }
+
+    /// All of it, in whole pages.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        let len = self.0.words.saturating_mul(WORD);
+        // SAFETY: the kernel mapped `len` readable bytes at `base` until this value is dropped, and maps memory as sealed only when no one can write it again nor take it away.
+        unsafe { core::slice::from_raw_parts(self.0.base.cast(), len) }
     }
 }
 

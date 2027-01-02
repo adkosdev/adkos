@@ -653,6 +653,7 @@ struct Mapping {
     address: u64,
     pages: u64,
     until: u64,
+    writable: bool,
 }
 
 #[derive(Debug)]
@@ -660,6 +661,8 @@ struct Memory {
     frames: Vec<u64>,
     references: usize,
     owner: Owner,
+    /// Nobody writes it any more.
+    sealed: bool,
 }
 
 #[derive(Debug)]
@@ -1188,12 +1191,11 @@ impl<L: Locks> System<L> {
             (Object::Console, None) => {}
             (Object::Memory { id }, Some(offset)) => {
                 let memory = self.memories.get(id).and_then(Option::as_ref);
-                fill(
-                    call.user,
-                    &memory.ok_or(Error::BadHandle)?.frames,
-                    offset,
-                    &bytes,
-                )?;
+                let memory = memory.ok_or(Error::BadHandle)?;
+                if memory.sealed {
+                    return Err(Error::AccessDenied);
+                }
+                fill(call.user, &memory.frames, offset, &bytes)?;
             }
             _ => return Err(Error::WrongObject),
         }

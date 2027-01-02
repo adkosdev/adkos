@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 39;
+pub const VERSION: u64 = 40;
 /// Memory is counted in bytes, always a multiple of this: another size is
 /// `BadAddress` as an argument and `BadCall` in options, and is never
 /// rounded, since a program that grows or frees a block computes where it
@@ -68,7 +68,7 @@ pub mod architecture {
 
 /// The numbers of the system calls: those every architecture has count from
 /// zero, and those only one has from [`own`](call::own). 10 and 11 are
-/// retired and never used again, and 34 to 37 are reserved.
+/// retired and never used again, and 35 to 37 are reserved.
 pub mod call {
     pub const EXIT: u64 = 0;
     pub const WRITE: u64 = 1;
@@ -164,6 +164,14 @@ pub mod call {
     /// the read right, so only who receives decides, stays when the end
     /// changes hands, and leaves what was sent before as it was.
     pub const ADMIT: u64 = 33;
+    /// Makes shared memory read-only for good, for every handle to it, so who
+    /// receives it can demand memory nobody writes any more (`map::SEALED`).
+    /// Only the process that made the memory seals it, or the parent that
+    /// answers for it once that process ended, through a handle with the write
+    /// right; while any process has it mapped to write the call is
+    /// `WouldBlock`, and nothing says when that ends: the peer does, or the
+    /// maker gives up. Sealing it again changes nothing.
+    pub const SEAL: u64 = 34;
     /// Says that the interrupt of the handle, which a wait gave, was served.
     /// Until then it is not given again; one that arrived meanwhile is given
     /// by the next wait, and several as one. `NotFound` if none is being
@@ -227,7 +235,7 @@ pub mod call {
     pub const fn arguments(number: u64) -> usize {
         match number {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT | WAIT_SET => 0,
-            EXIT | CLOSE | DISCARD | UNMAP | SHARE | KILL | PRESSURE | QUEUE | CONFIRM => 1,
+            EXIT | CLOSE | DISCARD | SEAL | UNMAP | SHARE | KILL | PRESSURE | QUEUE | CONFIRM => 1,
             DESCRIBE | ADMIT | ENTROPY | ALLOCATE | FREE | REGISTER | UNREGISTER => 2,
             WRITE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
             _ => 4,
@@ -368,9 +376,10 @@ pub enum Error {
     AccessDenied = 3,
     /// An address, length or width lies outside what the call accepts.
     BadAddress = 4,
-    /// The call cannot finish now: nothing has arrived yet, or the channel
-    /// or the sender's message quota is full, or one of its messages waits
-    /// on this channel and it has no more left to send than it has waiting.
+    /// The call cannot finish now: nothing has arrived yet, the channel or
+    /// the sender's message quota is full, one of its messages waits on this
+    /// channel and it has no more left to send than it has waiting, or
+    /// someone still has the memory to seal mapped to write.
     WouldBlock = 5,
     /// The other end is gone: a closed channel, or a process that ended.
     PeerClosed = 6,
@@ -434,7 +443,9 @@ impl Error {
             Self::BadAddress => {
                 "pass memory the process owns, with a length or width the call takes"
             }
-            Self::WouldBlock => "wait on the handle until it is ready, then try again",
+            Self::WouldBlock => {
+                "wait until the channel is ready, or the peer unmaps the memory, then try again"
+            }
             Self::PeerClosed => "the other end is gone: drop the handle and start over",
             Self::WrongObject => "pass a handle to the kind of object the call takes",
             Self::NoMemory => {
@@ -647,8 +658,13 @@ pub mod map {
     /// mapped: a handle without the write right, or that expires, is
     /// `AccessDenied`, as using that mapping would later end the caller.
     pub const LENT: u64 = 5;
+    /// Shared memory that is sealed (`call::SEAL`), to read only, for as long
+    /// as it stays mapped: memory still open to writes, or a handle that
+    /// expires, is `AccessDenied`. What the caller checks there cannot change
+    /// before it is used.
+    pub const SEALED: u64 = 6;
     /// DMA memory as [`super::DmaOptions`] ask, at the address the second
-    /// argument gives. 3, 6 and 7 are reserved.
+    /// argument gives. 3 and 7 are reserved.
     pub const DMA_WITHIN: u64 = 8;
 }
 
