@@ -383,9 +383,10 @@ jobs:
   # The nightly run mutates every file of `.cargo/mutants.toml`. A pull
   # request and the merge queue mutate only the lines the change touches, in
   # those files and in every other one of the kernel, the libraries and the
-  # services' logic (not the boot loader, `core`, `xtask`, or the files that
-  # only boot scenarios run, which `exclude_globs` lists), so a change whose tests miss a mutant, or let one hang, shows it on its own
-  # run and stops before it merges. A pull request diffs against the `main`
+  # services' logic (not the boot loader, `core`, `xtask`, or the code that
+  # only boot scenarios run, which `exclude_globs` and `exclude_re` list), so a
+  # change whose tests miss a mutant, or let one hang, shows it on its own run
+  # and stops before it merges. A pull request diffs against the `main`
   # its merge commit is built on (HEAD^1). A change without Rust sources
   # skips the setup. Four runners share the mutants, since a new
   # library has hundreds, each with a build of its own.

@@ -128,7 +128,6 @@ exclude_globs = [
     "user/src/handles.rs",
     "user/src/headers.rs",
     "user/src/lent_files.rs",
-    "user/src/measure.rs",
     "**/tests.rs",
     "**/fuzz.rs",
     "**/proofs.rs",
@@ -246,10 +245,11 @@ exclude_re = [
     # mutants can only report as a timeout.
     "^libs/bootinfo/src/lib\\.rs:\\d+:24: replace <= with > in separate$",
     "^libs/bootinfo/src/lib\\.rs:\\d+:5: replace insert_sorted with \\(\\)$",
-    # user: the system calls and device registers of files whose other functions
-    # have host tests; the boot scenarios run them.
-    "^user/src/block\\.rs:.* (in|replace) (<impl |(Client|Lent|Peer|Server)::|(announce|serve)( |$))",
+    # user: the system calls and device registers of files that also hold code
+    # the host can test; the boot scenarios run them.
+    "^user/src/block\\.rs:.* (in|replace) (<impl (Page|Region) |<impl adkos_gpt::Disk for Sectors<'_, D>>::(write|flush) |(Client|Lent|Peer|Server)::|(announce|serve)( |$))",
     "^user/src/block_queue\\.rs:.* (in|replace) (<impl |Client::)",
+    "^user/src/measure\\.rs:.* (in|replace) (cycles_of|cycles_per_microsecond|next_tick)( |$)",
     "^user/src/tpm\\.rs:.* (in|replace) (<impl |(ReadOnly|Tpm)::)",
     "^user/src/virtio\\.rs:.* (in|replace) (Device|Queue)::",
     # adkos: only system calls, which the boot scenarios run.
