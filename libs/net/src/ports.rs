@@ -176,11 +176,18 @@ mod tests {
         for _ in 0..1000 {
             ports.put(7, FROM, b"");
         }
-        for left in (0..1000).rev() {
+        let places = |ports: &Ports| ports.bound[&7].waiting.capacity();
+        let most = places(&ports);
+        for _ in most / 4..1000 {
             ports.drop_first(7);
-            let places = ports.bound[&7].waiting.capacity();
-            assert!(places <= left * 4 + 4 * FEW, "{places} for {left}");
         }
+        assert_eq!(places(&ports), most);
+        ports.drop_first(7);
+        assert!(places(&ports) < most / 2 + FEW, "{}", places(&ports));
+        for _ in 0..most / 4 {
+            ports.drop_first(7);
+        }
+        assert!(places(&ports) < 4 * FEW + 4, "{}", places(&ports));
     }
 
     #[test]

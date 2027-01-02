@@ -443,12 +443,17 @@ fn only_who_holds_a_port_sees_what_waits_there_or_lets_it_go() {
     let mut out = [0; FRAME];
     assert!(stack.bind(3, 7) && stack.bind(3, 8));
     for _ in 0..=super::MAX_WAITING / 600 {
-        stack.receive(&udp_frame((SERVER, GIVEN), (99, 7), &[1; 600]), &mut out);
+        stack.bound.put(7, (SERVER, 99), &[1; 600]);
     }
     assert_eq!(stack.waiting(4, 7), None);
     assert_eq!(stack.waiting(3, 7), Some(((SERVER, 99), &[1; 600][..])));
     assert_eq!(stack.take_dropped(4, 7), 0);
     assert!(stack.take_dropped(3, 7) > 0);
+    stack.receive(&udp_frame((SERVER, GIVEN), (99, 8), b"only"), &mut out);
+    stack.drop_first(4, 8);
+    assert!(stack.waiting(3, 8).is_some());
+    stack.drop_first(3, 8);
+    assert_eq!(stack.waiting(3, 8), None);
     stack.unbind(4, 7);
     assert!(stack.is_bound(7));
     stack.unbind(3, 7);
