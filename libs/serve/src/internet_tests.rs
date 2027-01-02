@@ -205,8 +205,10 @@ fn a_socket_receives_what_comes_to_its_port_and_answers_it() {
 fn what_had_no_room_is_counted_in_the_next_answer() {
     let mut served = Served::new();
     let (socket, _) = served.bind(ANY, 7).unwrap();
+    let frame = udp_frame((SERVER, GIVEN), (4000, 7), &[1; DATAGRAM]);
+    let mut out = [0; FRAME];
     for _ in 0..adkos_net::MAX_WAITING / DATAGRAM {
-        served.arrives(7, &[1; DATAGRAM]);
+        served.stack.receive(&frame, &mut out);
     }
     let lost = served.receive(socket, true).unwrap().dropped;
     assert!(lost > 0);
