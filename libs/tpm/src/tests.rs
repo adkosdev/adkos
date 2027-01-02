@@ -656,6 +656,33 @@ fn answers_are_checked_and_decrypted(session: &Session, model: &Model) {
     );
 }
 
+#[test]
+fn a_secret_is_taken_only_if_the_tpm_hid_it_and_said_nothing_else() {
+    let session = test_session(Hash::Sha256);
+    let fresh = [0x44; 4];
+    let rp_hash = |parameters: &[u8]| {
+        Hash::Sha256.digest(&[&[0; 4][..], &UNSEAL.to_be_bytes(), parameters].concat())
+    };
+    let answer = |parameters: &[u8], attributes: u8| {
+        let key = session.key.expose();
+        let signed = [
+            &rp_hash(parameters),
+            &fresh[..],
+            &CALLER_NONCE,
+            &[attributes],
+        ];
+        let proof = hmac(Hash::Sha256, key, &signed);
+        let size = u32::try_from(parameters.len()).unwrap().to_be_bytes();
+        let end = [&[0, 4][..], &fresh, &[attributes, 0, 0x20], &proof].concat();
+        let mut bytes = response(0, &[&size, parameters, &end].concat());
+        bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
+        opened(&bytes, &session, &CALLER_NONCE)
+    };
+    assert_eq!(answer(&[0, 2, 1, 2], ENCRYPT).map(|data| data.len()), Ok(2));
+    assert_eq!(answer(&[0, 2, 1, 2], 0), Err(MALFORMED));
+    assert_eq!(answer(&[0, 2, 1, 2, 3], ENCRYPT), Err(MALFORMED));
+}
+
 /// What [`unsealed`] answers, to compare.
 fn opened(response: &[u8], session: &Session, nonce: &[u8]) -> Result<Vec<u8>, u32> {
     unsealed(response, session, nonce).map(|data| data.expose().clone())
@@ -1392,6 +1419,47 @@ fn the_lockout_limits_match_the_specification_encoding() {
 }
 
 #[test]
+fn the_lockout_auth_is_hidden_and_proved_as_the_specification_says() {
+    let session = test_session(Hash::Sha256);
+    let auth = [0x55; 32];
+    let key = session.key.expose();
+    let mask = kdfa(Hash::Sha256, key, b"XOR", &CALLER_NONCE, &session.nonce, 32);
+    let hidden: Vec<u8> = mask.expose().iter().map(|mask| mask ^ 0x55).collect();
+    let parameters = [&[0, 32][..], &hidden].concat();
+    let cp_hash = Hash::Sha256.digest(&[&hex("000001294000000a")[..], &parameters].concat());
+    let signed = [&cp_hash[..], &CALLER_NONCE, &session.nonce, &[DECRYPT]];
+    let proof = hmac(Hash::Sha256, key, &signed);
+    let sized = |bytes: &[u8]| [&u16::try_from(bytes.len()).unwrap().to_be_bytes(), bytes].concat();
+    let handle = session.handle.to_be_bytes();
+    let by = [
+        &handle[..],
+        &sized(&CALLER_NONCE),
+        &[DECRYPT],
+        &sized(&proof),
+    ]
+    .concat();
+    let long = |bytes: &[u8]| u32::try_from(bytes.len()).unwrap();
+    let rest = [
+        &hex("000001294000000a")[..],
+        &long(&by).to_be_bytes(),
+        &by,
+        &parameters,
+    ]
+    .concat();
+    let size = long(&rest).checked_add(6).unwrap().to_be_bytes();
+    assert_eq!(
+        change_lockout_auth(&session, &CALLER_NONCE, &auth),
+        [&SESSIONS.to_be_bytes()[..], &size, &rest].concat()
+    );
+}
+
+#[test]
+fn the_question_for_the_lockout_owner_is_encoded_as_the_specification_says() {
+    let expected = hex("8001000000160000017a000000060000020000000001");
+    assert_eq!(permanent(), expected);
+}
+
+#[test]
 fn an_auth_value_keys_the_session_without_its_trailing_zeros() {
     let session = test_session(Hash::Sha256);
     let key = |auth: &[u8]| with_auth(&session, auth).key.expose().clone();
@@ -1631,6 +1699,8 @@ fn a_report_asks_only_questions_that_read() {
     let mut longer = probe::questions()[0].clone();
     longer.push(0);
     assert!(!probe::reads_only(&longer));
+    let another = Command::new(false, NV_READ_PUBLIC).u32(0x0180_0001);
+    assert!(!probe::reads_only(&another.finish()));
     assert!(probe::reads_only(&crate::certificate::buffer_question()));
     assert!(probe::reads_only(&crate::certificate::size_question()));
     for (offset, len) in [(0, 1), (0, 0x12c), (0x12c, 0x200), (u16::MAX, u16::MAX)] {
