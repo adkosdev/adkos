@@ -6,7 +6,7 @@
 
 use core::fmt;
 
-use crate::{ARCH, Error, Text, clock, cycles, log, measure, sleep};
+use crate::{ARCH, Error, Interrupts, Text, clock, cycles, log, measure, sleep};
 
 /// What `selftest` sends on the reports channel to have `xhci` crash, so
 /// that the report shows the kernel starting it again, and to `fault` for
@@ -78,6 +78,11 @@ pub fn report(console: u64, driver: &str, failure: Failure) {
     if fmt::Write::write_fmt(&mut line, format_args!("{driver} {failure}")).is_ok() {
         log(console, line.as_bytes());
     }
+}
+
+/// The interrupts of a device on `lines`, if its driver has them and each is one.
+pub fn interrupts(wanted: bool, lines: &'static [u64]) -> Result<Option<Interrupts>, Error> {
+    wanted.then(|| Interrupts::checked(lines)).transpose()
 }
 
 /// A device that test mode sends to make DMA at [`STRAY`], to see the
@@ -261,6 +266,12 @@ mod tests {
     use std::string::ToString;
 
     use super::*;
+
+    #[test]
+    fn only_a_driver_that_has_interrupts_gets_them() {
+        assert!(matches!(interrupts(false, &[9]), Ok(None)));
+        assert!(matches!(interrupts(true, &[]), Ok(Some(_))));
+    }
 
     #[test]
     fn names_the_step_and_the_error() {

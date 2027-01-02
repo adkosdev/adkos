@@ -119,6 +119,7 @@ struct Controller {
 
 impl Controller {
     fn open(interrupts: bool) -> Result<Self, Failure> {
+        let interrupts = driver::interrupts(interrupts, &[INTERRUPT]).step("interrupt")?;
         let mut registers = Registers::map(REGISTERS).step("registers")?;
         let capabilities = u64::from(registers.read(CAPABILITIES))
             | u64::from(registers.read(CAPABILITIES + 4)) << 32;
@@ -154,7 +155,7 @@ impl Controller {
             depth,
             admin: Queue::new(0, ADMIN_SUBMISSION_AT, ADMIN_COMPLETION_AT),
             io: Queue::new(1, SUBMISSION_AT, COMPLETION_AT),
-            interrupts: interrupts.then(|| Interrupts::new(&[INTERRUPT])),
+            interrupts,
             next: 0,
             sectors: 0,
             most: PAGE,

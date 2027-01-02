@@ -7,7 +7,7 @@ use core::cell::Cell;
 
 use adkos_abi::call;
 
-use super::{Error, address_of, clock, submit, wait_any, yield_now};
+use super::{Error, address_of, checked, clock, submit, wait_any, yield_now};
 
 /// The lines of a device. The kernel gives an interrupt once and no other of
 /// its line until its driver confirms it, which the next wait does: a driver
@@ -27,6 +27,28 @@ impl Interrupts {
             lines,
             served: Cell::new(None),
         }
+    }
+
+    /// Those on `lines`, if each of them is an interrupt. A driver that waits
+    /// on another handle by mistake is told at every turn that something
+    /// came, and takes the processor from the rest without a sign.
+    pub fn checked(lines: &'static [u64]) -> Result<Self, Error> {
+        Self::checked_through(lines, |line| checked(call::CONFIRM, [line, 0, 0, 0]))
+    }
+
+    /// Like [`Self::checked`], with `confirm` to confirm a line, which fails
+    /// with `NotFound` on one that gave no interrupt.
+    fn checked_through(
+        lines: &'static [u64],
+        confirm: impl Fn(u64) -> Result<u64, Error>,
+    ) -> Result<Self, Error> {
+        for &line in lines {
+            match confirm(line) {
+                Ok(_) | Err(Error::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Self::new(lines))
     }
 
     /// Says that the device was served, and waits until `deadline` for
@@ -108,6 +130,28 @@ mod tests {
         wait(&interrupts, &[], (Some(5), &[4, 5]), Ok(0));
         wait(&interrupts, &[8], (Some(4), &[4, 5, 8]), Ok(2));
         wait(&interrupts, &[8], (None, &[4, 5, 8]), Ok(0));
+    }
+
+    #[test]
+    fn only_handles_of_interrupts_pass_the_check() {
+        let check = |second| {
+            Interrupts::checked_through(&[4, 5], |line| match line {
+                4 => Err(Error::NotFound),
+                _ => second,
+            })
+        };
+        for idle in [Ok(0), Err(Error::NotFound)] {
+            assert_eq!(
+                check(idle).map(|interrupts| interrupts.lines),
+                Ok(&[4, 5][..])
+            );
+        }
+        for error in [Error::BadHandle, Error::WrongObject, Error::AccessDenied] {
+            assert_eq!(
+                check(Err(error)).map(|interrupts| interrupts.lines),
+                Err(error)
+            );
+        }
     }
 
     #[test]

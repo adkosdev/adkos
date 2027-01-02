@@ -35,7 +35,7 @@ const FEATURE_LONGEST: u32 = 1 << 1;
 const HEADER: usize = 0;
 const RESULT: usize = 16;
 const DATA: usize = 4096;
-const INTERRUPT: u64 = 5;
+const INTERRUPT: u64 = CONFIG + 1;
 /// The disk's capacity in 512-byte sectors, in its configuration.
 const CAPACITY: usize = 0;
 /// The 64 bits there whose high half is the most bytes of a descriptor.
@@ -61,11 +61,13 @@ struct Disk {
 }
 
 impl Disk {
-    fn open(interrupts: bool) -> Result<Self, Error> {
-        let (device, (flushes, most, queue, buffer)) =
-            Device::open(DEVICE, CONFIG)?.set_up(|device| {
+    fn open(interrupts: bool) -> Result<Self, driver::Failure> {
+        let interrupts = driver::interrupts(interrupts, &[INTERRUPT]).step("interrupt")?;
+        let (device, (flushes, most, queue, buffer)) = Device::open(DEVICE, CONFIG)
+            .step("registers")?
+            .set_up(|device| {
                 let features = device.begin(FEATURE_FLUSH | FEATURE_LONGEST)?;
-                let queue = Queue::open(device, MEMORY, 0, interrupts)?;
+                let queue = Queue::open(device, MEMORY, 0, interrupts.is_some())?;
                 let buffer = Dma::allocate(MEMORY, (DATA + MAX_TRANSFER) as u64)?;
                 let most = if features & FEATURE_LONGEST == 0 {
                     MAX_TRANSFER
@@ -75,8 +77,8 @@ impl Disk {
                 };
                 device.ready();
                 Ok::<_, Error>((features & FEATURE_FLUSH != 0, most, queue, buffer))
-            })?;
-        let interrupts = interrupts.then(|| Interrupts::new(&[INTERRUPT]));
+            })
+            .step("start")?;
         Ok(Self {
             device,
             queue,
@@ -247,8 +249,12 @@ fn main(argument: u64) -> u64 {
     if argument & driver::TEST_MODE != 0 {
         return prove_blocked_dma();
     }
-    let Ok(mut disk) = Disk::open(argument == 1) else {
-        return 1;
+    let mut disk = match Disk::open(argument == 1) {
+        Ok(disk) => disk,
+        Err(failure) => {
+            driver::report(CONSOLE, "block", failure);
+            return 1;
+        }
     };
     let code = serve(&mut disk);
     if disk.device.reset().is_err() {
