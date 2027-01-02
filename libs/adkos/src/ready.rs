@@ -84,10 +84,14 @@ impl Ready {
 
     /// Whether there is still no `what`, without asking the service.
     pub(crate) fn is_dry(&self, what: u8) -> Result<bool, Error> {
-        if self.dry.get() & what != 0 {
+        if self.lacks(what) {
             self.hear()?;
         }
-        Ok(self.dry.get() & what != 0)
+        Ok(self.lacks(what))
+    }
+
+    const fn lacks(&self, what: u8) -> bool {
+        self.dry.get() & what != 0
     }
 
     /// Whether `header` is of `ready`, which is remembered.
@@ -172,8 +176,10 @@ mod tests {
         assert!(others.iter().all(|other| !socket.hears(other)));
         assert!(!socket.told.get());
         socket.dries(TAKE);
+        socket.dries(TAKE);
         assert!(!socket.hears(&others[0]));
-        assert_eq!((socket.is_dry(GIVE), socket.dry.get()), (Ok(false), TAKE));
+        assert!(socket.lacks(TAKE) && !socket.lacks(GIVE));
+        assert_eq!(socket.is_dry(GIVE), Ok(false));
         socket.dries(GIVE);
         socket.asks_again(TAKE);
         assert_eq!(socket.dry.get(), GIVE);
