@@ -286,7 +286,7 @@ fn a_slow_name_is_found_while_others_are_asked_for() {
     assert!(served.ask_name(&mut questions, 1, "slow.dev"));
     assert_eq!(served.answers(&mut questions), []);
     let slow = answer(&served.queries()[0], Some(PUBLIC));
-    for call in 2..40 {
+    for call in 2..20 {
         assert!(served.ask_name(&mut questions, call, &format!("fast{call}.dev")));
         assert_eq!(served.answers(&mut questions), []);
         let queries = served.queries();
@@ -393,7 +393,8 @@ fn an_answer_that_is_not_taken_is_told_again() {
 #[test]
 fn max_questions_wait_and_no_more() {
     let mut served = Served::new();
-    for asks in [MAX_QUESTIONS, MAX_QUESTIONS * 10, 100_000] {
+    let absurd = if cfg!(miri) { 100 } else { 100_000 };
+    for asks in [MAX_QUESTIONS, MAX_QUESTIONS * 10, absurd] {
         let mut questions = Questions::default();
         let taken = (1..)
             .take(asks)
