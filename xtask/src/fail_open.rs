@@ -208,11 +208,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "user/src/bin/net.rs",
-        "let Ok(seed) = net.pool.next() else",
-        "`true` only tells that a message came; without entropy it opens nothing",
-    ),
-    (
-        "user/src/bin/net.rs",
         "asked.is_none_or(|at|",
         "never asked yet means due now",
     ),
