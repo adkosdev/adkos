@@ -268,6 +268,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_driver_that_has_interrupts_gets_them() {
+        assert!(matches!(interrupts(false, &[9]), Ok(None)));
+        assert!(matches!(interrupts(true, &[]), Ok(Some(_))));
+    }
+
+    #[test]
     fn names_the_step_and_the_error() {
         let failure = Err::<(), _>(Error::WouldBlock).step("reset").unwrap_err();
         assert_eq!(failure.to_string(), "failed at reset: WouldBlock");
