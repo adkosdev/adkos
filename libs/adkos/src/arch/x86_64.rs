@@ -30,7 +30,7 @@ pub(crate) fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u6
     let result;
     // SAFETY: the kernel checks every argument and only touches memory of this process that it validated first.
     unsafe {
-        asm!("int 0x80", inlateout("rax") number => result, in("rdi") first, in("rsi") second, in("rdx") third, in("r10") fourth, options(nostack));
+        asm!("syscall", inlateout("rax") number => result, in("rdi") first, in("rsi") second, in("rdx") third, in("r10") fourth, out("rcx") _, out("r11") _, options(nostack));
     }
     result
 }
@@ -38,7 +38,7 @@ pub(crate) fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u6
 /// Raises `kind` on purpose, which kills this process, except
 /// [`Fault::Segments`], which returns unless it finds a selector.
 pub fn fault(kind: Fault) {
-    // SAFETY: each case but `Segments` faults in user mode on purpose: a read of the kernel half, the privileged `cli` with the alignment and direction flags set, which the kernel must not take over, `rdpmc` while CR4.PCE is clear (as the kernel keeps it), a write to this process's own read-only code, an SSE or x87 instruction while the kernel keeps them off, or `syscall` or `sysenter`, which it keeps off too: these fault before they change any register. `Segments` loads the data selector that `ss` holds where 64-bit code ignores it or nothing uses it, and faults only if it finds a selector there. The kernel kills a process that faults instead of running it.
+    // SAFETY: each case but `Segments` faults in user mode on purpose: a read of the kernel half, the privileged `cli` with the alignment and direction flags set, which the kernel must not take over, `rdpmc` while CR4.PCE is clear (as the kernel keeps it), a write to this process's own read-only code, an SSE or x87 instruction while the kernel keeps them off or `sysenter`, which it keeps off too, all of which fault before they change any register, an interrupt no program may raise, or a system call that does not exist made with the trap flag set. `Segments` loads the data selector that `ss` holds where 64-bit code ignores it or nothing uses it, and faults only if it finds a selector there. The kernel kills a process that faults instead of running it.
     unsafe {
         match kind {
             Fault::ReadKernel => asm!(
@@ -85,10 +85,17 @@ pub fn fault(kind: Fault) {
                 other = out(reg) _,
                 options(nomem, nostack),
             ),
-            Fault::Syscall => {
-                asm!("syscall", out("rcx") _, out("r11") _, options(nomem, nostack));
-            }
+            Fault::OldEntry => asm!("int 0x80", options(nomem, nostack)),
             Fault::Sysenter => asm!("sysenter", options(nomem, nostack)),
+            Fault::SteppedCall => asm!(
+                "pushfq",
+                "or qword ptr [rsp], 0x100",
+                "popfq",
+                "syscall",
+                inout("rax") u64::MAX => _,
+                out("rcx") _,
+                out("r11") _,
+            ),
         }
     }
 }

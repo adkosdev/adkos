@@ -1491,7 +1491,8 @@ fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
 
 /// Every CPU has the modes that the kernel sets, no local descriptor table
 /// and no breakpoint, though the image left others on first, and a program
-/// that uses `syscall` or `sysenter` is killed.
+/// that uses the old entry or `sysenter`, or single steps into the kernel,
+/// is killed.
 fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .cpus(2)
@@ -1507,9 +1508,10 @@ fn sets_every_mode_of_a_cpu_itself(esp: &Path) -> Result {
     if let Some(wrong) = registers.mode_not_set(2) {
         return Err(format!("{wrong}:\n{registers}").into());
     }
-    session.type_serial("run fault 12\rrun fault 13\r")?;
-    kills_the_fault(&mut session, 12)?;
-    kills_the_fault(&mut session, 13)?;
+    session.type_serial("run fault 12\rrun fault 13\rrun fault 14\r")?;
+    for number in [12, 13, 14] {
+        kills_the_fault(&mut session, number)?;
+    }
     session.reject("adkos: exception")
 }
 
@@ -1575,11 +1577,14 @@ fn stops_in_user_mode(session: &Session) -> Result<String> {
 fn finds_no_registers(session: &Session, user_mode: bool) -> Result {
     let mut found = 0;
     for _ in 0..ENTRY_LOOKS {
-        let (in_user_mode, words) = entry_stack(session)?;
+        let (in_user_mode, words, no_stack_pointer) = entry_stack(session)?;
         let (below, frame) = words.split_at(words.len().saturating_sub(FRAME_WORDS));
         let halfway = !in_user_mode && frame.iter().any(|&word| word != 0);
         if !halfway && let Some(place) = below.iter().rposition(|&word| word != 0) {
             return Err(format!("entry stack word {place} is left, user={in_user_mode}").into());
+        }
+        if !halfway && !no_stack_pointer {
+            return Err("a system call left the program's stack pointer".into());
         }
         found += usize::from(!halfway && in_user_mode == user_mode);
         if found == ENTRY_LOOKS_EXPECTED {
@@ -1590,12 +1595,13 @@ fn finds_no_registers(session: &Session, user_mode: bool) -> Result {
     Err(format!("{found} looks of {ENTRY_LOOKS} were as expected, user={user_mode}").into())
 }
 
-/// The words of the frame that `iretq` reads.
+/// The words of the frame that the return to user mode reads.
 const FRAME_WORDS: usize = 5;
 
 /// Whether the stopped CPU was in user mode, and its entry stack up to the
-/// address where the task state starts it.
-fn entry_stack(session: &Session) -> Result<(bool, Vec<u64>)> {
+/// address where the task state starts it, and whether the header above keeps
+/// no stack pointer of a program that made a system call.
+fn entry_stack(session: &Session) -> Result<(bool, Vec<u64>, bool)> {
     session.monitor("stop")?;
     let registers = session.registers_of_first_cpu()?;
     let task_state = registers
@@ -1606,8 +1612,9 @@ fn entry_stack(session: &Session) -> Result<(bool, Vec<u64>)> {
         .ok_or("the task state has no entry stack")?;
     let bottom = top & !4095;
     let words = guest_words(session, bottom, (top - bottom) / 8)?;
+    let user_stack = guest_words(session, top + 24, 1)?;
     session.monitor("cont")?;
-    Ok((registers.in_user_mode(), words))
+    Ok((registers.in_user_mode(), words, user_stack == [0]))
 }
 
 /// The `count` words of the guest from the virtual `address`.

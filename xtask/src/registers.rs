@@ -62,7 +62,7 @@ impl Registers {
     /// The first mode that not all of `cpus` CPUs have as the kernel sets it.
     pub fn mode_not_set(&self, cpus: usize) -> Option<String> {
         let modes = [
-            "EFER=0000000000000d00",
+            "EFER=0000000000000d01",
             "CR0=80010035 ",
             "CR4=00300060",
             "DR7=0000000000000400",
@@ -138,7 +138,7 @@ mod tests {
                 .find(|line| line.starts_with("LDT="))
                 .unwrap();
             for (kept, left) in [
-                ("EFER=0000000000000d00", "EFER=0000000000000d01"),
+                ("EFER=0000000000000d01", "EFER=0000000000000d00"),
                 ("CR0=80010035", "CR0=80050035"),
                 ("CR4=00300060", "CR4=00300068"),
                 ("DR7=0000000000000400", "DR7=0000000000000700"),
