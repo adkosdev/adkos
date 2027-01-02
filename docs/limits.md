@@ -217,6 +217,7 @@ counts in [Known debt](debt.md#known-debt).
 | Characters of the last column of a shell table | `libs/shell/src/records/table.rs::MAX_LAST` | `libs/shell/src/records/tests.rs::the_last_column_grows_to_max_last` |
 | Characters of a shell table column | `libs/shell/src/records/table.rs::MAX_WIDTH` | Not tested yet |
 | Bytes of one report record | `user/src/report.rs::MAX_TEXT` | Not tested yet |
+| Records read of a reports zone | `user/src/report.rs::MAX_RECORDS` | `user/src/report/tests.rs::a_zone_that_always_promises_one_more_record_is_not_read_for_ever` |
 | Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | `libs/console/src/limits.rs::an_edited_line_stops_at_max_line` |
 | Bytes of a line the shell prints | `user/src/prompt.rs::MAX_PRINTED` | `user/src/prompt/tests.rs::a_printed_line_stops_at_max_printed` |
 | Keys typed while a program holds the console | `libs/console/src/ahead.rs::MAX_AHEAD` | `libs/console/src/limits.rs::keys_typed_ahead_stop_at_max_ahead` |

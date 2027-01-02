@@ -5,7 +5,8 @@
 //! is a header sector, `MAGIC` and then the length of the text as a
 //! little-endian `u64`, followed by the text in whole sectors, the last one
 //! padded with zeros. The first sector that does not start with `MAGIC` ends
-//! the records. Reports are only ever added, never changed or removed.
+//! the records, and so does the last of [`MAX_RECORDS`]. Reports are only ever
+//! added, never changed or removed.
 //!
 //! After the length, a header may keep [`Marks`]: the zone's salt, 32
 //! random bytes that the first record to keep one draws and every later
@@ -32,6 +33,9 @@ use adkos_serve::block::Disk;
 pub const MAGIC: [u8; 16] = *b"adkos-report-1\0\0";
 /// The longest text one record holds.
 pub const MAX_TEXT: usize = 1 << 20;
+/// The most records read of a zone, fewer under Miri: a stick chooses what its
+/// sectors say, and could promise one more in each.
+pub const MAX_RECORDS: usize = if cfg!(miri) { 64 } else { 65_536 };
 
 /// How much of the newest record's text [`newest`] reads: what one transfer
 /// holds, more than a summary's sections up to that of the run of boots take.
@@ -131,9 +135,8 @@ pub fn marks(
     machine: impl Fn([u8; MARK]) -> [u8; MARK],
 ) -> Result<Option<Found>, Fault> {
     let mut found: Option<(Found, [u8; MARK])> = None;
-    let mut at = 0;
-    while let Some((length, header)) = read_record(disk, at)? {
-        if let Some(kept) = Marks::from_header(&header) {
+    walk(disk, |_, _, header| {
+        if let Some(kept) = Marks::from_header(header) {
             let (zone, tag) = found.get_or_insert_with(|| {
                 let zone = Found {
                     salt: kept.salt,
@@ -145,15 +148,14 @@ pub fn marks(
                 zone.newest = Some(kept);
             }
         }
-        at = at.saturating_add(1).saturating_add(sectors_for(length));
-    }
+    })?;
     Ok(found.map(|(zone, _)| zone))
 }
 
 /// Why a report was not saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// The zone has no room left for the report.
+    /// The zone has no room left for the report, or holds [`MAX_RECORDS`].
     Full,
     /// The text is longer than `MAX_TEXT`.
     TooLong,
@@ -284,25 +286,35 @@ fn is_ipv4(word: &[u8]) -> bool {
         })
 }
 
-/// The first sector after the last record.
+/// The first sector after the last record, where one more can start.
 pub fn end(disk: &mut impl Disk) -> Result<u64, Fault> {
+    walk(disk, |_, _, _| ())?.ok_or(Fault::Full)
+}
+
+/// Shows `see` the sector, the text length and the header of each record, and
+/// returns the first sector after them; `None` once it saw [`MAX_RECORDS`].
+fn walk(
+    disk: &mut impl Disk,
+    mut see: impl FnMut(u64, usize, &[u8; SECTOR]),
+) -> Result<Option<u64>, Fault> {
     let mut at = 0;
-    while let Some(length) = record(disk, at)? {
+    for _ in 0..MAX_RECORDS {
+        let Some((length, header)) = read_record(disk, at)? else {
+            return Ok(Some(at));
+        };
+        see(at, length, &header);
         at = at.saturating_add(1).saturating_add(sectors_for(length));
     }
-    Ok(at)
+    Ok(None)
 }
 
 /// The first [`NEWEST`] bytes at most of the text of the newest record, `None`
 /// in a zone without any.
 pub fn newest(disk: &mut impl Disk) -> Result<Option<Vec<u8>>, Fault> {
     let mut found = None;
-    let mut at = 0;
-    while let Some(length) = record(disk, at)? {
-        let text = at.saturating_add(1);
-        found = Some((text, length));
-        at = text.saturating_add(sectors_for(length));
-    }
+    walk(disk, |at, length, _| {
+        found = Some((at.saturating_add(1), length));
+    })?;
     let Some((sector, length)) = found else {
         return Ok(None);
     };
