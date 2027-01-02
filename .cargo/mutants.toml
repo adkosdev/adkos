@@ -247,7 +247,7 @@ exclude_re = [
     "^libs/bootinfo/src/lib\\.rs:\\d+:5: replace insert_sorted with \\(\\)$",
     # user: the system calls and device registers of files that also hold code
     # the host can test; the boot scenarios run them.
-    "^user/src/block\\.rs:.* (in|replace) (<impl (Page|Region) |<impl adkos_gpt::Disk for Sectors<'_, D>>::(write|flush) |(Client|Lent|Peer|Server)::|(announce|serve)( |$))",
+    "^user/src/block\\.rs:.* (in|replace) (<impl (Page|Region|crate::disk_parts::Driver) |<impl adkos_gpt::Disk for Sectors<'_, D>>::(write|flush) |(Client|Lent|Peer|Server)::|(announce|serve)( |$))",
     "^user/src/block_queue\\.rs:.* (in|replace) (<impl |Client::)",
     "^user/src/measure\\.rs:.* (in|replace) (cycles_of|cycles_per_microsecond|next_tick)( |$)",
     "^user/src/tpm\\.rs:.* (in|replace) (<impl |(ReadOnly|Tpm)::)",
