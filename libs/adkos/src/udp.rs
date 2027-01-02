@@ -1,7 +1,6 @@
 //! A socket for UDP of this program, over the `internet` and `udp` protocols.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocol_bytes`
 
 use core::cell::Cell;
 
