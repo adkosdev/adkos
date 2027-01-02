@@ -4,7 +4,7 @@
 //! table entries, I/O page tables, interrupt remapping tables, commands and
 //! events.
 //!
-//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/iommu/src/amd/*.rs`
 
 use crate::INTERRUPT_REQUESTS;
 
