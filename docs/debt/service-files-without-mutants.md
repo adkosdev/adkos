@@ -1,6 +1,6 @@
 # Service files without mutants
 
-Mutants: `.cargo/mutants.toml` leaves out the system calls and device registers of `user/src`, which only the boot scenarios run: the files `dma_memory.rs`, `handles.rs`, `headers.rs` and `lent_files.rs` whole (`exclude_globs`), and the functions of `block.rs`, `block_queue.rs`, `measure.rs`, `tpm.rs` and `virtio.rs` that make them (`exclude_re`).
+Mutants: `.cargo/mutants.toml` leaves out the system calls and device registers of `user/src`, which only the boot scenarios run: the files `dma_memory.rs`, `handles.rs`, `headers.rs` and `lent_files.rs` whole (`exclude_globs`), and the functions of `block.rs`, `block_queue.rs`, `driver.rs`, `measure.rs`, `network_card.rs`, `tpm.rs` and `virtio.rs` that make them (`exclude_re`).
 
 - Class: Minor
 - Why: A pull request that touches them would fail for mutants that no host test can catch; the boot scenarios run the code, and nothing measures what they would miss

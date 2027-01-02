@@ -345,6 +345,7 @@ mod tests {
         }
 
         fn nap(&self) {
+            assert!(self.clock.get() < 1_000_000, "the wait never ends");
             self.clock.set(self.clock.get().saturating_add(1));
         }
     }
