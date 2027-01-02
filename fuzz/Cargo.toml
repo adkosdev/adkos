@@ -26,7 +26,7 @@ adkos-gpt = { path = "../libs/gpt" }
 adkos-hid = { path = "../libs/hid" }
 adkos-initrd = { path = "../libs/initrd" }
 adkos-kernel = { path = "../kernel" }
-adkos-net = { path = "../libs/net" }
+adkos-net = { path = "../libs/net", features = ["peer"] }
 adkos-protocols = { path = "../libs/protocols", features = ["arbitrary"] }
 adkos-secure-boot = { path = "../libs/secure-boot" }
 adkos-serve = { path = "../libs/serve" }
@@ -225,6 +225,13 @@ bench = false
 [[bin]]
 name = "serve_directory"
 path = "fuzz_targets/serve_directory.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serve_internet"
+path = "fuzz_targets/serve_internet.rs"
 test = false
 doc = false
 bench = false
