@@ -781,6 +781,18 @@ fn the_bits_of_the_registers_are_those_of_the_specification() {
 }
 
 #[test]
+fn the_registers_are_where_the_specification_puts_them() {
+    assert_eq!([DEVICE_TABLE, COMMAND_BUFFER, EVENT_LOG], [0, 0x8, 0x10]);
+    assert_eq!(
+        [CONTROL, EXCLUSION_BASE, EXCLUSION_LIMIT],
+        [0x18, 0x20, 0x28]
+    );
+    assert_eq!([EXTENDED_FEATURES, STATUS], [0x30, 0x2020]);
+    assert_eq!([COMMAND_HEAD, COMMAND_TAIL], [0x2000, 0x2008]);
+    assert_eq!([EVENT_HEAD, EVENT_TAIL], [0x2010, 0x2018]);
+}
+
+#[test]
 fn a_unit_taken_over_runs_both_its_rings_and_sees_the_caches() {
     let mut fake = Fake::new();
     let mut iommu = AmdIommu::new(&mut fake).unwrap();

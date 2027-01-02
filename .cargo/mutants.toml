@@ -1,7 +1,7 @@
 # cargo mutants, run by `cargo xtask mutants` and the nightly run: only the
 # parsers, the kernel's process code, the boot screen's text, the encrypted
-# volume, the partition table, the signatures, the TPM, Secure Boot and the
-# key lists, so a run fits in the night. Widen as tests catch up. Pull
+# volume, the partition table, the signatures, the TPM, the IOMMU, Secure
+# Boot and the key lists, so a run fits in the night. Widen as tests catch up. Pull
 # requests and the merge queue also mutate the changed lines of every file of
 # the kernel and the libraries (see `mutants` in ci-full.yml), so
 # code outside this list does not merge with mutants alive either.
@@ -166,8 +166,9 @@ exclude_re = [
     "^libs/hid/src/xhci\\.rs:\\d+:\\d+: replace \\| with \\^ in Place::below$",
     # hid: the high scratchpad bits sit above the low ones, never on them.
     "^libs/hid/src/xhci/capabilities\\.rs:\\d+:\\d+: replace \\| with \\^ in scratchpad_pages$",
-    # iommu: the fields of a register, a descriptor or an entry lie on
-    # disjoint bits, and the low word of an entry has an even index.
+    # iommu: the fields of a register, a descriptor (the *_DESCRIPTOR constants)
+    # or an entry lie on disjoint bits, ONE_SHOT clears FLUSH_WRITES from a status
+    # before it is added, and the low word of an entry has an even index.
     "^libs/iommu/src/lib\\.rs:\\d+:(32|33|35|41): replace \\| with \\^$",
     "^libs/iommu/src/lib\\.rs:\\d+:50: replace \\| with \\^ in Iommu::(point|flush_writes)$",
     "^libs/iommu/src/lib\\.rs:\\d+:(36|62): replace \\| with \\^ in Iommu::can_remap$",
@@ -185,7 +186,11 @@ exclude_re = [
     "^libs/iommu/src/entry\\.rs:\\d+:30: replace \\| with \\^ in PageEntry::present$",
     "^libs/iommu/src/entry\\.rs:\\d+:(20|33): replace \\| with \\^ in PageEntry::read_write$",
     # iommu: the fields of an entry, a command or a register lie on disjoint bits.
-    "^libs/iommu/src/amd/format\\.rs:\\d+:\\d+: replace \\| with \\^( |$)",
+    # The two without a name are BLOCKED and ALL_PAGES.
+    "^libs/iommu/src/amd/format\\.rs:\\d+:(36|50): replace \\| with \\^$",
+    "^libs/iommu/src/amd/format\\.rs:\\d+:\\d+: replace \\| with \\^ in device::(translated|interrupts_remapped)$",
+    "^libs/iommu/src/amd/format\\.rs:\\d+:\\d+: replace \\| with \\^ in PageEntry::(table|page)$",
+    "^libs/iommu/src/amd/format\\.rs:\\d+:\\d+: replace \\| with \\^ in command::(wait|invalidate_(device|pages|interrupts))$",
     "^libs/iommu/src/amd/registers\\.rs:\\d+:10: replace \\| with \\^ in with_(table_pages|ring_length)$",
     # iommu: the flag of a large page lies below the address of its frame, which
     # carries no other bit there.

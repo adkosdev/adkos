@@ -978,7 +978,23 @@ fn the_bits_of_the_registers_are_those_of_the_specification() {
     assert_eq!([REMAP_ON, SET_REMAP_TABLE], [0x0200_0000, 0x0100_0000]);
     assert_eq!([COMPATIBILITY_FORMAT, PRIMARY_FAULT], [0x0080_0000, 0x2]);
     assert_eq!([CONTEXT_DESCRIPTOR, IOTLB_DESCRIPTOR], [0x11, 0x12]);
-    assert_eq!(WAIT_DESCRIPTOR, 0x1_0000_0025);
+    assert_eq!(
+        [ENTRY_CACHE_DESCRIPTOR, WAIT_DESCRIPTOR],
+        [4, 0x1_0000_0025]
+    );
+    assert_eq!([ONE_SHOT, FAULT_CLEAR], [0x96ff_ffff, 0x7f]);
+    assert_eq!([FAULT_PENDING, REMAP_ENTRIES], [0x80 << 56, 7]);
+}
+
+#[test]
+fn the_registers_are_where_the_specification_puts_them() {
+    assert_eq!(
+        [CAPABILITY, EXTENDED, COMMAND, STATUS],
+        [0x8, 0x10, 0x18, 0x1c]
+    );
+    assert_eq!([ROOT, CONTEXT_COMMAND, FAULT_STATUS], [0x20, 0x28, 0x34]);
+    assert_eq!([PROTECTED_MEMORY, REMAP_TABLE], [0x64, 0xb8]);
+    assert_eq!([QUEUE_HEAD, QUEUE_TAIL, QUEUE_ADDRESS], [0x80, 0x88, 0x90]);
 }
 
 #[test]
@@ -1023,6 +1039,7 @@ fn a_unit_that_does_not_take_a_command_is_not_on() {
         fake.missing = missing;
         let mut iommu = Iommu::new(&mut fake).unwrap();
         assert_eq!(iommu.enable(&mut fake), Err(Error::Timeout));
+        assert!(!iommu.enabled());
     }
 }
 
@@ -1037,16 +1054,18 @@ fn a_unit_without_a_write_buffer_is_not_told_to_flush_it() {
 
 #[test]
 fn the_queue_reaches_memory_before_its_tail_only_if_the_unit_needs_it() {
-    for (extended, flushed) in [(REMAPPING, 0), (REMAPPING & !COHERENT, 2)] {
+    for (extended, flushes) in [(REMAPPING, false), (REMAPPING & !COHERENT, true)] {
         let mut fake = Fake::new(CAPABILITIES, extended);
         let mut iommu = Iommu::new(&mut fake).unwrap();
         iommu.start_remapping(&mut fake, false).unwrap();
+        let queue = iommu.queue.as_ref().unwrap();
+        let flushed = [(FLUSH, queue.frame), (FLUSH, queue.status)];
         fake.writes.clear();
         iommu.submit(&mut fake, &[ENTRY_CACHE_DESCRIPTOR]).unwrap();
         let (tail, before) = fake.writes.split_last().unwrap();
         assert_eq!(tail.0, QUEUE_TAIL);
-        assert_eq!(before.len(), flushed);
-        assert!(before.iter().all(|&(at, _)| at == FLUSH));
+        let flushed = if flushes { &flushed[..] } else { &[] };
+        assert_eq!(before, flushed);
     }
 }
 
