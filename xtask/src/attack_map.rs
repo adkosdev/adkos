@@ -231,7 +231,6 @@ const STARTING_PENDING: &[&str] = &[
     "libs/protocols/src/socket.rs",
     "libs/protocols/src/volume.rs",
     "libs/shell/src/lib.rs",
-    "libs/tpm/src/probe.rs",
     "user/src/account.rs",
     "user/src/bin/ahci.rs",
     "user/src/bin/block.rs",

@@ -7,7 +7,7 @@
 //!
 //! Crypto: wraps adkos-crypto; ours: TPM key derivations
 //!
-//! Attack: `fuzz tpm_responses`,
+//! Attack: `fuzz tpm_responses`, `mutants libs/tpm/src/*.rs`,
 //! `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`
 
 #![no_std]
