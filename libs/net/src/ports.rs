@@ -221,6 +221,7 @@ mod tests {
 
     #[test]
     fn millions_of_messages_never_take_more_than_the_ports_may_keep() {
+        const { assert!(MAX_WAITING_IN_ALL < 100 * MIN_WAITING) };
         let absurd = if cfg!(miri) { 2000 } else { 3_000_000 };
         let mut ports = Ports::new();
         let bound = 1..=100_u16;
@@ -232,7 +233,6 @@ mod tests {
         }
         let most = ports.bound.values().map(|port| port.bytes).max();
         assert!(most.is_some_and(|most| most <= MAX_WAITING));
-        assert!(MAX_WAITING_IN_ALL < 100 * MIN_WAITING);
         let (each, least) = (absurd / 100, MIN_WAITING / cost(&LARGE));
         assert_eq!(ports.bytes, 100 * least * cost(&LARGE));
         ports.retain(|port, _| port == 7);
