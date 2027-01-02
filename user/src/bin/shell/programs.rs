@@ -11,15 +11,32 @@ use adkos_user::client::Client;
 use adkos_user::lending::Lender;
 use adkos_user::run_steps::{Next, Program};
 use adkos_user::{
-    Child, Ended, Error, FOREVER, MAX_MESSAGE, account, channel, input, keys, net_steps, receive,
-    release, send, sleep, time, wait_any,
+    Child, Ended, Error, FOREVER, MAX_MESSAGE, account, channel, input, keys, lent_files,
+    net_steps, protocol, receive, release, send, sleep, socket, time, wait_any,
 };
+
+use adkos_protocols::program;
 
 use super::services::Net;
 use super::{INPUT, TIME};
 
 /// A program that was started, on its channel.
-pub struct Started(pub Child);
+pub struct Started(Child);
+
+/// The most handles a message brings of the protocols the shell answers a
+/// program on.
+const MESSAGE_HANDLES: usize = if program::MESSAGE_HANDLES > socket::MESSAGE_HANDLES {
+    program::MESSAGE_HANDLES
+} else {
+    socket::MESSAGE_HANDLES
+};
+
+impl Started {
+    pub fn new(child: Child) -> Self {
+        protocol::limit(child.channel, MESSAGE_HANDLES);
+        Self(child)
+    }
+}
 
 impl Program for Started {
     fn next(&self, channels: &[u64]) -> Result<Next, Error> {
@@ -82,7 +99,9 @@ impl Lender for Started {
     }
 
     fn channel(&self) -> Option<(u64, u64)> {
-        channel().ok()
+        let (end, given) = channel().ok()?;
+        protocol::limit(end, lent_files::MESSAGE_HANDLES);
+        Some((end, given))
     }
 
     fn answer_on(&self, channel: u64, message: &[u8], handle: Option<u64>) -> Result<(), Error> {

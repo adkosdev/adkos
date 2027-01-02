@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 
 use adkos_crypto::Secret;
-use adkos_protocols::account::Request;
+use adkos_protocols::account::{MESSAGE_HANDLES, Request};
 use zeroize::Zeroize;
 
 use super::{Failure, Machine, Storage, VolumeDesk};
@@ -20,6 +20,8 @@ pub trait Channels {
     /// One of them, which takes the answers.
     type Channel: Client;
     fn channel(&self, handle: u64) -> Self::Channel;
+    /// Lets a message to `channel` bring at most `most` handles.
+    fn limit(&self, channel: u64, most: usize);
     /// Waits until one of `channels` holds a message or is closed, and says
     /// which; `None` once the clock reaches `until`.
     fn ready(&self, channels: &[u64], until: u64) -> Result<Option<usize>, Error>;
@@ -41,6 +43,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// wait for is bounded together, however many answers it takes. In between,
     /// the volume is anchored when it is due.
     pub fn serve(&mut self, channels: &impl Channels, shell: u64) {
+        channels.limit(shell, MESSAGE_HANDLES);
         let mut buffer = Secret::new([0; MAX_MESSAGE]);
         let mut wire = protocol::Session::default();
         loop {

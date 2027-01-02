@@ -11,7 +11,7 @@ use crate::qemu::Machine;
 use crate::scenarios::profile;
 
 /// The most instructions from before `ping` sends until it has read the answer of `pong`, in 99 of
-/// each 100 tries of the release build: the rest meet a tick of the clock. Measured: 25,583. A
+/// each 100 tries of the release build: the rest meet a tick of the clock. Measured: 26,776. A
 /// change that needs more raises it and says why.
 const MOST_INSTRUCTIONS: u64 = 27_000;
 /// How the line starts in which `ping` says its times, whose unit is then an instruction.

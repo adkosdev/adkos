@@ -7,8 +7,9 @@
 extern crate alloc;
 
 use adkos_bootinfo::Clock;
+use adkos_protocols::time::MESSAGE_HANDLES;
 use adkos_serve::time::{Service, kept};
-use adkos_user::{Error, FOREVER, MAX_MESSAGE, receive, release, send, wait_any};
+use adkos_user::{Error, FOREVER, MAX_MESSAGE, protocol, receive, release, send, wait_any};
 
 adkos_user::entry!(main);
 
@@ -23,6 +24,9 @@ const FILES: u64 = 2;
 /// ends when no client is left.
 fn main(argument: u64) -> u64 {
     let started = Clock::from_digits(argument).and_then(Clock::nanoseconds);
+    for client in [SHELL, USERS, FILES] {
+        protocol::limit(client, MESSAGE_HANDLES);
+    }
     let mut service = Service::new(kept(started), USERS, [SHELL, FILES]);
     let mut buffer = [0; MAX_MESSAGE];
     loop {
