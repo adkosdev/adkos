@@ -62,9 +62,9 @@ struct Listed<C> {
 
 impl<C: Driver> Listed<C> {
     fn on(whole: &mut Span<C>) -> Self {
-        let mut buffer = alloc::vec![0; TABLE_BUFFER];
+        let mut buffer = vec![0; TABLE_BUFFER];
         let backup = whole.len.saturating_sub(ENDS);
-        let mut ends = alloc::vec![0; TABLE_ENDS];
+        let mut ends = vec![0; TABLE_ENDS];
         let is_read = [0, backup]
             .iter()
             .all(|&start| whole.read_from(start, &mut ends));

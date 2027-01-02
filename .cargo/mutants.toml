@@ -3,8 +3,9 @@
 # volume, the partition table, the signatures, the TPM, the IOMMU, Secure
 # Boot and the key lists, so a run fits in the night. Widen as tests catch up. Pull
 # requests and the merge queue also mutate the changed lines of every file of
-# the kernel and the libraries (see `mutants` in ci-full.yml), so
-# code outside this list does not merge with mutants alive either.
+# the kernel, the libraries and the services' logic in user/src (see `mutants`
+# in ci-full.yml), so code outside this list does not merge with mutants alive
+# either. Every run fails while an entry below gives no mutant.
 # A test run may take four minutes before it counts as a hang. The kernel
 # fuzzer fails once a thousand of its rounds take far longer than its fastest
 # thousand, or its first thousand take over 30 s (`paced` in
@@ -111,8 +112,9 @@ examine_globs = [
     "kernel/src/process/*.rs",
 ]
 
-# Test, fuzz and proof modules beside the examined code, and the files of the
-# library for programs whose system calls only the boot scenarios run.
+# Test, fuzz and proof modules beside the examined code, and the files that
+# are only system calls, which the boot scenarios run: the programs, and some
+# of the library for programs and of the services.
 exclude_globs = [
     "libs/adkos/src/arch/**",
     "libs/adkos/src/app.rs",
@@ -122,6 +124,11 @@ exclude_globs = [
     "libs/adkos/src/protocol.rs",
     "libs/adkos/src/screen.rs",
     "libs/adkos/src/socket.rs",
+    "user/src/bin/**",
+    "user/src/dma_memory.rs",
+    "user/src/handles.rs",
+    "user/src/headers.rs",
+    "user/src/lent_files.rs",
     "**/tests.rs",
     "**/fuzz.rs",
     "**/proofs.rs",
@@ -206,6 +213,8 @@ exclude_re = [
     "^libs/pci/src/registers\\.rs:\\d+:29: replace \\| with \\^ in Bar::memory$",
     # vault: a recovery code's two hex digits share no bit.
     "^libs/vault/src/disk_secret\\.rs:\\d+:31: replace \\| with \\^ in parse_code$",
+    # user: each sealed PCR sets a bit of its own.
+    "^user/src/seal\\.rs:\\d+:47: replace \\| with \\^ in sealed_pcrs$",
     # secure-boot: a DER tag's class bits and its number, at most 30 in a
     # one-byte tag, share no bit.
     "^libs/secure-boot/src/der\\.rs:\\d+:10: replace \\| with \\^ in context(_primitive)?$",
@@ -271,10 +280,18 @@ exclude_re = [
     # mutants can only report as a timeout.
     "^libs/bootinfo/src/lib\\.rs:\\d+:24: replace <= with > in separate$",
     "^libs/bootinfo/src/lib\\.rs:\\d+:5: replace insert_sorted with \\(\\)$",
+    # user: the system calls and device registers of files that also hold code
+    # the host can test; the boot scenarios run them.
+    "^user/src/block\\.rs:.* (in|replace) (<impl (Page|Region|crate::disk_parts::Driver) |<impl adkos_gpt::Disk for Sectors<'_, D>>::(write|flush) |(Client|Lent|Peer|Server)::|(announce|serve)( |$))",
+    "^user/src/block_queue\\.rs:.* (in|replace) (<impl |Client::)",
+    "^user/src/measure\\.rs:.* (in|replace) (cycles_of|cycles_per_microsecond|next_tick)( |$)",
+    "^user/src/tpm\\.rs:.* (in|replace) (<impl |(ReadOnly|Tpm)::)",
+    "^user/src/virtio\\.rs:.* (in|replace) (Device|Queue)::",
     # adkos: only system calls, which the boot scenarios run.
     "^libs/adkos/src/lane\\.rs:\\d+:\\d+: replace (<impl Bells for Channel>::ring|Lane::(offer|push|call)) ",
-    # Loops that then never advance: the scopes never end, or a device entry
-    # takes no bytes.
+    # Loops that then never advance: the scopes or the keys of a terminal never
+    # end, or a device entry takes no bytes.
+    "^user/src/terminal\\.rs:\\d+:9: replace <impl Keys for Terminal<D>>::next -> Option<u8> with Some\\([01]\\)$",
     "^libs/acpi/src/lib\\.rs:\\d+:9: replace <impl Iterator for Scopes<'a>>::next -> Option<Self::Item> with Some\\(Default::default\\(\\)\\)$",
     "^libs/acpi/src/lib\\.rs:\\d+:5: replace device_entry_len -> usize with 0$",
 ]

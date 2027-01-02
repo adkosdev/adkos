@@ -565,7 +565,7 @@ fn mutant_globs(mutants: &str) -> Vec<String> {
 }
 
 /// The quoted entries of the list that `start` opens.
-fn quoted_list(mutants: &str, start: &str) -> Vec<String> {
+pub fn quoted_list(mutants: &str, start: &str) -> Vec<String> {
     let Some((_, rest)) = mutants.split_once(start) else {
         return Vec::new();
     };
@@ -596,7 +596,7 @@ fn attack_exists(workspace: &Path, mutant_globs: &[String], path: &str, attack: 
 }
 
 /// A glob of `.cargo/mutants.toml`: a whole path, or a directory and `*.rs`.
-fn glob_matches(glob: &str, path: &str) -> bool {
+pub fn glob_matches(glob: &str, path: &str) -> bool {
     match glob.strip_suffix("/*.rs") {
         Some(directory) => path
             .rsplit_once('/')
