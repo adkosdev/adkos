@@ -1,15 +1,15 @@
 //! Requests for sockets and on sockets built by the IDL's generated code, from
 //! four owners with the limits `net` grants, answered by the code `net` runs
-//! over a stack with a lease, between frames from the network and the passing of
-//! time. Who is lent a channel asks too, until it ends. Nothing may panic, every
-//! answer must encode, each socket has a port of its own, all that is open is
-//! never more than the grants, nothing is done before it is said to be due, and at
-//! the end every loan is back.
+//! over a stack with a lease or none, between frames from the network and the
+//! passing of time. Who is lent a channel asks too, until it ends. Nothing may
+//! panic, every answer must encode, each socket has a port of its own, all that
+//! is open is never more than the grants, nothing is done before it is said to
+//! be due, what is due can be done, and at the end every loan is back.
 #![no_main]
 
 use core::cell::Cell;
 
-use adkos_net::peer::{GIVEN, SERVER, TcpPeer, leased, udp_frame};
+use adkos_net::peer::{GIVEN, OWN, SERVER, TcpPeer, leased, udp_frame};
 use adkos_net::{FRAME, Limit, Owner, Stack};
 use adkos_protocols::{internet, tcp, tcp_listener, udp};
 use adkos_serve::directory::Pairs;
@@ -221,9 +221,21 @@ fn answer_connect(service: &mut Service<'_, Out>, opener: Opener, to: internet::
     assert!(service.answer(opener, asked, into).is_ok());
 }
 
+/// A stack that the network gave no address.
+fn unleased() -> Stack {
+    let mut stack = Stack::new(OWN, 1);
+    (0..OWNERS).for_each(|owner| stack.grant(owner, GRANT));
+    stack
+}
+
 fuzz_target!(|data: &[u8]| {
+    let (last, data) = data.split_last().unwrap_or((&0, data));
     let mut source = Source::new(data);
-    let mut stack = leased(GRANT);
+    let mut stack = if last % 8 == 7 {
+        unleased()
+    } else {
+        leased(GRANT)
+    };
     let mut sockets = Sockets::default();
     let mut resolver = Resolver::new(&mut stack, ASKS_FROM).expect("a free port");
     resolver.server = Some((SERVER, 53));
@@ -289,6 +301,11 @@ fuzz_target!(|data: &[u8]| {
             assert!(
                 !has_acted || due.is_some_and(|due| now >= due),
                 "it acted at {now}, and was due at {due:?}"
+            );
+            let is_late = due.is_some_and(|due| now >= due) && takes && turn.seed.is_some();
+            assert!(
+                !is_late || has_acted || turn.due() != due,
+                "it was due at {due:?}, and did nothing at {now}"
             );
             let asked = core::mem::take(&mut out.last);
             if takes {

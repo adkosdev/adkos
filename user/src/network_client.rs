@@ -126,11 +126,12 @@ impl Client {
         [self.channel, self.queues.receive.channel]
     }
 
-    /// Whether it waits for the next packet, so that one of its channels tells
+    /// Whether it waits for packets with memory for many, so that one of its channels tells
     /// all there is to know; if not, it has to be looked at again soon.
     #[must_use]
     pub fn is_waiting(&self) -> bool {
-        self.state == State::Serving && self.queues.waiting
+        let queues = &self.queues;
+        self.state == State::Serving && queues.waiting && !queues.slots.half_free()
     }
 
     /// Hears what the driver says of itself, and opens all again if it started

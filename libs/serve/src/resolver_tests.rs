@@ -426,6 +426,7 @@ fn a_name_that_nobody_waits_for_any_more_is_asked_for_with_the_others() {
 #[test]
 fn an_answer_that_is_not_taken_is_told_again() {
     let mut served = Served::new();
+    served.stack = Stack::new(OWN, 1);
     let mut questions = Questions::default();
     assert!(served.ask_name(&mut questions, 1, "a.local"));
     let way = (&served.stack, &mut served.out, served.now);
