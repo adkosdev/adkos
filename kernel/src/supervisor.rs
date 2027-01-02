@@ -5,7 +5,7 @@
 
 use crate::lock::Locks;
 use crate::process::Rights;
-use crate::{ANSWERS, Driven, Mode, USERS, is_usb, process};
+use crate::{ANSWERS, Driven, Mode, USERS, UserOutcome, UserRun, is_usb, process};
 
 pub const DRIVER_RESTARTS: u8 = 3;
 /// In test mode `selftest` crashes an `xhci` and the service [`ANSWERS`] ten
@@ -22,6 +22,18 @@ fn restarts(id: u32, mode: Mode) -> u8 {
         _ if id == USERS => 0,
         Mode::SelfTest if id == ANSWERS || is_usb(id) => TEST_RESTARTS,
         _ => DRIVER_RESTARTS,
+    }
+}
+
+impl UserRun {
+    /// Whether the program crashed: killed, or given up on its own by a panic. It
+    /// may then be started again, and its device gets bus mastering back.
+    #[must_use]
+    pub const fn crashed(&self) -> bool {
+        matches!(
+            self.outcome,
+            Some(UserOutcome::Killed(_) | UserOutcome::Exited(adkos_abi::GAVE_UP))
+        )
     }
 }
 
@@ -54,7 +66,7 @@ pub(crate) fn dma_rights(mode: Mode) -> Rights {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Cause, FILES, Killed, MORE_USB, SERVICE, USB, UserOutcome, UserRun, lock};
+    use crate::{Cause, FILES, Killed, MORE_USB, SERVICE, USB, lock};
 
     #[test]
     fn a_killed_users_is_not_restarted_but_drivers_with_their_device_and_services_are() {
