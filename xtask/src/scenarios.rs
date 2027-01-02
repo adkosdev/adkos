@@ -171,6 +171,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "keeps_connections_when_the_card_driver_restarts",
+        keeps_connections_when_the_card_driver_restarts,
+    ),
+    (
         "keeps_late_dma_out_of_new_memory_behind_an_amd_iommu",
         keeps_late_dma_out_of_new_memory_behind_an_amd_iommu,
     ),
@@ -1103,7 +1107,7 @@ fn refuses_dma_to_virtio_that_bypasses_the_iommu(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).bypassing_virtio().boot()?;
     session.sees("adkos: iommu units=1 active=yes")?;
     session.sees("adkos: interrupt remapping=yes")?;
-    for (driver, isolated) in [("block", "no"), ("nvme", "yes"), ("net", "no")] {
+    for (driver, isolated) in [("block", "no"), ("nvme", "yes"), ("virtio-net", "no")] {
         let line = session.expect(&format!("adkos: driver {driver} for "))?;
         if !line.ends_with(&format!(" isolated={isolated}")) {
             return Err(format!("{driver} not isolated={isolated}: {line:?}").into());
@@ -1135,7 +1139,7 @@ fn drives_modern_virtio_behind_an_iommu(esp: &Path) -> Result {
         .option("-drive", "if=none,id=spare,format=raw,file=null-co://")
         .boot()?;
     session.sees("adkos: iommu units=1 active=yes")?;
-    for driver in ["block", "block", "net"] {
+    for driver in ["block", "block", "virtio-net"] {
         let line = session.expect(&format!("adkos: driver {driver} for "))?;
         if !line.ends_with(" isolated=yes") {
             return Err(format!("{driver} not isolated: {line:?}").into());
@@ -1161,14 +1165,52 @@ fn uses_the_network_in_test_mode(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest echo\n")?;
     let mut session = Machine::new(esp.to_path_buf()).modern_virtio().boot()?;
     session.expect("adkos: test mode, not secure: for diagnosis only")?;
-    let line = session.expect("adkos: driver net for ")?;
+    let line = session.expect("adkos: driver virtio-net for ")?;
     if !line.ends_with(" isolated=yes") {
-        return Err(format!("net not isolated: {line:?}").into());
+        return Err(format!("virtio-net not isolated: {line:?}").into());
     }
     session.sees("shell ready, type help")?;
     session.reject("dma only-in-test-mode")?;
     uses_the_network(&mut session)?;
     session.reject("panic")
+}
+
+/// The network card sends nothing for some seconds, and then its driver crashes
+/// as often as the kernel starts it again, each by a packet that only an image
+/// for these scenarios obeys. The network service goes on through each: it is
+/// not started again, and the connection open from before still echoes.
+fn keeps_connections_when_the_card_driver_restarts(esp: &Path) -> Result {
+    let mut session = boots_with_echo(Machine::new(esp.to_path_buf()))?;
+    let mut connection = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
+    connection.set_read_timeout(Some(LINK_BACK_TIME))?;
+    echoes_on(&mut connection, b"before all")?;
+    stops_the_card(&session)?;
+    echoes_on(&mut connection, b"after the card stopped")?;
+    for attempt in 1..=3 {
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        let card = ("127.0.0.1", session.echo_port()?);
+        socket.send_to(b"crash the network driver", card)?;
+        session.sees(&format!("adkos: process 21 restarted {attempt} of 3"))?;
+        echoes_on(&mut connection, b"after the crash")?;
+        echoes_udp(&session)?;
+    }
+    stream_once(&mut session)?;
+    session.reject("adkos: process 15 killed")?;
+    session.reject("adkos: process 15 restarted")?;
+    session.reject("panic")
+}
+
+/// Makes the card send nothing for some seconds, with more to send than its
+/// queue holds.
+fn stops_the_card(session: &Session) -> Result {
+    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    let card = ("127.0.0.1", session.echo_port()?);
+    socket.send_to(b"stop the network card", card)?;
+    for _ in 0..200 {
+        socket.send_to(b"more than its queue holds", card)?;
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
 }
 
 /// Boots `machine` in test mode with a modern virtio network card and its
@@ -2411,7 +2453,7 @@ fn boots_from(
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: check threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=22 hello=")?;
+    session.expect("adkos: initrd files=23 hello=")?;
     user_processes_ended_right(&mut session)?;
     session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
     session.sees("adkos: process 1 large-pages=2")?;
@@ -4299,7 +4341,7 @@ fn summarizes_this_boot(report: &str) -> bool {
             == Some("1b36:000d class=0c03 kind=usb driver=xhci isolated=yes")
         && field("devices", "00:02.0").is_some_and(|disk| disk.ends_with("driver=block off"))
         && field("devices", "00:03.0")
-            .is_some_and(|card| card.ends_with("driver=net isolated=no dma=test-only"))
+            .is_some_and(|card| card.ends_with("driver=virtio-net isolated=no dma=test-only"))
         && field("verdict", "dma-refused") == Some("00:03.0: DMA only in test mode, not isolated")
         && field("missing", "00:01.0").is_some_and(|display| display.starts_with("display: "))
         && field("missing", "00:03.0").is_none()

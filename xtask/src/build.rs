@@ -50,9 +50,29 @@ pub const TARGET_PACKAGES: &[(&str, &str)] = &[
 
 const USER_PACKAGE: &str = "adkos-user";
 const USER_PROGRAMS: &[&str] = &[
-    "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
-    "files", "net", "echo", "xhci", "users", "shout", "fetch", "crowd", "stress", "selftest",
-    "install", "time",
+    "hello",
+    "fault",
+    "ping",
+    "pong",
+    "display",
+    "input",
+    "shell",
+    "block",
+    "nvme",
+    "ahci",
+    "files",
+    "virtio-net",
+    "net",
+    "echo",
+    "xhci",
+    "users",
+    "shout",
+    "fetch",
+    "crowd",
+    "stress",
+    "selftest",
+    "install",
+    "time",
 ];
 /// The programs of the boot archive: all of them for the boot scenarios,
 /// otherwise those an image that ships holds.

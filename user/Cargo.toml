@@ -56,6 +56,11 @@ test = false
 bench = false
 
 [[bin]]
+name = "virtio-net"
+test = false
+bench = false
+
+[[bin]]
 name = "net"
 test = false
 bench = false
@@ -144,7 +149,8 @@ zeroize.workspace = true
 
 [features]
 # A build for the boot scenarios: `users` trusts the test CA that certifies
-# the scenarios' TPMs. Images that ship are built without it.
+# the scenarios' TPMs, and a packet can crash `virtio-net` or stop its card.
+# Images that ship are built without it.
 scenarios = ["adkos-tpm/test-manufacturer"]
 
 [lints]

@@ -196,6 +196,16 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "asked.is_none_or(|at|",
         "never asked yet means due now",
     ),
+    (
+        "user/src/network_card.rs",
+        "let Some(request) = decode(",
+        "`decode` refused the call and answered so; `true` only tells that a message came",
+    ),
+    (
+        "user/src/network_card.rs",
+        "let Some(request) = decode(",
+        "`decode` refused the call and answered so; `true` only tells that a message came",
+    ),
 ];
 
 pub fn check(workspace: &Path) -> Result {
