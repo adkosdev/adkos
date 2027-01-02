@@ -80,11 +80,13 @@ impl<L: Locks> System<L> {
         if closed {
             return Err(Error::PeerClosed);
         }
-        let (listed, read) = match count {
-            0 => ([0; WAIT_CHUNK], 0),
-            _ => read_handles(call, list, 0, count)?,
+        let chunk;
+        let listed = if count == 0 {
+            &[]
+        } else {
+            chunk = read_handles(call, list, 0, count)?;
+            chunk.0.get(..chunk.1).unwrap_or_default()
         };
-        let listed = listed.get(..read).unwrap_or_default();
         self.check_listed(call, handle, listed)?;
         if !sender.may_queue(queued) {
             self.starve_handle(call.id, handle);
@@ -458,6 +460,18 @@ fn read_handles(
     Ok((handles, read))
 }
 
+/// The numbers that the handles `carried` get in `table`, in order, or
+/// [`NO_HANDLE`] for one that expired.
+fn new_numbers(carried: &Carried, table: &Table<Object>) -> [[u8; 8]; MAX_MESSAGE_HANDLES] {
+    let mut numbers = [[0; 8]; MAX_MESSAGE_HANDLES];
+    let mut vacancies = table.vacancies();
+    for (number, handle) in numbers.iter_mut().zip(carried) {
+        let vacancy = handle.and_then(|_| vacancies.next());
+        *number = vacancy.unwrap_or(NO_HANDLE).to_le_bytes();
+    }
+    numbers
+}
+
 impl Channel {
     /// Takes the first message at `end`, as a list of its own, into the
     /// receiver's buffer at `address` of `capacity` bytes, and its handles
@@ -490,14 +504,13 @@ impl Channel {
         {
             return Err(Error::NoMemory);
         }
-        let mut numbers = [[0; 8]; MAX_MESSAGE_HANDLES];
-        let mut vacancies = table.vacancies();
-        for (number, handle) in numbers.iter_mut().zip(&message.handles) {
-            let vacancy = handle.and_then(|_| vacancies.next());
-            *number = vacancy.unwrap_or(NO_HANDLE).to_le_bytes();
-        }
-        drop(vacancies);
-        let written = numbers.get(..message.handles.len()).unwrap_or_default();
+        let numbers;
+        let written = if message.handles.is_empty() {
+            &[]
+        } else {
+            numbers = new_numbers(&message.handles, table);
+            numbers.get(..message.handles.len()).unwrap_or_default()
+        };
         if !call.user.write(address, &message.bytes)
             || !(written.is_empty() || call.user.write(list, written.as_flattened()))
         {

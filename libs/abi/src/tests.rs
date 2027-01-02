@@ -311,6 +311,7 @@ fn a_message_word_past_its_bits_is_refused() {
             "{handles}"
         );
     }
+    assert_eq!(message::word(usize::MAX, usize::MAX), message::LARGEST);
     let most = message::counts(message::word(usize::MAX, 0));
     assert!(most.is_some_and(|(bytes, _)| bytes > MAX_MESSAGE));
     for bit in (13..14).chain(19..64) {
