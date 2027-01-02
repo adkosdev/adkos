@@ -11,7 +11,7 @@ use adkos_protocols::block_queue::{
 };
 use adkos_wire::Handle;
 
-use crate::block::{Disk, Page, SECTOR};
+use crate::block::{Disk, MAX_BYTES, MAX_TRANSFER, Page, SECTOR};
 use crate::block_queue::{Answer, MAX_REGION, Queue, REGIONS, Region};
 
 struct Memory {
@@ -19,6 +19,7 @@ struct Memory {
     flushes: usize,
     flushed: Result<(), Error>,
     broken: bool,
+    most: usize,
 }
 
 impl Memory {
@@ -28,6 +29,7 @@ impl Memory {
             flushes: 0,
             flushed: Ok(()),
             broken: false,
+            most: MAX_BYTES,
         }
     }
 }
@@ -37,10 +39,15 @@ impl Disk for Memory {
         (self.bytes.len() / SECTOR) as u64
     }
 
+    fn most(&self) -> usize {
+        self.most
+    }
+
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
         if self.broken {
             return Err(Error::BadCall);
         }
+        assert!((1..=self.most).contains(&data.len()));
         let at = usize::try_from(sector).unwrap().saturating_mul(SECTOR);
         let stored = &mut self.bytes[at..][..data.len()];
         if write {
@@ -169,6 +176,38 @@ fn what_the_description_does_not_allow_is_refused() {
         queue.answer(&mut disk, true, Request::Read(first)),
         Answer::Done
     );
+}
+
+#[test]
+fn a_request_moves_up_to_what_the_disk_takes() {
+    for most in [MAX_BYTES, MAX_TRANSFER] {
+        let (mut disk, lent) = (
+            Memory::of(2 * MAX_TRANSFER / SECTOR),
+            Lent::of(MAX_TRANSFER),
+        );
+        disk.most = most;
+        let mut queue = Queue::default();
+        let region = queue.lend(&lent).unwrap();
+        let count = u32::try_from(most / SECTOR).unwrap();
+        for (count, answer) in [
+            (1, Answer::Done),
+            (count, Answer::Done),
+            (count + 1, REFUSED),
+            (u32::MAX, REFUSED),
+            (1, Answer::Done),
+        ] {
+            let write = Request::Write(write(region, 0, 0, count));
+            assert_eq!(queue.answer(&mut disk, true, write), answer, "{count}");
+            let read = Request::Read(read(region, 0, 0, count));
+            assert_eq!(queue.answer(&mut disk, true, read), answer, "{count}");
+        }
+        assert_eq!(disk.bytes[most - 2..most + 2], [7, 7, 0, 0]);
+        let describe = Request::Describe(DescribeRequest::default());
+        let Answer::Described(told) = queue.answer(&mut disk, false, describe) else {
+            panic!("not described");
+        };
+        assert_eq!((told.most as usize, told.best as usize), (most, most));
+    }
 }
 
 #[test]

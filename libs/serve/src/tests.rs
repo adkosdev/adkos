@@ -83,6 +83,11 @@ fn write(sector: u64, count: u8, data: &[u8]) -> block::Request<'_> {
 }
 
 #[test]
+fn a_disk_moves_a_page_at_once_unless_it_says_more() {
+    assert_eq!(Memory(Vec::new(), false).most(), MAX_BYTES);
+}
+
+#[test]
 fn blocks_move_inline_or_through_the_page_and_only_inside_the_disk() {
     let mut disk = Memory(vec![0; 16 * block::SECTOR], false);
     let none: Option<&Lent> = None;

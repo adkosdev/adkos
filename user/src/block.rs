@@ -20,7 +20,7 @@ use super::{
 };
 
 use adkos_serve::block::{Answer, Page, cache_name};
-pub use adkos_serve::block::{Disk, Identity, MAX_BYTES, flush_name};
+pub use adkos_serve::block::{Disk, Identity, MAX_BYTES, MAX_TRANSFER, flush_name};
 use adkos_serve::block_queue::{Answer as Queued, Queue, Region};
 
 /// Why a call did not succeed.

@@ -8,7 +8,7 @@ use std::cell::RefCell;
 
 use adkos_abi::Error;
 use adkos_protocols::block_queue::{Failure, Request, SINCE, on_lane};
-use adkos_serve::block::{Disk, MAX_BYTES, Page, SECTOR};
+use adkos_serve::block::{Disk, MAX_BYTES, MAX_TRANSFER, Page, SECTOR};
 use adkos_serve::block_queue::{Answer, Queue, REGIONS, Region};
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use libfuzzer_sys::fuzz_target;
@@ -16,6 +16,7 @@ use libfuzzer_sys::fuzz_target;
 struct Memory {
     bytes: Vec<u8>,
     broken: bool,
+    most: usize,
 }
 
 impl Disk for Memory {
@@ -23,8 +24,12 @@ impl Disk for Memory {
         (self.bytes.len() / SECTOR) as u64
     }
 
+    fn most(&self) -> usize {
+        self.most
+    }
+
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
-        assert!(!data.is_empty() && data.len() % SECTOR == 0 && data.len() <= MAX_BYTES);
+        assert!(!data.is_empty() && data.len() % SECTOR == 0 && data.len() <= self.most);
         let at = usize::try_from(sector).expect("a sector inside the disk") * SECTOR;
         let stored = &mut self.bytes[at..at + data.len()];
         if self.broken {
@@ -71,14 +76,14 @@ impl Region for Lent<'_> {
 fn moved(
     kept: &[Option<usize>],
     regions: &[RefCell<Vec<u8>>],
-    disk: usize,
+    (disk, most): (usize, usize),
     (region, offset, sector, count): (u32, u64, u64, u32),
 ) -> Option<(usize, usize, usize, usize)> {
     let region = (*kept.get(usize::try_from(region).ok()?)?)?;
     let bytes = usize::try_from(count).ok()?.checked_mul(SECTOR)?;
     let from = usize::try_from(offset).ok()?;
     let at = usize::try_from(sector).ok()?.checked_mul(SECTOR)?;
-    let fits = (1..=MAX_BYTES).contains(&bytes)
+    let fits = (1..=most).contains(&bytes)
         && from % SECTOR == 0
         && from.checked_add(bytes)? <= regions[region].borrow().len()
         && at.checked_add(bytes)? <= disk;
@@ -91,8 +96,8 @@ fn near(request: Request, source: &mut Source<'_>) -> Request {
         return request;
     }
     let region = source.below(REGIONS + 1) as u32;
-    let offset = (source.below(18) * SECTOR / 2) as u64;
-    let (sector, count) = (source.below(18) as u64, source.below(10) as u32);
+    let offset = (source.below(40) * SECTOR / 2) as u64;
+    let (sector, count) = (source.below(98) as u64, source.below(70) as u32);
     match request {
         Request::Read(read) => Request::Read(
             read.with_region(region)
@@ -116,11 +121,12 @@ fn near(request: Request, source: &mut Source<'_>) -> Request {
 fuzz_target!(|data: &[u8]| {
     let mut source = Source::new(data);
     let mut disk = Memory {
-        bytes: vec![0; source.below(17) * SECTOR],
+        bytes: vec![0; source.below(97) * SECTOR],
         broken: source.below(16) == 0,
+        most: [MAX_BYTES, 2 * MAX_BYTES, MAX_TRANSFER][source.below(3)],
     };
     let regions: Vec<_> = (0..4_u8)
-        .map(|index| RefCell::new(vec![index + 1; source.below(10) * SECTOR]))
+        .map(|index| RefCell::new(vec![index + 1; source.below(80) * SECTOR]))
         .collect();
     let mut queue = Queue::default();
     let mut kept = [None; REGIONS];
@@ -137,7 +143,7 @@ fuzz_target!(|data: &[u8]| {
         );
         let size = stored.len();
         let answer = queue.answer(&mut disk, carried, request);
-        let fits = |place| moved(&kept, &regions, size, place);
+        let fits = |place| moved(&kept, &regions, (size, disk.most), place);
         let expected = match request {
             _ if carried && !on_lane(request.method()) => Err(Failure::Refused),
             Request::Lend(lend) => {
