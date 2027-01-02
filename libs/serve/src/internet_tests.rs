@@ -448,6 +448,16 @@ fn a_machine_out_of_reach_is_told_apart_from_the_others() {
 }
 
 #[test]
+fn nothing_is_sent_to_port_zero() {
+    let mut served = Served::new();
+    let (socket, _) = served.bind(ANY, 7).unwrap();
+    for ip in [&SERVER, &UNKNOWN, &GIVEN] {
+        let sent = served.send(socket, to(ip, 0), b"x");
+        assert_eq!(sent, Err(Failure::Refused));
+    }
+}
+
+#[test]
 fn a_socket_remembers_max_asked_machines() {
     let mut served = Served::new();
     let (socket, _) = served.bind(ANY, 7).unwrap();
