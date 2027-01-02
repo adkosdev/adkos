@@ -1,8 +1,7 @@
 //! Waiting for sockets: the service of each tells when it is worth trying again
 //! what had nothing or no room.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocol_bytes`
 
 use alloc::vec::Vec;
 use core::cell::Cell;

@@ -24,10 +24,13 @@ const TABLE_RESERVE: u64 = 3;
 pub static TIMING: AtomicBool = AtomicBool::new(false);
 
 mod halted;
+pub mod rest;
 
 /// CPUs halted on their home thread until an interrupt, so that a CPU that
 /// makes a thread ready can wake one with `kick_halted`.
 static HALTED: AtomicU64 = AtomicU64::new(0);
+/// How many times an interrupt woke a CPU that halted for lack of work.
+static WAKES: AtomicU64 = AtomicU64::new(0);
 const _: () = assert!(MAX_CPUS <= u64::BITS as usize);
 /// The return, counted from that of the system call that made a thread
 /// ready, at which a halted CPU is kicked to run it: a program that sends,
@@ -241,6 +244,14 @@ fn fresh(top: u64) -> u64 {
     top
 }
 
+/// The boot CPU's idle loop once the boot is done, from which on idle CPUs rest.
+pub fn run() -> ! {
+    rest::allow();
+    loop {
+        yield_now();
+    }
+}
+
 pub fn yield_now() {
     let interrupts = Arch::disable_interrupts();
     if idle() {
@@ -259,6 +270,7 @@ fn wait_for_work() {
     let empty = QUEUE.lock().ready.is_empty();
     if empty {
         Arch::wait_for_interrupt();
+        WAKES.fetch_add(1, Ordering::Relaxed);
         halted::clear(&HALTED, Arch::cpu());
     } else {
         schedule(After::Requeue);
@@ -283,7 +295,7 @@ pub fn returning(woke: bool) {
 
 /// Interrupts one halted CPU if a thread is ready to run and this CPU will
 /// not run it soon itself, so the thread does not wait for that CPU's next
-/// timer tick. Call it without the queue's lock, after making a thread
+/// timer tick, or its rest. Call it without the queue's lock, after making a thread
 /// ready, from a thread that goes on running.
 pub fn kick_halted() {
     if !idle() && !QUEUE.lock().ready.is_empty() {
@@ -296,6 +308,11 @@ fn kick_other() {
     if let Some(cpu) = halted::claim_other(&HALTED, Arch::cpu()) {
         Arch::wake_cpu(cpu);
     }
+}
+
+/// How many times idle CPUs woke since boot.
+pub fn wakes() -> u64 {
+    WAKES.load(Ordering::Relaxed)
 }
 
 pub fn preempt() {
@@ -397,6 +414,9 @@ fn schedule(after: After) {
     };
     if current == home {
         halted::clear(&HALTED, Arch::cpu());
+        rest::end();
+    } else if next == home {
+        rest::no_work();
     }
     // SAFETY: interrupts are disabled, `current` is running here and `next` was taken off the queue, so no other CPU uses either, and `next` keeps the kernel stack top its `enter_user` saved, or zero.
     unsafe {
@@ -435,6 +455,10 @@ fn finish() {
                 queue.ready.push_back((previous, None));
             } else {
                 queue.blocked.insert(id, (previous, deadline));
+                if rest::misses(deadline) {
+                    drop(queue);
+                    Arch::wake_cpu(rest::TIMEKEEPER);
+                }
             }
             woken
         }

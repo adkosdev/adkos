@@ -60,7 +60,7 @@ pub fn milliseconds_between(start: u64, end: u64) -> Option<u64> {
 }
 
 /// The nanoseconds `counts` counts of the counter make, or `None` before [`start`]; meant for
-/// short spans, as the time between two timer ticks.
+/// short spans, as the time between two timer ticks or a rest of a minute.
 pub fn nanoseconds(counts: u64) -> Option<u64> {
     let scale = SCALE.load(Ordering::Acquire);
     (scale != 0).then(|| Scale::milliseconds(scale, counts.saturating_mul(1_000_000)))
