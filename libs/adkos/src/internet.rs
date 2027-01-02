@@ -2,8 +2,7 @@
 //! addresses of names, and channels to lend. Its sockets are in
 //! [`tcp`](super::tcp) and [`udp`](super::udp).
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocol_bytes`
 
 pub use adkos_protocols::internet::*;
 use adkos_wire::{Text, Wire};
