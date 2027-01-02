@@ -16,6 +16,7 @@ unicode-normalization.workspace = true
 
 [dev-dependencies]
 adkos-crypto.workspace = true
+adkos-net = { workspace = true, features = ["peer"] }
 
 [lints]
 workspace = true

@@ -176,8 +176,9 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   name lookup waits for the lease instead of failing.
 - **ARP.** Answers requests for the leased address and resolves the router.
 - **ICMP.** Answers echo requests.
-- **UDP.** A bound port keeps up to four waiting datagrams; anything else is
-  dropped. Sending looks up the next hop (the address itself inside the
+- **UDP.** A bound port keeps up to 256 KiB of waiting datagrams, and 16 KiB
+  while all the ports together hold more than 1 MiB, so that what others send
+  never takes the memory of `net`; the rest are dropped and counted. Sending looks up the next hop (the address itself inside the
   subnet, otherwise the router) in a small neighbor cache learned from ARP and
   incoming packets, and sends an ARP request first when it is missing. The
   cache keeps only next hops, so senders beyond the router take no room in it,
@@ -231,13 +232,24 @@ empty answer means nothing is waiting yet; `connect`, `read`, `writable` and
 `resolve` take a patience in milliseconds (at most 30 s) and `net` answers them
 once something happens or the patience runs out. Only the
 shell may `open` a channel for a program. `net` serves at most 14 programs at
-once besides the shell and `echo`, so that the answers they leave unread never
-use up the messages it may send: past them, `open` is refused at once. A
+once besides the shell and `echo`, which with every socket they may open are
+less than half as many channels as the messages it may send, so that it always
+has one for each of them whatever the others leave unread: past them, `open` is refused at once. A
 program whose first message is a lane `net` cannot map (memory too small for
 the rings, read-only or lent for a time, or `net`'s own budget or mappings spent) has its channel closed, so
 a call on it fails with `closed` instead of waiting; one that sent something
 before keeps its channel, without a lane, until it closes it. A program that ends gives
 its slot and its lane's mapping back.
+
+**Sockets with a channel of their own.** On the same channel `net` answers
+`bind` of `idl/internet.adl`, which gives a channel for one UDP port
+([the network](../network.md)). Whoever holds it sends and receives there, one
+request and one answer at a time, and waits for it with whatever else it waits
+for: `net` sends `ready` once there is something to take after it answered that
+nothing waited, or a way to send after it answered that there was no room. A
+machine of the local network that does not tell where it is within a second is
+`unreachable`. Each socket counts as a port of the client that opened it until
+its channel closes, also when that client ended before.
 
 The `echo` program, started only with the `echo` boot option in an image
 built for the boot scenarios (the image that ships does not carry it), is a
@@ -286,11 +298,11 @@ each:
 with `writable` and its patience, so the stream is not tied to the timer;
 the release boot scenario that streams through it fails below 3.2 Mbit/s,
 twice the 1.6 Mbit/s an echo that slept until the next 10 ms tick after each
-segment reached on any machine. When a round of
-`echo` finds nothing to do it still sleeps 10 ms, since one call cannot yet
-wait for several sockets, and `net` keeps the CPU while frames keep coming,
-so a woken `echo` may wait for the next tick: both show in the 99th
-percentile of the round trips and in the flood, not in the stack.
+segment reached on any machine. `echo` waits for its UDP socket when it finds
+nothing to do, and looks at its connections every 10 ms, since `socket` cannot
+tell when one has something to read: that shows in `net-tcp-rr-per-second`, not
+in the round trips of UDP. `net` keeps the CPU while frames keep coming, so a
+woken `echo` may wait for the next tick, which shows in the flood.
 
 With `--peer <ip:port>` nothing is booted and the same measures run against
 any echo server that answers on UDP and TCP at that address. That is how
