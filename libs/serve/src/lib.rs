@@ -18,6 +18,7 @@ pub mod block;
 pub mod block_queue;
 pub mod channels;
 pub mod directory;
+pub mod internet;
 mod names;
 pub mod network;
 pub mod network_queue;
@@ -26,6 +27,7 @@ pub mod regions;
 pub mod sealed;
 pub mod socket;
 pub mod time;
+pub mod udp;
 
 /// The date of a change when nobody tells the time.
 pub const NO_DATE: u64 = 0;
@@ -34,6 +36,8 @@ pub const NO_DATE: u64 = 0;
 mod block_queue_tests;
 #[cfg(test)]
 mod directory_tests;
+#[cfg(test)]
+mod internet_tests;
 #[cfg(test)]
 mod network_queue_tests;
 #[cfg(test)]

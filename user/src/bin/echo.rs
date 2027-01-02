@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 
 use adkos_user::socket::{self, Failure, Fault, Request};
-use adkos_user::{Error, sleep, write};
+use adkos_user::{Error, clock, udp, write};
 use adkos_wire::{Bytes, MAX_MESSAGE, Wire};
 
 adkos_user::entry!(main);
@@ -93,12 +93,25 @@ fn echo(id: u16) -> Result<Option<usize>, Error> {
     Ok(Some(received.len()))
 }
 
+/// Sends the next message that waits back to where it came from, and returns
+/// whether there was one. It is lost when there is no way back.
+fn echo_message(messages: &udp::Socket) -> Result<bool, Error> {
+    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+    let taken = messages.receive(&mut buffer, &mut slot);
+    let Some(message) = taken.map_err(|_| Error::PeerClosed)? else {
+        return Ok(false);
+    };
+    match messages.send(message.burst, message.data.0) {
+        Ok(()) | Err(udp::Fault::Failed(_)) => Ok(true),
+        Err(_) => Err(Error::PeerClosed),
+    }
+}
+
 fn run() -> Result<(), Error> {
     let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
     let listen = Request::Listen(socket::ListenRequest::default().with_port(PORT));
     call::<socket::ListenResponse>(&listen, &mut buffer, &mut slot).map_err(socket::error)?;
-    let bind = Request::Bind(socket::BindRequest::default().with_port(PORT));
-    call::<socket::BindResponse>(&bind, &mut buffer, &mut slot).map_err(socket::error)?;
+    let (messages, _) = udp::Socket::bind(NET, PORT).map_err(|_| Error::AccessDenied)?;
     write(CONSOLE, b"echo listening on tcp and udp port 7")?;
     let mut open = [None; CONNECTIONS];
     loop {
@@ -113,26 +126,7 @@ fn run() -> Result<(), Error> {
             *free = Some(connection.id);
             busy = true;
         }
-        let receive = Request::ReceiveFrom(socket::ReceiveFromRequest::default().with_port(PORT));
-        let received: socket::ReceiveFromResponse<'_> =
-            call(&receive, &mut buffer, &mut slot).map_err(socket::error)?;
-        if let Some(datagram) = received.datagram {
-            busy = true;
-            let send = Request::SendTo(
-                socket::SendToRequest::default()
-                    .with_port(PORT)
-                    .with_address(datagram.address)
-                    .with_remote(datagram.port)
-                    .with_data(datagram.data),
-            );
-            let (mut answer, mut moved) = ([0; MAX_MESSAGE], 0);
-            for _ in 0..4 {
-                if call::<socket::SendToResponse>(&send, &mut answer, &mut moved).is_ok() {
-                    break;
-                }
-                sleep(1);
-            }
-        }
+        busy |= echo_message(&messages)?;
         for slot in &mut open {
             if let Some(id) = *slot {
                 match echo(id)? {
@@ -143,7 +137,10 @@ fn run() -> Result<(), Error> {
             }
         }
         if !busy {
-            sleep(PAUSE);
+            match messages.wait(clock().saturating_add(PAUSE)) {
+                Ok(()) | Err(Error::TimedOut) => {}
+                Err(error) => return Err(error),
+            }
         }
     }
 }

@@ -731,6 +731,7 @@ const FEATURED_PACKAGES: &[&str] = &[
     "adkos-core",
     "adkos-crypto",
     "adkos-kernel",
+    "adkos-net",
     "adkos-protocols",
     "adkos-tpm",
     "adkos-user",
