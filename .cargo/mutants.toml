@@ -209,7 +209,7 @@ exclude_re = [
     "(replace|in) reply_again( |$)",
     # tcp: | and ^ agree on disjoint flag bits.
     "^libs/net/src/tcp\\.rs:\\d+:52: replace \\| with \\^ in Stack::write$",
-    "^libs/net/src/tcp\\.rs:\\d+:42: replace \\| with \\^ in Stack::close$",
+    "^libs/net/src/tcp\\.rs:\\d+:37: replace \\| with \\^ in finish$",
     "^libs/net/src/tcp/receive\\.rs:\\d+:47: replace \\| with \\^ in Stack::on_tcp$",
     "^libs/net/src/tcp/receive\\.rs:\\d+:53: replace \\| with \\^ in Stack::on_tcp$",
     "^libs/net/src/tcp/receive\\.rs:\\d+:54: replace \\| with \\^ in Stack::on_tcp$",

@@ -213,4 +213,14 @@ fn each_side_ends_on_its_own_and_the_end_is_kept() {
     peer.breaks_off(&mut stack);
     let told = stack.status(PROGRAM, id).unwrap();
     assert!(told.has_ended && told.broken == Some(Broken::Reset));
+    for (has_ended, broken) in [(true, None), (false, Some(Broken::Reset))] {
+        let told = Status {
+            has_ended,
+            broken,
+            ..told
+        };
+        assert!(told.is_over());
+    }
+    let (stack, _, id) = connected();
+    assert!(!stack.status(PROGRAM, id).unwrap().is_over());
 }
