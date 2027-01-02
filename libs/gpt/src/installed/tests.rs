@@ -90,6 +90,11 @@ fn a_sealed_disk_reads_back_with_its_partitions() {
 }
 
 #[test]
+fn an_installer_erases_34_blocks_at_each_end() {
+    assert_eq!(super::ENDS, 34);
+}
+
+#[test]
 fn a_disk_too_small_for_its_tables_is_refused() {
     let entries = [0; TABLE];
     let mut disk = memory(40);

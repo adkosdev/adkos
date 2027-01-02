@@ -5,7 +5,8 @@ use std::vec;
 use std::vec::Vec;
 
 use super::{
-    DmaOptions, Error, LARGE_DMA, MAX_DMA, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE, PAGE, rights,
+    DmaOptions, Error, LARGE_DMA, MAX_DMA, MAX_ERROR_CODE, MAX_IMAGE, MAX_MESSAGE,
+    MAX_MESSAGE_HANDLES, NO_HANDLE, PAGE, message, rights,
 };
 
 #[test]
@@ -270,12 +271,17 @@ fn the_calls_of_one_architecture_have_the_numbers_of_its_range() {
 fn only_the_arguments_a_call_reads_may_be_nonzero() {
     use super::call;
     let read = [
-        1, 3, 3, 1, 0, 4, 4, 0, 4, 2, 4, 4, 4, 0, 2, 2, 3, 1, 4, 4, 0, 1, 1, 0, 1, 2, 4, 4, 4, 4, 1,
+        1, 3, 3, 1, 0, 4, 4, 0, 4, 2, 4, 4, 4, 0, 2, 2, 3, 1, 4, 4, 0, 1, 1, 0, 1, 2, 4, 4, 4, 4,
+        1, 3, 1,
     ];
     for (number, read) in (0..).zip(read) {
         assert_eq!(call::arguments(number), read, "call {number}");
     }
     assert_eq!(call::arguments(call::UNMAP), 1);
+    assert_eq!(call::arguments(call::WAIT_SET), 0);
+    assert_eq!(call::arguments(call::REGISTER), 2);
+    assert_eq!(call::arguments(call::UNREGISTER), 2);
+    assert_eq!(call::arguments(call::COLLECT), 4);
     assert_eq!(call::arguments(call::PORT_IN), 3);
     assert_eq!(call::arguments(call::PORT_OUT), 4);
     assert_eq!(call::arguments(u64::MAX), 4);
@@ -286,9 +292,87 @@ fn only_the_arguments_a_call_reads_may_be_nonzero() {
 }
 
 #[test]
+fn a_message_word_counts_bytes_and_handles_in_their_bits() {
+    assert_eq!(message::word(4096, 16), 0x4_1000);
+    for bytes in [0, 1, 32, MAX_MESSAGE, 8191] {
+        for handles in 0..=MAX_MESSAGE_HANDLES {
+            let word = message::word(bytes, handles);
+            assert_eq!(message::counts(word), Some((bytes, handles)));
+        }
+    }
+}
+
+#[test]
+fn a_message_word_past_its_bits_is_refused() {
+    for handles in [MAX_MESSAGE_HANDLES + 1, 31, 160, usize::MAX] {
+        assert_eq!(
+            message::counts(message::word(1, handles)),
+            None,
+            "{handles}"
+        );
+    }
+    assert_eq!(message::word(usize::MAX, usize::MAX), message::LARGEST);
+    let most = message::counts(message::word(usize::MAX, 0));
+    assert!(most.is_some_and(|(bytes, _)| bytes > MAX_MESSAGE));
+    for bit in (13..14).chain(19..64) {
+        assert_eq!(message::counts(1 << bit), None, "bit {bit}");
+    }
+}
+
+#[test]
 fn the_protocol_has_the_high_half_of_the_rights_and_the_kernel_the_low_one() {
     assert_eq!(rights::PROTOCOL.trailing_zeros(), 32);
     assert_eq!(rights::PROTOCOL.leading_ones(), 32);
     assert_eq!(rights::PROTOCOL & rights::ALL, 0);
     assert_eq!(rights::DEBUG & (rights::PROTOCOL | rights::ALL), 0);
+}
+
+#[test]
+fn a_registration_reads_back_and_refuses_what_it_does_not_know() {
+    use super::wait_set::{CLOSED, EDGE, LEVEL, READABLE, Registration, WRITABLE};
+    let decode = |words: &[u64]| {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        Registration::decode(&bytes)
+    };
+    for signals in [READABLE, WRITABLE, READABLE | WRITABLE] {
+        for mode in [EDGE, LEVEL] {
+            let asked = Registration {
+                handle: 5,
+                key: u64::MAX,
+                signals,
+                mode,
+            };
+            assert_eq!(decode(&asked.words()), Ok(asked));
+        }
+    }
+    assert_eq!(
+        decode(&[32, 5, 6, READABLE]).map(|asked| asked.mode),
+        Ok(EDGE)
+    );
+    assert!(decode(&[48, 5, 6, READABLE, LEVEL, 0]).is_ok());
+    for refused in [
+        [40, 5, 6, 0, EDGE].as_slice(),
+        &[40, 5, 6, CLOSED, EDGE],
+        &[40, 5, 6, CLOSED | READABLE, EDGE],
+        &[40, 5, 6, u64::MAX, EDGE],
+        &[40, 5, 6, READABLE, 2],
+        &[40, 5, 6, READABLE],
+        &[24, 5, 6],
+        &[48, 5, 6, READABLE, LEVEL, 1],
+    ] {
+        assert_eq!(decode(refused), Err(Error::BadCall), "{refused:?}");
+    }
+}
+
+#[test]
+fn an_event_reads_back() {
+    use super::wait_set::Event;
+    let event = Event {
+        key: 1,
+        signals: 2,
+        value: 3,
+        registration: 4,
+    };
+    assert_eq!(event.words(), [1, 2, 3, 4]);
+    assert_eq!(Event::decode(event.words()), event);
 }

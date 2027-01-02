@@ -229,6 +229,11 @@ microseconds (`disk-password-us`): Argon2id at the least cost a volume may
 ask for, 64 MiB and three passes, over a random password and salt, so no disk
 is read (`none` when that memory is not there; the kernel keeps it for
 `selftest` as it does for `users` in a normal boot),
+a message sent, waited for and received, timed 1,000 times in the same form,
+to show what a wait that finds its message there costs, among one source and
+as the last of 256: with every handle
+listed at each wait (`wait-1-ns`, `wait-256-ns`) and with a wait set that
+knows them (`collect-1-ns`, `collect-256-ns`),
 and what the TPM takes, each timed 10 times: to answer the shortest question
 the report asks it (`tpm-answer-ns`) and to read the boot counter that an
 installed adkos keeps in it (`tpm-counter-ns`; test mode makes none, so on a
@@ -268,7 +273,9 @@ working after it wakes another does (`busy-rtt-ns=...`, the report's
 run elsewhere); `pong`, given the same count, says
 the same for each timed ping it answered as `pong entries=...`
 (`ipc-pong-entries`), so a round trip
-enters the kernel their sum of times. These, by `ping`'s
+enters the kernel their sum of times. A boot scenario of the release build
+counts the instructions of the same round trip, which are the same on every
+host, and fails over a limit (`xtask/src/message_cost.rs`). These, by `ping`'s
 and `pong`'s fixed process ids, and the disk drivers' `dma map-cycles=`, by
 the ids the kernel started them as, are the only program lines `[timing]`
 reads. The

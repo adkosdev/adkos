@@ -5,7 +5,7 @@
 //!
 //! Crypto: wraps slh-dsa
 //!
-//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/sign/src/*.rs`
 
 use slh_dsa::{Shake192s, Signature, SigningKey, VerifyingKey};
 

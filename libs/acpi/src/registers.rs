@@ -29,6 +29,15 @@ pub fn may_hold_registers(
             .all(|(first, last)| !overlap((start, end), (first, last)))
 }
 
+/// The address of the register of `size` bytes that lies `offset` bytes into the block
+/// `(base, len)`, if all of it lies there and it is aligned to its size.
+#[must_use]
+pub fn register_at((base, len): (usize, usize), offset: usize, size: usize) -> Option<usize> {
+    let end = offset.checked_add(size)?;
+    let address = base.checked_add(offset)?;
+    (end <= len && address.is_multiple_of(size)).then_some(address)
+}
+
 /// Whether the block of `count` I/O ports from `first` on may be a UART a table names: aligned to
 /// its size, all among the expansion devices' ports of a PC (0x100 to 0x3ff) or all in the space
 /// of PCI devices' ports (from 0x1000 on). What lies elsewhere belongs to the chipset at fixed

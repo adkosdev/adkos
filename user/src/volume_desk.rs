@@ -680,7 +680,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 RecordKind::WriterKey,
                 writer.map(|writer| writer.blob.clone()),
             ),
-            (RecordKind::Mode, mode.map(|mode| alloc::vec![mode.value()])),
+            (RecordKind::Mode, mode.map(|mode| vec![mode.value()])),
         ] {
             header.remove_record(kind);
             if body.is_some_and(|body| !header.set_record(kind, 0, body)) {

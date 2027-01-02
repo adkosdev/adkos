@@ -240,12 +240,15 @@ time and the terminal) are designed so that Rust's `std`, `mio` and
 - Waits: `mio` registers each source once in its `Registry` with a `Token`
   and an interest (readable, writable), its `Poll` returns the events of every
   ready source in one call, and its `Waker` lets another thread end a wait.
-  Today `WAIT` takes the whole list of handles on each call and returns the
-  index of the first ready one, and a socket's room to send is a `WRITABLE`
-  request on its channel. A wait set that keeps registrations and returns
-  every ready token is designed with the system call queue of item 5; since
-  `mio`'s Windows backend is built on completions rather than readiness, the
-  queue's completions are weighed against readiness there, by measurement.
+  A wait set (`WAIT_SET`, `REGISTER`, `UNREGISTER`, `COLLECT`) keeps the
+  registrations and returns every ready token, by readiness and not by
+  completion: a completion would only save looking the handle up again, since
+  the call that receives can share an entry with the next `COLLECT` through
+  the call queue. `WAIT`, which takes the whole list of handles on each call,
+  still serves the programs of the base, and a socket's room to send is a
+  `WRITABLE` request on its channel. The `Waker` and the call queue as a
+  source come with threads (item 5), and the slack, the clock and the wake-up
+  alarm of a deadline take the reserved half of `COLLECT`'s third argument.
 - Files and sockets with the operations and the errors that
   `std::io::ErrorKind` names. They are defined and not served yet
   ([files](files.md), [the network](network.md)).
@@ -336,7 +339,8 @@ are fixed in part A, before any driver outside the project depends on them:
   no driver yet)
 - The device classes complete before they are frozen: `block` with its
   `block_queue` (atomic write unit, placement hints, several queues, discard,
-  zeroes, and a read of a chosen copy; defined, served by no driver yet), `network` (queues, RSS, flow rules,
+  zeroes, and a read of a chosen copy; the disk drivers serve it, one request
+  at a time and with no discard yet), `network` (queues, RSS, flow rules,
   offloads, header split, registered regions, a MAC address the system sets, random per network by default),
   `wireless` (scan, join, keys, country and power, and 802.11 frames for chips
   that leave the MAC layer to the system), `display`

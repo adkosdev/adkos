@@ -116,13 +116,11 @@ impl Typing {
     /// Whether `key`, typed while a program runs, stops it, which forgets the
     /// keys typed before; any other is kept for the next line.
     pub fn stops(&mut self, key: Typed) -> bool {
-        self.sent.read(key);
-        while let Some(byte) = self.sent.take() {
-            if self.ahead.stops(byte) {
-                return true;
-            }
-        }
-        false
+        let Self { ahead, sent } = self;
+        sent.read(key);
+        core::iter::from_fn(|| sent.take())
+            .take(MOST_WRITTEN)
+            .any(|byte| ahead.stops(byte))
     }
 
     /// The next byte typed: the first one kept, or else one of the keys that
@@ -205,7 +203,8 @@ mod tests {
         assert!(typing.stops(press(C, true)));
         assert!(typing.stops(Typed::Byte(3)));
         assert_eq!(all(&mut typing, &[]), b"");
-        assert_eq!(typing.next_byte(|| Ok::<_, ()>(press(UP, false))), Ok(0x1b));
+        let mut up = [press(UP, false)].into_iter();
+        assert_eq!(typing.next_byte(|| up.next().ok_or(())), Ok(0x1b));
         typing.zeroize();
         assert_eq!(all(&mut typing, &[]), b"");
     }

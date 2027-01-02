@@ -60,6 +60,13 @@ fn hashes_match_published_values() {
     );
 }
 
+#[test]
+fn a_hash_under_way_shows_nothing_of_what_it_took() {
+    let mut hash = super::Sha512::new();
+    hash.update(b"secret");
+    assert_eq!(std::format!("{hash:?}"), "Sha512 { .. }");
+}
+
 /// The SHA-384 examples of FIPS 180-4 (NIST CSRC), for one block, two
 /// blocks and the empty message.
 #[test]
@@ -204,6 +211,9 @@ fn slhdsa_matches_the_nist_vector() {
 fn root_signatures_need_all_three_algorithms() {
     let seed: [u8; ROOT_SEED] = core::array::from_fn(|index| index as u8);
     let public = root_public_key(&seed);
+    let (hybrid, hashed) = public.split_at(PUBLIC_KEY);
+    assert_eq!(hybrid, public_key(seed[..SEED].try_into().unwrap()));
+    assert_eq!(hashed, slhdsa::public_key(seed[SEED..].try_into().unwrap()));
     let message = b"adkos-keys-2";
     let mut signature = std::vec![0; ROOT_SIGNATURE];
     let signature: &mut [u8; ROOT_SIGNATURE] = (&mut signature[..]).try_into().unwrap();

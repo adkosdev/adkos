@@ -48,7 +48,7 @@ that holds an older format is refused, and has to be set up again.
 `files` keeps up to 1 MiB of tree nodes already checked, and every read of
 data goes to the disk and is checked again. A file or a directory gets its dates by the
 [time of day](#time-of-day), and freed blocks are not discarded on the disk while
-the `block` protocol cannot ask for it ([Known debt](../debt.md#known-debt)).
+the disk drivers do not take `discard` ([Known debt](../debt.md#known-debt)).
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. On a disk with a GPT that holds exactly one data partition, overlapping
@@ -134,18 +134,34 @@ not answer, the shell gives up after 10 seconds, in which it does not hear Ctrl+
 
 ## Network
 
-For the first virtio network device the kernel starts a `net` process with
-its registers, its configuration space record, a DMA handle and the console,
-as for a [virtio disk](drivers.md#drivers-in-user-space);
-`uses_the_network_in_test_mode` runs the network checks below through one
-isolated by the IOMMU. `net` reads the MAC address from the device, posts 16
-receive buffers of 2 KiB and sends one frame at a time, each with the
-12-byte `virtio_net_hdr` of the modern transport; both queues are polled. When
-the card does not send a frame within two seconds the send fails. The next
-send first waits, within its own two seconds, for the card to give the memory
-back, and fails without writing to it when it does not (`user/src/transmit.rs`).
-The transport and virtqueue code (`adkos_user::virtio`) is shared with
-`block`.
+For the first virtio network device the kernel starts two programs. The
+driver, `virtio-net`, gets the card: its registers, its configuration space
+record, a DMA handle and the console, as for a
+[virtio disk](drivers.md#drivers-in-user-space). The network service, `net`,
+holds no hardware: it reaches the card only through the `network` and
+`network_queue` protocols (`idl/network.adl`), on a channel to the driver.
+`uses_the_network_in_test_mode` runs the network checks below through a card
+isolated by the IOMMU.
+
+- **Driver.** What any card's driver has in common is in
+  `adkos_user::network_card` and `libs/serve`: one client, one queue to send
+  and one to receive, each with at most 32 packets in flight, in memory that
+  the client lends once. The driver copies each packet between that memory and
+  its own, so the card never reaches the client's. `virtio-net` only reads the
+  address the card's maker gave it and moves packets, each after the 12-byte
+  `virtio_net_hdr` of the modern transport. The transport and virtqueue code
+  (`adkos_user::virtio`) is shared with `block`.
+- **Client.** `net` (`adkos_user::network_client`) keeps up to 16 packets
+  on their way out and has memory for 32 that come. It checks every answer
+  against the memory it posted, and ends if the driver says what cannot be.
+  When the card sends nothing for two seconds its packets are dropped, as they
+  are on a wire, until it sends again.
+- **When the driver crashes** the kernel starts it again, up to three times,
+  and the driver tells that its link is down. `net` then opens all again:
+  packets on their way are lost, but the address, the connections and the
+  programs it serves stay. `keeps_connections_when_the_card_driver_restarts`
+  stops the card for some seconds and crashes the driver three times under an
+  open connection.
 
 `libs/net` is our own stack, tested on the host. It checks every length and
 checksum before it trusts a byte, and drops IPv4 fragments.
@@ -243,7 +259,7 @@ Timeouts use the `clock` call (one second before a retransmission, two
 seconds between DHCP discovers), and DHCP transaction ids and initial
 sequence numbers come from `entropy`.
 
-Not done yet: interrupts instead of polling, the peer's receive window,
+Not done yet: the peer's receive window,
 round-trip estimates, lease renewal, and other network cards.
 
 `cargo xtask bench net` measures this path from the host, so that a change

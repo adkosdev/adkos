@@ -13,10 +13,11 @@ use adkos_bootinfo::{MINIMUM_PHYSICAL_WINDOW, rate};
 use adkos_kernel::cores::legacy_smt_bits;
 use adkos_kernel::speculation::family;
 
-use super::MAX_CPUS;
 use super::interrupts::{RESCHEDULE_VECTOR, SPURIOUS_VECTOR, TIMER_VECTOR};
 use super::port::Port;
 use super::{AMD_VENDOR, INTEL_VENDOR, cpu, read_msr, write_msr};
+use super::{MAX_CPUS, PAGE};
+use crate::registers::Mmio;
 
 const APIC_BASE: u32 = 0x1b;
 const MESSAGE_ADDRESS: u64 = 0xfee0_0000;
@@ -388,8 +389,7 @@ fn write(offset: u32, value: u32) {
     if X2APIC.load(Ordering::Relaxed) {
         write_msr(x2apic_register(offset), u64::from(value));
     } else {
-        // SAFETY: the local APIC registers are mapped through the physical window and each CPU sees its own.
-        unsafe { register(offset).write_volatile(value) }
+        registers().write(offset as usize, value);
     }
 }
 
@@ -397,8 +397,7 @@ fn read(offset: u32) -> u32 {
     if X2APIC.load(Ordering::Relaxed) {
         read_msr(x2apic_register(offset)) as u32
     } else {
-        // SAFETY: the local APIC registers are mapped through the physical window and each CPU sees its own.
-        unsafe { register(offset).read_volatile() }
+        registers().read(offset as usize)
     }
 }
 
@@ -407,12 +406,10 @@ const fn x2apic_register(offset: u32) -> u32 {
     X2APIC_REGISTERS.saturating_add(offset / 16)
 }
 
-fn register(offset: u32) -> *mut u32 {
-    core::ptr::with_exposed_provenance_mut(
-        REGISTERS
-            .load(Ordering::Relaxed)
-            .saturating_add(u64::from(offset)) as usize,
-    )
+/// This CPU's local APIC registers, where each CPU sees its own.
+fn registers() -> Mmio {
+    // SAFETY: the address is the one `APIC_BASE` gives, where the CPU itself answers as its local APIC; `enable`, which runs before any access, checked that the physical window maps it.
+    unsafe { Mmio::at(REGISTERS.load(Ordering::Relaxed) as usize, PAGE as usize) }
 }
 
 pub(super) fn wait_for_interrupt() {

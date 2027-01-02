@@ -6,6 +6,8 @@
 
 mod syntax;
 
+pub use syntax::only_for_tests;
+
 use std::fs;
 use std::path::Path;
 
@@ -193,6 +195,16 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "user/src/bin/net.rs",
         "asked.is_none_or(|at|",
         "never asked yet means due now",
+    ),
+    (
+        "user/src/network_card.rs",
+        "let Some(request) = decode(",
+        "`decode` refused the call and answered so; `true` only tells that a message came",
+    ),
+    (
+        "user/src/network_card.rs",
+        "let Some(request) = decode(",
+        "`decode` refused the call and answered so; `true` only tells that a message came",
     ),
 ];
 

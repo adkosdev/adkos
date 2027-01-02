@@ -1,8 +1,8 @@
-//! The entry stack of each CPU. Every interrupt and system call from user
-//! mode lands on it (`rsp0` of the task state points at its header), and
-//! `enter_from_user!` moves the frame to the kernel stack of the running
-//! thread; `return_to_user!` moves it back before `iretq`. Only these
-//! pages, the stubs, the descriptor tables and the mitigation flags that
+//! The entry stack of each CPU. Every interrupt from user mode lands on it
+//! (`rsp0` of the task state points at its header), system calls move to it
+//! first, and `enter_from_user!` moves the frame to the kernel stack of the
+//! running thread; `return_to_user!` moves it back before the return. Only
+//! these pages, the stubs, the descriptor tables and the mitigation flags that
 //! `exit_barrier!` reads need to stay mapped while user code runs.
 //!
 //! Attack: none, drives the processor or firmware state it set up itself
@@ -12,6 +12,11 @@ use core::mem::offset_of;
 use super::MAX_CPUS;
 
 const STACK_SIZE: usize = 4096 - size_of::<Header>();
+/// Where the header of a block starts, and where in it a system call leaves
+/// the program's stack pointer.
+pub const TOP: usize = offset_of!(Block, header);
+pub const USER_STACK: usize = TOP + offset_of!(Header, user_stack);
+pub const BLOCK_SIZE: usize = size_of::<Block>();
 
 /// Sits right above the entry stack; the interrupt frame is pushed below it.
 /// Its address is also the address of `thread_top`, which the stubs read.
@@ -23,8 +28,9 @@ struct Header {
     kernel_root: u64,
     /// The root to load before returning to user mode, or zero to keep it.
     user_root: u64,
-    /// Keeps the header a multiple of 16 bytes, so the entry stack top stays aligned.
-    reserved: u64,
+    /// The program's stack pointer, for the first instructions of a system
+    /// call: the CPU changes no stack.
+    user_stack: u64,
 }
 
 const _: () = assert!(offset_of!(Header, thread_top) == 0);
@@ -33,20 +39,20 @@ const _: () = assert!(offset_of!(Header, user_root) == 16);
 const _: () = assert!(size_of::<Header>() == 32);
 
 #[repr(C, align(4096))]
-struct Block {
+pub(super) struct Block {
     stack: [u8; STACK_SIZE],
     header: Header,
 }
 
 #[unsafe(link_section = ".bss.user_entry")]
-static mut BLOCKS: [Block; MAX_CPUS] = [const {
+pub(super) static mut BLOCKS: [Block; MAX_CPUS] = [const {
     Block {
         stack: [0; STACK_SIZE],
         header: Header {
             thread_top: 0,
             kernel_root: 0,
             user_root: 0,
-            reserved: 0,
+            user_stack: 0,
         },
     }
 }; MAX_CPUS];
@@ -171,6 +177,32 @@ pub(super) use leave_fault_stack;
 /// so no kernel stack is read after the buffer clear.
 macro_rules! return_to_user {
     () => {
+        concat!(super::trampoline::leave_kernel!(), "\niretq")
+    };
+}
+pub(super) use return_to_user;
+
+/// As `return_to_user!`, for a system call, which gave up `rcx` and `r11`.
+/// `sysretq` to an address past the lower half would fault in the kernel on
+/// an Intel CPU, with the stack of the program, but no program has code that
+/// ends there (`USER_END`).
+macro_rules! return_from_syscall {
+    () => {
+        concat!(
+            super::trampoline::leave_kernel!(),
+            "\nmov rcx, [rsp]\n",
+            "mov r11, [rsp + 16]\n",
+            "mov rsp, [rsp + 24]\n",
+            "sysretq\n",
+            "int3",
+        )
+    };
+}
+pub(super) use return_from_syscall;
+
+/// What `return_to_user!` does before `iretq`.
+macro_rules! leave_kernel {
+    () => {
         concat!(
             "test byte ptr [rsp + 8], 3\n",
             "jz 17f\n",
@@ -201,8 +233,7 @@ macro_rules! return_to_user {
             "mov qword ptr [rsp - 16], 0\n",
             "17:\n",
             super::speculation::exit_barrier!(),
-            "\niretq",
         )
     };
 }
-pub(super) use return_to_user;
+pub(super) use leave_kernel;

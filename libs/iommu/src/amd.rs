@@ -1,4 +1,4 @@
-//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/iommu/src/*.rs`
 
 use alloc::vec::Vec;
 

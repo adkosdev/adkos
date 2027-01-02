@@ -4,7 +4,7 @@
 //!
 //! Crypto: wraps ed25519-dalek
 //!
-//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/sign/src/*.rs`
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 

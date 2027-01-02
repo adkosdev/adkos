@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use crate::lock::Locks;
 
-use super::{Message, Object, Quota, System, peer};
+use super::{Message, Object, Quota, System, peer, wait_set};
 
 impl<L: Locks> System<L> {
     pub(super) fn retain(&mut self, object: Object) {
@@ -66,10 +66,8 @@ impl<L: Locks> System<L> {
             }
             if let Some(channel) = self.channels.get_mut(id).and_then(Option::as_mut) {
                 let inbox = channel.get_mut().inbox(end).iter();
-                pending.extend(inbox.filter_map(|message| match message.handle?.0 {
-                    Object::Channel { id, end } => Some((id, end)),
-                    _ => None,
-                }));
+                let handles = inbox.flat_map(|message| message.handles.iter().flatten());
+                pending.extend(handles.filter_map(|&(object, ..)| channel_end(object)));
             }
         }
         let mut orphans = Vec::new();
@@ -84,7 +82,7 @@ impl<L: Locks> System<L> {
                 *slot = None;
             }
         }
-        let orphans = self.discard(orphans);
+        let orphans = self.discard(&orphans);
         self.drop_references(orphans);
     }
 
@@ -94,6 +92,7 @@ impl<L: Locks> System<L> {
             match object {
                 Object::Memory { id } => self.drop_memory(id),
                 Object::Process { id } => self.drop_exit(id),
+                Object::WaitSet { id } => self.drop_set(id),
                 _ => {}
             }
             let Object::Channel { id, end } = object else {
@@ -109,6 +108,7 @@ impl<L: Locks> System<L> {
             if left == 0 {
                 orphaned = true;
                 self.notify(Object::Channel { id, end: peer(end) });
+                self.signal(Object::Channel { id, end: peer(end) }, wait_set::CLOSED);
             }
             let Some(slot) = self.channels.get_mut(id) else {
                 continue;
@@ -118,21 +118,27 @@ impl<L: Locks> System<L> {
                 .is_some_and(|channel| channel.get_mut().references == [0, 0])
                 && let Some(channel) = slot.take()
             {
-                let messages = channel.into_inner().inbox.into_iter().flatten().collect();
-                pending.extend(self.discard(messages));
+                let channel = channel.into_inner();
+                pending.extend(self.discard(channel.inbox.iter().flatten()));
             }
         }
         orphaned
     }
 
-    fn discard(&mut self, messages: Vec<Message>) -> Vec<Object> {
+    /// Gives back to their senders what `messages` took of their quotas, and
+    /// returns the objects of the handles they carried.
+    pub(super) fn discard<'a>(
+        &mut self,
+        messages: impl IntoIterator<Item = &'a Message>,
+    ) -> Vec<Object> {
         let mut objects = Vec::new();
         for message in messages {
-            self.repay_message(&message);
-            objects.extend(message.handle.map(|handle| handle.0));
+            self.repay_message(message);
+            objects.extend(message.handles.iter().flatten().map(|handle| handle.0));
         }
         objects
     }
+
     fn drop_exit(&mut self, id: usize) {
         let Some(slot) = self.exits.get_mut(id) else {
             return;

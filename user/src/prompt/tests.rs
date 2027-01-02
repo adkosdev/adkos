@@ -285,6 +285,11 @@ fn a_long_line_is_cut_at_a_whole_character_and_the_next_is_not() {
     // fill.
     let lines = printed(&[&fits, "éb", "\nnext\n"]);
     assert_eq!(lines, [format!("{fits}~").as_str(), "next"]);
+    // Three bytes are left: the face takes four, and the `b` after it would
+    // fit but is cut with it.
+    let short = "a".repeat(MAX_PRINTED - 3);
+    let lines = printed(&[&short, "\u{1f600}b\n"]);
+    assert_eq!(lines, [format!("{short}~")]);
     let two = "é".repeat(MAX_PRINTED);
     let lines = printed(&[&two, "\n"]);
     assert_eq!(lines, [format!("{}~", "é".repeat(MAX_PRINTED / 2 - 1))]);
@@ -293,12 +298,12 @@ fn a_long_line_is_cut_at_a_whole_character_and_the_next_is_not() {
 #[test]
 #[cfg_attr(miri, ignore = "a line of millions takes too long")]
 fn a_printed_line_stops_at_max_printed() {
-    assert_eq!(MAX_PRINTED, 320);
-    let full = "a".repeat(320);
-    for more in [0, 1, 320 * 9, 2_000_000] {
+    assert_eq!(MAX_PRINTED, 512);
+    let full = "a".repeat(512);
+    for more in [0, 1, 512 * 9, 2_000_000] {
         let long = "a".repeat(more);
         let lines = printed(&[&full, &long, "\nnext\n"]);
-        let cut = format!("{}~", "a".repeat(319));
+        let cut = format!("{}~", "a".repeat(511));
         let shown = if more == 0 { &full } else { &cut };
         assert_eq!(lines, [shown.as_str(), "next"], "{more}");
     }

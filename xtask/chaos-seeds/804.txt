@@ -1,0 +1,5 @@
+cpus=1 online=1 memory=1024 cpu=qemu64 seal-cut=raise@7fdcbeb71c7f7317
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine that draws a power cut in the first boot of a
+newer release, which raises the index the TPM keeps. The cut comes between
+the header that allows for the raise and the raise.

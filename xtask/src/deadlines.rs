@@ -53,6 +53,11 @@ const ALLOWED: &[Listed] = &[
         "stops waiting for the boot log to go quiet; it returns the log either way",
     ),
     (
+        "user/src/bin/virtio-net.rs",
+        "&& clock() < self.stopped",
+        "makes the card seem stopped for a scenario; it waits for no device",
+    ),
+    (
         "user/src/bin/xhci.rs",
         "|| clock() >= self.retries_end",
         "stops trying failed devices again; each attempt's own waits count their steps",

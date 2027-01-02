@@ -61,6 +61,8 @@ counts in [Known debt](debt.md#known-debt).
 | The most page tables a program is lent past its part of its parent's | `kernel/src/process/launch.rs::MOST_SMALL_TABLES` | `kernel/src/process/tests/quotas.rs::a_small_program_is_lent_more_than_its_part_of_the_tables` |
 | The share of its launcher's pages left, and of the free memory, that a program launched without a quota gets: one in this many | `kernel/src/process.rs::LAUNCH_SHARE` | `kernel/src/process/tests/launch_limits.rs::a_launcher_in_a_loop_takes_no_more_than_its_share`, `kernel/src/process/tests/launch_limits.rs::a_launch_without_a_quota_leaves_a_small_launcher_most_of_its_pages`, `kernel/src/process/tests/launch_limits.rs::quotas_one_over_ten_times_over_or_of_u64_max_are_refused`, `kernel/src/process/tests/launch_limits.rs::children_relaunched_ten_times_the_program_quota_leave_the_launcher_whole`, `kernel/src/process/tests/launch_limits.rs::extreme_a_million_launches_take_no_more_than_the_share`, `kernel/src/process/tests/launch_limits.rs::extreme_a_million_children_relaunched_leave_the_launcher_whole` |
 | Handles one process holds, whatever its quota | `kernel/src/process/handles.rs::MAX_HANDLES` | `kernel/src/process/handles.rs::a_quota_past_max_handles_gives_max_handles` |
+| Events one `collect` writes | `libs/abi/src/lib.rs::MAX_EVENTS` | `kernel/src/process/tests/waits.rs::a_full_set_reports_in_the_order_things_came_and_leaves_none_behind` |
+| Registrations of one process that watch one source; one more is `NoMemory` | `libs/abi/src/lib.rs::MAX_WATCHES` | `kernel/src/process/tests/waits.rs::a_source_is_watched_by_few_registrations_of_each_process` |
 | Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | `kernel/src/process/processes.rs::a_full_table_refuses_ten_times_as_many_and_takes_a_freed_id` |
 | Bytes of options a caller passes by pointer (`Launch`, `DmaOptions`), their size word included | `libs/abi/src/lib.rs::MAX_OPTIONS` | `libs/abi/src/tests.rs::launch_option_sizes_past_the_limit_or_not_whole_words_are_refused`, `kernel/src/process/tests.rs::launch_options_carry_their_size_and_zero_anything_newer` |
 | Bytes of one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
@@ -91,7 +93,8 @@ counts in [Known debt](debt.md#known-debt).
 | Messages one sender keeps queued in one direction of a channel | `libs/abi/src/lib.rs::CHANNEL_DEPTH` | `kernel/src/process/tests/extreme.rs::a_channel_flooded_ten_times_over_its_depth_fails_cleanly_and_recovers`, `kernel/src/process/tests/extreme.rs::a_sender_with_an_unbounded_quota_still_queues_only_the_channel_depth`, `kernel/src/process/tests/extreme.rs::extreme_millions_of_floods_never_grow_a_channel` |
 | Bytes of one message, header included | `libs/abi/src/lib.rs::MAX_MESSAGE` | `kernel/src/process/tests/extreme.rs::messages_far_over_the_largest_are_refused_without_charge` |
 | Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | `libs/wire/tests/limits.rs::a_message_fills_max_message_and_one_byte_more_is_refused`, `libs/wire/tests/limits.rs::a_message_ten_times_max_message_is_refused_and_decodes_as_nothing` |
-| Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | `libs/wire/tests/limits.rs::a_message_carries_max_handles_and_ten_times_over_is_refused`, `libs/wire/tests/limits.rs::a_handle_past_max_handles_writes_nothing`, `libs/wire/tests/limits.rs::decoders_refuse_ten_times_max_handles_and_indices_of_u32_max` |
+| Handles the kernel moves in one message | `libs/abi/src/lib.rs::MAX_MESSAGE_HANDLES` | `kernel/src/process/tests/many_handles.rs::a_message_carries_up_to_sixteen_handles_in_order`, `kernel/src/process/tests/many_handles.rs::a_word_far_past_sixteen_handles_or_with_a_reserved_bit_is_refused` |
+| Handles carried in one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_HANDLES` | `libs/wire/tests/limits.rs::a_message_carries_max_handles_and_ten_times_over_is_refused`, `libs/wire/tests/limits.rs::a_handle_past_max_handles_writes_nothing`, `libs/wire/tests/limits.rs::decoders_refuse_ten_times_max_handles_and_indices_of_u32_max` |
 | Bytes of the name of a third-party protocol in its `hello` | `libs/wire/src/lib.rs::MAX_PROTOCOL_NAME` | `libs/wire/src/tests.rs::a_hello_takes_a_name_up_to_the_limit_and_refuses_longer_ones` |
 
 ## Boot and trust
@@ -178,7 +181,6 @@ counts in [Known debt](debt.md#known-debt).
 | Milliseconds an NVMe cache flush may take | `user/src/bin/nvme.rs::FLUSH_LIMIT` | Not tested yet |
 | Milliseconds an AHCI command may take | `user/src/bin/ahci.rs::LIMIT` | Not tested yet |
 | Milliseconds an AHCI cache flush may take | `user/src/bin/ahci.rs::FLUSH_LIMIT` | Not tested yet |
-| Milliseconds a network operation may take | `user/src/bin/net.rs::LIMIT` | Not tested yet |
 | Milliseconds an xHCI command may take | `user/src/bin/xhci.rs::LIMIT` | Not tested yet |
 | Scratchpad pages given to an xHCI controller | `user/src/bin/xhci.rs::MAX_SCRATCH` | Not tested yet |
 | USB devices the xHCI driver attaches | `user/src/bin/xhci.rs::MAX_DEVICES` | Not tested yet |
@@ -227,6 +229,9 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Sectors in one block request | `libs/protocols/src/block.rs::MAX_SECTORS` | `libs/serve/tests/limits.rs::a_block_call_moves_up_to_max_bytes_and_refuses_more` |
 | Bytes of block data in one message | `libs/protocols/src/block.rs::MAX_DATA` | `libs/protocols/src/tests/services.rs::the_data_of_a_block_is_bounded` |
+| Bytes a disk driver moves at once | `libs/serve/src/block.rs::MAX_TRANSFER` | `libs/serve/src/block_queue_tests.rs::a_request_moves_up_to_what_the_disk_takes`, `user/src/block_queue.rs::a_disk_this_client_cannot_use_is_refused` |
+| Bytes of one region lent to the queue of a disk or a network card | `libs/serve/src/regions.rs::MAX_REGION` | `libs/serve/src/block_queue_tests.rs::regions_are_few_and_a_number_serves_again_once_taken_back`, `libs/serve/src/network_queue_tests.rs::regions_are_few_and_short` |
+| Packets in flight in one queue of a network card | `libs/serve/src/network_queue.rs::MAX_DEPTH` | `libs/serve/src/network_queue_tests.rs::a_queue_holds_the_largest_packet_and_no_more_than_the_most`, `libs/serve/src/network_tests.rs::a_queue_is_opened_only_as_the_card_can_serve_it` |
 | Bytes of the model name of a disk | `libs/protocols/src/block_queue.rs::MAX_MODEL` | `libs/protocols/src/tests/classes.rs::the_model_of_a_disk_is_bounded` |
 | Bytes of the serial number of a disk | `libs/protocols/src/block_queue.rs::MAX_SERIAL` | `libs/protocols/src/tests/classes.rs::the_serial_number_of_a_disk_is_bounded` |
 | Outputs of a graphics card | `libs/protocols/src/display.rs::MAX_OUTPUTS` | `libs/protocols/src/tests/displays.rs::the_outputs_of_a_card_are_bounded` |
@@ -433,7 +438,7 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `libs/abi/src/lib.rs::MAX_ERROR_CODE`: the largest error code, which splits error results from handles and values.
 - `user/src/tpm_chip/lockout.rs::MAX_TRIES`: the wrong auth values a TPM is told to take; the TPM counts and refuses them, as `user/src/tpm_chip/tests.rs::the_tpm_takes_max_tries_wrong_secrets_and_no_more` shows of one.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
-- `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
+- `libs/hid/src/requests.rs::SET_HUB_DEPTH`: a USB request code.
 - `libs/hid/src/lib.rs::READ_CAPACITY`: a SCSI command.
 - `user/src/bin/block.rs::CAPACITY`: the offset of the disk's size in its virtio configuration.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.

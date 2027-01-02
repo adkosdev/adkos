@@ -5,10 +5,11 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+use adkos_disk::virtio;
 use adkos_user::protocol::patience;
 use adkos_user::{
     Dma, Error, PAGE, Patience,
-    block::{self, Bus, Identity, SERIAL},
+    block::{self, Bus, Identity, MAX_TRANSFER, SERIAL},
     blocked_dma,
     driver::{self, Step},
     pause,
@@ -29,12 +30,16 @@ const FLUSH: u32 = 4;
 const GET_ID: u32 = 8;
 /// The device has a write cache that `FLUSH` empties.
 const FEATURE_FLUSH: u32 = 1 << 9;
+/// The device says the most bytes that one descriptor of a request may have.
+const FEATURE_LONGEST: u32 = 1 << 1;
 const HEADER: usize = 0;
 const RESULT: usize = 16;
 const DATA: usize = 4096;
 const INTERRUPT: u64 = 5;
 /// The disk's capacity in 512-byte sectors, in its configuration.
 const CAPACITY: usize = 0;
+/// The 64 bits there whose high half is the most bytes of a descriptor.
+const LONGEST_AT: usize = 4;
 const LIMIT: u64 = 2000;
 /// Emptying a write cache can take far longer than one transfer.
 const FLUSH_LIMIT: u64 = 60_000;
@@ -48,6 +53,8 @@ struct Disk {
     line: Option<u64>,
     /// The device offered `FEATURE_FLUSH`; without it, it writes through.
     flushes: bool,
+    /// The most bytes one request moves.
+    most: usize,
     /// A request timed out and the device may still own its buffers, so no
     /// other request is sent.
     stuck: bool,
@@ -55,13 +62,19 @@ struct Disk {
 
 impl Disk {
     fn open(interrupts: bool) -> Result<Self, Error> {
-        let (device, (features, queue, buffer)) =
+        let (device, (flushes, most, queue, buffer)) =
             Device::open(DEVICE, CONFIG)?.set_up(|device| {
-                let features = device.begin(FEATURE_FLUSH)?;
+                let features = device.begin(FEATURE_FLUSH | FEATURE_LONGEST)?;
                 let queue = Queue::open(device, MEMORY, 0, interrupts)?;
-                let buffer = Dma::allocate(MEMORY, 2 * PAGE)?;
+                let buffer = Dma::allocate(MEMORY, (DATA + MAX_TRANSFER) as u64)?;
+                let most = if features & FEATURE_LONGEST == 0 {
+                    MAX_TRANSFER
+                } else {
+                    virtio::longest(device.config_wide(LONGEST_AT)? >> 32, MAX_TRANSFER)
+                        .ok_or(Error::WrongObject)?
+                };
                 device.ready();
-                Ok::<_, Error>((features, queue, buffer))
+                Ok::<_, Error>((features & FEATURE_FLUSH != 0, most, queue, buffer))
             })?;
         let line = interrupts.then_some(INTERRUPT);
         Ok(Self {
@@ -69,7 +82,8 @@ impl Disk {
             queue,
             buffer,
             line,
-            flushes: features & FEATURE_FLUSH != 0,
+            flushes,
+            most,
             stuck: false,
         })
     }
@@ -266,6 +280,10 @@ struct Sized<'a> {
 impl block::Disk for Sized<'_> {
     fn sectors(&self) -> u64 {
         self.sectors
+    }
+
+    fn most(&self) -> usize {
+        self.disk.most
     }
 
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {

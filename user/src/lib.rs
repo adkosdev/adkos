@@ -6,6 +6,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[macro_use]
 extern crate alloc;
 
 pub use adkos::*;
@@ -16,6 +17,7 @@ pub mod account_desk;
 pub mod account_line;
 pub mod account_steps;
 pub mod block;
+pub mod block_queue;
 pub mod boot_records;
 pub mod checks;
 pub mod chip;
@@ -35,6 +37,8 @@ pub mod lent_item;
 pub mod lent_time;
 pub mod measure;
 pub mod net_steps;
+pub mod network_card;
+pub mod network_client;
 pub mod own_key;
 pub mod prompt;
 pub mod refusal;
@@ -46,7 +50,6 @@ pub mod storage;
 pub mod terminal;
 pub mod tpm;
 pub mod tpm_chip;
-pub mod transmit;
 pub mod vectors;
 pub mod virtio;
 pub mod volume_desk;

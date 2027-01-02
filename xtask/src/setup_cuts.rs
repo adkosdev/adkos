@@ -1,6 +1,7 @@
 //! Power cuts while a disk is sealed to the TPM: in its first setup, in the
-//! boot that follows, when it is sealed again to a new TPM and when its
-//! password is changed.
+//! boot that follows, when it is sealed again to a new TPM, when its password
+//! is changed and when a newer release raises the TPM's release index. And
+//! while another account is made, claimed and removed on that disk.
 //!
 //! The disk records every write and flush ([`crate::recorded_disk`]), and
 //! each state the TPM stores is kept with how far the disk was then, so the
@@ -24,6 +25,7 @@ use adkos_vault::header::disk::{self, Held};
 use adkos_vault::{Key, Secret};
 
 use crate::Result;
+use crate::build;
 use crate::flush_cuts::{copies, mounted};
 use crate::qemu::{self, DISK_PASSWORD, Machine, Session};
 use crate::recorded_disk::{Cut, Landing, Record, RecordedDisk};
@@ -43,8 +45,17 @@ const LOOK: Duration = Duration::from_micros(500);
 const DRAWN: u64 = 10;
 /// What `users` writes last on a boot with Secure Boot off.
 const STAGED: &str = "adkos: process 18 says users secure boot staged generation=";
+/// What `users` writes once the TPM gives it what opens the accounts.
+const SECURE_BOOT_KEY: &str = "adkos: process 18 says users secure boot key";
 /// What `users` writes once the counter has moved past the disk's new password.
 const ANCHORED: &str = "adkos: process 18 says users anchored the disk epoch=";
+/// What `users` writes once the TPM holds the index of the release [`NEWER`].
+const RAISED: &str = "adkos: process 18 says users release raised keys=1 floor=2";
+/// The version and the security floor of a release newer than the one that
+/// made the disk.
+const NEWER: (u64, u64) = (2, 2);
+/// Bob's own password.
+const BOB_PASSWORD: &str = "bobpass1";
 /// Every scenario here starts from a machine with a TPM.
 const NO_TPM: &str = "swtpm or swtpm_setup is not installed";
 
@@ -389,14 +400,23 @@ pub enum Stage {
     Seal,
     /// The one that changes the disk password, from when the disk is open.
     Renew,
+    /// The one where a newer release raises the TPM's release index.
+    Raise,
+    /// The one that makes bob's account, claims it and removes it, from when
+    /// the disk is open.
+    Accounts,
 }
 
 impl Stage {
-    /// Whether the person was told that something is done which only the disk
-    /// holds: that it is set up,
-    /// sealed again or has a new password.
+    /// Whether the person was told that something is done which only the header
+    /// holds: that the disk is set up, sealed again or has a new password.
     fn makes_a_header(self) -> bool {
-        self != Self::Boot
+        matches!(self, Self::Setup | Self::Seal | Self::Renew)
+    }
+
+    /// Whether it begins once the disk is open.
+    fn needs_an_open_disk(self) -> bool {
+        matches!(self, Self::Renew | Self::Accounts)
     }
 }
 
@@ -406,6 +426,86 @@ struct Recorded {
     stage: Stage,
     run: Run,
     code: String,
+    /// Of the stage that makes his account.
+    bob: Option<Bob>,
+}
+
+/// What the person was told of bob's account, and how many writes and flushes
+/// the disk had finished then.
+struct Bob {
+    /// The code of his first unlock.
+    first: String,
+    made: usize,
+    claimed: usize,
+    removed: usize,
+}
+
+/// Makes bob's account, unlocks it for the first time and removes it.
+fn makes_and_removes_bob(session: &mut Session, disk: &RecordedDisk) -> Result<Bob> {
+    let first = makes_bob(session)?;
+    let made = disk.finished();
+    claims_bob(session, &first)?;
+    let claimed = disk.finished();
+    removes_bob(session, BOB_PASSWORD)?;
+    Ok(Bob {
+        first,
+        made,
+        claimed,
+        removed: disk.finished(),
+    })
+}
+
+/// Makes bob's account, and returns the code of his first unlock.
+fn makes_bob(session: &mut Session) -> Result<String> {
+    session.type_serial(&format!("new user bob\r{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says created bob")?;
+    scenarios::shown_code(session, "adkos: process 9 says first unlock code ", 49)
+}
+
+/// The line that lists bob's account, empty when it is not there.
+fn bob_listed(session: &mut Session) -> Result<String> {
+    session.type_serial("ls user --json\r")?;
+    session.expect("adkos: process 9 says [")?;
+    session.expect("adkos: process 9 says ]")?;
+    let listed = session.saw("adkos: process 9 says {\"name\":\"bob\",");
+    Ok(listed.cloned().unwrap_or_default())
+}
+
+/// Bob's first unlock, with his own password.
+fn claims_bob(session: &mut Session, first: &str) -> Result {
+    session.type_serial(&format!(
+        "unlock user bob\r{first}\r{BOB_PASSWORD}\r{BOB_PASSWORD}\r"
+    ))?;
+    session.expect("adkos: process 9 says unlocked bob")?;
+    session.expect("adkos: process 9 says recovery key ")?;
+    Ok(())
+}
+
+/// Bob's account has a recovery key: a `wrong` one is refused as such.
+fn has_a_recovery_key(session: &mut Session, wrong: &str) -> Result {
+    session.type_serial(&format!(
+        "unlock user bob recovery\r{wrong}\r{BOB_PASSWORD}\r{BOB_PASSWORD}\r"
+    ))?;
+    session.expect("adkos: process 9 says error: wrong password")?;
+    Ok(())
+}
+
+/// Removes bob's account with `secret`.
+fn removes_bob(session: &mut Session, secret: &str) -> Result {
+    session.type_serial("rm user bob\r")?;
+    session.expect("adkos: process 9 says removing bob cannot be undone")?;
+    session.type_serial(&format!("bob\r{secret}\r"))?;
+    session.expect("adkos: process 9 says removed bob")?;
+    Ok(())
+}
+
+/// The `disk` of `machine` with the release [`NEWER`] in its first slot.
+fn with_a_newer_release(machine: &Machine, disk: &[u8]) -> Result<Vec<u8>> {
+    let (esp, path) = (machine.esp(), machine.disk());
+    build::sign_release(esp, &build::signing_seed()?, NEWER)?;
+    fs::write(&path, disk)?;
+    slots::write_slots(&path, &[(&slots::image(esp)?, scenarios::slot(1, 0, true))])?;
+    Ok(fs::read(path)?)
 }
 
 /// Seals the locked disk of a machine with a new TPM to it.
@@ -434,6 +534,7 @@ impl Recorded {
             stage: Stage::Setup,
             run,
             code,
+            bob: None,
         };
         setup.opens_with_the_code()?;
         Ok(setup)
@@ -446,31 +547,43 @@ impl Recorded {
         if stage == Stage::Seal {
             fs::remove_dir_all(machine.tpm_state())?;
         }
+        let disk = if stage == Stage::Raise {
+            with_a_newer_release(machine, &disk)?
+        } else {
+            disk
+        };
         let begins = |session: &mut Session| {
             session.expect(LOCKED_PROMPT)?;
-            if stage != Stage::Renew {
+            if !stage.needs_an_open_disk() {
                 return Ok(());
             }
             session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
             session.expect(SHELL_READY)?;
             session.sees(STAGED).map(drop)
         };
-        let answers = |session: &mut Session, _: &RecordedDisk| match stage {
-            Stage::Seal => seals(session, &self.code),
-            Stage::Renew => renews(session),
-            Stage::Setup | Stage::Boot => session.type_serial(&format!("{DISK_PASSWORD}\r")),
+        let answers = |session: &mut Session, disk: &RecordedDisk| {
+            match stage {
+                Stage::Seal => seals(session, &self.code)?,
+                Stage::Renew => renews(session)?,
+                Stage::Accounts => return makes_and_removes_bob(session, disk).map(Some),
+                Stage::Setup | Stage::Boot | Stage::Raise => {
+                    session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
+                }
+            }
+            Ok(None)
         };
-        let last = if stage == Stage::Renew {
-            ANCHORED
-        } else {
-            STAGED
+        let last = match stage {
+            Stage::Renew => ANCHORED,
+            Stage::Raise => RAISED,
+            _ => STAGED,
         };
-        let (run, ()) = recorded(machine, disk, begins, answers, last)?;
+        let (run, bob) = recorded(machine, disk, begins, answers, last)?;
         let next = Self {
             machine: machine.clone(),
             stage,
             run,
             code: self.code.clone(),
+            bob,
         };
         next.opens_with_the_code()?;
         Ok(next)
@@ -563,7 +676,99 @@ impl Recorded {
             }
             Stage::Setup | Stage::Boot => scenarios::unlocks_the_first_user(&mut session),
             Stage::Seal | Stage::Renew => Ok(()),
+            Stage::Raise => {
+                session.sees(SECURE_BOOT_KEY)?;
+                drop(session);
+                self.stays_raised()
+            }
+            Stage::Accounts => {
+                let bob = self.bob.as_ref().ok_or("bob's account was not made")?;
+                Self::has_bob_whole_or_not_at_all(&mut session, bob, moment.after)?;
+                scenarios::unlocks_the_first_user(&mut session)
+            }
         }
+    }
+
+    /// The boot after one of the newer release finds the TPM's index raised, and
+    /// the header tells that `users` proved it holds that release.
+    fn stays_raised(&self) -> Result {
+        let mut session = self.machine.clone().boot()?;
+        scenarios::opens_the_disk(&mut session, DISK_PASSWORD)?;
+        is_open(&mut session)?;
+        session.sees(SECURE_BOOT_KEY)?;
+        session.reject("users release raised")?;
+        scenarios::unlocks_the_first_user(&mut session)?;
+        drop(session);
+        let disk = fs::read(self.machine.disk())?;
+        let volume = &disk[self.run.volume..];
+        let key = recovered(volume, &self.code)?;
+        let copies = copies(volume)?;
+        let proved = copies
+            .prove(key.expose())
+            .ok_or("the header is not proved")?;
+        let seen = proved.header().release_seen();
+        let index = seen.map(|seen| (seen.index_key_list, seen.index_floor));
+        if index != Some((1, NEWER.1)) {
+            return Err(format!("the index of the TPM was left at {index:?}").into());
+        }
+        Ok(())
+    }
+
+    /// The moments of the run, and those right after the person was told of
+    /// each change to bob's account.
+    fn moments(&self) -> Vec<Moment> {
+        let mut moments = self.run.moments();
+        if let Some(bob) = &self.bob {
+            for told in [bob.made, bob.claimed, bob.removed] {
+                let held = self
+                    .run
+                    .states
+                    .iter()
+                    .rposition(|state| state.first <= told);
+                moments.push(Moment::new(told, held.unwrap_or_default()));
+            }
+            moments.sort_by_key(|moment| (moment.after, moment.state));
+            moments.dedup_by_key(|moment| (moment.after, moment.state));
+        }
+        moments
+    }
+
+    /// After a cut once `after` writes and flushes had finished, bob's account
+    /// is as the person was told last or as the step under way leaves it, and
+    /// works: his code or his password opens it, or, when its making or its
+    /// removal was cut short, it is made again. Then it is removed.
+    fn has_bob_whole_or_not_at_all(session: &mut Session, bob: &Bob, after: usize) -> Result {
+        let line = bob_listed(session)?;
+        let is = |state: &str| line.contains(&format!("\"state\":\"{state}\""));
+        let is_allowed = if after < bob.made {
+            !is("locked")
+        } else if after == bob.made {
+            is("first-unlock")
+        } else if after < bob.claimed {
+            is("first-unlock") || is("locked")
+        } else if after == bob.claimed {
+            is("locked")
+        } else if after < bob.removed {
+            !is("first-unlock")
+        } else {
+            line.is_empty()
+        };
+        if !is_allowed {
+            return Err(format!("the cut left bob's account as {line:?}").into());
+        }
+        if is("first-unlock") {
+            claims_bob(session, &bob.first)?;
+        } else if is("locked") {
+            if after <= bob.claimed {
+                has_a_recovery_key(session, &bob.first)?;
+            }
+            session.type_serial(&format!("unlock user bob\r{BOB_PASSWORD}\r"))?;
+            session.expect("adkos: process 9 says unlocked bob")?;
+        } else {
+            let first = makes_bob(session)?;
+            claims_bob(session, &first)?;
+        }
+        removes_bob(session, BOB_PASSWORD)
     }
 
     /// Puts the disk back as it was before its password changed, in a machine
@@ -656,10 +861,10 @@ pub fn survives_a_drawn_cut(machine: Machine, stage: Stage, draw: u64) -> Result
     let setup = Recorded::setup(&machine.tpm().kept_disk())?;
     let cut = match stage {
         Stage::Setup => setup,
-        Stage::Boot | Stage::Seal | Stage::Renew => setup.then(stage)?,
+        _ => setup.then(stage)?,
     };
-    let moments = cut.run.moments();
-    let drawn = usize::try_from(draw % moments.len() as u64)?;
+    let moments = cut.moments();
+    let drawn = usize::try_from((u128::from(draw) * moments.len() as u128) >> u64::BITS)?;
     let moment = Moment {
         landing: draw,
         ..moments[drawn]

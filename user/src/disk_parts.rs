@@ -23,19 +23,29 @@ pub use erasing::{contents, erase};
 const BLOCK_BYTES: u64 = BLOCK as u64;
 const _: () = assert!(BLOCK == SECTOR);
 const _: () = assert!(disk::UNIT.is_multiple_of(BLOCK));
-/// The most bytes one transfer moves.
+/// The bytes that every driver moves in one transfer.
 const PIECE: usize = MAX_SECTORS * BLOCK;
 
 /// The driver of a whole disk.
 pub trait Driver {
-    /// Moves 1 to [`MAX_SECTORS`] whole sectors from `sector` on, and says
-    /// whether it could.
+    /// The most bytes one `transfer` moves: whole sectors, [`MAX_SECTORS`] at
+    /// least.
+    fn most(&self) -> usize {
+        PIECE
+    }
+
+    /// Moves whole sectors, one at least and no more than `most`, from
+    /// `sector` on, and says whether it could.
     fn transfer(&self, write: bool, sector: u64, data: &mut [u8]) -> bool;
     /// Puts every write answered so far on stable storage.
     fn flush(&self) -> bool;
 }
 
 impl<D: Driver> Driver for &D {
+    fn most(&self) -> usize {
+        (**self).most()
+    }
+
     fn transfer(&self, write: bool, sector: u64, data: &mut [u8]) -> bool {
         (**self).transfer(write, sector, data)
     }
@@ -79,7 +89,7 @@ pub fn split<C: Driver>(
     system: &impl System,
 ) -> (Span<C>, Option<Staging<C>>) {
     let mut whole = Span::whole(client, sectors);
-    let mut buffer = alloc::vec![0; TABLE_BUFFER];
+    let mut buffer = vec![0; TABLE_BUFFER];
     let Some(mut table) = Table::load(&mut whole, &mut buffer) else {
         return (whole, None);
     };
@@ -166,30 +176,27 @@ impl<C: Driver> Span<C> {
     /// Reads whole blocks from `block` on, in as many transfers as it takes.
     fn read_from(&self, block: u64, data: &mut [u8]) -> bool {
         self.place(block, data.len()).is_some_and(|first| {
-            data.chunks_mut(PIECE)
-                .enumerate()
-                .all(|(index, piece)| self.client.transfer(false, piece_at(first, index), piece))
+            let most = self.client.most();
+            data.chunks_mut(most)
+                .zip((first..).step_by(most / BLOCK))
+                .all(|(piece, at)| self.client.transfer(false, at, piece))
         })
     }
 
     /// Writes whole blocks from `block` on, in as many transfers as it takes.
     fn write_from(&self, block: u64, data: &[u8]) -> bool {
         self.place(block, data.len()).is_some_and(|first| {
-            let mut copy = Vec::with_capacity(PIECE.min(data.len()));
-            data.chunks(PIECE).enumerate().all(|(index, piece)| {
-                copy.clear();
-                copy.extend_from_slice(piece);
-                self.client
-                    .transfer(true, piece_at(first, index), &mut copy)
-            })
+            let most = self.client.most();
+            let mut copy = Vec::with_capacity(most.min(data.len()));
+            data.chunks(most)
+                .zip((first..).step_by(most / BLOCK))
+                .all(|(piece, at)| {
+                    copy.clear();
+                    copy.extend_from_slice(piece);
+                    self.client.transfer(true, at, &mut copy)
+                })
         })
     }
-}
-
-/// The disk block where the piece at `index` of a transfer from `first`
-/// starts.
-const fn piece_at(first: u64, index: usize) -> u64 {
-    first.saturating_add(index.saturating_mul(MAX_SECTORS) as u64)
 }
 
 impl<C: Driver> Part for Span<C> {

@@ -62,7 +62,7 @@ pub fn read(memory: u64, [first, second]: [u32; 2]) -> Option<[Vec<u8>; 2]> {
     let shared = Shared::map_lent(memory).ok()?;
     let part = |offset, len: u32| {
         let len = usize::try_from(len).ok().filter(|len| *len <= COPY)?;
-        let mut bytes = alloc::vec![0; len];
+        let mut bytes = vec![0; len];
         (shared.read_bytes(offset, &mut bytes) == len).then_some(bytes)
     };
     let first = part(0, first)?;
