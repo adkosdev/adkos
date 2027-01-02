@@ -178,6 +178,19 @@ pub mod call {
     /// written; its high half is reserved.
     pub const COLLECT: u64 = 42;
 
+    /// Every call that works without a handle. Each acts on the caller, what it
+    /// takes counts in the caller's quota, and it names no other process:
+    /// `EXIT` tells the parent the caller's code, and `CLOCK` and `ENTROPY`
+    /// read what every program may.
+    /// `WAIT` needs none to wait only for a time, and `PRESSURE` none to ask
+    /// about the caller. Any other call fails without one, so what a program
+    /// can reach is what it was given: a call added here is a power every
+    /// program gets.
+    pub const WITHOUT_HANDLE: &[u64] = &[
+        EXIT, YIELD, VERSION, QUEUE, SUBMIT, CLOCK, ENTROPY, CHANNEL, SHARE, ALLOCATE, FREE, UNMAP,
+        WAIT, PRESSURE, WAIT_SET,
+    ];
+
     /// The first number of the calls only `architecture` has
     /// ([`super::architecture`]). On any other they are `BadCall`.
     #[must_use]
