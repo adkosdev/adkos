@@ -6,6 +6,8 @@
 
 mod syntax;
 
+pub use syntax::only_for_tests;
+
 use std::fs;
 use std::path::Path;
 

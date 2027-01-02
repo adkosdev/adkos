@@ -129,6 +129,18 @@ pub fn read(text: &str, kind: Kind) -> Result<Secret<[u8; PHRASE]>, Misread> {
     }
 }
 
+/// Whether `text` has `least` words of the list in a row, typed in any way that [`read`]
+/// takes, so that a caller tells a phrase, or a part of one, from another text.
+#[must_use]
+pub fn has_row(text: &str, least: usize) -> bool {
+    let mut row = 0_usize;
+    pieces(text).count() >= least
+        && pieces(text).any(|typed| {
+            row = find(typed).map_or(0, |_| row.saturating_add(1));
+            row >= least
+        })
+}
+
 /// What the key of the machine that holds `volume` is made from. The machine keeps only
 /// the public half of that key.
 #[must_use]

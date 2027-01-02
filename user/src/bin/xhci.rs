@@ -146,7 +146,9 @@ const HUB_SLOT: u32 = 1 << 26;
 const HUB_CONNECTED: u16 = 1;
 const HUB_ENABLED: u16 = 1 << 1;
 const HUB_RESETTING: u16 = 1 << 4;
-const DESCRIPTORS: u16 = 256;
+/// The bytes of a configuration asked for at once, as many as Windows asks
+/// for: some devices fail other lengths.
+const DESCRIPTORS: u16 = 255;
 /// The conditions a stick may report once each before its first command
 /// runs: the unit attentions of a reset and of a new medium, and one more.
 const ATTENTIONS: usize = 3;
@@ -843,12 +845,12 @@ impl Controller {
         .map(drop)
     }
 
-    fn descriptors(
-        &mut self,
-        device: usize,
-    ) -> Result<([u8; 18], [u8; DESCRIPTORS as usize]), Error> {
+    fn identity(&mut self, device: usize) -> Result<[u8; 18], Error> {
         self.request(device, GET_DESCRIPTOR | DEVICE << 16, 18)?;
-        let identity = self.reply::<18>(device)?;
+        self.reply(device)
+    }
+
+    fn configuration(&mut self, device: usize) -> Result<[u8; DESCRIPTORS as usize], Error> {
         self.request(device, GET_DESCRIPTOR | CONFIGURATION << 16, DESCRIPTORS)?;
         let mut configuration = self.reply::<{ DESCRIPTORS as usize }>(device)?;
         let total = usize::from(le::u16([configuration[2], configuration[3]]));
@@ -856,7 +858,7 @@ impl Controller {
         if let Some(unused) = configuration.get_mut(end..) {
             unused.fill(0);
         }
-        Ok((identity, configuration))
+        Ok(configuration)
     }
 
     fn endpoints(
@@ -959,7 +961,8 @@ impl Controller {
         if place.speed == FULL_SPEED {
             self.learn_packet_size(device).at("packet size")?;
         }
-        let (identity, configuration) = self.descriptors(device).at("descriptors")?;
+        let identity = self.identity(device).at("identity")?;
+        let configuration = self.configuration(device).at("configuration")?;
         Ok(Some(Identified {
             device,
             place,
@@ -1538,12 +1541,9 @@ impl Disk for StickDisk<'_> {
     }
 
     /// Many sticks refuse to write out their cache, some because they have
-    /// none, so writing goes on: the line of the stick in the log says it.
+    /// none: the line of the stick in the log says it.
     fn flush(&mut self) -> Result<(), Error> {
-        match self.controller.empty_cache(self.stick) {
-            Err(Error::AccessDenied) => Ok(()),
-            done => done,
-        }
+        self.controller.empty_cache(self.stick)
     }
 }
 

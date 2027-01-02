@@ -48,7 +48,7 @@ that holds an older format is refused, and has to be set up again.
 `files` keeps up to 1 MiB of tree nodes already checked, and every read of
 data goes to the disk and is checked again. A file or a directory gets its dates by the
 [time of day](#time-of-day), and freed blocks are not discarded on the disk while
-the `block` protocol cannot ask for it ([Known debt](../debt.md#known-debt)).
+the disk drivers do not take `discard` ([Known debt](../debt.md#known-debt)).
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. On a disk with a GPT that holds exactly one data partition, overlapping

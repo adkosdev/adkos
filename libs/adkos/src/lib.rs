@@ -15,6 +15,7 @@ pub mod files;
 pub mod input;
 pub mod lane;
 pub mod protocol;
+mod region;
 pub mod screen;
 pub mod socket;
 pub mod time;
@@ -27,18 +28,19 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 #[cfg(target_os = "none")]
 use adkos_abi::MAX_ALLOCATION;
+use adkos_abi::map;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
     CHANNEL_DEPTH, Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED, NO_HANDLE, PAGE, Quota,
     SERVICE_MESSAGES, VERSION, call, display, pressure, process, queue, rights,
 };
-use adkos_abi::{DmaOptions, map};
 use adkos_bytes::le;
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::process::{Cause, Fault as Killed};
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
 pub use arch::{Fault, NAME as ARCH, cycles, fault};
+use region::Region;
 
 #[macro_export]
 macro_rules! entry {
@@ -531,8 +533,7 @@ const fn after<const N: usize>(offset: usize, runs: &[[u8; N]]) -> usize {
 
 #[derive(Debug)]
 pub struct Dma {
-    base: *mut u8,
-    len: usize,
+    memory: Region,
     address: u64,
 }
 
@@ -540,13 +541,13 @@ impl Dma {
     /// How many bytes are mapped.
     #[must_use]
     pub const fn len(&self) -> usize {
-        self.len
+        self.memory.len()
     }
 
     /// Whether no byte is mapped, which `allocate` never gives.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
     }
 
     /// The address a device uses for the first byte.
@@ -558,7 +559,7 @@ impl Dma {
     /// The address a device uses for byte `offset` of this memory, or
     /// `BadAddress` when `offset` lies past its end.
     pub fn bus(&self, offset: usize) -> Result<u64, Error> {
-        (offset <= self.len)
+        (offset <= self.len())
             .then(|| self.address.checked_add(offset as u64))
             .flatten()
             .ok_or(Error::BadAddress)
@@ -585,10 +586,7 @@ impl Dma {
     }
 
     fn part(&self, bytes: &Range<usize>) -> Result<*const [u8], Error> {
-        let len = bytes.end.checked_sub(bytes.start);
-        len.filter(|_| bytes.end <= self.len)
-            .map(|len| core::ptr::slice_from_raw_parts(self.base.wrapping_add(bytes.start), len))
-            .ok_or(Error::BadAddress)
+        self.memory.part(bytes).ok_or(Error::BadAddress)
     }
 
     /// `bytes`, rounded up to whole pages, for a device that reaches every
@@ -601,52 +599,26 @@ impl Dma {
     /// `address_bits` bits of address, up to 64: `NoMemory` when none so low
     /// are left.
     pub fn allocate_within(handle: u64, bytes: u64, address_bits: u64) -> Result<Self, Error> {
-        let bytes = whole_pages(bytes)?;
-        let asked = DmaOptions {
-            bytes,
-            address_bits,
-            subdomain: 0,
-        };
-        let options = asked.words().map(u64::to_le);
-        let mut bus = 0_u64;
-        let [at, answer] = [options.as_ptr().addr(), (&raw mut bus).addr()];
-        let base = checked(
-            call::MAP,
-            [handle, at as u64, answer as u64, map::DMA_WITHIN],
-        )?;
-        let mut memory = Self {
-            base: core::ptr::with_exposed_provenance_mut(
-                usize::try_from(base).map_err(|_| Error::BadAddress)?,
-            ),
-            len: usize::try_from(bytes).map_err(|_| Error::BadAddress)?,
-            address: bus,
-        };
-        memory.hand_over(0..memory.len)?;
-        Ok(memory)
+        let (memory, address) = Region::dma(handle, bytes, address_bits)?;
+        let mut dma = Self { memory, address };
+        dma.hand_over(0..dma.len())?;
+        Ok(dma)
     }
 
     #[must_use]
     pub fn read<const N: usize>(&self, offset: usize) -> Option<[u8; N]> {
-        (offset.checked_add(N)? <= self.len).then(|| {
-            // SAFETY: the kernel mapped `len` readable bytes at `base` for the life of the process, only to this value, the `N` bytes are in bounds, and an array of bytes needs no alignment.
-            unsafe { self.base.add(offset).cast::<[u8; N]>().read_volatile() }
-        })
+        self.memory.load(offset)
     }
 
+    /// The 32 bits at `offset`, a multiple of 4, read in one access that a
+    /// device cannot tear.
     #[must_use]
-    #[expect(
-        clippy::cast_ptr_alignment,
-        reason = "`base` is page aligned and `offset` a multiple of 4"
-    )]
     pub fn word(&self, offset: usize) -> Option<u32> {
-        (offset.is_multiple_of(4) && offset.checked_add(4)? <= self.len).then(|| {
-            // SAFETY: the kernel mapped `len` page-aligned bytes at `base` for the life of the process, and the word is aligned and in bounds, so it is read in one access that a device cannot tear.
-            unsafe { self.base.add(offset).cast::<u32>().read_volatile() }
-        })
+        self.memory.load(offset)
     }
 
     pub fn read_into(&self, offset: usize, bytes: &mut [u8]) -> bool {
-        if !self.holds(offset, bytes.len()) {
+        if !self.memory.holds(offset, bytes.len()) {
             return false;
         }
         let (runs, rest) = bytes.as_chunks_mut::<RUN>();
@@ -659,7 +631,7 @@ impl Dma {
     }
 
     pub fn write(&mut self, offset: usize, bytes: &[u8]) -> bool {
-        if !self.holds(offset, bytes.len()) {
+        if !self.memory.holds(offset, bytes.len()) {
             return false;
         }
         let (runs, rest) = bytes.as_chunks::<RUN>();
@@ -680,32 +652,19 @@ impl Dma {
     fn write_runs<const N: usize>(&mut self, offset: usize, runs: &[[u8; N]]) -> bool {
         runs.iter()
             .zip((offset..).step_by(N))
-            .all(|(run, at)| self.store(at, *run))
+            .all(|(run, at)| self.memory.store(at, *run))
     }
 
     /// Stores `value`, little-endian, in one access, so that a device that
     /// reads it meanwhile sees the old value or the new one, never half of
     /// each. False, and nothing stored, at an odd offset or past the end.
     pub fn store_u16(&mut self, offset: usize, value: u16) -> bool {
-        self.store(offset, value.to_le())
+        self.memory.store(offset, value.to_le())
     }
 
     /// The same for 32 bits; false at an offset not a multiple of 4.
     pub fn store_u32(&mut self, offset: usize, value: u32) -> bool {
-        self.store(offset, value.to_le())
-    }
-
-    fn store<T: Copy>(&mut self, offset: usize, value: T) -> bool {
-        let fits = offset.is_multiple_of(align_of::<T>()) && self.holds(offset, size_of::<T>());
-        if fits {
-            // SAFETY: the kernel mapped `len` page-aligned writable bytes at `base` for the life of the process, only to this value, `T` is aligned at `offset` and in bounds, and every caller stores an integer or a byte array, without padding.
-            unsafe { self.base.add(offset).cast::<T>().write_volatile(value) };
-        }
-        fits
-    }
-
-    fn holds(&self, offset: usize, count: usize) -> bool {
-        offset.checked_add(count).is_some_and(|end| end <= self.len)
+        self.memory.store(offset, value.to_le())
     }
 }
 
@@ -1020,7 +979,7 @@ static HEAP: Global<Kernel> = Global::new(Kernel);
 
 #[derive(Debug)]
 pub struct Framebuffer {
-    base: *mut u32,
+    pixels: Region,
     width: usize,
     height: usize,
     stride: usize,
@@ -1031,25 +990,20 @@ static MAPPED: AtomicBool = AtomicBool::new(false);
 
 impl Framebuffer {
     pub fn open(handle: u64) -> Result<Self, Error> {
-        let mut fields = [0_u64; display::FIELDS];
-        checked(
-            call::DESCRIBE,
-            [handle, (&raw mut fields).addr() as u64, 0, 0],
-        )?;
-        let [width, height, stride, format] = fields;
-        let field = |value: u64| usize::try_from(value).map_err(|_| Error::BadAddress);
-        let (width, height, stride) = (field(width)?, field(height)?, field(stride)?);
         if MAPPED.swap(true, Ordering::AcqRel) {
             return Err(Error::AccessDenied);
         }
-        let mapped = checked(call::MAP, [handle, 0, 0, map::DISPLAY])
-            .and_then(|address| usize::try_from(address).map_err(|_| Error::BadAddress));
-        let address = mapped.inspect_err(|_| MAPPED.store(false, Ordering::Release))?;
+        Self::map(handle).inspect_err(|_| MAPPED.store(false, Ordering::Release))
+    }
+
+    fn map(handle: u64) -> Result<Self, Error> {
+        let (pixels, [width, height, stride, format]) = Region::display(handle)?;
+        let field = |value: u64| usize::try_from(value).map_err(|_| Error::BadAddress);
         Ok(Self {
-            base: core::ptr::with_exposed_provenance_mut(address),
-            width,
-            height,
-            stride,
+            pixels,
+            width: field(width)?,
+            height: field(height)?,
+            stride: field(stride)?,
             format,
         })
     }
@@ -1070,16 +1024,16 @@ impl Framebuffer {
         self.format
     }
 
-    fn pixel(&self, x: usize, y: usize) -> Option<*mut u32> {
+    /// Where the pixel at `x`, `y` lies in the memory, which ends after the
+    /// last row; `None` past the right edge.
+    fn pixel(&self, x: usize, y: usize) -> Option<usize> {
+        (x < self.width).then_some(())?;
         let index = y.checked_mul(self.stride)?.checked_add(x)?;
-        (x < self.width && y < self.height).then(|| self.base.wrapping_add(index))
+        index.checked_mul(size_of::<u32>())
     }
 
     pub fn set(&mut self, x: usize, y: usize, color: u32) {
-        if let Some(pixel) = self.pixel(x, y) {
-            // SAFETY: the kernel mapped stride * height writable pixels at `base` for the life of the process, only once, and the index is in bounds.
-            unsafe { pixel.write_volatile(color) };
-        }
+        self.set_row(x, y, &[color]);
     }
 
     /// Writes `pixels` from `x`, `y` rightwards, dropping those past the
@@ -1087,97 +1041,59 @@ impl Framebuffer {
     pub fn set_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
         let count = pixels.len().min(self.width.saturating_sub(x));
         if let (Some(start), Some(pixels)) = (self.pixel(x, y), pixels.get(..count)) {
-            for (offset, &color) in pixels.iter().enumerate() {
-                // SAFETY: the kernel mapped stride * height writable pixels at `base` and checked that stride >= width, so the row from `x` holds `count` of them.
-                unsafe { start.wrapping_add(offset).write_volatile(color) };
-            }
+            self.pixels.store_all(start, pixels);
         }
     }
 
     #[must_use]
     pub fn get(&self, x: usize, y: usize) -> Option<u32> {
-        // SAFETY: the kernel mapped stride * height readable pixels at `base` for the life of the process, and the index is in bounds.
-        self.pixel(x, y)
-            .map(|pixel| unsafe { pixel.read_volatile() })
+        self.pixels.load(self.pixel(x, y)?)
     }
 }
 
+/// The registers of a device. One outside the mapping, or not aligned, reads
+/// as all ones and is not written.
 #[derive(Debug)]
-pub struct Registers {
-    base: *mut u32,
-    len: usize,
-}
+pub struct Registers(Region);
 
 impl Registers {
     pub fn map(handle: u64) -> Result<Self, Error> {
-        let mut size = 0_u64;
-        let address = checked(
-            call::MAP,
-            [handle, 0, (&raw mut size).addr() as u64, map::REGISTERS],
-        )?;
-        let convert = |value: u64| usize::try_from(value).map_err(|_| Error::BadAddress);
-        Ok(Self {
-            base: core::ptr::with_exposed_provenance_mut(convert(address)?),
-            len: convert(size)?,
-        })
+        Region::registers(handle).map(Self)
     }
 
     /// How many bytes of registers are mapped.
     #[must_use]
-    pub fn bytes(&self) -> usize {
-        self.len
-    }
-
-    /// The register of type `T` at `offset`, if it is aligned and lies
-    /// inside the mapping.
-    fn at<T>(&self, offset: usize) -> Option<*mut T> {
-        let size = size_of::<T>();
-        (offset.is_multiple_of(size) && offset.checked_add(size)? <= self.len)
-            .then(|| self.base.cast::<u8>().wrapping_add(offset).cast::<T>())
-    }
-
-    /// Reads a register of one of the widths below, or none outside the
-    /// mapping.
-    fn load<T: Copy>(&self, offset: usize) -> Option<T> {
-        let register = self.at::<T>(offset)?;
-        // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the register is aligned and in bounds.
-        Some(unsafe { register.read_volatile() })
-    }
-
-    fn store<T>(&mut self, offset: usize, value: T) {
-        if let Some(register) = self.at::<T>(offset) {
-            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the register is aligned and in bounds.
-            unsafe { register.write_volatile(value) };
-        }
+    pub const fn bytes(&self) -> usize {
+        self.0.len()
     }
 
     #[must_use]
     pub fn read_byte(&self, offset: usize) -> u8 {
-        self.load::<u8>(offset).unwrap_or(u8::MAX)
+        self.0.load::<u8>(offset).unwrap_or(u8::MAX)
     }
 
     pub fn write_byte(&mut self, offset: usize, value: u8) {
-        self.store(offset, value);
+        self.0.store(offset, value);
     }
 
     /// The little-endian 16-bit register at `offset`.
     #[must_use]
     pub fn read_u16(&self, offset: usize) -> u16 {
-        self.load::<u16>(offset).map_or(u16::MAX, u16::from_le)
+        self.0.load::<u16>(offset).map_or(u16::MAX, u16::from_le)
     }
 
     pub fn write_u16(&mut self, offset: usize, value: u16) {
-        self.store(offset, value.to_le());
+        self.0.store(offset, value.to_le());
     }
 
     /// The little-endian 32-bit register at `offset`.
     #[must_use]
     pub fn read(&self, offset: usize) -> u32 {
-        self.load::<u32>(offset).map_or(u32::MAX, u32::from_le)
+        self.0.load::<u32>(offset).map_or(u32::MAX, u32::from_le)
     }
 
     pub fn write(&mut self, offset: usize, value: u32) {
-        self.store(offset, value.to_le());
+        self.0.store(offset, value.to_le());
     }
 }
 

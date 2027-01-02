@@ -105,7 +105,7 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   home and end. A line can have printable ASCII, the letters and signs of
   Latin-1, such as `ñ` and `é`, and `€`, so it is always in Unicode normalization
   form C, as the names of new files are. One that reached the shell with a tab,
-  another character or one after Escape, or that went past 160 bytes, does nothing
+  another character or one after Escape, or that went past 256 bytes, does nothing
   and is not kept, and the shell says why: what is left of it could name another
   file. The keys typed after it with no pause are dropped, since they may be
   a password that it would have asked for. Secrets typed at a prompt are not
@@ -441,11 +441,15 @@ claim it as a BAR.
   `flush` travel on a lane (`user::lane`, the `lane` protocol of
   `idl/lane.adl`: two 8 KiB shared-memory rings per client with `kick` on the
   channel as the doorbell). Sectors travel inside the messages, up to 7 per call, so the
-  protocol works with copies alone; a local client such as `files` lends one
+  protocol works with copies alone; a local client such as `install` lends one
   shared page with `buffer` on the channel, and then up to 8 sectors per call
   move through that page instead. The driver answers `hello` too. A client that sends what does not
   decode gets an error, and one that stops reading its answers only loses
-  them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
+  them: the driver keeps serving. On the same channel it also serves `block_queue`
+  (`idl/block_queue.adl`), which `files` uses for the volume: sectors move to
+  and from any place of up to two regions of memory the client lent, and a
+  `flush` that the disk refuses is told apart from one that failed. `nvme` and
+  `ahci` serve the same protocols
   and move each request in one command. What their controllers and disks
   report is read in `libs/disk`, tested and fuzzed on the host: `nvme`
   takes a namespace only in an LBA format it lists with 512-byte sectors
@@ -548,7 +552,8 @@ every keyboard without knowing where they come from. The driver:
   (Disable Slot). A device is not tried again when the controller does not
   free its slot or stop a command it does not answer, nor 10 seconds after
   the ports got power (`adkos_hid::xhci::identify`, tested on the host);
-- reads the configuration descriptor and looks for a HID boot keyboard
+- reads the configuration descriptor, asking for 255 bytes as Windows does,
+  since some devices fail other lengths, and looks for a HID boot keyboard
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
   sets the configuration, the boot protocol and idle rate 0, and configures
   that endpoint;
@@ -580,7 +585,8 @@ interfaces (each one's first alternate setting, as many as fit the line), the po
 `5.2`; then what it made of it, `xhci hub`, `xhci keyboard`, `xhci storage`
 or `xhci unused port=<port>`; and for a device it could not set up, `xhci
 port=<port> skipped at <stage>: <error> code=<completion code>`, the stage
-being `reset`, `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
+being `reset`, `address`, `packet size`, `identity` (its device
+descriptor), `configuration`, `hub`, `keyboard`,
 `storage` or, for a hub's port, `hub port`, and the code that of the last
 transfer or command the controller failed for that device (0 for none). Each
 attempt after which the device could be tried again is logged the same way,

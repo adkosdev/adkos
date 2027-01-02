@@ -1308,3 +1308,23 @@ fn a_register_block_stands_apart_only_from_blocks_it_does_not_touch() {
     assert!(!apart(0, u64::MAX));
     assert!(stands_apart(unit, []));
 }
+
+#[test]
+fn a_register_lies_whole_and_aligned_inside_its_block() {
+    use crate::registers::register_at;
+
+    let block = (0x1004, 0x0c);
+    assert_eq!(register_at(block, 0, 4), Some(0x1004));
+    assert_eq!(register_at(block, 8, 4), Some(0x100c));
+    assert_eq!(register_at(block, 11, 1), Some(0x100f));
+    assert_eq!(register_at(block, 4, 8), Some(0x1008));
+
+    assert_eq!(register_at(block, 0, 8), None);
+    assert_eq!(register_at(block, 2, 4), None);
+    assert_eq!(register_at(block, 9, 4), None);
+    assert_eq!(register_at(block, 12, 4), None);
+    assert_eq!(register_at(block, 12, 1), None);
+    assert_eq!(register_at(block, usize::MAX, 1), None);
+    assert_eq!(register_at((usize::MAX, usize::MAX), 1, 1), None);
+    assert_eq!(register_at((0, 0), 0, 1), None);
+}
