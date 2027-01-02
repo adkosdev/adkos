@@ -33,11 +33,6 @@ const ALLOWED: &[Listed] = &[
         "checks a lend before its own expiry, which the kernel counts on the same clock",
     ),
     (
-        "user/src/bin/net.rs",
-        "clock() >= wait.deadline",
-        "a client's own deadline for a socket call, which a jump of the clock did pass",
-    ),
-    (
         "user/src/bin/selftest.rs",
         "|| clock() >= until",
         "stops waiting for the boot log to go quiet; it returns the log either way",

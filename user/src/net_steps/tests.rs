@@ -147,6 +147,7 @@ fn every_fault_says_what_happened() {
         tcp::Failure::Reset,
         tcp::Failure::Unreachable,
         tcp::Failure::TimedOut,
+        tcp::Failure::NoNetwork,
     ];
     let internet = internet.map(|failure| Fault::Internet(Failed(failure)));
     let connection = connection.map(|failure| Fault::Connection(Failed(failure)));
@@ -169,10 +170,6 @@ fn every_fault_says_what_happened() {
         (
             Fault::Connection(Failed(tcp::Failure::Refused)),
             internet[0],
-        ),
-        (
-            Fault::Connection(Failed(tcp::Failure::NoNetwork)),
-            internet[3],
         ),
         (Fault::Connection(Failed(tcp::Failure::Full)), internet[4]),
         (Fault::Server(Channel(Error::TimedOut)), others[0]),
