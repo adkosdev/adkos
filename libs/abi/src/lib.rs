@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 38;
+pub const VERSION: u64 = 39;
 /// Memory is counted in bytes, always a multiple of this: another size is
 /// `BadAddress` as an argument and `BadCall` in options, and is never
 /// rounded, since a program that grows or frees a block computes where it
@@ -65,7 +65,7 @@ pub mod architecture {
 
 /// The numbers of the system calls: those every architecture has count from
 /// zero, and those only one has from [`own`](call::own). 10 and 11 are
-/// retired and never used again, and 34 to 38 are reserved.
+/// retired and never used again, and 34 to 37 are reserved.
 pub mod call {
     pub const EXIT: u64 = 0;
     pub const WRITE: u64 = 1;
@@ -161,6 +161,11 @@ pub mod call {
     /// the read right, so only who receives decides, stays when the end
     /// changes hands, and leaves what was sent before as it was.
     pub const ADMIT: u64 = 33;
+    /// Says that the interrupt of the handle, which a wait gave, was served.
+    /// Until then it is not given again; one that arrived meanwhile is given
+    /// by the next wait, and several as one. `NotFound` if none is being
+    /// served.
+    pub const CONFIRM: u64 = 38;
     /// Makes a wait set, which remembers what its maker waits for, so that
     /// waiting costs by what happened and not by how much is watched
     /// ([`super::wait_set`]). Its handle is never copied or handed on.
@@ -175,7 +180,8 @@ pub mod call {
     /// when `NARROW` takes away a right it needs.
     pub const REGISTER: u64 = 40;
     /// Ends the registration of the second argument, and drops what it had
-    /// still to report, an interrupt already taken for it included.
+    /// still to report. An interrupt it did not report comes with the next
+    /// wait for its line.
     pub const UNREGISTER: u64 = 41;
     /// Writes the events of a wait set at the second argument, as
     /// [`super::wait_set::Event`] words, and returns how many; it waits for
@@ -183,6 +189,19 @@ pub mod call {
     /// how many fit, of which at most [`super::wait_set::MAX_EVENTS`] are
     /// written; its high half is reserved.
     pub const COLLECT: u64 = 42;
+
+    /// Every call that works without a handle. Each acts on the caller, what it
+    /// takes counts in the caller's quota, and it names no other process:
+    /// `EXIT` tells the parent the caller's code, and `CLOCK` and `ENTROPY`
+    /// read what every program may.
+    /// `WAIT` needs none to wait only for a time, and `PRESSURE` none to ask
+    /// about the caller. Any other call fails without one, so what a program
+    /// can reach is what it was given: a call added here is a power every
+    /// program gets.
+    pub const WITHOUT_HANDLE: &[u64] = &[
+        EXIT, YIELD, VERSION, QUEUE, SUBMIT, CLOCK, ENTROPY, CHANNEL, SHARE, ALLOCATE, FREE, UNMAP,
+        WAIT, PRESSURE, WAIT_SET,
+    ];
 
     /// The first number of the calls only `architecture` has
     /// ([`super::architecture`]). On any other they are `BadCall`.
@@ -205,7 +224,7 @@ pub mod call {
     pub const fn arguments(number: u64) -> usize {
         match number {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT | WAIT_SET => 0,
-            EXIT | CLOSE | DISCARD | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
+            EXIT | CLOSE | DISCARD | UNMAP | SHARE | KILL | PRESSURE | QUEUE | CONFIRM => 1,
             DESCRIBE | ADMIT | ENTROPY | ALLOCATE | FREE | REGISTER | UNREGISTER => 2,
             WRITE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
             _ => 4,
@@ -635,7 +654,7 @@ pub mod wait_set {
     use super::Error;
 
     /// A message, the end of a process, a pressure level or an interrupt
-    /// can be taken.
+    /// can be taken. An interrupt is not taken again before `CONFIRM`.
     pub const READABLE: u64 = 1;
     /// The end of a channel has room for a message, and its holder may send
     /// one more: what a `SEND` refused with `WouldBlock` waits for.
@@ -664,8 +683,9 @@ pub mod wait_set {
     /// one event, and one that no longer holds then is none.
     pub const EDGE: u64 = 0;
     /// Reports a signal at every call for as long as it lasts. An interrupt
-    /// does not last, so it is refused with `BadCall`: it is taken by the
-    /// first set of a process that collects it.
+    /// does not last, so it is refused with `BadCall`: it is given once,
+    /// by the first wait that reports it, and by one registration of several
+    /// that watch it.
     pub const LEVEL: u64 = 1;
 
     /// What to watch, passed by pointer as [`super::MAX_OPTIONS`] says, with

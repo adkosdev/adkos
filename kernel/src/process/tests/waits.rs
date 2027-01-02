@@ -70,7 +70,7 @@ impl Waiting {
     }
 
     /// The keys and signals reported now; none when `B` would wait.
-    fn collect(&mut self, room: u64) -> Vec<(u64, u64)> {
+    pub(super) fn collect(&mut self, room: u64) -> Vec<(u64, u64)> {
         match self.enter(room, 0) {
             Outcome::Return(count) if Error::decode(count).is_ok() => (0..count)
                 .map(|index| {
@@ -733,17 +733,6 @@ fn a_pressure_reported_when_registered_is_not_reported_again() {
     assert_eq!(waiting.collect(4), [(2, READABLE)]);
     waiting.b(call::ALLOCATE, [PAGE_BYTES, 0, 0, 0]);
     assert_eq!(waiting.collect(4), [], "the level did not change");
-}
-
-#[test]
-fn an_interrupt_watched_twice_tells_both() {
-    let mut waiting = Waiting::new();
-    let line = Object::Interrupt { number: 5 };
-    let handle = waiting.system.grant(B, line, Rights::READ).unwrap();
-    waiting.register(handle, 1, READABLE, EDGE);
-    waiting.register(handle, 2, READABLE, EDGE);
-    waiting.user.interrupts = vec![5];
-    assert_eq!(waiting.collect(4), [(1, READABLE), (2, READABLE)]);
 }
 
 #[test]

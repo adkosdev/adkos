@@ -13,7 +13,8 @@ use crate::lock::Locks;
 use super::handles::Table;
 use super::{
     Call, Carried, Channel, Error, FOREVER, Inbox, MAX_MESSAGE, MAX_MESSAGE_HANDLES, Message,
-    NO_HANDLE, Object, Owner, Rights, System, UserAccess, message, peer, take_first, wait_set,
+    NO_HANDLE, Object, Owner, Rights, Service, System, UserAccess, message, peer, take_first,
+    wait_set,
 };
 
 /// How many handles waiting and sending read from user memory at a time.
@@ -241,14 +242,57 @@ impl<L: Locks> System<L> {
         }
     }
 
-    fn ready(&self, call: &mut Call<'_, impl UserAccess>, object: Object) -> bool {
+    /// Whether interrupt `number` arrived and its driver is not serving it
+    /// already. It stays so until a wait gives it.
+    pub(super) fn interrupted(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        number: u32,
+    ) -> bool {
+        let found = self.interrupts.get(&number);
+        if found == Some(&Service::Given) {
+            return false;
+        }
+        let found = found.is_some();
+        if call.user.interrupted(number) {
+            self.interrupts.insert(number, Service::Arrived);
+            return true;
+        }
+        found
+    }
+
+    /// Ends the service of an interrupt, so that it can be given again.
+    pub(super) fn confirm(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Interrupt { number }, _) =
+            self.check(call, handle, Rights::READ, "confirm")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        if self.interrupts.get(&number) != Some(&Service::Given) {
+            return Err(Error::NotFound);
+        }
+        self.interrupts.remove(&number);
+        Ok(0)
+    }
+
+    fn ready(&mut self, call: &mut Call<'_, impl UserAccess>, object: Object) -> bool {
         match object {
             Object::Channel { id, end } => self
                 .with_channel(id, |channel| {
                     !channel.inbox(end).is_empty() || channel.peer_closed(end)
                 })
                 .unwrap_or(true),
-            Object::Interrupt { number } => call.user.interrupted(number),
+            Object::Interrupt { number } => {
+                let arrived = self.interrupted(call, number);
+                if arrived {
+                    self.interrupts.insert(number, Service::Given);
+                }
+                arrived
+            }
             Object::Process { id } => self.exit(id).is_none_or(|exit| exit.report.is_some()),
             Object::Pressure { id, serial } => self.raised(call.id, (id, serial)),
             _ => false,

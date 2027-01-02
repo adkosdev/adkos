@@ -278,6 +278,7 @@ fn only_the_arguments_a_call_reads_may_be_nonzero() {
         assert_eq!(call::arguments(number), read, "call {number}");
     }
     assert_eq!(call::arguments(call::UNMAP), 1);
+    assert_eq!(call::arguments(call::CONFIRM), 1);
     assert_eq!(call::arguments(call::WAIT_SET), 0);
     assert_eq!(call::arguments(call::REGISTER), 2);
     assert_eq!(call::arguments(call::UNREGISTER), 2);

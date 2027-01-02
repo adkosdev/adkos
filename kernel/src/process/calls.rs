@@ -232,6 +232,7 @@ impl<L: Locks> System<L> {
                 Ok(Some(index)) => Ok(index),
                 Err(error) => Err(error),
             },
+            call::CONFIRM => self.confirm(&mut call, first),
             call::WAIT_SET => self.wait_set(&mut call),
             call::REGISTER => self.register_source(&mut call, first, second),
             call::UNREGISTER => self.unregister_source(&mut call, first, second),

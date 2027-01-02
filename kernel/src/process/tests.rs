@@ -22,6 +22,7 @@ mod many_handles;
 type System = super::System<crate::lock::host::Host>;
 mod entropy;
 mod extreme;
+mod interrupts;
 mod message_slots;
 mod quotas;
 mod unread_answers;
@@ -417,6 +418,63 @@ fn every_call_refuses_a_nonzero_argument_it_does_not_read() {
                 "call {number}, argument {spare}"
             );
         }
+    }
+}
+
+/// Every pair of first words among small numbers, process ids, addresses and
+/// `NO_HANDLE`, with nothing or a byte count and an address after it.
+fn arguments_without_a_handle() -> impl Iterator<Item = [u64; 4]> {
+    let words = [0, 1, 8, u64::from(A), u64::from(B), 0x5000, NO_HANDLE];
+    words.into_iter().flat_map(move |first| {
+        words.into_iter().flat_map(move |second| {
+            [[0, 0], [8, 0x6000]].map(|[third, fourth]| [first, second, third, fourth])
+        })
+    })
+}
+
+/// What call `number` answers `A`, which holds no handle, while `B` runs,
+/// holds one and stays as it was.
+fn answer_without_a_handle(number: u64, mut arguments: [u64; 4], direct: bool) -> Outcome {
+    arguments[call::arguments(number)..].fill(0);
+    let (mut system, mut user) = system();
+    assert!(system.create(B, QUOTA));
+    assert_eq!(system.grant(B, Object::Console, Rights::ALL), Some(0));
+    call(&mut system, &mut user, A, call::CLOSE, [0; 4]);
+    let other = |system: &System| format!("{:?} {}", system.processes[B], system.doomed(B));
+    let before = other(&system);
+    let answer = if direct {
+        enter(&mut system, &mut user, A, number, arguments)
+    } else {
+        submit(&mut system, &mut user, A, number, arguments)
+    };
+    assert_eq!(before, other(&system), "call {number} {arguments:?}");
+    answer
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "makes a system for each of thousands of calls")]
+fn only_the_listed_calls_work_without_a_handle() {
+    let refused = |answer: &Outcome| {
+        [Error::BadHandle, Error::BadCall]
+            .iter()
+            .any(|error| *answer == Outcome::Return(error.code()))
+    };
+    let own = User::default().own_calls();
+    for number in (0..CALLS.saturating_mul(2)).chain(own) {
+        let listed = call::WITHOUT_HANDLE.contains(&number);
+        let mut works = false;
+        for arguments in arguments_without_a_handle() {
+            for direct in [false, true] {
+                let answer = answer_without_a_handle(number, arguments, direct);
+                works |= !refused(&answer);
+                let names_a_handle = number == call::PRESSURE && arguments[0] != NO_HANDLE;
+                assert!(
+                    refused(&answer) || listed && !names_a_handle,
+                    "call {number} {arguments:?} direct={direct}: {answer:?}"
+                );
+            }
+        }
+        assert_eq!(works, listed, "call {number}");
     }
 }
 
@@ -2110,31 +2168,6 @@ fn a_closing_peer_wakes_its_waiter() {
     );
     system.remove(A);
     assert!(system.wakes().is_empty());
-}
-
-#[test]
-fn interrupts_are_waited_on_and_consumed() {
-    let (mut system, mut user) = connected();
-    let line = system
-        .grant(A, Object::Interrupt { number: 50 }, Rights::READ)
-        .unwrap();
-    assert_eq!(
-        wait(&mut system, &mut user, A, &[1, line], 300),
-        Outcome::Block(300)
-    );
-    user.interrupts.push(50);
-    assert_eq!(
-        wait(&mut system, &mut user, A, &[1, line], 300),
-        Outcome::Return(1)
-    );
-    assert_eq!(
-        wait(&mut system, &mut user, A, &[line], 300),
-        Outcome::Block(300)
-    );
-    assert_eq!(
-        call(&mut system, &mut user, A, call::MAP, [line, 1, 0x2000, 0]),
-        Error::AccessDenied.code()
-    );
 }
 
 #[test]
