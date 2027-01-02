@@ -56,11 +56,17 @@ pub mod virtio;
 pub mod volume_desk;
 pub mod volume_mount;
 
-/// Does `work`, and then wipes three quarters of the 128 KiB of stack a
-/// program has, which leaves room for the buffers of its own loop: for each
-/// request of a service that holds secrets.
+/// The bytes of stack that a program has.
+const STACK: usize = 128 << 10;
+/// The words of it that [`then_wiped`] wipes.
+const WIPED: usize = 12 << 10;
+const _: () = assert!(WIPED * size_of::<u64>() == STACK / 4 * 3);
+
+/// Does `work`, and then wipes three quarters of the stack of a program, which
+/// leaves room for the buffers of its own loop: for each request of a service
+/// that holds secrets.
 pub fn then_wiped<T>(work: impl FnOnce() -> T) -> T {
-    adkos_crypto::then_wiped::<{ 12 * 1024 }, _>(work)
+    adkos_crypto::then_wiped::<WIPED, _>(work)
 }
 
 #[cfg(test)]
