@@ -22,6 +22,9 @@ use super::{Error, Interrupts, channel, clock, release, yield_now};
 pub const SLOTS: usize = MAX_DEPTH as usize;
 /// How many packets are taken from the card before its client is heard again.
 const PACKETS: usize = 32;
+/// The most handles that a message of either protocol brings.
+const MOST_HANDLES: usize = network::MESSAGE_HANDLES;
+const _: () = assert!(queue::MESSAGE_HANDLES == MOST_HANDLES);
 /// Milliseconds between two looks at the card, should an interrupt be lost.
 const PAUSE: u64 = 10;
 
@@ -70,9 +73,8 @@ enum Heard<'b> {
 }
 
 impl Peer {
-    /// The end `channel`, whose messages bring at most `most` handles.
-    fn new(channel: u64, most: usize) -> Self {
-        protocol::limit(channel, most);
+    fn new(channel: u64) -> Self {
+        protocol::limit(channel, MOST_HANDLES);
         Self {
             channel,
             session: protocol::Session::default(),
@@ -213,7 +215,7 @@ pub fn serve(hardware: &mut impl Hardware, channel: u64) -> Result<(), Error> {
     let mut server = Server {
         hardware,
         card,
-        client: Peer::new(channel, network::MESSAGE_HANDLES),
+        client: Peer::new(channel),
         sending: None,
         receiving: None,
         slots: [Slot::Free; SLOTS],
@@ -332,7 +334,7 @@ impl<H: Hardware> Server<'_, H> {
             _ => Some(Receiver::new(open.depth, open.size).ok_or(network::Failure::Refused)?),
         };
         let (own, other) = channel().map_err(|_| network::Failure::Failed)?;
-        let peer = Peer::new(own, queue::MESSAGE_HANDLES);
+        let peer = Peer::new(own);
         let response = network::OpenResponse::default().with_queue(Handle::new(other));
         let (channel, header) = (self.client.channel, &caller.header);
         let sent = header.transaction != 0
