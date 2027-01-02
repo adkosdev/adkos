@@ -417,7 +417,7 @@ pub(crate) fn clock() -> u64 {
 
 const TIMER_HZ: u32 = 100;
 /// A tick in milliseconds; `TIMER_HZ` divides 1000.
-const MILLISECONDS_PER_TICK: u64 = 1000 / TIMER_HZ as u64;
+pub(crate) const MILLISECONDS_PER_TICK: u64 = 1000 / TIMER_HZ as u64;
 pub(crate) const PAGE: u64 = 4096;
 const NANOSECONDS_PER_MILLISECOND: u64 = 1_000_000;
 const REGISTERS_ROOM: u64 = 1 << 43;
@@ -918,9 +918,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     if hardware.is_none() {
         Arch::halt()
     }
-    loop {
-        scheduler::yield_now();
-    }
+    scheduler::run()
 }
 
 #[panic_handler]

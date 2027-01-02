@@ -50,11 +50,24 @@ pub trait Timer {
     /// started or cannot keep the time.
     fn milliseconds_between(start: u64, end: u64) -> Option<u64>;
 
-    /// The periodic ticks the boot CPU has taken.
+    /// The ticks the boot CPU has taken: a clock only until the CPUs may rest.
     fn ticks() -> u64;
 
     /// How many CPUs have taken at least one tick.
     fn ticking_cpus() -> u64;
+
+    /// Stops this idle CPU's periodic tick and takes one `milliseconds` later instead, or
+    /// sooner where the timer cannot wait as long. Called again, it starts that wait over.
+    /// Call it with interrupts masked.
+    fn rest(milliseconds: u64);
+
+    /// Starts this CPU's periodic tick again after [`Self::rest`], the time since counted as idle.
+    /// Call it with interrupts masked.
+    fn tick_again();
+
+    /// Counts the time since this CPU's last tick, or since [`Self::tick_again`], as busy.
+    /// Call it with interrupts masked.
+    fn count_busy();
 
     /// The milliseconds all CPUs were busy and idle, in that order, leaving
     /// out time a hypervisor took from them where the layer can tell.
@@ -420,7 +433,7 @@ pub trait InterruptController {
     fn take_interrupt(interrupt: u32) -> bool;
 
     /// Interrupts `cpu` so that, if it is halted, it looks for a ready
-    /// thread now instead of at its next timer tick. Does nothing for a CPU
+    /// thread now instead of at its next timer tick or the end of its rest. Does nothing for a CPU
     /// the layer has not brought up or that does not exist.
     fn wake_cpu(cpu: usize);
 }
