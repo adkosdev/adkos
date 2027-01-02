@@ -95,6 +95,9 @@ impl<L: Locks> System<L> {
                 Object::Memory { id } => self.drop_memory(id),
                 Object::Process { id } => self.drop_exit(id),
                 Object::WaitSet { id } => self.drop_set(id),
+                Object::Interrupt { number } => {
+                    self.serving.remove(&number);
+                }
                 _ => {}
             }
             let Object::Channel { id, end } = object else {

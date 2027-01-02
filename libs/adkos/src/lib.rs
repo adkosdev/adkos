@@ -13,6 +13,7 @@ pub mod app;
 mod arch;
 pub mod files;
 pub mod input;
+mod interrupts;
 pub mod lane;
 pub mod protocol;
 mod region;
@@ -40,6 +41,7 @@ pub use adkos_protocols::process::{Cause, Fault as Killed};
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
 pub use arch::{Fault, NAME as ARCH, cycles, fault};
+pub use interrupts::{Interrupts, pause};
 use region::Region;
 
 #[macro_export]
@@ -90,20 +92,38 @@ fn syscall(number: u64, arguments: [u64; 4]) -> u64 {
         }
         PLACED.store(true, Ordering::Relaxed);
     }
-    let head = word(queue::SUBMITTED).load(Ordering::Relaxed);
-    for (index, value) in (submission(head)..).zip([head, number].into_iter().chain(arguments)) {
-        word(index).store(value, Ordering::Relaxed);
-    }
-    word(queue::SUBMITTED).store(head.wrapping_add(1), Ordering::Release);
-    let submitted = enter(call::SUBMIT, [0; 4]);
-    let tail = word(queue::READ).load(Ordering::Relaxed);
-    if word(queue::COMPLETED).load(Ordering::Acquire) == tail {
-        word(queue::SUBMITTED).store(head, Ordering::Relaxed);
-        return submitted;
-    }
-    let value = word(completion_value(tail)).load(Ordering::Relaxed);
-    word(queue::READ).store(tail.wrapping_add(1), Ordering::Release);
+    let [value] = submit([(number, arguments)]);
     value
+}
+
+/// Runs `calls` in order in one entry to the kernel and returns what each
+/// answers. The kernel leaves those after one that yields unrun, so only the
+/// last may; one it did not run answers with what stopped it.
+fn submit<const N: usize>(calls: [(u64, [u64; 4]); N]) -> [u64; N] {
+    let head = word(queue::SUBMITTED).load(Ordering::Relaxed);
+    let mut last = head;
+    for (number, arguments) in calls {
+        for (index, value) in (submission(last)..).zip([last, number].into_iter().chain(arguments))
+        {
+            word(index).store(value, Ordering::Relaxed);
+        }
+        last = last.wrapping_add(1);
+    }
+    word(queue::SUBMITTED).store(last, Ordering::Release);
+    let submitted = enter(call::SUBMIT, [0; 4]);
+    let (mut taken, mut read) = (head, word(queue::READ).load(Ordering::Relaxed));
+    let completed = word(queue::COMPLETED).load(Ordering::Acquire);
+    let values = calls.map(|_| {
+        if read == completed {
+            return submitted;
+        }
+        let value = word(completion_value(read)).load(Ordering::Relaxed);
+        (taken, read) = (taken.wrapping_add(1), read.wrapping_add(1));
+        value
+    });
+    word(queue::READ).store(read, Ordering::Release);
+    word(queue::SUBMITTED).store(taken, Ordering::Relaxed);
+    values
 }
 
 /// The first word of the submission entry that `head` fills.
@@ -490,19 +510,6 @@ pub fn sleep(milliseconds: u64) {
         reason = "waiting on no handle ends only at the deadline"
     )]
     let _ = wait_any(&[], clock().saturating_add(milliseconds));
-}
-
-pub fn pause(line: Option<u64>, milliseconds: u64) {
-    match line {
-        Some(line) => {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a wait that ends early only makes the caller look at its device sooner"
-            )]
-            let _ = wait_any(&[line], clock().saturating_add(milliseconds));
-        }
-        None => yield_now(),
-    }
 }
 
 pub fn port_in(handle: u64, offset: u64) -> Result<u8, Error> {

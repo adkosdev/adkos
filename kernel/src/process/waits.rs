@@ -218,7 +218,7 @@ impl<L: Locks> System<L> {
                 };
             }
             written = written.saturating_add(1);
-            self.repeat(id, event);
+            self.given(id, event);
         }
         if written > 0 {
             return Ok(Some(written));
@@ -251,15 +251,19 @@ impl<L: Locks> System<L> {
         })
     }
 
-    /// Lists the registration of `event` as ready again if it reports for as
-    /// long as a signal lasts.
-    fn repeat(&mut self, id: usize, event: Event) {
-        if let Some(set) = self.set(id)
-            && set
-                .watches
-                .get(&event.registration)
-                .is_some_and(|watch| watch.asked.mode == LEVEL)
-        {
+    /// What follows from `event` once its process has it. One that asked to
+    /// hear for as long as a signal lasts is ready again, and an interrupt is
+    /// being served.
+    fn given(&mut self, id: usize, event: Event) {
+        let Some(set) = self.set(id) else {
+            return;
+        };
+        let Some(watch) = set.watches.get(&event.registration) else {
+            return;
+        };
+        if let Object::Interrupt { number } = watch.object {
+            self.serving.insert(number);
+        } else if watch.asked.mode == LEVEL {
             set.note(event.registration, event.signals);
         }
     }
@@ -272,17 +276,23 @@ impl<L: Locks> System<L> {
         };
         let watched = core::mem::take(&mut set.interrupts);
         let mut last = None;
+        let mut came = Vec::new();
         for &(line, registration) in &watched {
-            let came = match last {
-                Some((looked, came)) if looked == line => came,
-                _ => call.user.interrupted(line),
+            let given = match last {
+                Some((looked, given)) if looked == line => given,
+                _ => self.interrupted(call, line),
             };
-            last = Some((line, came));
-            if came {
-                set.note(registration, READABLE);
+            last = Some((line, given));
+            if given {
+                came.push(registration);
             }
         }
-        set.interrupts = watched;
+        if let Some(set) = self.set(id) {
+            for registration in came {
+                set.note(registration, READABLE);
+            }
+            set.interrupts = watched;
+        }
     }
 
     /// The signals that hold for `object` now, as process `owner` sees it.

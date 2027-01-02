@@ -369,7 +369,7 @@ fn a_loop_that_never_ends_in_the_first_rounds_is_cut() {
 }
 
 /// The objects the first fuzzed process holds besides its console and channel.
-const GRANTED: [Object; 7] = [
+const GRANTED: [Object; 8] = [
     Object::Launcher,
     Object::Namespace,
     Object::Dma,
@@ -377,6 +377,7 @@ const GRANTED: [Object; 7] = [
     Object::Record(Record::EventLog),
     Object::Record(Record::Loader),
     Object::Record(Record::Config),
+    Object::Interrupt { number: 50 },
 ];
 
 const QUOTA: Quota = Quota {
@@ -483,5 +484,6 @@ fn random_system_calls_never_panic_or_leak() {
         assert_eq!(system.live(), (0, 0));
         assert!(system.memories.iter().all(Option::is_none));
         assert!(system.wait_sets.iter().all(Option::is_none));
+        assert!(system.serving.is_empty());
     });
 }

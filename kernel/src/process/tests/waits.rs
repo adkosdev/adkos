@@ -70,7 +70,7 @@ impl Waiting {
     }
 
     /// The keys and signals reported now; none when `B` would wait.
-    fn collect(&mut self, room: u64) -> Vec<(u64, u64)> {
+    pub(super) fn collect(&mut self, room: u64) -> Vec<(u64, u64)> {
         match self.enter(room, 0) {
             Outcome::Return(count) if Error::decode(count).is_ok() => (0..count)
                 .map(|index| {

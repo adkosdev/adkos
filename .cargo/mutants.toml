@@ -29,6 +29,7 @@ examine_globs = [
     "libs/acpi/src/spcr.rs",
     "libs/adkos/src/files/steps.rs",
     "libs/adkos/src/lane.rs",
+    "libs/adkos/src/interrupts.rs",
     "libs/adkos/src/waiting.rs",
     "libs/console/src/ahead.rs",
     "libs/console/src/boot_log.rs",

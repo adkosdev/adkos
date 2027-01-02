@@ -9,7 +9,7 @@
 
 use adkos_serve::network_queue::PACKET;
 use adkos_user::{
-    Dma, Error, clock,
+    Dma, Error, Interrupts, clock,
     driver::{self, Step},
     network_card::{self, SLOTS, packet_in},
     virtio::{DEVICE_WRITES, Device, Queue},
@@ -42,7 +42,7 @@ const QUEUE_BYTES: u64 = (SLOTS * SLOT) as u64;
 struct Card {
     device: Device,
     parts: Parts,
-    line: Option<u64>,
+    interrupts: Option<Interrupts>,
     /// Until when the card seems to send nothing, by the clock.
     stopped: u64,
 }
@@ -63,7 +63,7 @@ impl Card {
         Ok(Self {
             device,
             parts,
-            line: interrupts.then_some(INTERRUPT),
+            interrupts: interrupts.then(|| Interrupts::new(&[INTERRUPT])),
             stopped: 0,
         })
     }
@@ -172,8 +172,8 @@ impl network_card::Hardware for Card {
         Ok(Some(len))
     }
 
-    fn line(&self) -> Option<u64> {
-        self.line
+    fn interrupts(&self) -> Option<&Interrupts> {
+        self.interrupts.as_ref()
     }
 }
 

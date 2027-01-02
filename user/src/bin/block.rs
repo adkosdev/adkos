@@ -8,7 +8,7 @@
 use adkos_disk::virtio;
 use adkos_user::protocol::patience;
 use adkos_user::{
-    Dma, Error, PAGE, Patience,
+    Dma, Error, Interrupts, PAGE, Patience,
     block::{self, Bus, Identity, MAX_TRANSFER, SERIAL},
     blocked_dma,
     driver::{self, Step},
@@ -50,7 +50,7 @@ struct Disk {
     device: Device,
     queue: Queue,
     buffer: Dma,
-    line: Option<u64>,
+    interrupts: Option<Interrupts>,
     /// The device offered `FEATURE_FLUSH`; without it, it writes through.
     flushes: bool,
     /// The most bytes one request moves.
@@ -76,12 +76,12 @@ impl Disk {
                 device.ready();
                 Ok::<_, Error>((features & FEATURE_FLUSH != 0, most, queue, buffer))
             })?;
-        let line = interrupts.then_some(INTERRUPT);
+        let interrupts = interrupts.then(|| Interrupts::new(&[INTERRUPT]));
         Ok(Self {
             device,
             queue,
             buffer,
-            line,
+            interrupts,
             flushes,
             most,
             stuck: false,
@@ -136,7 +136,7 @@ impl Disk {
             if patience.ran_out() {
                 break;
             }
-            pause(self.line, PAUSE);
+            pause(self.interrupts.as_ref(), PAUSE);
         }
         self.stuck = true;
         Err(Error::WouldBlock)

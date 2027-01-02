@@ -8,7 +8,7 @@
 use adkos_disk::ahci::{self, ata_string};
 use adkos_user::protocol::patience;
 use adkos_user::{
-    Dma, Error, Patience, Registers,
+    Dma, Error, Interrupts, Patience, Registers,
     block::{self, Bus, Identity, MAX_TRANSFER, MODEL, SECTOR, SERIAL},
     blocked_dma,
     driver::{self, Failure, Step},
@@ -107,7 +107,7 @@ struct Port {
     identity: Identity,
     /// Whether it writes to a volatile cache first, if it tells.
     cached: Option<bool>,
-    line: Option<u64>,
+    interrupts: Option<Interrupts>,
     /// A request timed out and the device may still own its buffers, so no
     /// other request is sent.
     stuck: bool,
@@ -128,7 +128,7 @@ impl Port {
             sectors: 0,
             identity: Identity::new(Bus::Sata, &[], &[]),
             cached: None,
-            line: None,
+            interrupts: None,
             stuck: false,
         };
         let mut started = Err(Error::NotFound);
@@ -147,7 +147,7 @@ impl Port {
         if interrupts {
             port.write(PORT_ENABLE, COMPLETIONS);
             port.registers.write(CONTROL, control | INTERRUPTS_ON);
-            port.line = Some(INTERRUPT);
+            port.interrupts = Some(Interrupts::new(&[INTERRUPT]));
         }
         Ok(Some(port))
     }
@@ -221,13 +221,12 @@ impl Port {
         self.registers.write(PENDING, 1 << self.index);
         self.write(ISSUED, 1);
         let mut failed = false;
-        let line = self.line;
         let limit = if opcode == FLUSH_CACHE_EXT {
             FLUSH_LIMIT
         } else {
             LIMIT
         };
-        wait(line, limit, || {
+        wait(self.interrupts.as_ref(), limit, || {
             failed = self.read(PORT_INTERRUPTS) & TASK_FILE_ERROR != 0
                 || self.read(TASK_FILE) & FAILED != 0;
             failed || self.read(ISSUED) & 1 == 0
@@ -514,13 +513,17 @@ const fn port_register(index: u32, offset: usize) -> usize {
     PORTS + index as usize * PORT_SIZE + offset
 }
 
-fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) -> Result<(), Error> {
+fn wait(
+    interrupts: Option<&Interrupts>,
+    milliseconds: u64,
+    mut done: impl FnMut() -> bool,
+) -> Result<(), Error> {
     let mut patience = Patience::new(milliseconds);
     while !done() {
         if patience.ran_out() {
             return Err(Error::WouldBlock);
         }
-        pause(line, PAUSE);
+        pause(interrupts, PAUSE);
     }
     Ok(())
 }

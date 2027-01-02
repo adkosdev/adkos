@@ -649,6 +649,8 @@ pub struct System<L: Locks> {
     waiting: BTreeMap<u32, Vec<Object>>,
     wakes: Vec<u32>,
     wait_sets: Vec<Option<WaitSet>>,
+    /// The interrupts given to their driver, which did not confirm them yet.
+    serving: BTreeSet<u32>,
     memories: Vec<Option<Memory>>,
     freed: Vec<u64>,
     programs: &'static [u8],
@@ -727,6 +729,7 @@ impl<L: Locks> System<L> {
             waiting: BTreeMap::new(),
             wakes: Vec::new(),
             wait_sets: Vec::new(),
+            serving: BTreeSet::new(),
             memories: Vec::new(),
             freed: Vec::new(),
             programs: &[],
@@ -908,9 +911,15 @@ impl<L: Locks> System<L> {
         supervision.left = supervision.left.saturating_sub(1);
         let attempt = supervision.attempts.saturating_sub(supervision.left);
         let attempts = supervision.attempts;
-        let sets = process
-            .handles
-            .with(|handles| handles.take_all(|object| matches!(object, Object::WaitSet { .. })));
+        let serving = &mut self.serving;
+        let sets = process.handles.with(|handles| {
+            for object in handles.objects() {
+                if let Object::Interrupt { number } = object {
+                    serving.remove(&number);
+                }
+            }
+            handles.take_all(|object| matches!(object, Object::WaitSet { .. }))
+        });
         for mapping in mapped {
             self.release(Object::Memory { id: mapping.memory });
         }

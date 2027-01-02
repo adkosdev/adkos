@@ -213,14 +213,40 @@ impl<L: Locks> System<L> {
         }
     }
 
-    fn ready(&self, call: &mut Call<'_, impl UserAccess>, object: Object) -> bool {
+    /// Whether interrupt `number` arrived and its driver is not serving it
+    /// already.
+    pub(super) fn interrupted(&self, call: &mut Call<'_, impl UserAccess>, number: u32) -> bool {
+        !self.serving.contains(&number) && call.user.interrupted(number)
+    }
+
+    /// Ends the service of an interrupt, so that it can be given again.
+    pub(super) fn confirm(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Interrupt { number }, _) =
+            self.check(call, handle, Rights::READ, "confirm")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        if self.serving.remove(&number) {
+            Ok(0)
+        } else {
+            Err(Error::NotFound)
+        }
+    }
+
+    fn ready(&mut self, call: &mut Call<'_, impl UserAccess>, object: Object) -> bool {
         match object {
             Object::Channel { id, end } => self
                 .with_channel(id, |channel| {
                     !channel.inbox(end).is_empty() || channel.peer_closed(end)
                 })
                 .unwrap_or(true),
-            Object::Interrupt { number } => call.user.interrupted(number),
+            Object::Interrupt { number } => {
+                self.interrupted(call, number) && self.serving.insert(number)
+            }
             Object::Process { id } => self.exit(id).is_none_or(|exit| exit.report.is_some()),
             Object::Pressure { id, serial } => self.raised(call.id, (id, serial)),
             _ => false,
