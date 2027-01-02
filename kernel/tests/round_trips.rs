@@ -17,8 +17,8 @@ use adkos_abi::rights;
 use adkos_abi::wait_set::Registration;
 use adkos_kernel::lock::{Lock, Locks};
 use adkos_kernel::process::{
-    CONFIG_BYTES, CallQueue, Error, GrantedPort, Image, NO_HANDLE, Object, Outcome, Pci, Quota,
-    Rights, Stats, System, UserAccess, call, kernel_pages, queue,
+    CONFIG_BYTES, CallQueue, Error, GrantedPort, Image, Object, Outcome, Pci, Quota, Rights, Stats,
+    System, UserAccess, call, kernel_pages, queue,
 };
 
 std::thread_local! {
@@ -175,7 +175,7 @@ const MEMORY_AT: u64 = 0x10_0000;
 /// Each process's call queue, one page.
 const QUEUE_AT: u64 = MEMORY_AT;
 const BODY: u64 = MEMORY_AT + PAGE as u64;
-const RECEIVED: u64 = MEMORY_AT + 2 * PAGE as u64;
+const SCRATCH: u64 = MEMORY_AT + 2 * PAGE as u64;
 const SIZE: usize = 3 * PAGE;
 const LEN: u64 = 64;
 
@@ -363,13 +363,13 @@ const DEPTH: usize = 16;
 fn deliver(system: &mut System<Host>, memory: &mut Memory, (from, to): (u32, u32), count: usize) {
     for _ in 0..count {
         assert_eq!(
-            memory.call(system, from, call::SEND, [0, BODY, LEN, NO_HANDLE]),
+            memory.call(system, from, call::SEND, [0, BODY, LEN, 0]),
             LEN
         );
     }
     for _ in 0..count {
         assert_eq!(
-            memory.call(system, to, call::RECEIVE, [0, BODY, LEN, RECEIVED]),
+            memory.call(system, to, call::RECEIVE, [0, BODY, LEN, 0]),
             rights::PROTOCOL | LEN
         );
     }
@@ -433,7 +433,7 @@ fn launch_arguments_leave_no_copy_in_freed_memory() {
         memory.enter(&mut system, CLIENT, call::QUEUE, [QUEUE_AT, 0, 0, 0]),
         Outcome::Return(0)
     );
-    let (name, options, text) = (BODY, BODY + 0x100, RECEIVED);
+    let (name, options, text) = (BODY, BODY + 0x100, SCRATCH);
     assert!(memory.write(name, b"hello"));
     assert!(memory.write(text, SECRET));
     assert!(memory.write(text + SECRET.len() as u64, &[0xff]));
@@ -500,7 +500,7 @@ fn watch(system: &mut System<Host>, memory: &mut Memory, (sources, sets): (u64, 
     let ends: Vec<u64> = (0..sources)
         .map(|_| {
             let [end, _] = system.channel();
-            system.grant(SERVER, end, Rights::ALL).unwrap_or(NO_HANDLE)
+            system.grant(SERVER, end, Rights::ALL).unwrap_or_default()
         })
         .collect();
     for _ in 0..sets {

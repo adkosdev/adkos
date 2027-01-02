@@ -12,12 +12,14 @@ use crate::lock::Locks;
 
 use super::handles::Table;
 use super::{
-    Call, Channel, Error, FOREVER, Handle, Inbox, MAX_MESSAGE, Message, NO_HANDLE, Object, Owner,
-    Rights, Service, System, UserAccess, peer, take_first, wait_set,
+    Call, Carried, Channel, Error, FOREVER, Inbox, MAX_MESSAGE, MAX_MESSAGE_HANDLES, Message,
+    NO_HANDLE, Object, Owner, Rights, Service, System, UserAccess, message, peer, take_first,
+    wait_set,
 };
 
-/// How many handles waiting reads from user memory at a time.
+/// How many handles waiting and sending read from user memory at a time.
 const WAIT_CHUNK: usize = 32;
+const _: () = assert!(MAX_MESSAGE_HANDLES <= WAIT_CHUNK);
 
 impl<L: Locks> System<L> {
     pub(super) fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
@@ -52,28 +54,18 @@ impl<L: Locks> System<L> {
         Ok(0)
     }
 
-    fn take(
-        &mut self,
-        call: &mut Call<'_, impl UserAccess>,
-        handle: u64,
-        needed: Rights,
-        operation: &str,
-    ) -> Result<Handle, Error> {
-        self.check(call, handle, needed, operation)?;
-        self.processes
-            .get_mut(call.id)
-            .and_then(|process| process.handles.with(|handles| handles.take(handle)))
-            .ok_or(Error::BadHandle)
-    }
-
     pub(super) fn send(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         address: u64,
-        len: u64,
-        transfer: u64,
+        word: u64,
+        list: u64,
     ) -> Result<u64, Error> {
+        let (size, count) = message_counts(word, list)?;
+        if size > MAX_MESSAGE {
+            return Err(Error::BadAddress);
+        }
         let (Object::Channel { id, end }, rights) =
             self.check(call, handle, Rights::WRITE, "send")?
         else {
@@ -89,41 +81,34 @@ impl<L: Locks> System<L> {
         if closed {
             return Err(Error::PeerClosed);
         }
-        if transfer == handle {
-            return Err(Error::AccessDenied);
-        }
-        if transfer != NO_HANDLE {
-            self.check(call, transfer, Rights::TRANSFER, "transfer")?;
-        }
+        let chunk;
+        let listed = if count == 0 {
+            &[]
+        } else {
+            chunk = read_handles(call, list, 0, count)?;
+            chunk.0.get(..chunk.1).unwrap_or_default()
+        };
+        self.check_listed(call, handle, listed)?;
         if !sender.may_queue(queued) {
             self.starve_handle(call.id, handle);
             return Err(Error::WouldBlock);
         }
-        let size = usize::try_from(len)
-            .ok()
-            .filter(|&size| size <= MAX_MESSAGE)
-            .ok_or(Error::BadAddress)?;
         let mut slot = self.slot(call.id);
         let read = slot.front_mut().is_some_and(|message| {
             message.bytes.resize(size, 0);
             call.user.read_into(address, &mut message.bytes)
         });
-        let handle = match (read, transfer) {
-            (false, _) => Err(Error::BadAddress),
-            (true, NO_HANDLE) => Ok(None),
-            (true, _) => self
-                .take(call, transfer, Rights::TRANSFER, "transfer")
-                .map(Some),
-        };
-        let handle = match handle {
-            Ok(handle) => handle,
-            Err(error) => {
-                self.keep(owner, slot);
-                return Err(error);
-            }
-        };
+        if !read {
+            self.keep(owner, slot);
+            return Err(Error::BadAddress);
+        }
+        let handles = self.lend_handles(call.id, listed);
+        let moves_an_end = handles
+            .iter()
+            .flatten()
+            .any(|(object, ..)| matches!(object, Object::Channel { .. }));
         if let Some(message) = slot.front_mut() {
-            message.handle = handle;
+            message.handles = handles;
             message.sender = Some(owner);
             message.rights = rights;
         }
@@ -131,11 +116,48 @@ impl<L: Locks> System<L> {
         if let Some(sender) = self.processes.get_mut(call.id) {
             sender.charge_message();
         }
-        self.forget_lost(call.id, transfer);
+        for &transfer in listed {
+            self.forget_lost(call.id, transfer);
+        }
         let receiver = Object::Channel { id, end: peer(end) };
         self.notify(receiver);
         self.signal(receiver, wait_set::READABLE);
-        Ok(len)
+        if moves_an_end {
+            self.collect();
+        }
+        Ok(size as u64)
+    }
+
+    /// Checks that a message through `handle` may carry the handles `listed`:
+    /// all of them the caller's to transfer, none twice, nor `handle` itself.
+    fn check_listed(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        listed: &[u64],
+    ) -> Result<(), Error> {
+        for (index, &transfer) in listed.iter().enumerate() {
+            let before = listed.get(..index).unwrap_or_default();
+            if transfer == handle || before.contains(&transfer) {
+                return Err(Error::AccessDenied);
+            }
+            self.check(call, transfer, Rights::TRANSFER, "transfer")?;
+        }
+        Ok(())
+    }
+
+    /// Takes the handles `listed`, which [`check_listed`](Self::check_listed)
+    /// passed, from process `id` into a message. They stay in its quota.
+    fn lend_handles(&mut self, id: u32, listed: &[u64]) -> Carried {
+        let Some(process) = self.processes.get_mut(id).filter(|_| !listed.is_empty()) else {
+            return Carried::new();
+        };
+        process.handles.with(|table| {
+            let taken: Carried = listed.iter().map(|&handle| table.take(handle)).collect();
+            let lent = table.lend(taken.len());
+            debug_assert!(lent, "handles just taken leave their room");
+            taken
+        })
     }
 
     pub(super) fn wait(
@@ -336,17 +358,15 @@ impl<L: Locks> System<L> {
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         address: u64,
-        capacity: u64,
-        received: u64,
+        room: u64,
+        list: u64,
     ) -> Result<u64, Error> {
+        let (capacity, count) = message_counts(room, list)?;
         let (id, end) = match self.check(call, handle, Rights::READ, "receive")? {
             (Object::Channel { id, end }, _) => (id, end),
             (Object::Pressure { id, serial }, _) => {
                 let level = self.level((id, serial)).ok_or(Error::PeerClosed)?;
-                if capacity < 8
-                    || !call.user.write(address, &level.to_le_bytes())
-                    || !call.user.write(received, &NO_HANDLE.to_le_bytes())
-                {
+                if capacity < 8 || !call.user.write(address, &level.to_le_bytes()) {
                     return Err(Error::BadAddress);
                 }
                 if let Some(process) = self.processes.get_mut(call.id) {
@@ -359,10 +379,7 @@ impl<L: Locks> System<L> {
                     .exit(id)
                     .and_then(|exit| exit.report.as_ref())
                     .ok_or(Error::WouldBlock)?;
-                return if report.len() as u64 <= capacity
-                    && call.user.write(address, report)
-                    && call.user.write(received, &NO_HANDLE.to_le_bytes())
-                {
+                return if report.len() <= capacity && call.user.write(address, report) {
                     Ok(report.len() as u64)
                 } else {
                     Err(Error::BadAddress)
@@ -374,20 +391,53 @@ impl<L: Locks> System<L> {
         let channel = self.channel_lock(id).ok_or(Error::BadHandle)?;
         let slot = process.handles.with(|handles| {
             channel.with(|channel| {
-                channel.take_message(end, call, handles, (address, capacity, received))
+                let receiver = (process.serial, handles);
+                channel.take_message(end, call, receiver, (address, capacity), (list, count))
             })
         })?;
         let Some(message) = slot.front() else {
             return Err(Error::WouldBlock);
         };
-        let len = message.bytes.len() as u64;
-        let result = message.rights.protocol().saturating_add(len);
+        let word = message::word(message.bytes.len(), message.handles.len());
+        let result = message.rights.protocol().saturating_add(word);
         self.repay_message(message);
         if let Some(sender) = message.sender {
             self.keep(sender, slot);
             self.signal_room((id, peer(end)), sender);
         }
         Ok(result)
+    }
+
+    /// Drops the message `receive` would take next, and closes its handles.
+    pub(super) fn discard_next(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::READ, "discard")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        let (slot, closed) = self
+            .with_channel(id, |channel| {
+                let closed = channel.peer_closed(end);
+                (take_first(channel.inbox_mut(end)), closed)
+            })
+            .ok_or(Error::BadHandle)?;
+        let sender = match slot.front() {
+            Some(message) => message.sender,
+            None if closed => return Err(Error::PeerClosed),
+            None => return Err(Error::WouldBlock),
+        };
+        let objects = self.discard(&slot);
+        if let Some(sender) = sender {
+            self.keep(sender, slot);
+            self.signal_room((id, peer(end)), sender);
+        }
+        if self.drop_references(objects) {
+            self.collect();
+        }
+        Ok(0)
     }
 
     /// A slot for a message `id` sends, as a list of exactly one message: a
@@ -424,7 +474,15 @@ impl<L: Locks> System<L> {
     }
 }
 
-/// Reads the handles of a wait list of `count` at `address` from index
+/// The bytes and handles a message `word` counts, whose handles are listed at
+/// `list`: 0 when there are none.
+fn message_counts(word: u64, list: u64) -> Result<(usize, usize), Error> {
+    message::counts(word)
+        .filter(|&(_, handles)| handles > 0 || list == 0)
+        .ok_or(Error::BadCall)
+}
+
+/// Reads the handles of a list of `count` at `address` from index
 /// `start`, at most [`WAIT_CHUNK`] of them, and says how many it read.
 fn read_handles(
     call: &mut Call<'_, impl UserAccess>,
@@ -446,18 +504,33 @@ fn read_handles(
     Ok((handles, read))
 }
 
+/// The numbers that the handles `carried` get in `table`, in order, or
+/// [`NO_HANDLE`] for one that expired.
+fn new_numbers(carried: &Carried, table: &Table<Object>) -> [[u8; 8]; MAX_MESSAGE_HANDLES] {
+    let mut numbers = [[0; 8]; MAX_MESSAGE_HANDLES];
+    let mut vacancies = table.vacancies();
+    for (number, handle) in numbers.iter_mut().zip(carried) {
+        let vacancy = handle.and_then(|_| vacancies.next());
+        *number = vacancy.unwrap_or(NO_HANDLE).to_le_bytes();
+    }
+    numbers
+}
+
 impl Channel {
     /// Takes the first message at `end`, as a list of its own, into the
-    /// receiver's buffer at `address` of `capacity` bytes, and its handle,
-    /// if any, into `handles`, writing the new handle's number or
-    /// [`NO_HANDLE`] at `received`. A message too long for the buffer stays
-    /// queued and its length is written at `received` instead.
+    /// receiver's buffer at `address` of `capacity` bytes, and its handles
+    /// into its `table`, writing their new numbers, or [`NO_HANDLE`] for one
+    /// that expired, to the `list` with room for `count`. A message that does
+    /// not fit stays queued. The handles of a message charged to the receiver
+    /// itself, sent by it or by a program it started, already have their room
+    /// in its quota, which the caller then repays.
     fn take_message(
         &mut self,
         end: usize,
         call: &mut Call<'_, impl UserAccess>,
-        handles: &mut Table<Object>,
-        (address, capacity, received): (u64, u64, u64),
+        (serial, table): (u64, &mut Table<Object>),
+        (address, capacity): (u64, usize),
+        (list, count): (u64, usize),
     ) -> Result<Inbox, Error> {
         let Some(message) = self.inbox(end).front() else {
             return Err(if self.peer_closed(end) {
@@ -466,32 +539,33 @@ impl Channel {
                 Error::WouldBlock
             });
         };
-        let len = message.bytes.len() as u64;
-        if len > capacity {
-            return if call.user.write(received, &len.to_le_bytes()) {
-                Err(Error::NoMemory)
-            } else {
-                Err(Error::BadAddress)
-            };
+        let arrived = message.handles.iter().flatten();
+        let own = message.sender == Some((call.id, serial));
+        let kept = if own { message.handles.len() } else { 0 };
+        if message.bytes.len() > capacity
+            || message.handles.len() > count
+            || arrived.count() > table.spare().saturating_add(kept)
+        {
+            return Err(Error::NoMemory);
         }
-        if !call.user.write(address, &message.bytes) {
-            return Err(Error::BadAddress);
-        }
-        let number = match message.handle {
-            Some(_) => Some(handles.vacant().ok_or(Error::NoMemory)?),
-            None => None,
+        let numbers;
+        let written = if message.handles.is_empty() {
+            &[]
+        } else {
+            numbers = new_numbers(&message.handles, table);
+            numbers.get(..message.handles.len()).unwrap_or_default()
         };
-        if !call
-            .user
-            .write(received, &number.unwrap_or(NO_HANDLE).to_le_bytes())
+        if !call.user.write(address, &message.bytes)
+            || !(written.is_empty() || call.user.write(list, written.as_flattened()))
         {
             return Err(Error::BadAddress);
         }
-        let mut slot = take_first(self.inbox_mut(end));
-        if let Some(handle) = slot.front_mut().and_then(|message| message.handle.take()) {
-            handles.insert(handle);
+        for (number, handle) in written.iter().zip(&message.handles) {
+            if let Some(handle) = handle {
+                table.insert_at(le::u64(*number), *handle);
+            }
         }
-        Ok(slot)
+        Ok(take_first(self.inbox_mut(end)))
     }
 }
 
