@@ -1,174 +1,36 @@
-# GitHub-hosted runner (free and unlimited in a public repository).
-# See docs/runner.md.
+# A survey of old mutants. Never merged.
 name: nightly
 
 on:
-  schedule:
-    # Off the hour: GitHub delays or drops scheduled runs at busy times.
-    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A run takes hours, so a new one waits for the one in progress instead of
-# cancelling it; of several waiting, GitHub keeps only the newest.
 concurrency:
-  group: nightly
-  cancel-in-progress: false
+  group: mutants-survey
 
 jobs:
-  # The stages of `cargo xtask nightly`, shared out so that every part ends
-  # well within its limit; a test of xtask checks that none is left out.
-  nightly:
-    name: nightly (${{ matrix.part }})
+  survey:
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: fuzz
-            stages: fuzz
-          - part: limits
-            stages: properties limits limit-mutants
-          - part: sanitizers
-            stages: sanitizers kasan chaos-seeds
-          - part: mutants-0
-            stages: mutants-0
-          - part: mutants-1
-            stages: mutants-1
-          - part: mutants-2
-            stages: mutants-2
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # One cache for every part: six would push others out of the space the
-      # repository has, to save minutes of a part that takes an hour.
       - uses: ./.github/actions/setup
         with:
           cache-key: nightly
-          nightly: "true"
-          qemu: "true"
-          tools: cargo-deny,cargo-fuzz,cargo-mutants,cargo-nextest
-      - if: matrix.part == 'fuzz'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: fuzz/corpus
-          key: fuzz-corpus-${{ github.run_id }}
-          restore-keys: fuzz-corpus-
-      # The code each fuzz target reached the night before.
-      - if: matrix.part == 'fuzz'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/nightly/fuzz-coverage.tsv
-          key: nightly-fuzz-coverage-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: nightly-fuzz-coverage-
-      # The nights before this one, which the report compares it with.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/nightly/history.tsv
-          key: nightly-history-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: nightly-history-${{ matrix.part }}-
-      - if: matrix.part == 'fuzz'
-        run: cargo xtask attack-map --report > attack-map.txt
-      # Unquoted, so that each stage is an argument.
-      - run: cargo xtask nightly $STAGES
+          tools: cargo-mutants,cargo-nextest
+      - run: cargo xtask mutants --workspace --jobs 3 --shard "$SHARD/10" --sharding round-robin
         env:
-          STAGES: ${{ matrix.stages }}
+          SHARD: ${{ matrix.shard }}
       - if: always()
         run: |
-          if [ -f target/nightly/report.md ]; then
-            cat target/nightly/report.md >> "$GITHUB_STEP_SUMMARY"
-          fi
-      # A night that failed is kept too: the next one compares itself with it.
-      - if: always() && hashFiles('target/nightly/history.tsv') != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/nightly/history.tsv
-          key: nightly-history-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
-      # Kept on a night that failed too, so a fall is reported once.
-      - if: always() && hashFiles('target/nightly/fuzz-coverage.tsv') != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/nightly/fuzz-coverage.tsv
-          key: nightly-fuzz-coverage-${{ github.run_id }}-${{ github.run_attempt }}
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        continue-on-error: true
-        with:
-          name: nightly-report-${{ matrix.part }}
-          path: |
-            fuzz/artifacts/
-            target/mutants.out/missed.txt
-            target/mutants.out/caught.txt
-            target/mutants.out/timeout.txt
-            target/mutants.out/unviable.txt
-            attack-map.txt
-            target/nightly/report.md
-            target/nightly/history.tsv
-          if-no-files-found: ignore
-
-  # Builds the release payload here and in a second checkout at another
-  # path, and fails unless both give the same bytes; `second-machine` then
-  # builds it again. On a mismatch, diffoscope shows what differs. See
-  # docs/updates.md (Supply chain).
-  reproduce:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          cache-key: reproduce
-          tools: ""
-      - run: cargo xtask reproduce
-      - if: failure() && hashFiles('target/reproduce/**') != ''
-        run: .github/scripts/payload-diff.sh target/payload target/reproduce
-      # The root public key is part of the loader, so both machines build
-      # with this one, made for this run. If the upload fails,
-      # `second-machine` fails at its download.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        continue-on-error: true
-        with:
-          name: payload
-          path: |
-            target/payload/
-            target/payload.sha512
-            target/keys/boot.public
-          if-no-files-found: error
-      - if: failure() && hashFiles('payload-diff.html') != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        continue-on-error: true
-        with:
-          name: reproduce-diff
-          path: payload-diff.html
-
-  # Builds the payload of `reproduce` again on another machine, with another
-  # system image and no cache, and fails unless the bytes are the same.
-  second-machine:
-    needs: reproduce
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup show active-toolchain || .github/scripts/retry.sh rustup toolchain install
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: payload
-          path: first-machine
-      - run: cargo xtask release --root-public first-machine/keys/boot.public
-      - run: diff first-machine/payload.sha512 target/payload.sha512
-      - if: failure() && hashFiles('target/payload.sha512') != ''
-        run: .github/scripts/payload-diff.sh first-machine/payload target/payload
-      - if: failure() && hashFiles('payload-diff.html') != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        continue-on-error: true
-        with:
-          name: second-machine-diff
-          path: payload-diff.html
+          sed 's/^/SURVEY missed /' target/mutants.out/missed.txt
+          sed 's/^/SURVEY timeout /' target/mutants.out/timeout.txt
+          wc -l target/mutants.out/*.txt
