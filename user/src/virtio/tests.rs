@@ -217,3 +217,39 @@ fn a_virtio_layout_lies_in_the_common_configuration_s_bar_and_registers() {
     assert!(Layout::find(&looping, 0x4000).is_none());
     assert!(Layout::find(&[0xff; 256], usize::MAX).is_none());
 }
+
+#[test]
+fn a_space_that_lists_no_capabilities_has_none() {
+    let mut config = with_capabilities(0x40);
+    put(&mut config, 0x40, DEVICE, 0);
+    assert!(capability(&config, DEVICE).is_some());
+    config[STATUS_REGISTER] = !HAS_CAPABILITIES;
+    assert!(capability(&config, DEVICE).is_none());
+}
+
+#[test]
+fn a_queue_is_notified_inside_the_notification_area_or_not_at_all() {
+    let area = |offset, len| Region {
+        bar: 4,
+        offset,
+        len,
+    };
+    assert_eq!(notify_at((area(0x3000, 14), 4), 3), Ok(0x300c));
+    assert_eq!(notify_at((area(0x3000, 13), 4), 3), Err(Error::BadAddress));
+    assert_eq!(notify_at((area(0x3000, 14), 1), 3), Err(Error::BadAddress));
+    let all = area(0x3000, usize::MAX);
+    assert_eq!(notify_at((all, u32::MAX), 2), Err(Error::BadAddress));
+    let last = area(usize::MAX, usize::MAX);
+    assert_eq!(notify_at((last, 2), 1), Err(Error::BadAddress));
+}
+
+#[test]
+fn an_address_is_written_low_half_first() {
+    assert_eq!(halves(0x0123_4567_89ab_cdef), [0x89ab_cdef, 0x0123_4567]);
+}
+
+/// The second word of the features holds bits 32 to 63.
+#[test]
+fn the_features_asked_for_are_version_1_and_dma_through_the_iommu() {
+    assert_eq!(halves(1 << 32 | 1 << 33), [0, VERSION_1 | ACCESS_PLATFORM]);
+}

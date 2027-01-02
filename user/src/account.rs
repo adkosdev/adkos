@@ -125,9 +125,19 @@ pub fn remove_all<N, E>(
 
 #[cfg(test)]
 mod tests {
+    use alloc::collections::BTreeSet;
+
     use adkos_wire::Text;
 
     use super::*;
+
+    #[test]
+    fn every_failure_has_a_reason_of_its_own() {
+        let known = (0..100).filter_map(Failure::from_value);
+        let reasons: BTreeSet<&str> = known.clone().map(reason).collect();
+        assert_eq!(reasons.len(), known.count());
+        assert!(!reasons.contains("unknown failure"));
+    }
 
     #[test]
     fn only_a_request_about_an_account_names_one() {
