@@ -429,19 +429,19 @@ pub fn endorse(
     launch(call::ENDORSE, endorser, (memory, len), options)
 }
 
+/// Has the kernel describe `handle` in the `room` bytes at `answer`, which an
+/// object of the kind the caller expects fills.
+fn describe(handle: u64, answer: u64, room: u64) -> Result<(), Error> {
+    let written = checked(call::DESCRIBE, [handle, answer, room, 0])?;
+    (written == room).then_some(()).ok_or(Error::WrongObject)
+}
+
 /// Who vouched for the program of `process` and the SHA-512 of its image, or
 /// `None` for a program of the project; see [`endorsed`].
 pub fn endorsement(process: u64) -> Result<Option<(u64, [u8; endorsed::HASH])>, Error> {
     let mut told = [0_u8; endorsed::BYTES];
-    let arguments = [
-        process,
-        (&raw mut told).addr() as u64,
-        endorsed::BYTES as u64,
-        0,
-    ];
-    if checked(call::DESCRIBE, arguments)? != endorsed::BYTES as u64 {
-        return Err(Error::WrongObject);
-    }
+    let answer = (&raw mut told).addr() as u64;
+    describe(process, answer, endorsed::BYTES as u64)?;
     if told == [0; endorsed::BYTES] {
         return Ok(None);
     }
