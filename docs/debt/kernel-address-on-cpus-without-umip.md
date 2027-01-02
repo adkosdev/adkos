@@ -4,4 +4,4 @@ Kernel address on CPUs without UMIP: there any program can run `sgdt` and `sidt`
 
 - Class: Minor
 - Why: It gives no access to kernel memory by itself; it only makes a flaw that needs the image's address easier to use. Closing it means mapping the descriptor tables apart from the image
-- Stage: 2 (item 12), with the `syscall` entry, which changes the same pages
+- Stage: 2 (item 12)

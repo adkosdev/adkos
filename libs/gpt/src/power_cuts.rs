@@ -435,9 +435,16 @@ fn an_update_without_cuts_confirms_or_falls_back() {
 }
 
 /// `files` confirms a slot with one `set`; a cut anywhere inside it, with any
-/// cached writes landing, leaves a table.
+/// cached writes landing, leaves a table, also when one copy was damaged
+/// before and is rebuilt first.
 #[test]
 fn a_cut_while_files_confirms_a_slot_keeps_a_table() {
+    for damaged in [None, Some(1), Some(DISK - 1)] {
+        confirm_with_every_cut(damaged);
+    }
+}
+
+fn confirm_with_every_cut(damaged: Option<u64>) {
     let trying = Slot {
         priority: 2,
         tries: 2,
@@ -446,9 +453,12 @@ fn a_cut_while_files_confirms_a_slot_keeps_a_table() {
     };
     let mut base = installed();
     assert!(set(&mut base, 1, trying) && base.flush());
+    if let Some(header) = damaged {
+        base.blocks[usize::try_from(header).unwrap()][88] ^= 1;
+    }
     let mut probe = base.clone();
     probe.ops = 0;
-    set(&mut probe, 1, trying.confirmed());
+    assert!(set(&mut probe, 1, trying.confirmed()));
     let mut lost = Vec::new();
     for cut in 0..=probe.ops {
         for mask in 0..masks() {
@@ -464,7 +474,7 @@ fn a_cut_while_files_confirms_a_slot_keeps_a_table() {
     }
     assert!(
         lost.is_empty(),
-        "no valid table after {} cuts, e.g. {:?}",
+        "no valid table after {} cuts with {damaged:?} damaged, e.g. {:?}",
         lost.len(),
         lost[0]
     );

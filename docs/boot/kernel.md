@@ -96,11 +96,11 @@ in time is left out, the rest run, and the kernel logs
 stack no other CPU has, and halts.
 
 Each CPU also has a 4 KiB entry stack, where the task state sends every
-interrupt and system call from user mode. The stub copies the frame to the
+interrupt from user mode and the stub of `syscall` moves first. The stub copies the frame to the
 kernel stack of the running thread and continues there; on the way back to
 user mode it copies the frame to the entry stack of the CPU it is on and
 returns from there. What passes through is zeroed at once, except the frame
-`iretq` reads. The scheduler records that CPU's entry stack just above
+the return reads. The scheduler records that CPU's entry stack just above
 the thread's kernel stack whenever it switches to the thread, so a thread that
 moved to another CPU leaves through the right one. Only the entry stacks, the
 stubs and the descriptor tables have to stay mapped while user code runs,
@@ -263,11 +263,11 @@ kernel stack of the next thread on every switch.
   it loads a process's address space: a program reads nothing there that
   another left, nor what it left itself once its CPU ran something else. A
   boot scenario runs two programs in a row that load them all.
-- **One way in.** A program enters the kernel only through the interrupts the
-  kernel installs. Every CPU turns `syscall` and `sysenter` off (EFER.SCE and
-  `IA32_SYSENTER_CS` clear), sets EFER, CR0, CR4 and DR7 whole and has no
-  local descriptor table. A boot scenario shows that a program that uses
-  either instruction is killed, and reads EFER, CR0, CR4, DR7 and the
+- **One way in.** A program calls the kernel only with `syscall`. Every CPU
+  turns `sysenter` off (`IA32_SYSENTER_CS` clear), opens no interrupt to
+  programs, sets EFER, CR0, CR4 and DR7 whole and has no local descriptor
+  table. A boot scenario shows that a program that uses `sysenter` or the
+  interrupt calls once used is killed, and reads EFER, CR0, CR4, DR7 and the
   descriptor table on every CPU.
 - **One list of CPU state.** `core/src/arch/x86_64/state.rs` lists what the
   firmware could leave set, or one process to the next, and what the kernel
@@ -333,9 +333,11 @@ kernel stack of the next thread on every switch.
   table (`xtask/src/jump_tables.rs`).
   Against L1TF, every page table entry that maps nothing is all zeros, so it
   points at frame 0, and the frame allocator never hands out the first MiB.
-- **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
-  number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
-  returns in `rax`; values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
+- **Syscalls.** `syscall` (no gate is open to user code) takes the call
+  number in `rax` and up to four arguments in `rdi`, `rsi`, `rdx` and `r10`, and
+  returns in `rax`. `rcx` and `r11`, which `syscall` overwrites, are lost and
+  every other register keeps its value. A program never owns the last page of
+  the lower half, where `sysretq` could not return. Values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
 a code the program does not know reads as `Unknown`, never as a value.
 `NO_HANDLE`, −4096, stands where a handle may be absent: `send` and
 `pressure` take it for none, and `receive` writes it when no handle came. Only `queue`, `submit` and

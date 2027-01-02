@@ -48,6 +48,7 @@ mod limits;
 mod listed;
 mod little_memory;
 mod markers;
+mod message_cost;
 mod miri;
 mod mutant_exclusions;
 #[cfg(test)]

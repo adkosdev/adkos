@@ -30,8 +30,9 @@ const FAULTS: &[Fault] = &[
     row(4, "ReadCounter", &["general-protection"]),
     row(7, "Vector", &["invalid-opcode"]),
     row(8, "FloatingPoint", &["device-not-available"]),
-    row(12, "Syscall", &["invalid-opcode"]),
+    row(12, "OldEntry", &["general-protection"]),
     row(13, "Sysenter", &["general-protection", "invalid-opcode"]),
+    row(14, "SteppedCall", &["debug"]),
 ];
 
 /// The row of `fault number`.
@@ -67,6 +68,8 @@ mod tests {
     /// The sources that read what the machine writes.
     const READERS: &[&str] = &[include_str!("scenarios.rs"), include_str!("chaos.rs")];
     const EXCEPTIONS: &str = include_str!("../../core/src/arch/x86_64/interrupts.rs");
+    /// The exception whose name the sources also use for something else.
+    const ALSO_A_WORD: &str = "debug";
     /// Returns unless a segment register was left loaded.
     const RETURNS: &str = "Segments";
 
@@ -108,7 +111,7 @@ mod tests {
         ] {
             assert!(!sysenter.killed(line), "{line}");
         }
-        assert!(!run(12).unwrap().killed("says killed general-protection"));
+        assert!(!run(12).unwrap().killed("says killed invalid-opcode"));
         assert!(run(11).is_err());
     }
 
@@ -120,7 +123,11 @@ mod tests {
             let checks = source.split("#[cfg(test)]\nmod tests").next().unwrap();
             for exception in FAULTS.iter().flat_map(|row| row.exceptions) {
                 let checks = checks.replace(&format!("exception {exception}"), "");
-                assert!(!checks.contains(exception), "{exception}: ask faults::run");
+                let named = match *exception {
+                    ALSO_A_WORD => format!("killed {exception}"),
+                    _ => (*exception).to_owned(),
+                };
+                assert!(!checks.contains(&named), "{exception}: ask faults::run");
             }
         }
     }
