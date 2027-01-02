@@ -7,8 +7,8 @@
 use alloc::collections::BTreeMap;
 
 use adkos_net::Stack;
-use adkos_protocols::{internet, udp};
-use adkos_serve::internet::{Link, Opener, Service, Sockets};
+use adkos_protocols::{internet, tcp, tcp_listener, udp};
+use adkos_serve::internet::{Kind as Socket, Link, Opener, Service, Sockets};
 use adkos_wire::{self as wire, Header, Kind, status};
 
 use crate::protocol::{self, Session};
@@ -55,13 +55,13 @@ impl<L: Link> Link for Kernel<'_, L> {
 
 impl LentSockets {
     pub fn channels(&self) -> impl Iterator<Item = u64> {
-        self.sockets.keys().copied()
+        self.sockets.channels()
     }
 
     /// Whether `owner` is that of a socket.
     #[must_use]
     pub fn has(&self, owner: adkos_net::Owner) -> bool {
-        self.sockets.values().any(|socket| socket.owner() == owner)
+        self.sockets.has(owner)
     }
 
     /// Answers a message of `internet` that came from `opener` on `channel`.
@@ -99,7 +99,7 @@ impl LentSockets {
         let mut received = [0; MAX_MESSAGE];
         let answered = match protocol::receive_message(channel, &mut received) {
             Ok((header, body, moved)) => {
-                let answered = self.answer_udp(now, channel, (&header, body, moved));
+                let answered = self.answer_socket(now, channel, (&header, body, moved));
                 moved.into_iter().for_each(release);
                 answered
             }
@@ -120,39 +120,72 @@ impl LentSockets {
         true
     }
 
-    fn answer_udp<L: Link>(
+    /// Answers a message on the `channel` of a socket, by what it speaks.
+    fn answer_socket<L: Link>(
         &mut self,
         now: Now<'_, L>,
         channel: u64,
         (header, body, moved): Message<'_>,
     ) -> Result<(), Error> {
+        let Some(kind) = self.sockets.kind(channel) else {
+            return Ok(());
+        };
+        let speaks = match kind {
+            Socket::Udp => udp::speaks::<{ udp::SINCE }>(),
+            Socket::Listener => tcp_listener::speaks::<{ tcp_listener::SINCE }>(),
+            Socket::Connection => tcp::speaks::<{ tcp::SINCE }>(),
+        };
         let session = self.sessions.entry(channel).or_default();
-        let speaks = udp::speaks::<{ udp::SINCE }>();
         let Some(level) = accepted(channel, session, (header, body), speaks)? else {
             return Ok(());
         };
-        let request = udp::Request::decode(header, body, moved.as_slice(), level);
-        reply(channel, header, |bytes, _| match request {
-            Ok(request) => with(&mut self.sockets, now, |service| {
-                service.answer_udp(channel, (header, &request), (level, bytes))
-            }),
-            Err(error) => refuse(header, error, (level, bytes)),
+        let moved = moved.as_slice();
+        reply(channel, header, |bytes, handles| {
+            with(&mut self.sockets, now, |service| match kind {
+                Socket::Udp => match udp::Request::decode(header, body, moved, level) {
+                    Ok(request) => service.answer_udp(channel, (header, &request), (level, bytes)),
+                    Err(error) => refuse(header, error, (level, bytes)),
+                },
+                Socket::Listener => match tcp_listener::Request::decode(header, body, moved, level)
+                {
+                    Ok(request) => {
+                        let asked = (header, &request);
+                        service.answer_listener(channel, asked, (level, bytes, handles))
+                    }
+                    Err(error) => refuse(header, error, (level, bytes)),
+                },
+                Socket::Connection => match tcp::Request::decode(header, body, moved, level) {
+                    Ok(request) => service.answer_tcp(channel, (header, &request), (level, bytes)),
+                    Err(error) => refuse(header, error, (level, bytes)),
+                },
+            })
         })
     }
 
-    /// Tells each client that waits to try again that it may. One that does not
-    /// take its messages is told later.
-    pub fn tell(&mut self, stack: &Stack, clock: u64) {
-        for (channel, socket) in &mut self.sockets {
-            let level = self.sessions.get(channel).and_then(Session::level);
-            let event = udp::Event::Ready(udp::ReadyEvent::default());
-            socket.tell(stack, clock, || {
-                let sent = protocol::send_with(*channel, |bytes, handles| {
-                    event.encode(level.unwrap_or(udp::SINCE), bytes, handles)
-                });
-                sent != Err(Error::WouldBlock)
+    /// Tells each client that waits to try again that it may, and gives back the
+    /// share of what ended. A client that does not take its messages is told
+    /// later.
+    pub fn tell(&mut self, stack: &mut Stack, clock: u64) {
+        self.sockets.settle(stack);
+        let sessions = &self.sessions;
+        self.sockets.tell(stack, clock, |channel, kind| {
+            let level = sessions.get(&channel).and_then(Session::level);
+            let sent = protocol::send_with(channel, |bytes, handles| match kind {
+                Socket::Udp => udp::Event::Ready(udp::ReadyEvent::default()).encode(
+                    level.unwrap_or(udp::SINCE),
+                    bytes,
+                    handles,
+                ),
+                Socket::Listener => tcp_listener::Event::Ready(tcp_listener::ReadyEvent::default())
+                    .encode(level.unwrap_or(tcp_listener::SINCE), bytes, handles),
+                Socket::Connection => tcp::Event::Ready(tcp::ReadyEvent::default()).encode(
+                    level.unwrap_or(tcp::SINCE),
+                    bytes,
+                    handles,
+                ),
             });
-        }
+            sent != Err(Error::WouldBlock)
+        });
     }
 }
 

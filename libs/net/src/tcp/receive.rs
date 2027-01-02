@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 
 use super::segment::{Reply, Segment, emit, parse};
-use super::{ACK, BUFFER, Connection, FIN, Local, RST, SYN, State, count};
+use super::{ACK, BUFFER, Broken, Connection, FIN, Local, RST, SYN, State, count};
 use crate::{BACKLOG, Event, FRAME, Ipv4, Mac, Stack, open};
 
 impl Stack {
@@ -104,7 +104,7 @@ fn on_segment(
         let acceptable = segment.flags & ACK != 0 && segment.ack == connection.next;
         if segment.flags & RST != 0 || !acceptable || segment.flags & SYN == 0 {
             let reset = segment.flags & RST != 0 && acceptable;
-            return (0, reset.then(|| connection.free()));
+            return (0, reset.then(|| connection.break_off(Broken::Reset)));
         }
         connection.expected = segment.seq.wrapping_add(1);
         connection.unacked = segment.ack;
@@ -118,7 +118,8 @@ fn on_segment(
         );
     }
     if segment.flags & RST != 0 {
-        let event = (segment.seq == connection.expected).then(|| connection.free());
+        let event =
+            (segment.seq == connection.expected).then(|| connection.break_off(Broken::Reset));
         return (0, event);
     }
     if segment.flags & SYN != 0 {

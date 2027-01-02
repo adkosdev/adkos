@@ -17,6 +17,8 @@ pub const GIVEN: Address = [10, 0, 2, 15];
 pub const SERVER: Address = [10, 0, 2, 2];
 pub const ID: u32 = 0x1234_5678;
 
+pub use crate::tcp::peer::{TcpPeer, tcp_of};
+
 /// A frame with a datagram, as the router passes it on.
 ///
 /// # Panics

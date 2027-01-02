@@ -26,6 +26,7 @@ pub mod open_file;
 pub mod regions;
 pub mod sealed;
 pub mod socket;
+pub mod tcp;
 pub mod time;
 pub mod udp;
 
@@ -46,6 +47,8 @@ mod network_tests;
 mod open_file_tests;
 #[cfg(test)]
 mod sealed_tests;
+#[cfg(test)]
+mod tcp_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

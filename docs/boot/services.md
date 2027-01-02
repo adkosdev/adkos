@@ -202,7 +202,8 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   then the connection is dropped; when both sides close at once, each still
   sends again what the other lacks. Segments for unknown connections get a
   reset, and a reset only counts when its sequence number is the expected one.
-  A connection that a program closed counts against its grant, not the port's
+  A connection closed with data left unread is reset, so that the other end does
+  not take them as read. One that a program closed counts against its grant, not the port's
   queue, until it has finished closing. When a program ends, its connections
   finish closing without it; at most 16 do at once, and past that those of the
   program that ended first are dropped.
@@ -242,14 +243,17 @@ before keeps its channel, without a lane, until it closes it. A program that end
 its slot and its lane's mapping back.
 
 **Sockets with a channel of their own.** On the same channel `net` answers
-`bind` of `idl/internet.adl`, which gives a channel for one UDP port
-([the network](../network.md)). Whoever holds it sends and receives there, one
-request and one answer at a time, and waits for it with whatever else it waits
-for: `net` sends `ready` once there is something to take after it answered that
-nothing waited, or a way to send after it answered that there was no room. A
-machine of the local network that does not tell where it is within a second is
-`unreachable`. Each socket counts as a port of the client that opened it until
-its channel closes, also when that client ended before.
+`bind` and `listen` of `idl/internet.adl`, which give a channel for one UDP or
+TCP port ([the network](../network.md)), and each connection that a TCP port
+takes is a channel too. Whoever holds one calls there, one request and one answer
+at a time, and waits for it with whatever else it waits for: `net` sends `ready`
+once there is something to take after it answered that nothing waited, or a way
+to send after it answered that there was no room, which in a connection is once
+half of its send buffer is free. To a UDP socket, a machine of the local network
+that does not tell where it is within a second is `unreachable`. Each socket
+counts as a port of the client that opened it until its channel closes, also when
+that client ended before. `listen` sets apart as many connections as it asks for,
+which go back once the port closed and the last of them finished closing.
 
 The `echo` program, started only with the `echo` boot option in an image
 built for the boot scenarios (the image that ships does not carry it), is a
@@ -294,14 +298,11 @@ each:
 - `net-udp-flood-per-second`: datagrams sent without waiting: how many come
   back (`echoed`) of how many leave the host (`sent`).
 
-`echo` writes until the connection takes nothing more, then waits for room
-with `writable` and its patience, so the stream is not tied to the timer;
+`echo` has a channel for each port and connection, and waits for all of them at
+once when it finds nothing to do, so nothing it answers is tied to the timer;
 the release boot scenario that streams through it fails below 3.2 Mbit/s,
 twice the 1.6 Mbit/s an echo that slept until the next 10 ms tick after each
-segment reached on any machine. `echo` waits for its UDP socket when it finds
-nothing to do, and looks at its connections every 10 ms, since `socket` cannot
-tell when one has something to read: that shows in `net-tcp-rr-per-second`, not
-in the round trips of UDP. `net` keeps the CPU while frames keep coming, so a
+segment reached on any machine. `net` keeps the CPU while frames keep coming, so a
 woken `echo` may wait for the next tick, which shows in the flood.
 
 With `--peer <ip:port>` nothing is booted and the same measures run against

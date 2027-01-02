@@ -70,11 +70,6 @@ impl Socket {
         }
     }
 
-    #[must_use]
-    pub const fn owner(&self) -> Owner {
-        self.owner
-    }
-
     /// Whether what the client was told is no longer so.
     fn is_ready(&self, stack: &Stack, now: u64) -> bool {
         self.is_new
@@ -87,7 +82,7 @@ impl Socket {
 
     /// Tells the client through `send` that it is worth trying again, if it is.
     /// What could not be sent is told the next time.
-    pub fn tell(&mut self, stack: &Stack, now: u64, send: impl FnOnce() -> bool) {
+    pub(crate) fn tell(&mut self, stack: &Stack, now: u64, send: impl FnOnce() -> bool) {
         if self.is_ready(stack, now) && send() {
             (self.is_new, self.found_none) = (false, false);
             for asked in &mut self.asked {
@@ -110,7 +105,7 @@ impl<P: Pairs + Link> Service<'_, P> {
         (header, request): (&Header, &Request<'_>),
         (level, bytes): (u32, &mut [u8]),
     ) -> Result<(usize, usize), wire::Error> {
-        let Some(mut socket) = self.sockets.remove(&channel) else {
+        let Some(mut socket) = self.sockets.udp.remove(&channel) else {
             let gone = Err::<&u32, _>(Failure::Refused.value());
             return wire::answer(header, gone, level, bytes, &mut []);
         };
@@ -132,7 +127,7 @@ impl<P: Pairs + Link> Service<'_, P> {
                 wire::answer(header, unknown, level, bytes, &mut [])
             }
         };
-        self.sockets.insert(channel, socket);
+        self.sockets.udp.insert(channel, socket);
         answered
     }
 
@@ -226,9 +221,7 @@ impl<P: Pairs + Link> Service<'_, P> {
         let mut frame = [0; FRAME];
         let (owner, port) = (socket.owner, socket.port);
         let (_, len) = self.stack.send_to(owner, port, peer, message, &mut frame);
-        if let Some(frame) = frame.get(..len).filter(|frame| !frame.is_empty()) {
-            self.pairs.send(frame);
-        }
+        self.send_frame(&frame, len);
     }
 }
 
