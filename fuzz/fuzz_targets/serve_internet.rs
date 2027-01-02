@@ -22,7 +22,7 @@ const PORTS: usize = 4;
 /// The port that the name server is asked from.
 const ASKS_FROM: u16 = 60_000;
 const PUBLIC_NAME: &str = "adkos.dev";
-const NAMES: [&str; 5] = ["adkos.test", PUBLIC_NAME, "a.local", "1.2", "router"];
+const NAMES: &[&str] = &["adkos.test", PUBLIC_NAME, "a.local", "1.2", "router"];
 const GRANT: Limit = Limit::new(4, 4);
 
 #[derive(Default)]
