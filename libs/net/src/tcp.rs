@@ -177,12 +177,16 @@ impl Stack {
         super::claim(&mut self.listening, owner, port, room)
     }
 
-    fn full(&self, owner: Owner) -> bool {
+    /// How many connections count against the limit of `owner`.
+    pub(super) fn connections_of(&self, owner: Owner) -> usize {
         self.connections
             .iter()
             .filter(|c| c.owner == Some(owner) && (c.accepted || c.state != State::Free))
             .count()
-            >= usize::from(self.limit(owner).connections)
+    }
+
+    fn full(&self, owner: Owner) -> bool {
+        self.used(owner).connections >= self.limit(owner).connections
     }
 
     pub fn accept(&mut self, owner: Owner, port: u16) -> Option<(u16, Address, u16)> {

@@ -420,9 +420,10 @@ impl Stack {
         self.limits.get(&owner).copied().unwrap_or(Limit::NONE)
     }
 
+    /// Lends `borrower` as much of `asked` as `lender` has and does not use.
     pub fn lend(&mut self, lender: Owner, borrower: Owner, asked: Limit) -> Limit {
         let had = self.limit(lender);
-        let given = asked.within(had);
+        let given = asked.within(had.less(self.used(lender)));
         self.grant(lender, had.less(given));
         self.grant(borrower, given);
         self.lenders.insert(borrower, lender);
@@ -446,14 +447,16 @@ impl Stack {
         self.orphan(owner);
     }
 
+    /// What `owner` holds of its limit.
+    fn used(&self, owner: Owner) -> Limit {
+        let listening = self.listening.iter().filter(|slot| slot.1 == owner);
+        let ports = listening.count().saturating_add(self.bound.held_by(owner));
+        let most = |count| u8::try_from(count).unwrap_or(u8::MAX);
+        Limit::new(most(self.connections_of(owner)), most(ports))
+    }
+
     fn room(&self, owner: Owner) -> bool {
-        let held = self
-            .listening
-            .iter()
-            .filter(|slot| slot.1 == owner)
-            .count()
-            .saturating_add(self.bound.held_by(owner));
-        held < usize::from(self.limit(owner).ports)
+        self.used(owner).ports < self.limit(owner).ports
     }
 
     /// Binds `port` for `owner`, unless another has it or the grant is used up.

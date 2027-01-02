@@ -2,7 +2,8 @@
 
 Four protocols, which `net` serves in part: `bind` of `internet`, and `send`,
 `receive` and `ready` of `udp`, for one machine at a time over IPv4. The other
-calls are answered as unknown, and what of these is not served is `refused`
+calls are answered as unknown, and what of these is not served fails as what is
+not allowed or has no way to it
 ([Known debt](debt/network-protocols-served-in-part.md)). Until the rest is, programs
 also use [`socket`](../idl/socket.adl), IPv4 only and with numbers for ports
 and connections ([writing programs](programs.md)).

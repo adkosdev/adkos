@@ -19,6 +19,9 @@ pub const MAX_WAITING_IN_ALL: usize = 1 << 20;
 /// What a port may keep whatever waits on the others.
 pub const MIN_WAITING: usize = 16 << 10;
 
+/// The least places that the queue of a port is made smaller to.
+const FEW: usize = 16;
+
 /// What a message counts for besides its data, about what its place in the
 /// queue and its allocation take.
 const RECORD: usize = 64;
@@ -118,6 +121,10 @@ impl Ports {
         {
             port.bytes = port.bytes.saturating_sub(cost(&message.data));
             self.bytes = self.bytes.saturating_sub(cost(&message.data));
+            if port.waiting.len() < port.waiting.capacity() / 4 {
+                let places = port.waiting.len().saturating_mul(2);
+                port.waiting.shrink_to(places.max(FEW));
+            }
         }
     }
 
@@ -160,6 +167,20 @@ mod tests {
         ports.put(9, FROM, b"nobody");
         assert_eq!(ports.first(9), None);
         assert_eq!(ports.take_dropped(9), 0);
+    }
+
+    #[test]
+    fn a_port_gives_back_the_memory_of_what_was_taken() {
+        let mut ports = Ports::new();
+        ports.bind(1, 7);
+        for _ in 0..1000 {
+            ports.put(7, FROM, b"");
+        }
+        for left in (0..1000).rev() {
+            ports.drop_first(7);
+            let places = ports.bound[&7].waiting.capacity();
+            assert!(places <= left * 4 + 4 * FEW, "{places} for {left}");
+        }
     }
 
     #[test]

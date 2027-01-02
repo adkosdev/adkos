@@ -89,7 +89,7 @@ impl<P: Pairs + Link> Service<'_, P> {
         wire::answer(header, response, level, bytes, handles)
     }
 
-    /// Opens a socket at `at`: the end of its channel for the client, and its
+    /// Opens a socket at `at`, a port of the share of the client: the end of its channel for the client, and its
     /// port.
     fn bind(&mut self, opener: Opener, at: &Place<'_>) -> Result<(u64, u16), Failure> {
         self.is_here(at)?;

@@ -2,7 +2,8 @@
 //! four owners with the limits `net` grants, answered by the code `net` runs
 //! over a stack with a lease, between frames from the network and the passing of
 //! time. Nothing may panic, every answer must encode, each socket has a port of
-//! its own, and at the end every loan is back.
+//! its own, no owner has more than its grant, and at the end every loan is
+//! back.
 #![no_main]
 
 use adkos_net::peer::leased;
@@ -77,6 +78,15 @@ fuzz_target!(|data: &[u8]| {
         };
         match (step, channel) {
             (2, Some(channel)) => service.close(channel),
+            (3, _) => {
+                let owner = Owner::try_from(source.below(usize::from(OWNERS))).unwrap_or(0);
+                let port = u16::arbitrary(&mut source, 0);
+                if bool::arbitrary(&mut source, 0) {
+                    service.stack.bind(owner, port);
+                } else {
+                    service.stack.unbind(owner, port);
+                }
+            }
             (4.., Some(channel)) => {
                 let request = udp::Request::arbitrary(&mut source, udp::SINCE);
                 let asked = (&header(udp::PROTOCOL, request.method()), &request);

@@ -225,6 +225,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes that wait on all the UDP ports, past which each keeps only its least | `libs/net/src/ports.rs::MAX_WAITING_IN_ALL` | `libs/net/src/ports.rs::full_ports_leave_each_of_the_others_its_least` |
 | Bytes that a UDP port may keep whatever waits on the others | `libs/net/src/ports.rs::MIN_WAITING` | `libs/net/src/ports.rs::full_ports_leave_each_of_the_others_its_least` |
 | Messages of one burst | `libs/serve/src/udp.rs::MAX_BURST` | `libs/serve/src/internet_tests.rs::a_burst_is_sent_in_messages_of_its_size` |
+| Machines that a UDP socket remembers that it asked where they are | `libs/serve/src/udp.rs::MAX_ASKED` | `libs/serve/src/internet_tests.rs::a_socket_remembers_max_asked_machines` |
 
 ## Protocols
 

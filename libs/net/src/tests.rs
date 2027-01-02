@@ -470,6 +470,21 @@ fn a_way_is_known_apart_from_whether_it_is_open_now() {
 }
 
 #[test]
+fn what_is_used_is_not_lent() {
+    let mut stack = granted();
+    let mut out = [0; FRAME];
+    for port in 1..=4 {
+        assert!(stack.bind(3, port) && stack.listen(3, port));
+    }
+    assert_eq!(stack.lend(3, 20, Limit::new(9, 9)), Limit::new(4, 0));
+    assert_eq!(stack.limit(3), Limit::new(0, 8));
+    let mut stack = bound();
+    stack.receive(&udp_frame((SERVER, GIVEN), (99, 7), b"hi"), &mut out);
+    assert!(stack.connect(3, (SERVER, 80), &mut out).0.is_some());
+    assert_eq!(stack.lend(3, 20, Limit::new(9, 9)), Limit::new(3, 8));
+}
+
+#[test]
 fn loans_go_back_up_even_when_the_lender_ends_first() {
     let mut stack = Stack::new(OWN, ID);
     stack.grant(1, Limit::new(16, 32));

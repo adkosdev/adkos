@@ -8,7 +8,7 @@ use std::vec;
 use std::vec::Vec;
 
 use adkos_net::peer::{GIVEN, ROUTER, SERVER, leased, udp_frame};
-use adkos_net::{Address, DATAGRAM, FRAME, Limit, Stack};
+use adkos_net::{Address, DATAGRAM, FRAME, Lease, Limit, Stack};
 use adkos_protocols::internet::{self, BindRequest, BindResponse, Failure as Refusal};
 use adkos_protocols::udp::{
     self, Burst, Congestion, Failure, MostRequest, Place, ReceiveRequest, ReceiveResponse, Request,
@@ -18,7 +18,7 @@ use adkos_wire::{Bytes, Header, Kind, MAX_MESSAGE, Wire, reply, status};
 
 use crate::directory::Pairs;
 use crate::internet::{EPHEMERAL, Link, Opener, Service, Sockets};
-use crate::udp::{ASKING, MAX_BURST};
+use crate::udp::{ASKING, MAX_ASKED, MAX_BURST, peer};
 
 const PROGRAM: u16 = 1;
 const UNKNOWN: Address = [10, 0, 2, 9];
@@ -398,13 +398,87 @@ fn a_machine_that_does_not_answer_is_out_of_reach() {
     assert!(!served.is_told(socket));
     assert_eq!(send(&mut served, &UNKNOWN), Err(Failure::Full));
     served.now += 1;
-    assert!(served.is_told(socket));
+    assert!(served.is_told(socket) && !served.is_told(socket));
     assert_eq!(send(&mut served, &UNKNOWN), Err(Failure::Unreachable));
     assert_eq!(send(&mut served, &UNKNOWN), Err(Failure::Full));
+    served.now += ASKING;
+    assert!(served.is_told(socket));
     served.now += ASKING - 1;
-    assert_eq!(send(&mut served, &[10, 0, 2, 10]), Err(Failure::Full));
-    served.now += 1;
+    assert_eq!(send(&mut served, &UNKNOWN), Err(Failure::Unreachable));
+}
+
+#[test]
+fn a_machine_that_did_not_answer_long_ago_is_asked_again() {
+    let mut served = Served::new();
+    let (socket, _) = served.bind(ANY, 7).unwrap();
+    let first = served.send(socket, to(&UNKNOWN, 1), b"x");
+    served.now += 2 * ASKING;
+    let later = served.send(socket, to(&UNKNOWN, 1), b"x");
+    assert_eq!((first, later), (Err(Failure::Full), Err(Failure::Full)));
+    assert_eq!(served.out.frames.len(), 2);
+}
+
+#[test]
+fn a_machine_out_of_reach_is_told_apart_from_the_others() {
+    let mut served = Served::new();
+    let (socket, _) = served.bind(ANY, 7).unwrap();
+    served.is_told(socket);
+    let send = |served: &mut Served, ip| served.send(socket, to(ip, 1), b"x");
+    let other = [10, 0, 2, 10];
+    assert_eq!(send(&mut served, &UNKNOWN), Err(Failure::Full));
+    assert_eq!(send(&mut served, &SERVER), Ok(()));
     assert!(!served.is_told(socket));
+    served.now += ASKING / 2;
+    assert_eq!(send(&mut served, &other), Err(Failure::Full));
+    served.now += ASKING / 2;
+    assert!(served.is_told(socket) && !served.is_told(socket));
+    assert_eq!(send(&mut served, &other), Err(Failure::Full));
+    assert_eq!(send(&mut served, &UNKNOWN), Err(Failure::Unreachable));
+    served.now += ASKING / 2;
+    assert!(served.is_told(socket));
+    assert_eq!(send(&mut served, &other), Err(Failure::Unreachable));
+}
+
+#[test]
+fn a_socket_remembers_max_asked_machines() {
+    let mut served = Served::new();
+    let (socket, _) = served.bind(ANY, 7).unwrap();
+    let send = |served: &mut Served, last| served.send(socket, to(&[10, 0, 2, last], 1), b"x");
+    for last in 100..=100 + u8::try_from(MAX_ASKED).unwrap() {
+        assert_eq!(send(&mut served, last), Err(Failure::Full));
+    }
+    served.now += ASKING;
+    assert_eq!(send(&mut served, 101), Err(Failure::Unreachable));
+    assert_eq!(send(&mut served, 100), Err(Failure::Full));
+}
+
+#[test]
+fn a_program_has_one_share_of_ports_however_it_opens_them() {
+    let mut served = Served::new();
+    assert!(served.stack.bind(PROGRAM, 1) && served.stack.bind(PROGRAM, 2));
+    assert_eq!(served.bind(ANY, 7), Err(Some(Refusal::Full)));
+    served.stack.unbind(PROGRAM, 1);
+    served.bind(ANY, 7).unwrap();
+    assert!(!served.stack.bind(PROGRAM, 1));
+}
+
+#[test]
+fn a_network_of_two_has_no_address_for_everyone() {
+    let network = |mask| Lease {
+        address: [10, 0, 2, 14],
+        mask,
+        router: SERVER,
+        server: SERVER,
+        dns: SERVER,
+    };
+    let other = to(&[10, 0, 2, 15], 1).peer;
+    for (last, answer) in [
+        (252, Err(Failure::Refused)),
+        (254, Ok(([10, 0, 2, 15], 1))),
+        (255, Ok(([10, 0, 2, 15], 1))),
+    ] {
+        assert_eq!(peer(&other, network([255, 255, 255, last])), answer);
+    }
 }
 
 #[test]

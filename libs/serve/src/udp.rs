@@ -3,6 +3,8 @@
 //!
 //! Attack: `fuzz serve_internet`
 
+use alloc::collections::VecDeque;
+
 use adkos_bytes::be;
 use adkos_net::{Address, DATAGRAM, FRAME, Lease, Owner, Stack};
 use adkos_protocols::udp::{
@@ -20,39 +22,51 @@ pub const MAX_BURST: usize = 64;
 /// How many milliseconds a machine of this network has to tell where it is.
 pub const ASKING: u64 = 1000;
 
+/// How many milliseconds after it was asked what it did not tell counts no more.
+const FORGOTTEN: u64 = 2 * ASKING;
+
+/// How many machines that were asked a socket remembers; past it, the one that
+/// was tried the longest ago is asked anew.
+pub const MAX_ASKED: usize = 8;
+
 /// A socket for UDP.
 #[derive(Debug)]
 pub struct Socket {
     pub(crate) owner: Owner,
     pub(crate) port: u16,
-    /// The machine of this network that was asked where it is, for a message that
-    /// waits for it, and since when.
-    asked: Option<(Address, u64)>,
-    told: Told,
+    /// The machines that were asked where they are, the last one at the end.
+    asked: VecDeque<Asked>,
+    /// Whether the client was told nothing at all yet.
+    is_new: bool,
+    /// Whether it was told that no message waits, and not yet that one does.
+    found_none: bool,
 }
 
-/// What the client was told that it has to be told the end of, with `ready`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct Told {
-    /// Nothing at all yet.
-    is_new: bool,
-    /// That no message waits.
-    none: bool,
-    /// That there is no room to send.
-    full: bool,
+/// A machine of this network that a message could not be sent to, as it has to
+/// tell first where it is.
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    address: Address,
+    since: u64,
+    /// Whether the client was told since that it is worth trying again.
+    is_told: bool,
+}
+
+impl Asked {
+    /// For how long it was asked.
+    const fn age(&self, now: u64) -> u64 {
+        now.saturating_sub(self.since)
+    }
 }
 
 impl Socket {
-    pub(crate) fn new(owner: Owner, port: u16) -> Self {
-        let told = Told {
-            is_new: true,
-            ..Told::default()
-        };
+    pub(crate) const fn new(owner: Owner, port: u16) -> Self {
         Self {
             owner,
             port,
-            asked: None,
-            told,
+            asked: VecDeque::new(),
+            is_new: true,
+            found_none: false,
         }
     }
 
@@ -63,21 +77,22 @@ impl Socket {
 
     /// Whether what the client was told is no longer so.
     fn is_ready(&self, stack: &Stack, now: u64) -> bool {
-        let has_room = || {
-            self.asked.is_none_or(|(address, since)| {
-                stack.reaches(address) != Some(false) || now.saturating_sub(since) >= ASKING
+        self.is_new
+            || (self.found_none && stack.waiting(self.owner, self.port).is_some())
+            || self.asked.iter().any(|asked| {
+                let is_known = || stack.reaches(asked.address) != Some(false);
+                !asked.is_told && (asked.age(now) >= ASKING || is_known())
             })
-        };
-        self.told.is_new
-            || (self.told.none && stack.waiting(self.owner, self.port).is_some())
-            || (self.told.full && has_room())
     }
 
     /// Tells the client through `send` that it is worth trying again, if it is.
     /// What could not be sent is told the next time.
     pub fn tell(&mut self, stack: &Stack, now: u64, send: impl FnOnce() -> bool) {
         if self.is_ready(stack, now) && send() {
-            self.told = Told::default();
+            (self.is_new, self.found_none) = (false, false);
+            for asked in &mut self.asked {
+                asked.is_told = true;
+            }
         }
     }
 }
@@ -131,7 +146,7 @@ impl<P: Pairs + Link> Service<'_, P> {
         let (Some(lease), Some(((address, remote), waiting))) =
             (self.stack.lease(), self.stack.waiting(owner, port))
         else {
-            socket.told.none = true;
+            socket.found_none = true;
             return Err(Failure::None);
         };
         let data = data.get_mut(..waiting.len()).ok_or(Failure::TooLong)?;
@@ -183,18 +198,26 @@ impl<P: Pairs + Link> Service<'_, P> {
 
     /// Looks for the way to `address`, and asks for it when it is not known.
     fn find(&mut self, socket: &mut Socket, address: Address) -> Result<(), Failure> {
-        if self.stack.reaches(address).ok_or(Failure::Unreachable)? {
-            socket.asked = None;
+        let is_known = self.stack.reaches(address).ok_or(Failure::Unreachable)?;
+        let position = socket.asked.iter().position(|it| it.address == address);
+        let before = position.and_then(|at| socket.asked.remove(at));
+        if is_known {
             return Ok(());
         }
-        let known = socket.asked.filter(|(asked, _)| *asked == address);
-        let (_, since) = *socket.asked.insert(known.unwrap_or((address, self.now)));
-        if self.now.saturating_sub(since) >= ASKING {
-            socket.asked = None;
-            return Err(Failure::Unreachable);
+        let since = match before.map(|asked| (asked.since, asked.age(self.now))) {
+            Some((since, ..ASKING)) => since,
+            Some((_, ..FORGOTTEN)) => return Err(Failure::Unreachable),
+            _ => self.now,
+        };
+        if socket.asked.len() >= MAX_ASKED {
+            socket.asked.pop_front();
         }
+        socket.asked.push_back(Asked {
+            address,
+            since,
+            is_told: false,
+        });
         self.put(socket, (address, 0), &[]);
-        socket.told.full = true;
         Err(Failure::Full)
     }
 
@@ -235,14 +258,14 @@ impl Taken<'_> {
 
 /// The one machine that a message goes to. What is for several is not served
 /// yet, and what is for this machine itself never leaves it.
-fn peer(place: &Place<'_>, lease: Lease) -> Result<(Address, u16), Failure> {
+pub(crate) fn peer(place: &Place<'_>, lease: Lease) -> Result<(Address, u16), Failure> {
     let address = match Ip::read(place.address.ip.0) {
         Some(Ip::V4(address)) if place.address.network == 0 => address,
         Some(Ip::V4(_) | Ip::V6) => return Err(Failure::Unreachable),
         _ => return Err(Failure::Refused),
     };
     let [ip, own, mask] = [address, lease.address, lease.mask].map(be::u32);
-    let is_everyone_here = mask != u32::MAX && ip == own | !mask;
+    let is_everyone_here = !mask > 1 && ip == own | !mask;
     match address {
         [0 | 224..=255, ..] => Err(Failure::Refused),
         _ if place.port == 0 || is_everyone_here => Err(Failure::Refused),
