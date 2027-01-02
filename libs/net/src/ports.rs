@@ -218,4 +218,27 @@ mod tests {
         ports.retain(|_, _| false);
         assert_eq!(ports.bytes, 0);
     }
+
+    #[test]
+    fn millions_of_messages_never_take_more_than_the_ports_may_keep() {
+        let mut ports = Ports::new();
+        let bound = 1..=100_u16;
+        for port in bound.clone() {
+            ports.bind(1, port);
+        }
+        for port in bound.cycle().take(3_000_000) {
+            ports.put(port, FROM, &LARGE);
+        }
+        let most = ports.bound.values().map(|port| port.bytes).max();
+        assert!(most.is_some_and(|most| most <= MAX_WAITING));
+        assert!(MAX_WAITING_IN_ALL < 100 * MIN_WAITING);
+        let least = MIN_WAITING / cost(&LARGE);
+        assert_eq!(ports.bytes, 100 * least * cost(&LARGE));
+        ports.retain(|port, _| port == 7);
+        assert!(ports.take_dropped(7) > 20_000);
+        assert_eq!(
+            fill(&mut ports, 7).saturating_add(least),
+            MAX_WAITING / cost(&LARGE)
+        );
+    }
 }
