@@ -258,13 +258,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "serve_socket"
-path = "fuzz_targets/serve_socket.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "serve_time"
 path = "fuzz_targets/serve_time.rs"
 test = false

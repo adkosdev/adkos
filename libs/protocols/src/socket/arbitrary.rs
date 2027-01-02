@@ -11,50 +11,8 @@
 use super::*;
 
 impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Closed,
-            2 => Self::Unreachable,
-            3 => Self::NotFound,
-            4 => Self::TimedOut,
-            _ => Self::Refused,
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for Connection {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl<'a> wire::arbitrary::Arbitrary<'a> for Datagram<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            connections: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            ports: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            channel: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for OpenResponse {
     fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
+        Self::Refused
     }
 }
 
@@ -68,183 +26,6 @@ impl wire::arbitrary::Arbitrary<'_> for NetworkResponse {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             channel: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for ListenRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for ListenResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for BindRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for BindResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for ConnectRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            patience: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for ConnectResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for AcceptRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for AcceptResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            connection: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            patience: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl<'a> wire::arbitrary::Arbitrary<'a> for ReadResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            written: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for WritableRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            patience: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for WritableResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            room: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for CloseRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for CloseResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for ReceiveFromRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl<'a> wire::arbitrary::Arbitrary<'a> for ReceiveFromResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            datagram: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl<'a> wire::arbitrary::Arbitrary<'a> for SendToRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            remote: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for SendToResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
-impl<'a> wire::arbitrary::Arbitrary<'a> for ResolveRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            patience: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for ResolveResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -264,25 +45,11 @@ impl wire::arbitrary::Arbitrary<'_> for ServerResponse {
     }
 }
 
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-        ]) {
-            1 => Self::Network(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Listen(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Bind(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Connect(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Accept(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            6 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            7 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            8 => Self::Writable(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            9 => Self::Close(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            10 => Self::ReceiveFrom(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            11 => Self::SendTo(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            12 => Self::Resolve(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            13 => Self::Server(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Server(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Network(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

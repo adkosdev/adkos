@@ -26,7 +26,6 @@ pub mod open_file;
 pub mod regions;
 pub mod resolver;
 pub mod sealed;
-pub mod socket;
 pub mod tcp;
 pub mod time;
 pub mod udp;

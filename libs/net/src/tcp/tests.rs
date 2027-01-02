@@ -613,6 +613,24 @@ fn abandoning_one_owner_leaves_the_others_alone() {
     assert!(stack.listen(0, 8));
 }
 
+impl Stack {
+    /// Takes back what `owner`, which ended, still holds: one connection a
+    /// call, whose last segment goes to `out`, until there is none left. The
+    /// connections waiting on its ports go too, as no program can accept them.
+    pub(crate) fn abandon(&mut self, owner: crate::Owner, out: &mut [u8; FRAME]) -> Option<usize> {
+        self.listening.retain(|slot| slot.1 != owner);
+        self.bound.retain(|_, holder| holder != owner);
+        let held = self
+            .connections
+            .iter()
+            .find(|connection| connection.accepted && connection.owner == Some(owner));
+        match held.map(|connection| connection.id) {
+            Some(handle) => Some(self.close(owner, handle, out).0),
+            None => self.reset_unheard(out),
+        }
+    }
+}
+
 /// Ends `owner` as `net` does, and returns the peer port, the sequence number
 /// and the flags of each segment sent for it.
 fn end(stack: &mut Stack, owner: u16) -> Vec<(u16, u32, u8)> {

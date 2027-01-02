@@ -312,9 +312,6 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of a recovery code | `libs/protocols/src/account.rs::MAX_CODE` | `libs/protocols/src/tests/services.rs::a_recovery_code_is_bounded` |
 | Accounts in one answer to `ls user` | `libs/protocols/src/account.rs::MAX_LISTED` | `user/src/account_desk/tests.rs::a_list_longer_than_an_answer_goes_on_after_the_last_name`, `user/src/account_answers/tests.rs::the_longest_list_of_accounts_fits_one_message`, `user/src/account_steps/tests.rs::a_service_that_always_lists_more_accounts_is_not_asked_for_ever` |
 | Bytes of a stored item | `libs/protocols/src/account.rs::MAX_ITEM` | `libs/protocols/src/tests/services.rs::a_stored_item_is_bounded` |
-| Bytes of stream data in one message | `libs/protocols/src/socket.rs::MAX_DATA` | `libs/protocols/src/tests/services.rs::the_data_of_a_stream_is_bounded` |
-| Bytes of one datagram | `libs/protocols/src/socket.rs::MAX_DATAGRAM` | `libs/protocols/src/tests/services.rs::a_datagram_is_bounded` |
-| Bytes of a host name | `libs/protocols/src/socket.rs::MAX_NAME` | `libs/protocols/src/tests/services.rs::the_name_of_a_host_is_bounded` |
 | Bytes of a sample name | `libs/protocols/src/sample.rs::MAX_NAME` | `libs/protocols/src/tests/services.rs::the_path_of_a_sample_is_bounded` |
 | Disks the installer offers | `libs/protocols/src/install.rs::MAX_DISKS` | `libs/protocols/src/tests/services.rs::the_disks_an_installer_offers_are_bounded` |
 | Bytes of a disk's name for the installer | `libs/protocols/src/install.rs::MAX_NAME` | `libs/protocols/src/tests/services.rs::the_name_of_a_disk_to_install_on_is_bounded` |

@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use adkos_net::Stack;
 use adkos_net::dns::names::Names;
 use adkos_protocols::{internet, tcp, tcp_listener, udp};
-use adkos_serve::internet::{Kind as Socket, Link, Opener, Service, Sockets};
+use adkos_serve::internet::{Kind as Socket, Lent, Link, Opener, Service, Sockets};
 use adkos_serve::resolver::{Questions, Resolver};
 use adkos_wire::{self as wire, Header, Kind, status};
 
@@ -98,6 +98,11 @@ impl LentSockets {
     /// The program `gone` ended: what it leaves closing counts in no share.
     pub fn leave(&mut self, stack: &mut Stack, gone: adkos_net::Owner) {
         self.sockets.leave(stack, gone);
+    }
+
+    /// The clients that were lent a channel since the last time.
+    pub fn lent(&mut self) -> Vec<Lent> {
+        core::mem::take(&mut self.sockets.lent)
     }
 
     /// Goes on with the connections that look for their way, with numbers from

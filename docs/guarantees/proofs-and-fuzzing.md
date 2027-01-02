@@ -131,7 +131,7 @@ Part of the [guarantees](../guarantees.md).
   fuzzer, as UTF-8 validation, large lists and lists beside optional values
   are too large for CBMC:
   `libs/protocols/src/block.rs::read_request`,
-  `libs/protocols/src/socket.rs::listen_response`,
+  `libs/protocols/src/socket.rs::network_response`,
   `xtask/src/idl/tests.rs::every_message_that_cbmc_can_take_gets_a_kani_proof`.
 - Whatever a hostile disk's partition table claims, a table copy the reader
   keeps has both copies of its entries and both headers outside the usable
@@ -141,7 +141,7 @@ Part of the [guarantees](../guarantees.md).
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz wire_hello`, `fuzz protocols`, `fuzz serve_account`,
   `fuzz serve_block`, `fuzz serve_block_queue`, `fuzz serve_directory`, `fuzz serve_internet`, `fuzz serve_program`, `fuzz serve_sealed`,
-  `fuzz serve_socket`, `fuzz serve_time`,
+  `fuzz serve_time`,
   `fuzz fs_v7_structures`, `fuzz fs_v7_files`, `fuzz fs_v7_volume`, `fuzz net_frames`, `fuzz dns_answer`.
 - A request whose bell does not ring is taken back from its ring, so the
   driver never does it later with the data of another, and a lane whose

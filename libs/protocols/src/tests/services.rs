@@ -1,7 +1,7 @@
 //! The limits of the services' protocols on the wire.
 
 use super::limits::{Field, check, decode_as};
-use crate::{account, block, device, echo, install, process, sample, screen, socket};
+use crate::{account, block, device, echo, install, process, sample, screen};
 
 /// Text or bytes with `before` and `after` bytes around them in the body.
 const fn bytes(before: usize, after: usize) -> Field {
@@ -98,36 +98,6 @@ fn a_stored_item_is_bounded() {
         account::MAX_ITEM,
         256,
         bytes(0, 0),
-    );
-}
-
-#[test]
-fn the_data_of_a_stream_is_bounded() {
-    check(
-        |body| decode_as::<socket::ReadResponse<'_>>(body),
-        socket::MAX_DATA,
-        4000,
-        bytes(0, 0),
-    );
-}
-
-#[test]
-fn a_datagram_is_bounded() {
-    check(
-        |body| decode_as::<socket::SendToRequest<'_>>(body),
-        socket::MAX_DATAGRAM,
-        1472,
-        bytes(8, 0),
-    );
-}
-
-#[test]
-fn the_name_of_a_host_is_bounded() {
-    check(
-        |body| decode_as::<socket::ResolveRequest<'_>>(body),
-        socket::MAX_NAME,
-        253,
-        bytes(0, 4),
     );
 }
 

@@ -5,13 +5,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_protocols::{internet, program};
+use adkos_protocols::program;
 use adkos_wire::{Text, Wire};
 
 use crate::files::File;
-use crate::names;
+use crate::internet;
 use crate::protocol::{self, Fault, patience};
-use crate::tcp::{self, Connection, NotOpened};
+use crate::tcp::{self, Connection};
 use crate::time::{self, Dates};
 use crate::{Error, MAX_MESSAGE, clock, log, release, socket};
 
@@ -108,18 +108,13 @@ impl Network {
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
         let request = socket::Request::Network(socket::NetworkRequest::default());
         let answer: socket::NetworkResponse =
-            socket::call(PARENT, &request, &mut buffer, &mut slot).map_err(|fault| {
-                match socket::error(fault) {
-                    Error::NotFound => Error::AccessDenied,
-                    error => error,
-                }
-            })?;
+            socket::call(PARENT, &request, &mut buffer, &mut slot).map_err(socket::error)?;
         Ok(Self(Handle(answer.channel.raw())))
     }
 
     /// The address of `name`.
     pub fn resolve(&self, name: &str) -> Result<Address, Error> {
-        let found = names::resolve(self.0.raw(), name);
+        let found = internet::resolve(self.0.raw(), name);
         found.map(|(address, _)| address).map_err(not_opened)
     }
 
@@ -139,7 +134,7 @@ impl Network {
 }
 
 /// What was `started`, once the peer took it, for `patience` milliseconds at most.
-fn opened(started: Result<Connection, NotOpened>, patience: u64) -> Result<Stream, Error> {
+fn opened(started: Result<Connection, internet::Fault>, patience: u64) -> Result<Stream, Error> {
     let connection = started.map_err(not_opened)?;
     let until = clock().saturating_add(patience);
     while !connection.is_open().map_err(error)? {
@@ -190,7 +185,7 @@ impl Stream {
 }
 
 /// What a program is told when a call on its network fails.
-fn not_opened(fault: NotOpened) -> Error {
+fn not_opened(fault: internet::Fault) -> Error {
     match fault {
         Fault::Channel(error) => error,
         Fault::Failed(internet::Failure::TimedOut | internet::Failure::NoNetwork) => {

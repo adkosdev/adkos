@@ -447,22 +447,6 @@ impl Stack {
         self.listening.retain(|slot| *slot != (port, owner));
     }
 
-    /// Takes back what `owner`, which ended, still holds: one connection a
-    /// call, whose last segment goes to `out`, until there is none left. The
-    /// connections waiting on its ports go too, as no program can accept them.
-    pub fn abandon(&mut self, owner: Owner, out: &mut [u8; FRAME]) -> Option<usize> {
-        self.listening.retain(|slot| slot.1 != owner);
-        self.bound.retain(|_, holder| holder != owner);
-        let held = self
-            .connections
-            .iter()
-            .find(|connection| connection.accepted && connection.owner == Some(owner));
-        match held.map(|connection| connection.id) {
-            Some(handle) => Some(self.close(owner, handle, out).0),
-            None => self.reset_unheard(out),
-        }
-    }
-
     /// Resets one connection that waits to be accepted on a port where no
     /// program listens any more, until there is none left.
     pub fn reset_unheard(&mut self, out: &mut [u8; FRAME]) -> Option<usize> {

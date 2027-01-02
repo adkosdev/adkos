@@ -3,22 +3,19 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
-use adkos_protocols::internet::{self, BindRequest, BindResponse};
 pub use adkos_protocols::udp::{Address, Burst, Failure, MAX_DATA, Place, ReceiveResponse};
 use adkos_protocols::udp::{
     PROTOCOL, READY, ReceiveRequest, Request, SINCE, SendRequest, SendResponse,
 };
 use adkos_wire::{Bytes, Wire};
 
-use super::protocol::{self, patience};
+use super::internet::{self, BindRequest, BindResponse};
+use super::protocol;
 use super::ready::{self, Ready, TAKE};
 use super::{Error, MAX_MESSAGE};
 
 /// Why a call did not succeed.
 pub type Fault = protocol::Fault<Failure>;
-
-/// Why no socket was opened.
-pub type NotOpened = protocol::Fault<internet::Failure>;
 
 /// A socket, which closes when dropped.
 #[derive(Debug)]
@@ -27,18 +24,11 @@ pub struct Socket(Ready);
 impl Socket {
     /// Binds `port` of every address of this machine, or a free one if it is 0,
     /// through `channel`, which speaks `internet`. Returns which port it is too.
-    pub fn bind(channel: u64, port: u16) -> Result<(Self, u16), NotOpened> {
+    pub fn bind(channel: u64, port: u16) -> Result<(Self, u16), internet::Fault> {
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
         let at = internet::Place::default().with_port(port);
         let request = internet::Request::Bind(BindRequest::default().with_at(at));
-        let bound: BindResponse = protocol::ask(
-            channel,
-            patience::NET,
-            |call, bytes, handles| request.encode(call, internet::SINCE, bytes, handles),
-            (&mut buffer, &mut slot),
-            internet::SINCE,
-            internet::Failure::from_value,
-        )?;
+        let bound: BindResponse = internet::ask(channel, &request, (&mut buffer, &mut slot))?;
         let ready = Ready::new(bound.socket.raw(), (PROTOCOL, SINCE, READY));
         Ok((Self(ready), bound.port))
     }

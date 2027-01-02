@@ -4,11 +4,6 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
-use adkos_protocols::internet::Address;
-use adkos_protocols::internet::{
-    self, ConnectNameRequest, ConnectNameResponse, ConnectRequest, ConnectResponse, ListenRequest,
-    ListenResponse,
-};
 use adkos_protocols::tcp::{
     self as tcp, EndsRequest, EndsResponse, FinishRequest, FinishResponse, ReadRequest,
     ReadResponse, Request, WriteRequest, WriteResponse,
@@ -17,9 +12,12 @@ pub use adkos_protocols::tcp::{Failure, MAX_DATA};
 use adkos_protocols::tcp_listener::{self, AcceptRequest, AcceptResponse};
 use adkos_wire::{Bytes, Text, Wire};
 
-use super::protocol::{self, patience};
+use super::internet::{
+    self, Address, ConnectNameRequest, ConnectNameResponse, ConnectRequest, ConnectResponse,
+    ListenRequest, ListenResponse,
+};
+use super::protocol;
 use super::ready::{self, GIVE, OPEN, Ready, TAKE};
-pub use super::udp::NotOpened;
 use super::{Error, MAX_MESSAGE};
 
 /// Why a call on a connection did not succeed.
@@ -36,21 +34,14 @@ impl Listener {
     /// Opens `port` of every address of this machine, or a free one if it is 0,
     /// through `channel`, which speaks `internet`, for as many `connections` at
     /// once. Returns which port it is too.
-    pub fn open(channel: u64, port: u16, connections: u32) -> Result<(Self, u16), NotOpened> {
+    pub fn open(channel: u64, port: u16, connections: u32) -> Result<(Self, u16), internet::Fault> {
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
         let at = internet::Place::default().with_port(port);
         let asked = ListenRequest::default()
             .with_at(at)
             .with_connections(connections);
         let request = internet::Request::Listen(asked);
-        let opened: ListenResponse = protocol::ask(
-            channel,
-            patience::NET,
-            |call, bytes, handles| request.encode(call, internet::SINCE, bytes, handles),
-            (&mut buffer, &mut slot),
-            internet::SINCE,
-            internet::Failure::from_value,
-        )?;
+        let opened: ListenResponse = internet::ask(channel, &request, (&mut buffer, &mut slot))?;
         let speaks = (
             tcp_listener::PROTOCOL,
             tcp_listener::SINCE,
@@ -98,40 +89,27 @@ pub struct Connection(Ready);
 impl Connection {
     /// Starts a connection to `port` of `address`, in IPv4, through `channel`,
     /// which speaks `internet`. [`Self::is_open`] tells how it goes.
-    pub fn start(channel: u64, address: [u8; 4], port: u16) -> Result<Self, NotOpened> {
+    pub fn start(channel: u64, address: [u8; 4], port: u16) -> Result<Self, internet::Fault> {
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
         let address = Address::default().with_ip(Bytes(&address));
         let to = internet::Place::default()
             .with_address(address)
             .with_port(port);
         let request = internet::Request::Connect(ConnectRequest::default().with_to(to));
-        let started: ConnectResponse = protocol::ask(
-            channel,
-            patience::NET,
-            |call, bytes, handles| request.encode(call, internet::SINCE, bytes, handles),
-            (&mut buffer, &mut slot),
-            internet::SINCE,
-            internet::Failure::from_value,
-        )?;
+        let started: ConnectResponse = internet::ask(channel, &request, (&mut buffer, &mut slot))?;
         Ok(Self::on(started.connection.raw()))
     }
 
     /// As [`Self::start`], to `port` of `name`. [`Self::is_open`] tells too if it
     /// has no address.
-    pub fn start_to(channel: u64, name: &str, port: u16) -> Result<Self, NotOpened> {
+    pub fn start_to(channel: u64, name: &str, port: u16) -> Result<Self, internet::Fault> {
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
         let asked = ConnectNameRequest::default()
             .with_name(Text(name))
             .with_port(port);
         let request = internet::Request::ConnectName(asked);
-        let started: ConnectNameResponse = protocol::ask(
-            channel,
-            patience::NET,
-            |call, bytes, handles| request.encode(call, internet::SINCE, bytes, handles),
-            (&mut buffer, &mut slot),
-            internet::SINCE,
-            internet::Failure::from_value,
-        )?;
+        let started: ConnectNameResponse =
+            internet::ask(channel, &request, (&mut buffer, &mut slot))?;
         Ok(Self::on(started.connection.raw()))
     }
 

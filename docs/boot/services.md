@@ -215,67 +215,52 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   never drops the lookup another waits for, and `net` does not tell it which
   names others asked for.
 
-**Sockets.** `net` serves the socket protocol of `idl/socket.adl` to any
-program the shell hands a network channel, one request and one answer at a
-time, keeps the level each channel's first request fixes (`hello` or the
-first level), and answers bad requests and a late `hello` instead of stopping. A program
-may open a lane on that channel for the calls of this protocol; the
-lane carries every call but `open` and `network`, which lend channels, while
-the shell's own calls stay on the channel: `listen`, `accept`, `connect`,
-`read`, `write`, `writable` and `close` for TCP, `bind`, `receive_from` and
-`send_to` for UDP, and `resolve` and `server` for names. Failures are typed
-(`refused`, `closed`, `unreachable`, `not_found`, `timed_out`). Every port and
-connection belongs to the client that claimed or opened it: another client
-cannot listen or bind on the same port, accept on it, or read, write or close
-the connection, and gets the same answer as for one that does not exist. A
-connection is named by its slot and a generation number, so a stale name never
-reaches a newer connection. Nothing is pushed to the client: it asks, and an
-empty answer means nothing is waiting yet; `connect`, `read`, `writable` and
-`resolve` take a patience in milliseconds (at most 30 s) and `net` answers them
-once something happens or the patience runs out. Only the
-shell may `open` a channel for a program. `net` serves at most 14 programs at
-once besides the shell and `echo`, which with every socket and connection that they may open are
-less than half as many channels as the messages it may send, so that it always
-has one for each of them whatever the others leave unread: past them, `open` is refused at once. A
-program whose first message is a lane `net` cannot map (memory too small for
-the rings, read-only or lent for a time, or `net`'s own budget or mappings spent) has its channel closed, so
-a call on it fails with `closed` instead of waiting; one that sent something
-before keeps its channel, without a lane, until it closes it. A program that ends gives
-its slot and its lane's mapping back.
+**Who reaches it.** A program that the shell lends the network asks the shell
+for a channel (`network` of `idl/socket.adl`, as `app::Network` does), and the
+shell has `net` make it with `lend` of `idl/internet.adl`, with a share of its
+own connections and ports. Only the shell may lend yet, and only the shell may
+set the name server (`server` of `socket`). `net` keeps the level that the first
+request fixes on each channel (`hello` or the first level), and answers bad
+requests and a late `hello` instead of stopping. What one client opened no other
+can reach, as each socket is a channel that only its holder has. `net` serves at
+most 14 programs at once besides the shell and `echo`, which with every socket
+and connection that they may open are less than half as many channels as the
+messages it may send, so that it always has one for each of them whatever the
+others leave unread: past them, `lend` is `full` at once. A program that ends
+gives its place back.
 
-**Sockets with a channel of their own.** On the same channel `net` answers
-`bind`, `listen`, `connect`, `connect_name` and `resolve` of `idl/internet.adl`.
-All but the last give a channel for one UDP or TCP port or for a connection to
-another machine ([the network](../network.md)), and each connection that a TCP
-port takes is a channel too. A connection that goes out is there at once and
-tells when it opened or why it did not: it waits 10 seconds for the address of
-this machine, asks three times, a second apart, where the machine is that it
-goes through, and then asks the peer for about 9 seconds. Whoever holds one
-calls there, one request and one answer at a time, and an answer that finds no
-room in the channel waits there for it, as what it tells is done. The holder
-waits for the channel with whatever else it waits for: `net` sends `ready` once
-there is something to take after it answered that nothing waited, or a way to
-send after it answered that there was no room, which in a connection is once
-half of its send buffer is free. To a UDP socket, a machine of the local network
-that does not tell where it is within a second is `unreachable`. Each socket
-counts as a port of the client that opened it until its channel closes, also
-when that client ended before, and each connection that goes out counts as one
-of its connections until it finished closing. What a program that ended leaves
-closing counts no more, and at most 16 such connections close at once. `listen`
-sets apart as many connections as it asks for, which go back once the port
-closed and the last of them finished closing.
+**Sockets.** On such a channel `net` answers `bind`, `listen`, `connect`,
+`connect_name` and `resolve` of `idl/internet.adl`. All but the last give a
+channel for one UDP or TCP port or for a connection to another machine ([the
+network](../network.md)), and each connection that a TCP port takes is a channel
+too. A connection that goes out is there at once and tells when it opened or why
+it did not: it waits 10 seconds for the address of this machine, asks three
+times, a second apart, where the machine is that it goes through, and then asks
+the peer for about 9 seconds. Whoever holds one calls there, one request and one
+answer at a time, and an answer that finds no room in the channel waits there
+for it, as what it tells is done. The holder waits for the channel with whatever
+else it waits for: `net` sends `ready` once there is something to take after it
+answered that nothing waited, or a way to send after it answered that there was
+no room, which in a connection is once half of its send buffer is free. To a UDP
+socket, a machine of the local network that does not tell where it is within a
+second is `unreachable`. Each socket counts as a port of the client that opened
+it until its channel closes, also when that client ended before, and each
+connection that goes out counts as one of its connections until it finished
+closing. What a program that ended leaves closing counts no more, and at most 16
+such connections close at once. `listen` sets apart as many connections as it
+asks for, which go back once the port closed and the last of them finished
+closing.
 
-**Which names are asked for.** `resolve` and `connect_name` ask the same server
-as `socket`, and keep what it says for who asked only. The question is sent
-three times, a second apart; 8 of one channel may wait at once, and then it is
-`full`. No server is asked for names that end in `localhost`, `local`, `onion`
-or `invalid`, which it has no business to know: they are `not_found`. A name of
-the internet never leads to an address that is not of the whole internet (a
-private one, one of this machine, or another that IANA keeps for a special use), so that no page
-or server out there can point a program at the router or the printer: only names
-of one word, or that end in `test`, `internal`, `home.arpa`, `lan`, `home`,
-`corp` or `intranet` may. What is written as an address is no name, and is
-`refused`. This holds for `socket` too.
+**Which names are asked for.** `resolve` and `connect_name` ask the server, and
+keep what it says for who asked only. The question is sent three times, a second
+apart; 8 of one channel may wait at once, and then it is `full`. No server is
+asked for names that end in `localhost`, `local`, `onion` or `invalid`, which it
+has no business to know: they are `not_found`. A name of the internet never
+leads to an address that is not of the whole internet (a private one, one of
+this machine, or another that IANA keeps for a special use), so that no page or
+server out there can point a program at the router or the printer: only names of
+one word, or that end in `test`, `internal`, `home.arpa`, `lan`, `home`, `corp`
+or `intranet` may. What is written as an address is no name, and is `refused`.
 
 The `echo` program, started only with the `echo` boot option in an image
 built for the boot scenarios (the image that ships does not carry it), is a

@@ -5,10 +5,9 @@ address or a name, a port for connections or for UDP, and the address of a name;
 of the other three what a plain program needs to use them, over IPv4. The other
 calls are answered as unknown, and what of these is not served fails as what is
 not allowed or has no way to it ([Known
-debt](debt/network-protocols-served-in-part.md)). Until the rest is, programs
-get their network, and the shell uses it, through [`socket`](../idl/socket.adl),
-IPv4 only and with numbers for ports and connections ([writing
-programs](programs.md)).
+debt](debt/network-protocols-served-in-part.md)). A program asks for its
+network, and the shell sets the name server, through what is left of
+[`socket`](../idl/socket.adl) ([writing programs](programs.md)).
 
 - [`internet`](../idl/internet.adl): what a program may reach. Whoever holds it
   opens the other three.

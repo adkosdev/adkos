@@ -7,16 +7,18 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_bytes::le;
 use adkos_protocols::install;
 use adkos_shell::steps::{Entry, Files, Kind, LARGEST};
 use adkos_wire as wire;
 
 use adkos_user::account_steps::Users;
 use adkos_user::install_steps::Installer;
-use adkos_user::net_steps::Network;
+use adkos_user::net_steps::{self, Network};
 use adkos_user::shell_loop;
+use adkos_user::tcp::{self, Connection};
 use adkos_user::{
-    Error, MAX_MESSAGE, account, channel, clock, files, protocol, query, release, screen, socket,
+    Error, MAX_MESSAGE, account, clock, files, internet, protocol, query, release, screen, socket,
 };
 
 use adkos_protocols::directory::Failure;
@@ -138,29 +140,55 @@ impl Installer for Installs {
     }
 }
 
+/// How long a `ping` waits for the peer, in milliseconds.
+const PING_PATIENCE: u64 = 5000;
+
 /// The network service, on the shell's channel to it.
 pub struct Net;
 
 impl Network for Net {
-    fn call<'b, T: wire::Wire<'b>>(
-        &self,
-        request: &socket::Request<'_>,
-        reply: &'b mut [u8; MAX_MESSAGE],
-        slot: &'b mut u64,
-    ) -> Result<T, socket::Fault> {
-        socket::call(NET, request, reply, slot)
+    fn resolve(&self, name: &str) -> Result<[u8; 4], net_steps::Fault> {
+        let found = internet::resolve(NET, name);
+        found
+            .map(|(address, _)| address)
+            .map_err(net_steps::Fault::Internet)
+    }
+
+    fn reach(&self, address: [u8; 4], port: u16) -> Result<(), net_steps::Fault> {
+        let started = Connection::start(NET, address, port);
+        let connection = started.map_err(net_steps::Fault::Internet)?;
+        let until = clock().saturating_add(PING_PATIENCE);
+        let is_open = || connection.is_open().map_err(net_steps::Fault::Connection);
+        while !is_open()? {
+            let waited = connection.wait(until);
+            waited.map_err(|error| {
+                net_steps::Fault::Connection(match error {
+                    Error::TimedOut => tcp::Fault::Failed(tcp::Failure::TimedOut),
+                    error => tcp::Fault::Channel(error),
+                })
+            })?;
+        }
+        Ok(())
+    }
+
+    fn set_server(&self, address: [u8; 4], port: u16) -> Result<(), net_steps::Fault> {
+        let request = socket::Request::Server(
+            socket::ServerRequest::default()
+                .with_address(le::u32(address))
+                .with_port(port),
+        );
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let set = socket::call(NET, &request, &mut buffer, &mut slot);
+        set.map(|socket::ServerResponse { .. }| ())
+            .map_err(net_steps::Fault::Server)
+    }
+
+    fn lend(&self, share: internet::Share) -> Option<u64> {
+        internet::lend(NET, share).ok()
     }
 
     fn clock(&self) -> u64 {
         clock()
-    }
-
-    fn channel(&self) -> Option<(u64, u64)> {
-        channel().ok()
-    }
-
-    fn release(&self, handle: u64) {
-        release(handle);
     }
 }
 

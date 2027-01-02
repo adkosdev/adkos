@@ -413,7 +413,7 @@ fn a_program_lent_something_else_gets_no_network() {
     network_request(&shell, Some(&Grant::Network), ASKED);
     assert_eq!(shell.error(), refused);
     let shell = with_network(Some(NETWORK));
-    let request = socket::Request::Close(socket::CloseRequest::default());
+    let request = socket::Request::Server(socket::ServerRequest::default());
     let mut bytes = [0; MAX_MESSAGE];
     let (len, _) = request
         .encode(ASKED, socket::SINCE, &mut bytes, &mut [0])

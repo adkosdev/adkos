@@ -8,7 +8,7 @@ use adkos_console::{MAX_LINE, STOP};
 use adkos_hid::{Held, Press};
 use adkos_protocols::directory::Failure;
 use adkos_protocols::time::Reading;
-use adkos_protocols::{account, install, program, socket};
+use adkos_protocols::{account, install, program};
 use adkos_shell::help::Help;
 use adkos_wire::{Handle, Text, Wire};
 
@@ -20,6 +20,8 @@ use crate::run_steps::Next;
 use crate::{Cause, Ended, Killed, Options};
 
 const SESSION: u64 = 40;
+const NO_NETWORK: net_steps::Fault =
+    net_steps::Fault::Internet(crate::protocol::Fault::Channel(Error::PeerClosed));
 const GONE: Error = Error::PeerClosed;
 /// What a program sends when it closes its channel instead.
 const CLOSED: &[u8] = b"closed";
@@ -104,25 +106,28 @@ impl Installer for Services {
 }
 
 impl Network for Services {
-    fn call<'b, T: Wire<'b>>(
-        &self,
-        _: &socket::Request<'_>,
-        _: &'b mut [u8; MAX_MESSAGE],
-        _: &'b mut u64,
-    ) -> Result<T, crate::socket::Fault> {
+    fn resolve(&self, _: &str) -> Result<[u8; 4], net_steps::Fault> {
         self.note(String::from("net"));
-        Err(crate::socket::Fault::Channel(GONE))
+        Err(NO_NETWORK)
+    }
+
+    fn reach(&self, _: [u8; 4], _: u16) -> Result<(), net_steps::Fault> {
+        self.note(String::from("net"));
+        Err(NO_NETWORK)
+    }
+
+    fn set_server(&self, _: [u8; 4], _: u16) -> Result<(), net_steps::Fault> {
+        self.note(String::from("net"));
+        Err(NO_NETWORK)
+    }
+
+    fn lend(&self, _: crate::internet::Share) -> Option<u64> {
+        None
     }
 
     fn clock(&self) -> u64 {
         0
     }
-
-    fn channel(&self) -> Option<(u64, u64)> {
-        None
-    }
-
-    fn release(&self, _: u64) {}
 }
 
 const NOT_FOUND: files::Refusal = files::Refusal::Directory(Failure::NotFound);

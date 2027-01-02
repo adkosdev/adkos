@@ -10,7 +10,9 @@ use std::vec::Vec;
 
 use adkos_net::peer::{GIVEN, ROUTER, SERVER, leased, udp_frame};
 use adkos_net::{Address, DATAGRAM, FRAME, Lease, Limit, Stack};
-use adkos_protocols::internet::{self, BindRequest, BindResponse, Failure as Refusal};
+use adkos_protocols::internet::{
+    self, BindRequest, BindResponse, Failure as Refusal, LendRequest, LendResponse, Share,
+};
 use adkos_protocols::udp::{
     self, Burst, Congestion, Failure, MostRequest, Place, ReceiveRequest, ReceiveResponse, Request,
     SendRequest, SendResponse,
@@ -61,6 +63,7 @@ pub(crate) struct Served {
     pub resolver: Resolver,
     pub now: u64,
     pub seed: u32,
+    pub lends: Result<(), Refusal>,
     opened: u16,
     pub bytes: [u8; MAX_MESSAGE],
 }
@@ -80,6 +83,7 @@ impl Served {
             resolver,
             now: 5000,
             seed: 0,
+            lends: Ok(()),
             opened: 100,
             bytes: [0; MAX_MESSAGE],
         }
@@ -123,6 +127,7 @@ impl Served {
             owner: PROGRAM,
             socket: self.opened,
             seed: self.seed,
+            lends: self.lends,
         };
         let header = Self::header(internet::PROTOCOL, request.method());
         let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; 1]);
@@ -264,7 +269,7 @@ fn a_socket_outlives_who_opened_it_and_gives_its_share_back() {
     let (socket, _) = served.bind(ANY, 7).unwrap();
     assert_eq!(served.stack.limit(PROGRAM), Limit::new(0, 1));
     served.stack.lend(0, 50, Limit::NONE);
-    served.stack.abandon(PROGRAM, &mut [0; FRAME]);
+    served.sockets.leave(&mut served.stack, PROGRAM);
     assert_eq!(served.send(socket, to(&SERVER, 1), b"on"), Ok(()));
     served.service().close(socket);
     assert_eq!(served.stack.limit(PROGRAM), Limit::new(0, 2));
@@ -527,4 +532,55 @@ fn nothing_is_sent_without_an_address() {
     let sent = served.send(socket, to(&SERVER, 1), b"x");
     assert_eq!(sent, Err(Failure::Unreachable));
     assert_eq!(served.receive(socket, false), Err(Failure::None));
+}
+
+/// Asks for a channel to lend with `share`, and returns who was lent it and how
+/// much it may have.
+fn lent(served: &mut Served, share: Share) -> Result<Limit, Option<Refusal>> {
+    let request = internet::Request::Lend(LendRequest::default().with_share(share));
+    let answer = served.open::<LendResponse>(&request);
+    let given = answer.map_err(Refusal::from_value)?.internet.raw();
+    let lent = served.sockets.lent.pop().unwrap();
+    assert!(lent.channel == given - 1 && served.sockets.lent.is_empty());
+    Ok(served.stack.limit(lent.owner))
+}
+
+#[test]
+fn a_lent_channel_has_its_share_of_what_is_left() {
+    let mut served = Served::new();
+    served.stack.grant(PROGRAM, Limit::new(6, 20));
+    let share = Share::default()
+        .with_connections(Some(2))
+        .with_listeners(Some(1))
+        .with_others(Some(3));
+    assert_eq!(lent(&mut served, share), Ok(Limit::new(2, 4)));
+    let most = share
+        .with_connections(Some(u32::MAX))
+        .with_others(Some(256));
+    assert_eq!(
+        lent(&mut served, most.with_listeners(None)),
+        Ok(Limit::new(4, 16))
+    );
+    assert_eq!(served.stack.limit(PROGRAM), Limit::new(0, 0));
+    assert_eq!(lent(&mut served, Share::default()), Ok(Limit::new(0, 0)));
+    for owner in 101..=103 {
+        served.stack.release(owner);
+    }
+    assert_eq!(lent(&mut served, Share::default()), Ok(Limit::new(6, 20)));
+}
+
+#[test]
+fn who_may_not_lend_is_told_why_and_keeps_its_share() {
+    let mut served = Served::new();
+    served.lends = Err(Refusal::Refused);
+    let refused = Err(Some(Refusal::Refused));
+    assert_eq!(lent(&mut served, Share::default()), refused);
+    served.lends = Ok(());
+    served.out.has_none = true;
+    assert_eq!(
+        lent(&mut served, Share::default()),
+        Err(Some(Refusal::Full))
+    );
+    assert_eq!(served.stack.limit(PROGRAM), Limit::new(0, 2));
+    assert!(served.sockets.lent.is_empty());
 }

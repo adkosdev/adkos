@@ -251,6 +251,7 @@ fuzz_target!(|data: &[u8]| {
                     owner,
                     socket: issued,
                     seed: u32::arbitrary(&mut source, 0),
+                    lends: Ok(()),
                 };
                 if step == 6 && bool::arbitrary(&mut source, 0) {
                     let nth = source.below(NAMES.len());
@@ -289,6 +290,9 @@ fuzz_target!(|data: &[u8]| {
                 assert!(answer.is_ok(), "{request:?} has no answer");
             }
         }
+    }
+    for lent in core::mem::take(&mut sockets.lent) {
+        stack.release(lent.owner);
     }
     let open: Vec<u64> = sockets.channels().collect();
     assert!(open.len() <= usize::from(OWNERS) * usize::from(GRANT.ports + GRANT.connections));

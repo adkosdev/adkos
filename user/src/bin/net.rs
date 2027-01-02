@@ -18,17 +18,15 @@ use adkos_net::dns::names::Names;
 use adkos_net::{Address, Event, FRAME, Limit, Mac, Owner, Stack};
 use adkos_protocols::internet;
 use adkos_serve::internet::{EPHEMERAL, Link, Opener};
-use adkos_serve::resolver::{Questions, RESOLVER, Resolver};
-use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
+use adkos_serve::resolver::{PATIENCE, RESOLVER, Resolver};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    Error, MAX_MAPPINGS, MAX_MESSAGE, SERVICE_MESSAGES, Text, clock, deadline,
+    Error, MAX_MESSAGE, SERVICE_MESSAGES, Text, clock,
     driver::{self, Step},
     entropy,
-    lane::{self, Bell, Lane},
     lent_sockets::{Asker, LentSockets, Now},
     network_client::Client as Card,
-    protocol, receive, release, send, wait_any, write,
+    protocol, release, send, wait_any, write,
 };
 use adkos_wire::{Header, Kind, status};
 
@@ -38,13 +36,11 @@ const CONSOLE: u64 = 0;
 const FIXED: [u64; 2] = [1, 2];
 const CARD: u64 = 3;
 /// Programs served at once besides the fixed clients; past it, a new one is
-/// refused. Each maps its lane, so it stays below the mappings a process may
-/// hold. With the sockets and connections that each may open they are less
+/// refused. With the sockets and connections that each may open they are less
 /// than half as many as the messages of a service, so that there is
 /// always one for each channel, whatever the others leave unread
 /// ([`SERVICE_MESSAGES`]).
 const LENT_CLIENTS: usize = 14;
-const _: () = assert!(LENT_CLIENTS < MAX_MAPPINGS);
 const _: () = assert!((LENT_CLIENTS + FIXED.len() + PORTS + CONNECTIONS) * 2 <= SERVICE_MESSAGES);
 const SHELL: Owner = 1;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
@@ -52,9 +48,7 @@ const PORTS: usize = GRANTS[0].ports as usize + GRANTS[1].ports as usize;
 const CONNECTIONS: usize = GRANTS[0].connections as usize + GRANTS[1].connections as usize;
 /// The levels of `socket` this service answers.
 const LEVELS: protocol::Speaks = socket::speaks::<{ socket::SINCE }>();
-const WAITING: usize = 264;
-const LONGEST_WAIT: u64 = 30_000;
-const _: () = assert!(protocol::patience::NET >= 2 * LONGEST_WAIT);
+const _: () = assert!(protocol::patience::NET >= 2 * PATIENCE);
 /// Frames taken in one turn, as many as the queue of the card holds: each turn
 /// may send a question for every client, and answers that came slower than
 /// that would wait longer and longer.
@@ -190,7 +184,6 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             stack: &mut stack,
             card,
             pool: &mut pool,
-            out: &mut outgoing,
             resolver: &mut resolver,
             issued: &mut issued,
             sockets: &mut sockets,
@@ -206,7 +199,6 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
                 }
             }
         }
-        settle(&mut clients, &mut net);
         answer_names(&mut clients, &mut net);
         served |= net.serve_sockets();
         let mut heard = false;
@@ -251,93 +243,11 @@ struct Net<'a> {
     stack: &'a mut Stack,
     card: &'a mut Card,
     pool: &'a mut Pool,
-    out: &'a mut [u8; FRAME],
     resolver: &'a mut Resolver,
     issued: &'a mut Owner,
     sockets: &'a mut LentSockets,
     /// Whether a program has asked for something on the network.
     wanted: &'a mut bool,
-}
-
-/// A call that waits for something to happen, kept as its message.
-#[derive(Clone, Copy)]
-struct Deferred {
-    header: Header,
-    body: [u8; WAITING],
-    len: usize,
-    carried: bool,
-    deadline: u64,
-}
-
-impl Deferred {
-    fn new(header: Header, body: &[u8], carried: bool, patience: u32) -> Option<Self> {
-        let mut deferred = Self {
-            header,
-            body: [0; WAITING],
-            len: body.len(),
-            carried,
-            deadline: deadline(u64::from(patience).min(LONGEST_WAIT)),
-        };
-        deferred.body.get_mut(..body.len())?.copy_from_slice(body);
-        Some(deferred)
-    }
-
-    /// The body of the waiting request.
-    #[expect(clippy::indexing_slicing, reason = "new stores at most WAITING bytes")]
-    fn body(&self) -> &[u8] {
-        &self.body[..self.len]
-    }
-}
-
-/// Sends `answer` to `request`, on the lane when the request came on it.
-fn respond(
-    client: &Client,
-    (request, level): (&Header, u32),
-    carried: bool,
-    answer: Result<Outcome<'_>, u32>,
-) {
-    if request.transaction == 0 {
-        return;
-    }
-    let mut bytes = [0; MAX_MESSAGE];
-    let Ok(len) = serve::encode(request, answer, (level, &mut bytes)) else {
-        return;
-    };
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "a client that stops draining its lane or channel only loses its own answers"
-    )]
-    let _ = match client.lane.as_ref().filter(|_| carried) {
-        Some(lane) => lane.push(client.channel, filled(&bytes, len)),
-        None => send(client.channel, filled(&bytes, len), None).map(drop),
-    };
-}
-
-fn settle(clients: &mut [Client], net: &mut Net<'_>) {
-    for client in clients {
-        let Some(wait) = client.pending else {
-            continue;
-        };
-        let Ok(level) = client.session.speak(LEVELS) else {
-            client.pending = None;
-            continue;
-        };
-        let Ok(request) = Request::decode(&wait.header, wait.body(), &[], level) else {
-            client.pending = None;
-            continue;
-        };
-        let mut data = [0; socket::MAX_DATA];
-        let answer = net.answer(client, &request, &mut data);
-        if ready(&answer) || clock() >= wait.deadline {
-            client.pending = None;
-            respond(
-                client,
-                (&wait.header, level),
-                wait.carried,
-                answer.map_err(Failure::value),
-            );
-        }
-    }
 }
 
 /// Answers the questions for a name whose answer is known.
@@ -354,8 +264,7 @@ fn answer_names(clients: &mut [Client], net: &mut Net<'_>) {
 struct Client {
     channel: u64,
     owner: Owner,
-    pending: Option<Deferred>,
-    lane: Option<Lane>,
+    /// The level of `socket` on its channel.
     session: protocol::Session,
     /// What it asked of `internet`, with the names that it asked for.
     internet: Asker,
@@ -369,12 +278,15 @@ impl Client {
         Self {
             channel,
             owner,
-            pending: None,
-            lane: None,
             session: protocol::Session::default(),
             internet: Asker::default(),
             heard: false,
         }
+    }
+
+    /// Whether it is there from the start, and was lent nothing.
+    fn is_fixed(&self) -> bool {
+        usize::from(self.owner) < FIXED.len()
     }
 
     /// What a message `net` cannot take does. A lent client that was sent
@@ -382,7 +294,7 @@ impl Client {
     /// against [`LENT_CLIENTS`], until it closes its end: those answers are
     /// charged to `net` as long as it does not.
     fn refused(&self) -> Served {
-        if usize::from(self.owner) < FIXED.len() || self.heard {
+        if self.is_fixed() || self.heard {
             Served::Busy
         } else {
             Served::Ended
@@ -400,72 +312,44 @@ enum Served {
 /// handle is never reused and a restarted `net` finds it closed again.
 fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
     let gone = clients.remove(index);
-    if usize::from(gone.owner) >= FIXED.len() {
+    if !gone.is_fixed() {
         release(gone.channel);
-    }
-    while let Some(len) = net.stack.abandon(gone.owner, net.out) {
-        if len > 0 {
-            net.card.send(filled(net.out, len));
-        }
     }
     net.sockets.leave(net.stack, gone.owner);
     net.stack.release(gone.owner);
 }
 
-/// Adds a client on `channel` that `owner` lends `limit` to, or closes the
-/// channel and refuses when [`LENT_CLIENTS`] are served already. The main
-/// loop serves the newest clients first, so lent clients whose channel closed
-/// with nothing queued are gone before an `open` from the shell, served after
-/// them, counts them; one that left questions queued goes after the last.
-fn open(
-    clients: &mut Vec<Client>,
-    net: &mut Net<'_>,
-    owner: Owner,
-    asked: &socket::OpenRequest,
-) -> Result<Outcome<'static>, Failure> {
-    let channel = asked.channel.raw();
-    let limit = Limit::new(asked.connections, asked.ports);
-    let lent = clients
-        .iter()
-        .filter(|client| usize::from(client.owner) >= FIXED.len());
-    if lent.count() >= LENT_CLIENTS {
-        release(channel);
-        return Err(Failure::Refused);
-    }
-    let child = net.fresh(clients);
-    net.stack.lend(owner, child, limit);
-    clients.push(Client::new(channel, child));
-    Ok(Outcome::Done)
-}
-
-/// Answers a message from the client at `index`, which is below
-/// `clients.len()`, if it is of `internet`, and returns whether it was.
+/// Answers the `internet` request `header` and `body` of the client at `index`,
+/// which is below `clients.len()`, and takes in the client that it lends a
+/// channel to.
 #[expect(
     clippy::indexing_slicing,
     reason = "the caller passes an index below clients.len()"
 )]
 fn serve_internet(
-    clients: &mut [Client],
+    clients: &mut Vec<Client>,
     index: usize,
     net: &mut Net<'_>,
-    (bytes, moved): (&[u8], Option<u64>),
-) -> bool {
-    let decoded = Header::decode(bytes).ok();
-    let Some((header, body)) = decoded.filter(|(header, _)| header.protocol == internet::PROTOCOL)
-    else {
-        return false;
-    };
+    (header, body, moved): (&Header, &[u8], Option<u64>),
+) {
     *net.wanted = true;
     let socket = net.fresh(clients);
+    let lent = clients.iter().filter(|client| !client.is_fixed()).count();
     let client = &mut clients[index];
     let Ok(seed) = net.pool.next() else {
         moved.into_iter().for_each(release);
-        return true;
+        return;
+    };
+    let lends = match client.owner {
+        SHELL if lent < LENT_CLIENTS => Ok(()),
+        SHELL => Err(internet::Failure::Full),
+        _ => Err(internet::Failure::Refused),
     };
     let opener = Opener {
         owner: client.owner,
         socket,
         seed,
+        lends,
     };
     let now = Now {
         stack: net.stack,
@@ -477,131 +361,84 @@ fn serve_internet(
         clippy::let_underscore_must_use,
         reason = "a client that stops draining its channel only loses its own answers"
     )]
-    let _ = net.sockets.answer(now, from, (&header, body, moved));
-    true
+    let _ = net.sockets.answer(now, from, (header, body, moved));
+    let lent = net.sockets.lent().into_iter();
+    clients.extend(lent.map(|lent| Client::new(lent.channel, lent.owner)));
 }
 
 /// Serves one message from the client at `index`, which is below
 /// `clients.len()`.
 #[expect(
     clippy::indexing_slicing,
-    reason = "the caller passes an index below clients.len(), and serve only adds clients"
+    reason = "the caller passes an index below clients.len()"
 )]
 fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
-    let (channel, owner) = (clients[index].channel, clients[index].owner);
+    let channel = clients[index].channel;
     let mut received = [0; MAX_MESSAGE];
-    let (len, moved) = match receive(channel, &mut received) {
-        Ok(received) => received,
+    let (header, body, moved) = match protocol::receive_message(channel, &mut received) {
+        Ok(message) => message,
         Err(Error::WouldBlock) => return Served::Idle,
         Err(Error::PeerClosed | Error::BadHandle | Error::WrongObject) => return Served::Ended,
-        Err(_) => {
-            clients[index].pending = None;
-            return clients[index].refused();
-        }
-    };
-    let mut taken = [0; lane::MESSAGE];
-    let Some(message) = received.get(..len) else {
-        return Served::Busy;
-    };
-    let (bytes, carried) = match Bell::read(message, moved) {
-        Some(Bell::Open(memory)) if clients[index].lane.is_none() => {
-            return match Lane::accept(memory) {
-                Ok(lane) => {
-                    clients[index].lane = Some(lane);
-                    Served::Busy
-                }
-                Err(_) => clients[index].refused(),
-            };
-        }
-        Some(Bell::Kick) => match clients[index].lane.as_ref() {
-            Some(lane) => (lane.take(&mut taken), true),
-            None => (None, true),
-        },
-        Some(Bell::Open(_)) => (None, false),
-        None => (Some(message), false),
+        Err(_) => return clients[index].refused(),
     };
     clients[index].heard = true;
-    if !carried && bytes.is_some_and(|bytes| serve_internet(clients, index, net, (bytes, moved))) {
+    if header.protocol == internet::PROTOCOL {
+        serve_internet(clients, index, net, (&header, body, moved));
         return Served::Busy;
     }
-    let decoded = bytes
-        .and_then(|bytes| Header::decode(bytes).ok())
-        .filter(|(header, _)| header.protocol == socket::PROTOCOL && header.kind == Kind::Request);
-    let Some((header, body)) = decoded.filter(|_| !carried || moved.is_none()) else {
-        moved.into_iter().for_each(release);
-        return Served::Busy;
-    };
-    let session = &mut clients[index].session;
-    let level = if carried {
-        session
-            .speak(LEVELS)
-            .inspect_err(|code| respond(&clients[index], (&header, 0), carried, Err(*code)))
-            .ok()
-    } else {
-        protocol::accept(channel, session, &header, body, LEVELS).unwrap_or(None)
-    };
-    let Some(level) = level else {
-        moved.into_iter().for_each(release);
-        return Served::Busy;
-    };
-    let client = &clients[index];
-    let request = match Request::decode(&header, body, moved.as_slice(), level) {
-        Ok(request) if !carried || socket::on_lane(request.method()) => request,
-        failed => {
-            moved.into_iter().for_each(release);
-            let code = match failed {
-                Err(adkos_wire::Error::Method) => status::UNKNOWN_METHOD,
-                Err(_) => status::BAD_MESSAGE,
-                Ok(_) => Failure::Refused.value(),
-            };
-            respond(client, (&header, level), carried, Err(code));
-            return Served::Busy;
-        }
-    };
-    *net.wanted = *net.wanted || !matches!(request, Request::Open(_) | Request::Network(_));
-    let mut data = [0; socket::MAX_DATA];
-    let answer = match request {
-        Request::Open(asked) if owner == SHELL => open(clients, net, owner, &asked),
-        Request::Open(asked) => {
-            release(asked.channel.raw());
-            Err(Failure::Refused)
-        }
-        Request::Network(_) => Err(Failure::Refused),
-        Request::Server(asked) if owner == SHELL => Ok(set_server(clients, net, asked)),
-        request if patience(&request) > 0 => {
-            match Deferred::new(header, body, carried, patience(&request)) {
-                Some(wait) => {
-                    clients[index].pending = Some(wait);
-                    return Served::Busy;
-                }
-                None => Err(Failure::Refused),
-            }
-        }
-        request => net.answer(&mut clients[index], &request, &mut data),
-    };
-    respond(
-        &clients[index],
-        (&header, level),
-        carried,
-        answer.map_err(Failure::value),
-    );
+    moved.into_iter().for_each(release);
+    if header.protocol == socket::PROTOCOL && header.kind == Kind::Request {
+        serve_socket(clients, index, net, (&header, body));
+    }
     Served::Busy
+}
+
+/// Answers the `socket` request `header` and `body` of the client at `index`,
+/// which is below `clients.len()`.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the caller passes an index below clients.len()"
+)]
+fn serve_socket(
+    clients: &mut [Client],
+    index: usize,
+    net: &mut Net<'_>,
+    (header, body): (&Header, &[u8]),
+) {
+    let Client { channel, owner, .. } = clients[index];
+    let session = &mut clients[index].session;
+    let Ok(Some(level)) = protocol::accept(channel, session, header, body, LEVELS) else {
+        return;
+    };
+    let answer = match Request::decode(header, body, &[], level) {
+        Ok(Request::Server(asked)) if owner == SHELL => {
+            set_server(clients, net, asked);
+            Ok(socket::ServerResponse::default())
+        }
+        Ok(_) => Err(Failure::Refused.value()),
+        Err(adkos_wire::Error::Method) => Err(status::UNKNOWN_METHOD),
+        Err(_) => Err(status::BAD_MESSAGE),
+    };
+    let mut bytes = [0; MAX_MESSAGE];
+    let answer = answer.as_ref().map_err(|code| *code);
+    if let Ok((len, _)) = adkos_wire::answer(header, answer, level, &mut bytes, &mut []) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a client that stops draining its channel only loses its own answers"
+        )]
+        let _ = send(channel, filled(&bytes, len), None);
+    }
 }
 
 /// Makes the resolver ask the server `asked` names, and drops what the server
 /// before it answered.
-fn set_server(
-    clients: &mut [Client],
-    net: &mut Net<'_>,
-    asked: socket::ServerRequest,
-) -> Outcome<'static> {
+fn set_server(clients: &mut [Client], net: &mut Net<'_>, asked: socket::ServerRequest) {
     let (address, port) = (asked.address.to_le_bytes(), asked.port);
     net.resolver.server = (port != 0).then_some((address, port));
     let asked = clients
         .iter_mut()
         .map(|client| &mut client.internet.questions.names);
     asked.chain(net.sockets.names()).for_each(Names::clear);
-    Outcome::Done
 }
 
 /// The card, as the way out of what a socket sends.
@@ -649,51 +486,6 @@ impl Net<'_> {
         self.sockets
             .look(now, self.resolver, || self.pool.next().ok());
         served
-    }
-
-    fn answer<'r>(
-        &mut self,
-        client: &mut Client,
-        request: &Request<'_>,
-        data: &'r mut [u8; socket::MAX_DATA],
-    ) -> Answered<'r> {
-        match request {
-            Request::Resolve(call) => self.resolve(&mut client.internet.questions, call.name.0),
-            Request::Server(_) => Err(Failure::Refused),
-            _ => {
-                if matches!(request, Request::Connect(_))
-                    && let Ok(seed) = self.pool.next()
-                {
-                    self.stack.seed(seed);
-                }
-                let mut frame = 0;
-                let answer = handle(
-                    (self.stack, client.owner),
-                    request,
-                    data,
-                    (self.out, &mut frame),
-                );
-                if frame > 0 {
-                    self.card.send(filled(self.out, frame));
-                }
-                answer
-            }
-        }
-    }
-
-    /// Before the lease there is no way to ask, so the call waits for it.
-    fn resolve(&mut self, questions: &mut Questions, name: &str) -> Answered<'static> {
-        let now = clock();
-        let way = (&*self.stack, &mut Out(self.card), now);
-        let seed = || self.pool.next().ok();
-        let found = self
-            .resolver
-            .look_up(&mut questions.names, (name, now), way, seed);
-        match found {
-            Some(Ok((address, _))) => Ok(Outcome::Address(address)),
-            Some(Err(_)) => Err(Failure::NotFound),
-            None => Err(Failure::TimedOut),
-        }
     }
 }
 

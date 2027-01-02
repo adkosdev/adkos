@@ -1,6 +1,6 @@
 //! The `internet` protocol, which opens sockets that are each a channel of its
 //! own, served by `net` over its TCP/IP stack. `connect`,
-//! `connect_name`, `listen`, `bind` and `resolve` are served yet, the last one by
+//! `connect_name`, `listen`, `bind`, `lend` and `resolve` are served yet, the last one by
 //! [`Questions`](crate::resolver::Questions), as it waits for its answer.
 //!
 //! Attack: `fuzz serve_internet`
@@ -11,8 +11,8 @@ use alloc::vec::Vec;
 use adkos_net::dns::names::Names;
 use adkos_net::{Address, Limit, Owner, Stack};
 use adkos_protocols::internet::{
-    BindResponse, ConnectNameRequest, ConnectNameResponse, ConnectResponse, Failure, ListenRequest,
-    ListenResponse, Place, Request,
+    BindResponse, ConnectNameRequest, ConnectNameResponse, ConnectResponse, Failure, LendResponse,
+    ListenRequest, ListenResponse, Place, Request, Share,
 };
 use adkos_wire::{self as wire, Handle, Header, status};
 
@@ -40,6 +40,15 @@ pub struct Opener {
     pub socket: Owner,
     /// A number that nobody can guess, other each time.
     pub seed: u32,
+    /// Why it may not lend channels, if it may not.
+    pub lends: Result<(), Failure>,
+}
+
+/// A new client, to which another lent a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lent {
+    pub channel: u64,
+    pub owner: Owner,
 }
 
 /// What is open, by its channel.
@@ -54,6 +63,8 @@ pub struct Sockets {
     /// The owners of sockets whose program ended, which give their share back as
     /// soon as they close.
     left: Vec<Owner>,
+    /// The clients that were lent a channel since somebody took them from here.
+    pub lent: Vec<Lent>,
 }
 
 /// What the channel of a socket speaks.
@@ -231,11 +242,34 @@ impl<P: Pairs + Link> Service<'_, P> {
                 let listener = listener.as_ref().map_err(|failure| failure.value());
                 wire::answer(header, listener, level, bytes, handles)
             }
+            Request::Lend(asked) => {
+                let given = self
+                    .lend(opener, &asked.share)
+                    .map(|channel| LendResponse::default().with_internet(Handle::new(channel)));
+                let given = given.as_ref().map_err(|failure| failure.value());
+                wire::answer(header, given, level, bytes, handles)
+            }
             _ => {
                 let unknown = Err::<&u32, _>(status::UNKNOWN_METHOD);
                 wire::answer(header, unknown, level, bytes, handles)
             }
         }
+    }
+
+    /// Opens another channel, whose client has `share` at most of what the one of
+    /// `opener` has and does not use: its end for the client.
+    fn lend(&mut self, opener: Opener, share: &Share) -> Result<u64, Failure> {
+        opener.lends?;
+        let most = |asked: Option<u32>| {
+            asked.map_or(u8::MAX, |asked| u8::try_from(asked).unwrap_or(u8::MAX))
+        };
+        let ports = most(share.listeners).saturating_add(most(share.others));
+        let [channel, given] = self.pairs.pair().ok_or(Failure::Full)?;
+        let share = Limit::new(most(share.connections), ports);
+        self.stack.lend(opener.owner, opener.socket, share);
+        let owner = opener.socket;
+        self.sockets.lent.push(Lent { channel, owner });
+        Ok(given)
     }
 
     /// Starts a connection `to` a place: the end of its channel for the client,

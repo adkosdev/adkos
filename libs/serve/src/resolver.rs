@@ -23,7 +23,7 @@ pub const MAX_QUESTIONS: usize = 8;
 /// What a client asked for keeps its place in the table while it waits.
 const _: () = assert!(NAMES > MAX_QUESTIONS);
 /// How long a question waits, in milliseconds.
-const PATIENCE: u64 = 30_000;
+pub const PATIENCE: u64 = 30_000;
 
 /// What names that no name server is asked end in, so that nobody learns of
 /// them: they are of this machine, of its network without a server, or of Tor

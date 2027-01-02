@@ -11,12 +11,10 @@ use adkos_fs::v7::crypt::Keys;
 use adkos_fs::v7::files::Files;
 use adkos_fs::v7::memory::Memory as RamDisk;
 use adkos_fs::v7::volume::{Device, Identity, New, Volume};
-use adkos_net::{FRAME, Limit, Stack};
-use adkos_protocols::{block, socket};
-use adkos_wire::{Bytes, Handle, Header, Kind, decode};
+use adkos_protocols::block;
+use adkos_wire::{Bytes, Handle};
 
 use crate::block::{Answer, Disk, MAX_BYTES, Page};
-use crate::socket::{Outcome, encode, handle, patience, ready};
 
 struct Memory(Vec<u8>, bool);
 
@@ -201,118 +199,6 @@ pub(crate) fn files_on<D: Device>(device: D, len: u64) -> Files<D> {
         created: 0,
     };
     Files::mount(Volume::create(device, keys(), identity(len), &new).unwrap()).unwrap()
-}
-
-#[test]
-fn sockets_answer_on_the_stack_and_encode_every_outcome() {
-    let mut stack = Stack::new([2, 0, 0, 0, 0, 1], 1);
-    stack.grant(1, Limit::new(2, 2));
-    let mut out = [0; FRAME];
-    let mut data = [0; socket::MAX_DATA];
-    let mut frame = 0;
-    let mut ask = |request: socket::Request<'_>| {
-        let answer = handle((&mut stack, 1), &request, &mut data, (&mut out, &mut frame));
-        std::format!("{answer:?}")
-    };
-    assert_eq!(
-        ask(socket::Request::Bind(
-            socket::BindRequest::default().with_port(53)
-        )),
-        "Ok(Done)"
-    );
-    assert_eq!(
-        ask(socket::Request::Listen(
-            socket::ListenRequest::default().with_port(80)
-        )),
-        "Ok(Done)"
-    );
-    assert_eq!(
-        ask(socket::Request::Accept(
-            socket::AcceptRequest::default().with_port(80)
-        )),
-        "Ok(Accepted(None))"
-    );
-    let read = socket::Request::Read(socket::ReadRequest::default().with_id(9).with_patience(5));
-    assert_eq!(ask(read), "Err(Closed)");
-    assert_eq!(
-        ask(socket::Request::Writable(
-            socket::WritableRequest::default()
-                .with_id(9)
-                .with_patience(0)
-        )),
-        "Err(Closed)"
-    );
-    let write = socket::Request::Write(
-        socket::WriteRequest::default()
-            .with_id(9)
-            .with_data(Bytes(b"x")),
-    );
-    assert_eq!(ask(write), "Err(Closed)");
-    assert_eq!(
-        ask(socket::Request::Close(
-            socket::CloseRequest::default().with_id(9)
-        )),
-        "Ok(Done)"
-    );
-    let receive = socket::Request::ReceiveFrom(socket::ReceiveFromRequest::default().with_port(53));
-    assert_eq!(ask(receive), "Ok(Datagram(None))");
-    let send = socket::Request::SendTo(
-        socket::SendToRequest::default()
-            .with_port(53)
-            .with_address(0x0100_007f)
-            .with_remote(53)
-            .with_data(Bytes(b"x")),
-    );
-    assert_eq!(ask(send), "Err(Refused)");
-    let connect = socket::Request::Connect(
-        socket::ConnectRequest::default()
-            .with_address(0x0100_007f)
-            .with_port(80)
-            .with_patience(7),
-    );
-    assert_eq!(ask(connect), "Err(Unreachable)");
-    assert_eq!(patience(&connect), 7);
-    assert_eq!(patience(&read), 5);
-    assert_eq!(
-        ask(socket::Request::Network(socket::NetworkRequest::default())),
-        "Err(Refused)"
-    );
-}
-
-#[test]
-fn every_socket_outcome_encodes() {
-    let header = Header {
-        kind: adkos_wire::Kind::Request,
-        protocol: socket::PROTOCOL,
-        method: 0,
-        transaction: 1,
-    };
-    let address = [127, 0, 0, 1];
-    let outcomes = [
-        Ok(Outcome::Done),
-        Ok(Outcome::Id(3)),
-        Ok(Outcome::Accepted(Some((3, address, 80)))),
-        Ok(Outcome::Data(b"data")),
-        Ok(Outcome::Written(4)),
-        Ok(Outcome::Room(9)),
-        Ok(Outcome::Datagram(Some((address, 53, b"d")))),
-        Ok(Outcome::Address(address)),
-        Err(socket::Failure::Closed.value()),
-    ];
-    let mut bytes = [0; adkos_wire::MAX_MESSAGE];
-    for outcome in outcomes {
-        let len = encode(&header, outcome, (socket::SINCE, &mut bytes)).unwrap();
-        let (replied, body) = Header::decode(&bytes[..len]).unwrap();
-        assert_eq!(replied.transaction, 1);
-        let kind = outcome.map_or(Kind::Error, |_| Kind::Response);
-        assert_eq!(replied.kind, kind);
-        if let Err(code) = outcome {
-            assert_eq!(decode::<u32>(body, &[], socket::SINCE), Ok(code));
-        }
-    }
-    assert!(ready(&Ok(Outcome::Done)));
-    assert!(!ready(&Ok(Outcome::Data(&[]))));
-    assert!(!ready(&Err(socket::Failure::TimedOut)));
 }
 
 #[test]
