@@ -265,6 +265,9 @@ pub struct Machine {
     console: (u16, u8),
 }
 
+/// QEMU's option that ties the clock to the instructions run, which needs emulation.
+const COUNT: &str = "-icount";
+
 /// A machine's TPM.
 #[derive(Debug, Clone, Copy)]
 struct Tpm {
@@ -335,6 +338,21 @@ impl Machine {
             "max"
         };
         self.option("-cpu", model)
+    }
+
+    /// Runs one instruction each nanosecond of its clock, emulated wherever
+    /// it runs, so that a time it gives counts instructions and is the same
+    /// on every host.
+    pub fn counted(self) -> Self {
+        self.option(COUNT, "shift=0,sleep=off")
+    }
+
+    fn accelerator(&self) -> &'static str {
+        if self.options.contains(&COUNT) {
+            "tcg"
+        } else {
+            accelerator()
+        }
     }
 
     pub fn cpus(self, cpus: u32) -> Self {
@@ -670,7 +688,7 @@ impl Machine {
         if !self.options.contains(&"-cpu") {
             options.extend(["-cpu".to_owned(), "qemu64".to_owned()]);
         }
-        if accelerator() == "kvm" {
+        if self.accelerator() == "kvm" {
             let controls = host_has_branch_controls();
             for pair in options.as_chunks_mut::<2>().0 {
                 if pair[0] == "-cpu" {
@@ -774,7 +792,7 @@ impl Machine {
                 "-machine",
                 "q35",
                 "-accel",
-                accelerator(),
+                self.accelerator(),
                 "-smp",
                 &self.cpus.to_string(),
             ])

@@ -273,7 +273,9 @@ working after it wakes another does (`busy-rtt-ns=...`, the report's
 run elsewhere); `pong`, given the same count, says
 the same for each timed ping it answered as `pong entries=...`
 (`ipc-pong-entries`), so a round trip
-enters the kernel their sum of times. These, by `ping`'s
+enters the kernel their sum of times. A boot scenario of the release build
+counts the instructions of the same round trip, which are the same on every
+host, and fails over a limit (`xtask/src/message_cost.rs`). These, by `ping`'s
 and `pong`'s fixed process ids, and the disk drivers' `dma map-cycles=`, by
 the ids the kernel started them as, are the only program lines `[timing]`
 reads. The

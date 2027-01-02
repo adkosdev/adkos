@@ -3,7 +3,7 @@
 //!
 //! Crypto: wraps libcrux-sha2
 //!
-//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/sign/src/*.rs`
 
 use core::fmt;
 

@@ -450,7 +450,9 @@ claim it as a BAR.
   and from any place of up to two regions of memory the client lent, and a
   `flush` that the disk refuses is told apart from one that failed. `nvme` and
   `ahci` serve the same protocols
-  and move each request in one command. What their controllers and disks
+  and move each request in one command. Through `block_queue` the three move
+  up to 32 KiB at once, less if an `nvme` controller (`MDTS`) or a virtio disk
+  (`size_max`) takes less, and USB sticks 4 KiB. What their controllers and disks
   report is read in `libs/disk`, tested and fuzzed on the host: `nvme`
   takes a namespace only in an LBA format it lists with 512-byte sectors
   and no metadata (formats past 16 included), and `ahci` a disk only with

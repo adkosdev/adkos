@@ -13,9 +13,18 @@ pub use adkos_protocols::block::SECTOR;
 /// The most bytes one call moves.
 pub const MAX_BYTES: usize = SECTOR * MAX_SECTORS;
 
+/// The most bytes the drivers move at once: what is left of their DMA memory
+/// beside their queues.
+pub const MAX_TRANSFER: usize = 32 << 10;
+
 pub trait Disk {
     fn sectors(&self) -> u64;
-    /// `data` holds 1 to `MAX_SECTORS` whole sectors.
+    /// The most bytes one `transfer` moves: whole sectors, and [`MAX_BYTES`]
+    /// at least.
+    fn most(&self) -> usize {
+        MAX_BYTES
+    }
+    /// `data` holds whole sectors, one at least and no more than `most`.
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error>;
     /// Puts every write answered so far on stable storage, or answers
     /// `AccessDenied` if the disk refuses to, and always will.

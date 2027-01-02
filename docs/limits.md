@@ -229,6 +229,7 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Sectors in one block request | `libs/protocols/src/block.rs::MAX_SECTORS` | `libs/serve/tests/limits.rs::a_block_call_moves_up_to_max_bytes_and_refuses_more` |
 | Bytes of block data in one message | `libs/protocols/src/block.rs::MAX_DATA` | `libs/protocols/src/tests/services.rs::the_data_of_a_block_is_bounded` |
+| Bytes a disk driver moves at once | `libs/serve/src/block.rs::MAX_TRANSFER` | `libs/serve/src/block_queue_tests.rs::a_request_moves_up_to_what_the_disk_takes`, `user/src/block_queue.rs::a_disk_this_client_cannot_use_is_refused` |
 | Bytes of one region lent to the queue of a disk | `libs/serve/src/block_queue.rs::MAX_REGION` | `libs/serve/src/block_queue_tests.rs::regions_are_few_and_a_number_serves_again_once_taken_back` |
 | Bytes of the model name of a disk | `libs/protocols/src/block_queue.rs::MAX_MODEL` | `libs/protocols/src/tests/classes.rs::the_model_of_a_disk_is_bounded` |
 | Bytes of the serial number of a disk | `libs/protocols/src/block_queue.rs::MAX_SERIAL` | `libs/protocols/src/tests/classes.rs::the_serial_number_of_a_disk_is_bounded` |
