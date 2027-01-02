@@ -372,8 +372,9 @@ fn a_loop_that_never_ends_in_the_first_rounds_is_cut() {
 }
 
 /// The objects the first fuzzed process holds besides its console and channel.
-const GRANTED: [Object; 8] = [
+const GRANTED: [Object; 9] = [
     Object::Launcher,
+    Object::Endorser,
     Object::Namespace,
     Object::Dma,
     Object::Record(Record::BootLog),

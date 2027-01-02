@@ -375,6 +375,11 @@ so a trial on USB storage falls back once its tries run out.
 
 ## Signed programs
 
+This is how the project's own programs start. One of a third party starts with
+`ENDORSE`, from sealed memory and by the hash that a service which checked its
+package vouches for ([`libs/abi`](../../libs/abi/src/lib.rs)); that service is
+not built yet.
+
 Programs on disk run only when signed with a program key of the verified key list. The shell
 reads a file and its `.sig` companion through the `files` service and hands
 both to the kernel in one `LOAD` call (handle with the launcher's WRITE right,

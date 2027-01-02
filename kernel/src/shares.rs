@@ -131,10 +131,11 @@ pub(crate) fn create<L: Locks>(
 }
 
 /// Lets [`HELLO`] launch the test programs of `initrd`, so that it can kill
-/// one.
+/// one, and endorse one.
 pub(crate) fn let_hello_launch<L: Locks>(system: &mut process::System<L>, initrd: &'static [u8]) {
     system.programs(initrd, None);
     system.grant(HELLO, process::Object::Launcher, process::Rights::WRITE);
+    system.grant(HELLO, process::Object::Endorser, process::Rights::WRITE);
 }
 
 /// A service whose share of the free memory may not hold its image, stack

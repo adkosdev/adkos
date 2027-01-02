@@ -179,6 +179,7 @@ pub enum Object {
     Interrupt { number: u32 },
     Memory { id: usize },
     Launcher,
+    Endorser,
     Registers { base: u64, size: u64 },
     Process { id: usize },
     Pressure { id: u32, serial: u64 },
@@ -600,6 +601,8 @@ struct Process<L: Locks> {
     /// level once each time it is reached.
     level: u64,
     quiet: Quiet,
+    /// Set for good when the program is a third party's.
+    endorsed: Option<Endorsement>,
 }
 
 impl<L: Locks> Process<L> {
@@ -663,6 +666,14 @@ struct Memory {
     owner: Owner,
     /// Nobody writes it any more.
     sealed: bool,
+}
+
+/// The process that vouched for a third party's program, and the SHA-512 of
+/// the image it runs.
+#[derive(Debug, Clone, Copy)]
+struct Endorsement {
+    by: u32,
+    image: [u8; adkos_abi::endorsed::HASH],
 }
 
 #[derive(Debug)]
@@ -832,6 +843,7 @@ impl<L: Locks> System<L> {
                 watchers: BTreeSet::new(),
                 level: pressure::NONE,
                 quiet: Quiet::new(),
+                endorsed: None,
             },
         );
         created.is_ok()
@@ -850,6 +862,7 @@ impl<L: Locks> System<L> {
     pub fn grant(&mut self, id: u32, object: Object, rights: Rights) -> Option<u64> {
         let rights = match object {
             Object::Channel { .. } => rights.with(Rights::PROTOCOL),
+            Object::Launcher | Object::Endorser => Rights::WRITE,
             _ => rights,
         };
         let slot = self

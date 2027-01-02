@@ -20,6 +20,7 @@ mod many_handles;
 
 /// The system as host tests build it, on standard mutexes.
 type System = super::System<crate::lock::host::Host>;
+mod endorsed;
 mod entropy;
 mod extreme;
 mod interrupts;
@@ -204,6 +205,15 @@ impl UserAccess for User {
 
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
         self.shared.push((frames.len(), writable));
+        let mut bytes = vec![0; frames.len().saturating_mul(crate::FRAME_SIZE)];
+        for (frame, offset, written) in &self.frames {
+            if let Some(at) = frames.iter().position(|mapped| mapped == frame) {
+                let start = at.saturating_mul(crate::FRAME_SIZE);
+                let start = start.saturating_add(usize::try_from(*offset).unwrap());
+                bytes[start..][..written.len()].copy_from_slice(written);
+            }
+        }
+        self.memory.insert(0x5000_0000, bytes);
         Some(0x5000_0000)
     }
 
@@ -1532,9 +1542,9 @@ fn devices_are_reached_only_through_their_rights() {
             &mut user,
             A,
             call::DESCRIBE,
-            [screen, 0x2000, 0, 0]
+            [screen, 0x2000, 32, 0]
         ),
-        0
+        32
     );
     assert_eq!(user.memory[&0x2000][..8], 1024_u64.to_le_bytes());
     assert_eq!(user.memory[&0x2000][24..], 2_u64.to_le_bytes());

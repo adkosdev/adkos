@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 40;
+pub const VERSION: u64 = 41;
 /// Memory is counted in bytes, always a multiple of this: another size is
 /// `BadAddress` as an argument and `BadCall` in options, and is never
 /// rounded, since a program that grows or frees a block computes where it
@@ -65,7 +65,7 @@ pub mod architecture {
 
 /// The numbers of the system calls: those every architecture has count from
 /// zero, and those only one has from [`own`](call::own). 10 and 11 are
-/// retired and never used again, and 35 to 37 are reserved.
+/// retired and never used again, and 36 and 37 are reserved.
 pub mod call {
     pub const EXIT: u64 = 0;
     pub const WRITE: u64 = 1;
@@ -105,6 +105,11 @@ pub mod call {
     /// bytes, or the address a device uses for DMA memory. Where the object
     /// needs neither, it must be zero, or the call fails with `BadCall`.
     pub const MAP: u64 = 8;
+    /// Writes at the second argument what the first is, and returns how many
+    /// bytes that took: the [`super::display::FIELDS`] words of a display, or
+    /// who vouched for the program of a process, as [`super::endorsed`] says.
+    /// The third says how many there is room for: too few is `NoMemory`, and
+    /// nothing is written.
     pub const DESCRIBE: u64 = 9;
     pub const QUERY: u64 = 12;
     pub const CLOCK: u64 = 13;
@@ -169,6 +174,16 @@ pub mod call {
     /// `WouldBlock`, and nothing says when that ends: the peer does, or the
     /// maker gives up. Sealing it again changes nothing.
     pub const SEAL: u64 = 34;
+    /// Starts a program that is not the project's, like `LOAD`, for who holds
+    /// the endorser: the verifier, which checked its package. The second
+    /// argument is shared memory, sealed (`SEAL`), which holds the image and,
+    /// right after it, the SHA-512 the package gives for it; the third is the
+    /// length of both. The kernel hashes the image and refuses another hash
+    /// with `AccessDenied`, as it does memory still open to writes or a handle
+    /// to it without the read right. While it reads, the memory takes one of
+    /// the caller's mappings and their page tables. `DESCRIBE`
+    /// tells such a program from the project's ([`super::endorsed`]).
+    pub const ENDORSE: u64 = 35;
     /// Says that the interrupt of the handle, which a wait gave, was served.
     /// Until then it is not given again; one that arrived meanwhile is given
     /// by the next wait, and several as one. `NotFound` if none is being
@@ -233,8 +248,8 @@ pub mod call {
         match number {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT | WAIT_SET => 0,
             EXIT | CLOSE | DISCARD | SEAL | UNMAP | SHARE | KILL | PRESSURE | QUEUE | CONFIRM => 1,
-            DESCRIBE | ADMIT | ENTROPY | ALLOCATE | FREE | REGISTER | UNREGISTER => 2,
-            WRITE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
+            ADMIT | ENTROPY | ALLOCATE | FREE | REGISTER | UNREGISTER => 2,
+            WRITE | DESCRIBE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
             _ => 4,
         }
     }
@@ -780,6 +795,17 @@ pub mod wait_set {
             }
         }
     }
+}
+
+/// What `DESCRIBE` writes of a running process: the number of the process
+/// that started it with `ENDORSE` and the SHA-512 of its image, or zeros for a
+/// program of the project. Once it ended the call is `PeerClosed`.
+pub mod endorsed {
+    /// The bytes of the hash of an image.
+    pub const HASH: usize = 64;
+    /// The bytes `DESCRIBE` writes: the number in 8 little-endian bytes and the
+    /// hash.
+    pub const BYTES: usize = 8 + HASH;
 }
 
 pub mod display {

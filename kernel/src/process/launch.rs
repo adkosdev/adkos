@@ -7,6 +7,7 @@ use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use adkos_abi::endorsed;
 use adkos_bytes::le;
 use adkos_protocols::process::{Fault, MAX_FAULT};
 use adkos_wire::Text;
@@ -15,10 +16,10 @@ use crate::lock::Locks;
 use crate::{Cause, Killed, UserOutcome, UserRun};
 
 use super::{
-    ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
-    LAUNCH_SHARE, LEAST_TABLES, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message,
-    Object, Owner, PAGE_BYTES, PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED,
-    UserAccess, options_size, read_message, store, wait_set,
+    ArgumentsEvent, Call, Endorsement, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, FOREVER,
+    Image, KilledEvent, LAUNCH_SHARE, LEAST_TABLES, Launch, Launched, MAX_IMAGE, MAX_MESSAGE,
+    MAX_PROCESSES, Message, Object, Owner, PAGE_BYTES, PROGRAM_DOMAIN, Quota, RUNNABLE, Rights,
+    Start, System, UNBOUNDED, UserAccess, options_size, read_message, store, wait_set,
 };
 
 /// The most page tables a program is lent past its part of the caller's.
@@ -49,6 +50,9 @@ const fn share(spare: u64, asked: u64) -> u64 {
 /// The largest signed program: an image of at most `MAX_IMAGE` bytes and its signature.
 pub(super) const MAX_SIGNED_IMAGE: u64 = MAX_IMAGE + adkos_sign::SIGNATURE as u64;
 
+/// The same for a third party's program: its image and the image's hash.
+pub(super) const MAX_ENDORSED_IMAGE: u64 = MAX_IMAGE + endorsed::HASH as u64;
+
 impl<L: Locks> System<L> {
     pub(super) fn spawn(
         &mut self,
@@ -77,7 +81,7 @@ impl<L: Locks> System<L> {
             .find_map(|file| file.ok().filter(|file| file.name == name))
             .ok_or(Error::NotFound)?
             .data;
-        self.launch(call, Image::Static(image), options)
+        self.launch(call, Image::Static(image), options, None)
     }
 
     pub(super) fn load(
@@ -112,7 +116,67 @@ impl<L: Locks> System<L> {
             self.audit(call, kind, format_args!("{kind}"));
             return Err(Error::AccessDenied);
         }
-        self.launch(call, Image::Loaded(Arc::from(image)), options)
+        self.launch(call, Image::Loaded(Arc::from(image)), options, None)
+    }
+
+    /// Starts a third party's program from sealed memory, if the SHA-512 of
+    /// its image is the one the verifier wrote after it.
+    pub(super) fn endorse(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        memory: u64,
+        len: u64,
+        options: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Endorser, _) = self.check(call, handle, Rights::WRITE, "endorse")? else {
+            return Err(Error::WrongObject);
+        };
+        let options = launch_options(call, options)?;
+        let bytes = self.sealed_bytes(call, memory, len)?;
+        let (image, declared) = bytes
+            .split_last_chunk::<{ endorsed::HASH }>()
+            .ok_or(Error::BadAddress)?;
+        if adkos_sign::sha512(image) != *declared {
+            let kind = "endorsed a program whose hash differs";
+            self.audit(call, kind, format_args!("{kind}"));
+            return Err(Error::AccessDenied);
+        }
+        let endorsement = Endorsement {
+            by: call.id,
+            image: *declared,
+        };
+        let image = Image::Loaded(Arc::from(image));
+        self.launch(call, image, options, Some(endorsement))
+    }
+
+    /// The first `len` bytes of sealed memory, which hold an image and its
+    /// hash, read through a mapping of its own.
+    fn sealed_bytes(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, Error> {
+        let (Object::Memory { id }, _) = self.check(call, handle, Rights::READ, "endorse")? else {
+            return Err(Error::WrongObject);
+        };
+        let memory = self.memory(id)?;
+        if !memory.sealed {
+            return Err(Error::AccessDenied);
+        }
+        if len <= endorsed::HASH as u64
+            || len > MAX_ENDORSED_IMAGE
+            || len.div_ceil(PAGE_BYTES) > memory.frames.len() as u64
+        {
+            return Err(Error::BadAddress);
+        }
+        let address = self.map_frames(call, id, false, FOREVER)?;
+        let bytes = usize::try_from(len)
+            .ok()
+            .and_then(|len| call.user.read(address, len));
+        self.unmap(call, address)?;
+        bytes.ok_or(Error::BadAddress)
     }
 
     /// The message that gives a program its arguments, or `None` without any.
@@ -205,6 +269,7 @@ impl<L: Locks> System<L> {
         call: &mut Call<'_, impl UserAccess>,
         image: Image,
         options: Launch,
+        endorsed: Option<Endorsement>,
     ) -> Result<u64, Error> {
         let arguments = Self::arguments(call, options.arguments)?;
         let limit = self.processes.get(call.id).map_or(0, |caller| {
@@ -238,6 +303,7 @@ impl<L: Locks> System<L> {
             return Err(Error::BadHandle);
         };
         child.quiet = caller.quiet.shared();
+        child.endorsed = endorsed;
         for &handle in &moved {
             if let Some(taken) = caller.handles.with(|handles| handles.take(handle)) {
                 child.handles.with(|handles| handles.insert(taken));
@@ -278,7 +344,7 @@ impl<L: Locks> System<L> {
         let exit = store(&mut self.exits, record);
         let process = Object::Process { id: exit };
         let watch = self.grant(call.id, process, Rights::ALL.without(Rights::MAP));
-        let talk = self.grant(call.id, parent, both);
+        let talk = self.grant(call.id, parent, both.with(Rights::TRANSFER));
         self.launched.insert(
             id,
             Launched {

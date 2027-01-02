@@ -82,7 +82,7 @@ impl<L: Locks> System<L> {
         }
     }
 
-    fn memory(&self, id: usize) -> Result<&Memory, Error> {
+    pub(super) fn memory(&self, id: usize) -> Result<&Memory, Error> {
         let memory = self.memories.get(id).and_then(Option::as_ref);
         memory.ok_or(Error::BadHandle)
     }
@@ -121,16 +121,28 @@ impl<L: Locks> System<L> {
         writable: bool,
         size: u64,
     ) -> Result<u64, Error> {
+        let count = self.memory(id)?.frames.len() as u64;
+        let bytes = count.saturating_mul(PAGE_BYTES);
+        if !call.user.write(size, &bytes.to_le_bytes()) {
+            return Err(Error::BadAddress);
+        }
+        self.map_frames(call, id, writable, until)
+    }
+
+    /// Maps the shared memory `id` for the caller, and answers where.
+    pub(super) fn map_frames(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        id: usize,
+        writable: bool,
+        until: u64,
+    ) -> Result<u64, Error> {
         let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let mappings = process.mapped.len().saturating_add(process.revoked.len());
         if mappings.saturating_add(process.reserved.len()) >= MAX_MAPPINGS {
             return Err(Error::NoMemory);
         }
         let count = self.memory(id)?.frames.len() as u64;
-        let bytes = count.saturating_mul(PAGE_BYTES);
-        if !call.user.write(size, &bytes.to_le_bytes()) {
-            return Err(Error::BadAddress);
-        }
         self.charge(call, 0, tables_for(count))?;
         let address = call
             .user

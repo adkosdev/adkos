@@ -9,7 +9,7 @@ use core::ptr;
 
 use adkos_abi::{DmaOptions, Error, call, display, map};
 
-use crate::{checked, whole_pages};
+use crate::{checked, describe, whole_pages};
 
 /// What one access moves. Only a type that any bytes make and that has no
 /// padding may be one, for the `unsafe` below relies on it.
@@ -61,7 +61,7 @@ impl Region {
     pub fn display(handle: u64) -> Result<(Self, [u64; display::FIELDS]), Error> {
         let mut fields = [0_u64; display::FIELDS];
         let answer = (&raw mut fields).addr() as u64;
-        checked(call::DESCRIBE, [handle, answer, 0, 0])?;
+        describe(handle, answer, size_of_val(&fields) as u64)?;
         let [_, height, stride, _] = fields;
         let bytes = pixel_bytes(height, stride).ok_or(Error::BadAddress)?;
         let base = checked(call::MAP, [handle, 0, 0, map::DISPLAY])?;

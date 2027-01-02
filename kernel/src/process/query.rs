@@ -8,6 +8,7 @@ use crate::{logged, say};
 use alloc::string::String;
 use core::fmt::Write;
 
+use adkos_abi::endorsed;
 use zeroize::Zeroize;
 
 use crate::lock::Locks;
@@ -67,26 +68,47 @@ impl<L: Locks> System<L> {
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         address: u64,
+        room: u64,
     ) -> Result<u64, Error> {
-        let (Object::Display(display), _) = self.check(call, handle, Rights::READ, "describe")?
-        else {
-            return Err(Error::WrongObject);
+        let mut display = [0; adkos_abi::display::FIELDS * 8];
+        let mut endorsed = [0; endorsed::BYTES];
+        let told = match self.check(call, handle, Rights::READ, "describe")?.0 {
+            Object::Display(shown) => {
+                let fields = [shown.width, shown.height, shown.stride, shown.format];
+                for (chunk, field) in display.as_chunks_mut::<8>().0.iter_mut().zip(fields) {
+                    chunk.copy_from_slice(&u64::from(field).to_le_bytes());
+                }
+                display.as_slice()
+            }
+            Object::Process { id } => {
+                self.tell_endorsement(id, &mut endorsed)?;
+                endorsed.as_slice()
+            }
+            _ => return Err(Error::WrongObject),
         };
-        let fields = [
-            display.width,
-            display.height,
-            display.stride,
-            display.format,
-        ];
-        let mut bytes = [0; adkos_abi::display::FIELDS * 8];
-        for (chunk, field) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(fields) {
-            chunk.copy_from_slice(&u64::from(field).to_le_bytes());
+        if room < told.len() as u64 {
+            return Err(Error::NoMemory);
         }
-        if call.user.write(address, &bytes) {
-            Ok(0)
+        if call.user.write(address, told) {
+            Ok(told.len() as u64)
         } else {
             Err(Error::BadAddress)
         }
+    }
+
+    /// Who vouched for the program behind the process handle `exit`, in
+    /// `told`, which starts as zeros and stays so for the project's own.
+    fn tell_endorsement(&self, exit: usize, told: &mut [u8]) -> Result<(), Error> {
+        let record = self.exits.get(exit).and_then(Option::as_ref);
+        let child = record.ok_or(Error::BadHandle)?.child;
+        let process = child.and_then(|id| self.processes.get(id));
+        if let Some(endorsement) = &process.ok_or(Error::PeerClosed)?.endorsed
+            && let Some((by, image)) = told.split_first_chunk_mut::<8>()
+        {
+            *by = u64::from(endorsement.by).to_le_bytes();
+            image.copy_from_slice(&endorsement.image);
+        }
+        Ok(())
     }
 
     pub(super) fn port(
