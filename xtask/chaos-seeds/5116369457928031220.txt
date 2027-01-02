@@ -1,0 +1,6 @@
+cpus=4 online=4 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand refused-frame=1394
+Under --kasan the page was one that `files` asked for as it opened the disk. It
+panicked, which the kernel took for an ending on purpose: it never started it
+again, and the right password was answered with "no storage" until the next
+boot. A program that panics now crashed, and is started again as a killed one,
+and `users` has the disk's secret typed again for a `files` that did.

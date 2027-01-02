@@ -26,6 +26,13 @@ const LOW_MEMORY_ATTEMPTS: usize = 4;
 /// What `users` says when it had no memory to stretch the typed secret.
 const NO_MEMORY_FOR_THE_SECRET: &str =
     "adkos: process 18 says users had no memory to check the secret";
+/// What `users` says when `files` crashed as it opened the disk.
+const FILES_STARTED_AGAIN: &str =
+    "adkos: process 18 says users waits for the disk's secret again: files started again";
+/// What the kernel says each time that it starts `files` again.
+const FILES_STARTS: &str = "adkos: process 14 restarted ";
+/// What the shell says when `files` ended.
+const NO_STORAGE: &str = "error: no storage: the files service has ended";
 /// The last line the loader writes before it returns to the firmware.
 const LOADER_STOPPED: &str = "adkos-boot: stopped";
 /// What the kernel writes before it stops when the memory left for the
@@ -145,6 +152,9 @@ fn opens_the_disk_with(esp: &Path, mib: u32) -> Result {
         Answer::UsersEnded => {
             return Err(format!("with {mib} MiB `users` ended before it opened the disk").into());
         }
+        Answer::FilesStartedAgain | Answer::FilesEnded => {
+            return Err(format!("with {mib} MiB `files` crashed as it opened the disk").into());
+        }
     }
     if answers_a_command(&mut session)?.is_none_or(|listed| listed == 0) {
         return Err(format!("with {mib} MiB the shell does not list what the disk holds").into());
@@ -227,7 +237,15 @@ pub fn opens_or_falls_short(machine: Machine, short_allowed: bool) -> Result<Opt
                 return Ok(Some(session));
             }
             Answer::NoMemory => {}
+            Answer::FilesStartedAgain if short_allowed => {}
             Answer::UsersEnded => return stays_closed(&mut session, short_allowed).map(|()| None),
+            Answer::FilesEnded if short_allowed => {
+                session.sees(&format!("{SHELL_SAYS}shell ready"))?;
+                return ends_cleanly(&mut session).map(|()| None);
+            }
+            Answer::FilesStartedAgain | Answer::FilesEnded => {
+                return Err("files crashed with enough memory".into());
+            }
         }
     }
     ends_cleanly(&mut session).map(|()| None)
@@ -296,6 +314,11 @@ pub enum Answer {
     Opened,
     /// `users` had no memory for it, and the shell said so and asked again.
     NoMemory,
+    /// `files` crashed as it opened the disk, and the shell asked again.
+    FilesStartedAgain,
+    /// `files` crashed, and ended or crashed until it is not started again, and the
+    /// shell said that there is no storage.
+    FilesEnded,
     /// `users` ended, and the shell said it cannot reach it.
     UsersEnded,
 }
@@ -310,6 +333,7 @@ pub fn opens_with_the_password(session: &mut Session) -> Result<Answer> {
         &[
             MOUNTED,
             NO_MEMORY_FOR_THE_SECRET,
+            FILES_STARTED_AGAIN,
             USERS_UNREACHABLE,
             shell_error.as_str(),
         ],
@@ -321,7 +345,11 @@ pub fn opens_with_the_password(session: &mut Session) -> Result<Answer> {
     if answer.contains(USERS_UNREACHABLE) {
         return Ok(Answer::UsersEnded);
     }
-    if !answer.contains(NO_MEMORY_FOR_THE_SECRET) {
+    if answer.contains(NO_STORAGE) && session.saw(FILES_STARTS).is_some() {
+        return Ok(Answer::FilesEnded);
+    }
+    let started_again = answer.contains(FILES_STARTED_AGAIN);
+    if !started_again && !answer.contains(NO_MEMORY_FOR_THE_SECRET) {
         return Err(format!("the right password was answered with {answer:?}").into());
     }
     let refused = session.expect(SHELL_SAYS)?;
@@ -329,7 +357,11 @@ pub fn opens_with_the_password(session: &mut Session) -> Result<Answer> {
         return Err(format!("the shell answered a lack of memory with {refused:?}").into());
     }
     session.expect(LOCKED_PROMPT)?;
-    Ok(Answer::NoMemory)
+    Ok(if started_again {
+        Answer::FilesStartedAgain
+    } else {
+        Answer::NoMemory
+    })
 }
 
 /// With [`CONSOLE_MIB`] of memory the machine asks for the disk's password and, when it is

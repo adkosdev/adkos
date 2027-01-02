@@ -41,6 +41,6 @@ fn main(argument: u64) -> u64 {
     });
     let mut service = VolumeDesk::new(Storage(Files(FILES)), Kernel);
     then_wiped(|| protocol::within(patience::VOLUME, || service.begin(tpm)));
-    service.serve(&Kernel, SHELL);
+    service.serve(&Kernel, SHELL, FILES);
     0
 }

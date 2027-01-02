@@ -751,6 +751,8 @@ struct Supervision {
     left: u8,
     attempts: u8,
     device: Option<Pci>,
+    /// How many handles it was granted before it first ran.
+    granted: usize,
 }
 
 struct Call<'a, U> {
@@ -915,12 +917,17 @@ impl<L: Locks> System<L> {
     }
 
     pub fn supervise(&mut self, id: u32, device: Option<Pci>, restarts: u8) {
+        let granted = self
+            .processes
+            .get(id)
+            .map_or(0, |process| process.handles.with(|handles| handles.given()));
         self.supervised.insert(
             id,
             Supervision {
                 left: restarts,
                 attempts: restarts,
                 device,
+                granted,
             },
         );
     }
@@ -934,7 +941,9 @@ impl<L: Locks> System<L> {
 
     /// Readies a supervised process that `failed`, killed or never
     /// started, to start again, and returns which attempt this is and of
-    /// how many; `None` when it is not to start again.
+    /// how many; `None` when it is not to start again. It starts with the handles it
+    /// was granted at boot and still held: those it got since are closed, so that
+    /// whoever is at the other end of one learns that it crashed.
     pub fn restart(&mut self, id: u32, failed: bool) -> Option<(u8, u8)> {
         let supervision = self
             .supervised
@@ -953,20 +962,21 @@ impl<L: Locks> System<L> {
         supervision.left = supervision.left.saturating_sub(1);
         let attempt = supervision.attempts.saturating_sub(supervision.left);
         let attempts = supervision.attempts;
+        let granted = supervision.granted;
         let interrupts = &mut self.interrupts;
-        let sets = process.handles.with(|handles| {
+        let later = process.handles.with(|handles| {
             for object in handles.objects() {
                 if let Object::Interrupt { number } = object {
                     interrupts.remove(&number);
                 }
             }
-            handles.take_all(|object| matches!(object, Object::WaitSet { .. }))
+            handles.take_later(granted)
         });
         for mapping in mapped {
             self.release(Object::Memory { id: mapping.memory });
         }
-        for set in sets {
-            self.release(set);
+        if self.drop_references(later) {
+            self.collect();
         }
         self.pressure_changed(id);
         Some((attempt, attempts))

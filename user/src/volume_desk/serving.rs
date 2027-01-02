@@ -36,24 +36,34 @@ pub trait Channels {
 
 impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// Serves the channel of the `shell` and every open session until the
-    /// shell's fails. A session whose peer closed it ends, which locks its
-    /// account. The buffer is wiped after each message, which may carry a
+    /// shell's fails, and hears `files` while its channel lasts, before all
+    /// others, as it may have started again. A session whose peer closed it ends,
+    /// which locks its account. The buffer is wiped after each message, which may carry a
     /// password or an item's text, and so is the stack that answering it
     /// used, where keys were moved and hashed. All that a request makes `users`
     /// wait for is bounded together, however many answers it takes. In between,
     /// the volume is anchored when it is due.
-    pub fn serve(&mut self, channels: &impl Channels, shell: u64) {
+    pub fn serve(&mut self, channels: &impl Channels, shell: u64, files: u64) {
         channels.limit(shell, MESSAGE_HANDLES);
+        let mut files = Some(files);
         let mut buffer = Secret::new([0; MAX_MESSAGE]);
         let mut wire = protocol::Session::default();
         loop {
             then_wiped(|| protocol::within(patience::VOLUME, || self.anchor_if_due()));
             let sessions = self.desk.sessions().iter().map(|session| session.channel);
-            let open: Vec<_> = core::iter::once(shell).chain(sessions).collect();
+            let served = core::iter::once(shell).chain(sessions);
+            let open: Vec<_> = files.into_iter().chain(served).collect();
             let ready = match channels.ready(&open, self.next_anchor_check()) {
                 Ok(Some(ready)) => ready,
                 Ok(None) => continue,
                 Err(_) => return,
+            };
+            let Some(ready) = ready.checked_sub(usize::from(files.is_some())) else {
+                files = files.filter(|files| {
+                    then_wiped(|| self.hears_files(channels, *files, buffer.expose_mut()))
+                });
+                buffer.expose_mut().zeroize();
+                continue;
             };
             let answer = || match ready.checked_sub(1) {
                 None => {
@@ -70,6 +80,22 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             if served.is_err() {
                 return;
             }
+        }
+    }
+
+    /// Hears one message of `files` on `channel`; false once the channel failed.
+    fn hears_files(
+        &mut self,
+        channels: &impl Channels,
+        channel: u64,
+        buffer: &mut [u8; MAX_MESSAGE],
+    ) -> bool {
+        match channels.receive(channel, buffer) {
+            Ok(message) => {
+                protocol::within(patience::VOLUME, || self.hear_files(message));
+                true
+            }
+            Err(error) => matches!(error, Error::WouldBlock | Error::BadAddress),
         }
     }
 

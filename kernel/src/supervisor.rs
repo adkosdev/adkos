@@ -1,4 +1,4 @@
-//! Which drivers and services the kernel starts again when they are killed,
+//! Which drivers and services the kernel starts again when they crash,
 //! how many times, and what a driver may do with its DMA.
 //!
 //! Attack: none, the kernel's own list of what it starts
@@ -13,7 +13,7 @@ pub const DRIVER_RESTARTS: u8 = 3;
 const TEST_RESTARTS: u8 = 13;
 const _: () = assert!(TEST_RESTARTS as usize >= adkos_report::REPETITIONS);
 
-/// How many times the kernel restarts `id` after it is killed. `users`
+/// How many times the kernel restarts `id` after it is killed or panics. `users`
 /// counts wrong disk secrets and owner proofs in its memory, so a restart
 /// would give back the attempts a crash made it forget: it is never
 /// restarted, and its accounts stay closed until the next boot.
@@ -25,7 +25,7 @@ fn restarts(id: u32, mode: Mode) -> u8 {
     }
 }
 
-/// Has every driver and service started again when it is killed, with bus
+/// Has every driver and service started again when it crashes, with bus
 /// mastering of its device off in between.
 pub fn supervise<L: Locks>(
     system: &mut process::System<L>,
@@ -54,7 +54,7 @@ pub(crate) fn dma_rights(mode: Mode) -> Rights {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FILES, MORE_USB, SERVICE, USB, lock};
+    use crate::{Cause, FILES, Killed, MORE_USB, SERVICE, USB, UserOutcome, UserRun, lock};
 
     #[test]
     fn a_killed_users_is_not_restarted_but_drivers_with_their_device_and_services_are() {
@@ -89,6 +89,32 @@ mod tests {
             assert_eq!(restarts(id, Mode::Normal), DRIVER_RESTARTS);
         }
         assert_eq!(system.restart(USERS, true), None);
+    }
+
+    #[test]
+    fn a_program_that_gave_up_crashed_and_one_that_ended_did_not() {
+        let ended = |outcome| UserRun {
+            outcome,
+            ..UserRun::default()
+        };
+        for (code, crashed) in [
+            (adkos_abi::GAVE_UP, true),
+            (0, false),
+            (1, false),
+            (254, false),
+        ] {
+            let run = ended(Some(UserOutcome::Exited(code)));
+            assert_eq!(run.crashed(), crashed, "{code}");
+        }
+        let killed = Killed {
+            cause: Cause::Memory,
+            fault: "page-fault",
+            code: 0,
+            at: None,
+            address: None,
+        };
+        assert!(ended(Some(UserOutcome::Killed(killed))).crashed());
+        assert!(!ended(None).crashed(), "it never ran");
     }
 
     #[test]

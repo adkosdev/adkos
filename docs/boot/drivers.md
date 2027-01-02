@@ -311,9 +311,14 @@ claim it as a BAR.
   reusing memory the device may still reach, and leaves bus mastering off
   outside test mode.
   Then it starts the same program again, up to three times (thirteen in test
-  mode for `xhci` and the service that `selftest` crashes), with the same
-  handle table: its channel ends never close, so its peers keep their
-  handles and simply wait. Bus mastering comes back once the new instance
+  mode for `xhci` and the service that `selftest` crashes), with the handles
+  it was granted at boot: the ends of those channels never close, so its peers keep
+  theirs and wait as for a slow answer. Those it got since are closed, which tells whoever is at
+  the other end that what it held there is gone: an open file, or the session of
+  an account, which then locks
+  (`kernel/src/process/tests.rs::a_restart_closes_what_was_got_since_boot_and_tells_the_other_end`).
+  A request that a peer meets while it waits for an answer comes from a new
+  instance, and is refused rather than left without one. Bus mastering comes back once the new instance
   takes DMA memory, which every driver does only after it has reset or
   stopped its device. If one did not, the device could still finish what the dead driver
   asked of it. Behind an IOMMU such a
@@ -325,7 +330,10 @@ claim it as a BAR.
   fourteen of an `xhci` in test mode
   (`keeps_late_dma_out_of_new_memory_without_an_iommu`). The kernel
   leaves bus mastering off for a driver it does not start again. A program that could
-  not start is tried again as one that was killed. A clean exit is never restarted,
+  not start is tried again as one that was killed, and so is one that panicked, as it
+  also does when its memory runs out: it exits with the code `GAVE_UP`
+  (`kernel/src/supervisor.rs::a_program_that_gave_up_crashed_and_one_that_ended_did_not`).
+  A clean exit is never restarted,
   and neither is `users`, whose count of wrong disk secrets lives in its memory.
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.

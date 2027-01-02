@@ -13,7 +13,8 @@ use adkos_vault::header::{Header, SECRET, Secret32};
 use adkos_wire as wire;
 
 use super::{
-    Disk, Failure, LEVEL, Machine, NO_STORAGE, NOT_RAISED, Storage, VolumeDesk, answers, release,
+    Asked, Disk, Failure, LEVEL, Machine, NO_STORAGE, NOT_RAISED, Storage, VolumeDesk, answers,
+    release,
 };
 use crate::account_desk::ONLY_READ;
 use crate::chip::{Chip, MachineSecret};
@@ -84,6 +85,8 @@ enum Next {
     Moved { kept: bool },
     /// What only the person at the shell may agree to.
     Agree(wire::Header, Awaits),
+    /// The key again, as it crashed.
+    Key(Asked),
 }
 
 impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
@@ -125,6 +128,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 });
                 Err(failure)
             }
+            Ok(Next::Key(asked)) => Err(self.hold_again(asked)),
             Err(failure) => self.fail(failure),
         }
     }
@@ -226,7 +230,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// person is left to the caller.
     fn next_step(&mut self, pending: &Pending) -> Result<Next, Failure> {
         let mut buffer = [0; MAX_MESSAGE];
-        let (header, body) = self.receive(&mut buffer)?;
+        let (header, body, again) = self.receive(&mut buffer)?;
+        if let Some(asked) = again {
+            return Ok(Next::Key(asked));
+        }
         let request = volume::Request::decode(&header, body, &[], LEVEL);
         let (kept, epoch) = match request {
             Ok(volume::Request::Adopt(_)) => return Ok(Next::Agree(header, Awaits::Step)),

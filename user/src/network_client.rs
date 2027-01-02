@@ -95,6 +95,15 @@ enum State {
     Gone(Error),
 }
 
+/// What `error` of a queue says of the driver: one that starts again closes its
+/// queues first, and the channel it has since boot stays.
+const fn without_queue(error: Error) -> State {
+    match error {
+        Error::PeerClosed => State::Down,
+        error => State::Gone(error),
+    }
+}
+
 impl Client {
     /// Opens the card that the driver on `channel` serves, once it started.
     ///
@@ -225,7 +234,7 @@ impl Client {
             match protocol::receive_message(self.queues.send.channel, &mut message) {
                 Err(Error::WouldBlock) => return,
                 Err(error) => {
-                    self.state = State::Gone(error);
+                    self.state = without_queue(error);
                     return;
                 }
                 Ok((header, _, handle)) => {
@@ -264,7 +273,7 @@ impl Client {
             && let Err(error) = self.queues.ask_for_packets(next(&mut self.calls))
             && error != Error::WouldBlock
         {
-            self.state = State::Gone(error);
+            self.state = without_queue(error);
         }
     }
 
@@ -286,7 +295,7 @@ impl Client {
             Ok(response) if queues.slots.take_all(response.packets.as_slice(), longest) => {
                 queues.waiting = false;
             }
-            Err(protocol::Fault::Channel(error)) => self.state = State::Gone(error),
+            Err(protocol::Fault::Channel(error)) => self.state = without_queue(error),
             _ => self.state = State::Gone(Error::WrongObject),
         }
     }
@@ -370,7 +379,7 @@ fn open(channel: u64) -> Result<([u8; ADDRESS], Queues), Error> {
     for _ in 0..ATTEMPTS {
         match try_open(channel) {
             Ok(opened) => return opened.ok_or(Error::WrongObject),
-            Err(error @ (Error::WrongObject | Error::TimedOut)) => last = error,
+            Err(error @ (Error::WrongObject | Error::TimedOut | Error::PeerClosed)) => last = error,
             Err(error) => return Err(error),
         }
     }

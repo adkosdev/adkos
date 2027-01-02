@@ -34,9 +34,9 @@ what was written, or the tpm was put back. Passwords changed and accounts remove
 back as they were. To go on with it, type the disk recovery code";
 
 /// What the shell says when the disk could not be opened, whatever was typed:
-/// the TPM may have failed.
-const TYPE_THE_CODE: &str = "type the disk recovery code, which opens the disk without the tpm, or \
-turn the machine off and on to try again. Without the tpm nothing tells whether the disk is an \
+/// the files service may have crashed or the TPM failed.
+const TYPE_THE_CODE: &str = "type it again, or the disk recovery code, which opens the disk \
+without the tpm, or turn the machine off and on. Without the tpm nothing tells whether the disk is an \
 older copy";
 
 /// What the shell asks for when the disk takes no writes, or not its new seal.

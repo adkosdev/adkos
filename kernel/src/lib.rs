@@ -129,6 +129,16 @@ pub struct UserRun {
 }
 
 impl UserRun {
+    /// Whether the program crashed: killed, or given up on its own by a panic. It
+    /// may then be started again, and its device gets bus mastering back.
+    #[must_use]
+    pub const fn crashed(&self) -> bool {
+        matches!(
+            self.outcome,
+            Some(UserOutcome::Killed(_) | UserOutcome::Exited(adkos_abi::GAVE_UP))
+        )
+    }
+
     /// Writes the line that tells how process `id` ended. Outside test mode
     /// it names the event alone: not the exit code or the faulting address,
     /// which the program chooses, nor the stack, which shows its layout.
