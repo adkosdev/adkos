@@ -108,7 +108,7 @@ mod tests {
         assert!(slots.half_free());
         slots.post(&(0..SLOTS / 2));
         assert!(slots.take_all(&[received(0, 60)], 1514));
-        assert!(slots.half_free(), "one read and the others posted");
+        assert!(slots.half_free(), "one filled and the others posted");
         let next = SLOTS / 2;
         slots.post(&(next..next + 1));
         assert!(!slots.half_free());
