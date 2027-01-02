@@ -1438,7 +1438,8 @@ fn mutants(options: &[String]) -> Result {
         .env("NEXTEST_PROFILE", "mutants")
         .envs(SAME_CASES.iter().copied())
         .env("CARGO_INCREMENTAL", "1")
-        .args(["mutants", "--caught", "--unviable", "--output"])
+        .args(["mutants", mutant_exclusions::EVERY_PACKAGE])
+        .args(["--caught", "--unviable", "--output"])
         .arg(build::target_directory())
         .args(options);
     run(&mut command).map_err(|error| {

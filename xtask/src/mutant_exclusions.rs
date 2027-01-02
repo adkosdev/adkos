@@ -6,33 +6,76 @@
 //! night. It runs before every run of the mutants and fails while a pattern
 //! matches none of the workspace. Not seen: a pattern with several columns
 //! of which only some still match, and one whose mutant tests now catch.
+//!
+//! It fails too while an entry of `examine_globs` gives no mutant, as one
+//! with an old name does, or one of a package that the run leaves out.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use crate::{Result, build};
+use crate::{Result, attack_map, build};
+
+/// What `cargo mutants` needs to reach every package: without it, it mutates
+/// only the `default-members` of `Cargo.toml`, which leave out the programs
+/// and the `adkos` library, and says nothing of the files it passes over.
+pub const EVERY_PACKAGE: &str = "--workspace";
 
 pub fn check() -> Result {
     let config = std::fs::read_to_string(build::workspace().join(".cargo/mutants.toml"))?;
+    let stale = stale(&patterns(&config)?, &list(&["--no-config"])?)?;
+    if !stale.is_empty() {
+        return Err(format!(
+            "these patterns of exclude_re in .cargo/mutants.toml match no mutant any more: \
+             correct each for the code as it is now, or remove it:\n{}",
+            stale.join("\n")
+        )
+        .into());
+    }
+    let idle = idle(
+        &attack_map::quoted_list(&config, "examine_globs = "),
+        &list(&[])?,
+    );
+    if !idle.is_empty() {
+        return Err(format!(
+            "these entries of examine_globs in .cargo/mutants.toml give no mutant: \
+             correct the path, or remove the entry:\n{}",
+            idle.join("\n")
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// The mutants of every package, one on each line, with `options`.
+fn list(options: &[&str]) -> Result<String> {
     let listed = Command::new("cargo")
         .current_dir(build::workspace())
-        .args(["mutants", "--list", "--no-config", "--workspace"])
-        .args(["--colors", "never"])
+        .args(["mutants", "--list", EVERY_PACKAGE, "--colors", "never"])
+        .args(options)
         .output()?;
     if !listed.status.success() {
         let error = String::from_utf8_lossy(&listed.stderr);
         return Err(format!("cargo mutants --list failed: {error}").into());
     }
-    let stale = stale(&patterns(&config)?, &String::from_utf8(listed.stdout)?)?;
-    if stale.is_empty() {
-        return Ok(());
-    }
-    Err(format!(
-        "these patterns of exclude_re in .cargo/mutants.toml match no mutant any more: \
-         correct each for the code as it is now, or remove it:\n{}",
-        stale.join("\n")
-    )
-    .into())
+    Ok(String::from_utf8(listed.stdout)?)
+}
+
+/// The `globs` that no mutant of the list `mutants` is in.
+fn idle(globs: &[String], mutants: &str) -> Vec<String> {
+    let files: BTreeSet<&str> = mutants
+        .lines()
+        .filter_map(|line| Some(line.split_once(':')?.0))
+        .collect();
+    globs
+        .iter()
+        .filter(|glob| {
+            !files
+                .iter()
+                .any(|file| attack_map::glob_matches(glob, file))
+        })
+        .cloned()
+        .collect()
 }
 
 /// The patterns of `exclude_re` in `config`, which holds one on each line. A
@@ -114,6 +157,15 @@ other = []
         assert!(stale(&patterns, &before).unwrap().is_empty());
         let after = format!("a.rs:7:20: replace < with <= in Queue::submit\n{proof}");
         assert_eq!(stale(&patterns, &after).unwrap(), patterns[..1]);
+    }
+
+    #[test]
+    fn an_entry_without_a_mutant_is_idle() {
+        let globs = ["a/*.rs", "b.rs", "c/*.rs", "d.rs"].map(str::to_owned);
+        let mutants = "a/x.rs:1:1: replace f with ()\nb.rs:2:1: replace g with ()\n\
+                       c/deep/x.rs:1:1: replace h with ()\n";
+        assert_eq!(idle(&globs, mutants), ["c/*.rs", "d.rs"]);
+        assert_eq!(idle(&globs, ""), globs);
     }
 
     #[test]
