@@ -150,8 +150,8 @@ opened; the signatures and the algorithms only the TPM needs are not covered.
 gives for it, what `selftest` tried on a channel and a page of memory of its
 own: a handle it was never given, one it had moved, closed or let expire, more
 rights than a handle has, protocol rights a channel end had given up, a channel used as memory and memory as a channel,
-more messages than one sender may queue in a channel and more handles than it
-may hold, where one freed made room for one; and when a copy asked to outlive
+more messages than one sender may queue in a channel, more handles in a message
+than its receiver takes and more handles than it may hold, where one freed made room for one; and when a copy asked to outlive
 its handle ended with it (`adkos_user::handles`); `failed:`
 names the first it did not refuse. How large the handle quota is, and the
 message, memory and program quotas, are not tried. A
@@ -598,10 +598,10 @@ records from the zone's first sector. A record is a header sector, the magic
 `adkos-report-1\0\0` and the text length as a little-endian `u64`, then the
 text in whole sectors, the last one padded with zeros. The first sector that
 does not start with the magic, or whose length runs past the zone, ends the
-run. A report is written text first, then a zeroed sector after it, then a
+run, and so does the 65,536th record. A report is written text first, then a zeroed sector after it, then a
 cache flush, then its header and a second flush, so a report cut short by a
-power loss is never found; reports are never changed or removed, and a full
-zone refuses the new one.
+power loss is never found; reports are never changed or removed, and a zone
+without room or with that many records refuses the new one.
 
 The `shows_every_check_in_selftest` scenario boots with the option and a USB
 stick that has a reports zone, expects every check, a summary without

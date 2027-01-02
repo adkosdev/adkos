@@ -335,7 +335,10 @@ impl Queue {
             device.registers.write(at(register), low);
             device.registers.write(at(register) + 4, high);
         }
-        let notify = notify_at(device, device.registers.read_u16(at(QUEUE_NOTIFY_OFF)))?;
+        let notify = notify_at(
+            device.layout.notify,
+            device.registers.read_u16(at(QUEUE_NOTIFY_OFF)),
+        )?;
         device.registers.write_u16(at(QUEUE_ENABLE), 1);
         Ok(Self {
             index,
@@ -413,9 +416,9 @@ fn halves(value: u64) -> [u32; 2] {
 }
 
 /// Where in the device's registers a queue whose `notify_off` is `offset` is
-/// notified; the 16-bit write must fit in the notification area.
-fn notify_at(device: &Device, offset: u16) -> Result<usize, Error> {
-    let (area, multiplier) = device.layout.notify;
+/// notified, in the notification area with its multiplier; the 16-bit write
+/// must fit there.
+fn notify_at((area, multiplier): (Region, u32), offset: u16) -> Result<usize, Error> {
     let within = usize::try_from(
         u32::from(offset)
             .checked_mul(multiplier)

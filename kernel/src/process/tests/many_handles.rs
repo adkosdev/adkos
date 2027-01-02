@@ -445,3 +445,119 @@ fn random_messages_never_lose_a_handle_or_a_quota() {
     assert_eq!(system.live(), (0, 0));
     assert!(system.memories.iter().all(Option::is_none));
 }
+
+/// A flood of messages with more handles than a server takes never reaches
+/// it: each fails when sent, its sender keeps the handles, and the server,
+/// with no handle quota to spare, goes on answering another client.
+#[test]
+fn a_receiver_that_takes_fewer_handles_never_sees_more() {
+    let (mut system, mut user) = connected();
+    let [server, client] = system.channel();
+    let both = Rights::READ.with(Rights::WRITE);
+    assert_eq!(system.grant(B, server, both), Some(1));
+    let other = system.grant(A, client, both).unwrap();
+    let limit = |system: &mut System, user: &mut User, id, handle, most| {
+        call(system, user, id, call::ADMIT, [handle, most, 0, 0])
+    };
+    let flood = if cfg!(miri) { 10 } else { 100 };
+    for most in [1, 0] {
+        assert_eq!(limit(&mut system, &mut user, B, 0, most), 0);
+        let room = usize::try_from(most).unwrap();
+        for over in [room + 1, MAX_MESSAGE_HANDLES] {
+            let list = consoles(&mut system, A, over);
+            let before = (held(&system, A), spare(&system, A), held(&system, B));
+            for _ in 0..flood {
+                let sent = send_listed(&mut system, &mut user, A, (1, 4), &list);
+                assert_eq!(sent, Error::AccessDenied.code());
+            }
+            let after = (held(&system, A), spare(&system, A), held(&system, B));
+            assert_eq!(before, after);
+            for handle in list {
+                call(&mut system, &mut user, A, call::CLOSE, [handle, 0, 0, 0]);
+            }
+        }
+        let within = consoles(&mut system, A, room);
+        assert_eq!(
+            send_listed(&mut system, &mut user, A, (1, 4), &within),
+            4,
+            "what the server takes still arrives"
+        );
+        let came = receive(&mut system, &mut user, room);
+        assert_eq!(message::counts(came), Some((4, room)));
+        let free = consoles(&mut system, A, MAX_MESSAGE_HANDLES);
+        let sent = send_listed(&mut system, &mut user, A, (other, 4), &free);
+        assert_eq!(sent, 4, "another end keeps its own limit");
+        call(&mut system, &mut user, B, call::DISCARD, [1, 0, 0, 0]);
+    }
+}
+
+#[test]
+fn only_who_receives_sets_a_limit_and_for_its_own_end_alone() {
+    let (mut system, mut user) = connected();
+    let [writer, _reader] = system.channel();
+    let blind = system.grant(B, writer, Rights::WRITE).unwrap();
+    let console = system.grant(B, Object::Console, Rights::ALL).unwrap();
+    let top = MAX_MESSAGE_HANDLES as u64;
+    for (handle, most, refused) in [
+        (0, top + 1, Error::BadCall),
+        (0, u64::MAX, Error::BadCall),
+        (0, 1 << 32, Error::BadCall),
+        (blind, 0, Error::AccessDenied),
+        (console, 0, Error::WrongObject),
+        (console + 1, 0, Error::BadHandle),
+    ] {
+        assert_eq!(
+            call(&mut system, &mut user, B, call::ADMIT, [handle, most, 0, 0]),
+            refused.code()
+        );
+    }
+    assert_eq!(
+        call(&mut system, &mut user, B, call::ADMIT, [0, 0, 0, 0]),
+        0
+    );
+    let list = consoles(&mut system, B, 1);
+    assert_eq!(send_listed(&mut system, &mut user, B, (0, 4), &list), 4);
+}
+
+/// An end keeps its limit when it moves to another process, which may set
+/// another.
+#[test]
+fn a_limit_stays_with_an_end_that_moves() {
+    let (mut system, mut user) = connected();
+    let [end, peer] = system.channel();
+    let end = system.grant(A, end, Rights::ALL).unwrap();
+    let peer = system.grant(A, peer, Rights::WRITE).unwrap();
+    let limit = [end, 0, 0, 0];
+    assert_eq!(call(&mut system, &mut user, A, call::ADMIT, limit), 0);
+    let sent = send_listed(&mut system, &mut user, A, (1, 4), &[end]);
+    assert_eq!(sent, 4);
+    receive(&mut system, &mut user, 1);
+    let [moved] = words::<1>(&user, LIST);
+    let one = consoles(&mut system, A, 1);
+    let sent = send_listed(&mut system, &mut user, A, (peer, 4), &one);
+    assert_eq!(sent, Error::AccessDenied.code());
+    let limit = [moved, 1, 0, 0];
+    assert_eq!(call(&mut system, &mut user, B, call::ADMIT, limit), 0);
+    let sent = send_listed(&mut system, &mut user, A, (peer, 4), &one);
+    assert_eq!(sent, 4);
+}
+
+/// A limit leaves what was sent before it as it was, and may be raised again.
+#[test]
+fn a_limit_acts_on_what_is_sent_after_it() {
+    let (mut system, mut user) = connected();
+    let limit = |system: &mut System, user: &mut User, most| {
+        call(system, user, B, call::ADMIT, [0, most, 0, 0])
+    };
+    let early = consoles(&mut system, A, 2);
+    assert_eq!(send_listed(&mut system, &mut user, A, (1, 4), &early), 4);
+    assert_eq!(limit(&mut system, &mut user, 0), 0);
+    let late = consoles(&mut system, A, 2);
+    let sent = send_listed(&mut system, &mut user, A, (1, 4), &late);
+    assert_eq!(sent, Error::AccessDenied.code());
+    let came = receive(&mut system, &mut user, MAX_MESSAGE_HANDLES);
+    assert_eq!(message::counts(came), Some((4, 2)));
+    let top = MAX_MESSAGE_HANDLES as u64;
+    assert_eq!(limit(&mut system, &mut user, top), 0);
+    assert_eq!(send_listed(&mut system, &mut user, A, (1, 4), &late), 4);
+}

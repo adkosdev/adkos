@@ -274,8 +274,11 @@ struct Client {
     heard: bool,
 }
 
+const _: () = assert!(internet::MESSAGE_HANDLES <= socket::MESSAGE_HANDLES);
+
 impl Client {
     fn new(channel: u64, owner: Owner) -> Self {
+        protocol::limit(channel, socket::MESSAGE_HANDLES);
         Self {
             channel,
             owner,
