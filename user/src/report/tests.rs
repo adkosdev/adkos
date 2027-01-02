@@ -113,6 +113,14 @@ fn refuses_a_report_that_does_not_fit() {
 }
 
 #[test]
+fn takes_a_report_as_long_as_the_longest() {
+    let mut disk = Memory(vec![0; MAX_TEXT + 2 * SECTOR]);
+    let longest = vec![b'a'; MAX_TEXT];
+    assert_eq!(append(&mut disk, &longest), Ok(0));
+    assert_eq!(texts(&mut disk), [longest]);
+}
+
+#[test]
 fn finds_the_start_of_the_newest_report() {
     let mut disk = Memory(vec![0; 32 * SECTOR]);
     assert_eq!(newest(&mut disk), Ok(None));
@@ -122,6 +130,7 @@ fn finds_the_start_of_the_newest_report() {
     let long: Vec<u8> = (0..=NEWEST).map(|at| at.to_le_bytes()[0]).collect();
     append(&mut disk, &long).unwrap();
     assert_eq!(newest(&mut disk), Ok(Some(long[..NEWEST].to_vec())));
+    assert!(NEWEST >= 4 << 10, "more than a summary takes");
     append(&mut disk, b"").unwrap();
     assert_eq!(newest(&mut disk), Ok(Some(Vec::new())));
     let mut none = Memory(Vec::new());
@@ -202,6 +211,34 @@ fn scrubs_network_addresses_and_keeps_the_rest() {
         scrub(log),
         b"net ok mac=<mac> ip=<ip> mask=<ip>\nnet neighbor <ip> mac=<mac>.\nnet tcp <ip>:7 accepted\nclock 2026-12-06 12:49:19 pc-q35-8.2 at 0x1f.300.1".to_vec()
     );
+}
+
+#[test]
+fn scrubs_an_address_before_any_punctuation() {
+    let log =
+        b"52:54:00:12:34:56: lost, 52-54-00-12-34-56- lost, 10.0.2.2: lost, 10.0.2.2-10.0.2.9...";
+    assert_eq!(
+        scrub(log),
+        b"<mac>: lost, <mac>- lost, <ip>: lost, <ip>-<ip>...".to_vec()
+    );
+}
+
+#[test]
+fn keeps_what_only_looks_like_an_address() {
+    for kept in [
+        "1:2:3:4:5:6",
+        "52:54:00:12:34",
+        "52:54:00:12:34:5.",
+        "a.:b.:c.:d.:e.:0f",
+        "0001.2.3.4",
+        "256.2.3.4",
+        "1.2.3",
+        "1.2.3.4.5",
+        "1.2..4",
+        "a.b.c.d",
+    ] {
+        assert_eq!(scrub(kept.as_bytes()), kept.as_bytes(), "{kept}");
+    }
 }
 
 fn marks_of(disk: &mut Memory, machine: &[u8]) -> Option<([u8; MARK], Option<Marks>)> {
