@@ -281,7 +281,10 @@ to port 7 gets no answer.
 
 Timeouts use the `clock` call (one second before a retransmission, two
 seconds between DHCP discovers), and DHCP transaction ids and initial
-sequence numbers come from `entropy`.
+sequence numbers come from `entropy`. With nothing to do `net` sleeps until a
+message, a packet or the first of these times. It looks again every 10 ms only
+while something cannot be done yet, as when a client does not take its
+messages.
 
 Not done yet: the peer's receive window,
 round-trip estimates, lease renewal, and other network cards.

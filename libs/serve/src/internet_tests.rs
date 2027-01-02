@@ -186,6 +186,13 @@ impl Served {
         self.stack.receive(&frame, &mut [0; FRAME]);
     }
 
+    /// In how many milliseconds the sockets have something to do, if nothing
+    /// comes before.
+    pub(crate) fn due_in(&self) -> Option<u64> {
+        let due = self.sockets.due(&self.stack, self.now);
+        due.map(|due| due.saturating_sub(self.now))
+    }
+
     /// Whether the client of `on` is told to try again.
     pub(crate) fn is_told(&mut self, on: u64) -> bool {
         let told = Cell::new(false);
@@ -407,7 +414,9 @@ fn a_client_is_told_once_when_a_message_waits_after_it_found_none() {
 fn a_machine_is_asked_where_it_is_and_the_client_told_when_it_answers() {
     let mut served = Served::new();
     let (socket, _) = served.bind(ANY, 7).unwrap();
+    assert_eq!(served.due_in(), Some(0));
     served.is_told(socket);
+    assert_eq!(served.due_in(), None);
     let sent = served.send(socket, to(&UNKNOWN, 1), b"x");
     assert_eq!(sent, Err(Failure::Full));
     let question = &served.out.frames[0];
@@ -426,11 +435,15 @@ fn a_machine_that_does_not_answer_is_out_of_reach() {
     served.is_told(socket);
     let send = |served: &mut Served, ip| served.send(socket, to(ip, 1), b"x");
     assert_eq!(send(&mut served, &UNKNOWN), Err(Failure::Full));
+    assert_eq!(served.due_in(), Some(ASKING));
     served.now += ASKING - 1;
     assert!(!served.is_told(socket));
     assert_eq!(send(&mut served, &UNKNOWN), Err(Failure::Full));
+    assert_eq!(served.due_in(), Some(1));
     served.now += 1;
+    assert_eq!(served.due_in(), Some(0));
     assert!(served.is_told(socket) && !served.is_told(socket));
+    assert_eq!(served.due_in(), None);
     assert_eq!(send(&mut served, &UNKNOWN), Err(Failure::Unreachable));
     assert_eq!(send(&mut served, &UNKNOWN), Err(Failure::Full));
     served.now += ASKING;

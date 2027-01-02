@@ -3,8 +3,11 @@
 //! over a stack with a lease, between frames from the network and the passing of
 //! time. Who is lent a channel asks too, until it ends. Nothing may panic, every
 //! answer must encode, each socket has a port of its own, all that is open is
-//! never more than the grants, and at the end every loan is back.
+//! never more than the grants, nothing is done before it is said to be due, and at
+//! the end every loan is back.
 #![no_main]
+
+use core::cell::Cell;
 
 use adkos_net::peer::{GIVEN, SERVER, TcpPeer, leased, udp_frame};
 use adkos_net::{FRAME, Limit, Owner, Stack};
@@ -28,6 +31,8 @@ const GRANT: Limit = Limit::new(4, 4);
 #[derive(Default)]
 struct Out {
     ends: u64,
+    /// How many frames went out.
+    sent: u64,
     /// The last frame that went out.
     last: Vec<u8>,
     /// The last question to the name server.
@@ -51,6 +56,7 @@ impl Link for Out {
             self.query = frame.to_vec();
         }
         self.last = frame.to_vec();
+        self.sent += 1;
     }
 }
 
@@ -125,6 +131,63 @@ fn check_address(bytes: &[u8]) {
         let address = found.addresses.as_slice()[0].ip.0;
         let is_public = NAMES[header.transaction as usize - 1] == PUBLIC_NAME;
         assert!(!is_public || address[0] == 93, "{address:?}");
+    }
+}
+
+/// What `net` does each time it looks at all it serves.
+struct Turn<'t> {
+    service: Service<'t, Out>,
+    resolver: &'t Resolver,
+    questions: &'t mut Questions,
+    seed: Option<u32>,
+    /// Whether the clients take what they are told.
+    takes: bool,
+}
+
+impl Turn<'_> {
+    /// Returns whether anything was sent, to the network or to a client.
+    fn run(&mut self) -> bool {
+        let (now, sent) = (self.service.now, self.service.pairs.sent);
+        let (len, event) = self.service.stack.tick(now, &mut [0; FRAME]);
+        assert!(len <= FRAME);
+        let mut told = 0;
+        let way = (&*self.service.stack, &mut *self.service.pairs, now);
+        let (seed, takes) = (self.seed, self.takes);
+        self.questions.answer(
+            self.resolver,
+            way,
+            || seed,
+            |bytes| {
+                check_address(bytes);
+                told += 1;
+                takes
+            },
+        );
+        assert!(told <= MAX_QUESTIONS);
+        self.service.look(self.resolver, || seed);
+        self.service.sockets.settle(self.service.stack);
+        let news = Cell::new(0);
+        self.service.sockets.tell(self.service.stack, now, |_, _| {
+            news.set(news.get() + 1);
+            takes
+        });
+        len > 0 || event.is_some() || told + news.get() > 0 || self.service.pairs.sent > sent
+    }
+
+    /// When it has something to do again, if nothing comes before.
+    fn due(&self) -> Option<u64> {
+        let Service {
+            stack,
+            sockets,
+            now,
+            ..
+        } = &self.service;
+        let dues = [
+            stack.due(),
+            sockets.due(stack, *now),
+            self.questions.due(stack),
+        ];
+        dues.into_iter().flatten().min()
     }
 }
 
@@ -204,28 +267,29 @@ fuzz_target!(|data: &[u8]| {
             continue;
         }
         if step == 1 {
-            now += u64::from(u16::arbitrary(&mut source, 0));
             let takes = bool::arbitrary(&mut source, 0);
-            sockets.tell(&stack, now, |_, _| takes);
-            let (sent, _) = stack.tick(now, &mut [0; FRAME]);
-            assert!(sent <= FRAME);
-            sockets.settle(&mut stack);
-            let mut service = Service {
-                stack: &mut stack,
-                sockets: &mut sockets,
-                pairs: &mut out,
-                now,
-            };
             let seed = u32::arbitrary(&mut source, 0);
-            let some = || (seed % 8 > 0).then_some(seed);
-            service.look(&resolver, some);
-            let (mut told, way) = (0, (&stack, &mut out, now));
-            questions.answer(&resolver, way, some, |bytes| {
-                check_address(bytes);
-                told += 1;
-                takes
-            });
-            assert!(told <= MAX_QUESTIONS);
+            let mut turn = Turn {
+                service: Service {
+                    stack: &mut stack,
+                    sockets: &mut sockets,
+                    pairs: &mut out,
+                    now,
+                },
+                resolver: &resolver,
+                questions: &mut questions,
+                seed: (seed % 8 > 0).then_some(seed),
+                takes,
+            };
+            turn.run();
+            let due = turn.due();
+            now += u64::from(u16::arbitrary(&mut source, 0));
+            turn.service.now = now;
+            let has_acted = turn.run();
+            assert!(
+                !has_acted || due.is_some_and(|due| now >= due),
+                "it acted at {now}, and was due at {due:?}"
+            );
             let asked = core::mem::take(&mut out.last);
             if takes {
                 peers.extend(TcpPeer::take(&mut stack, &asked));

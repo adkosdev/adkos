@@ -137,6 +137,17 @@ impl Sockets {
         }
     }
 
+    /// When [`Self::tell`] or [`Service::look`] has something to do next, if no
+    /// message and no frame comes before; in the past if it can go on at once.
+    #[must_use]
+    pub fn due(&self, stack: &Stack, now: u64) -> Option<u64> {
+        let udp = self.udp.values().map(|socket| socket.due(stack, now));
+        let listeners = self.listeners.values().map(|listener| listener.due(stack));
+        let connections = self.connections.values();
+        let connections = connections.map(|connection| connection.due(stack));
+        udp.chain(listeners).chain(connections).flatten().min()
+    }
+
     /// The program `gone` ended, before `stack` releases it: nobody waits for the
     /// connections that it leaves closing, which finish on their own, and their
     /// share goes back at once.

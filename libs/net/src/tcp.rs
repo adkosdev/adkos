@@ -539,6 +539,22 @@ impl Stack {
         }
         (0, None)
     }
+
+    /// When [`Self::tick`] has something to do next, if nothing comes before.
+    #[must_use]
+    pub fn due(&self) -> Option<u64> {
+        let open = self.connections.iter();
+        open.filter(|connection| connection.state != State::Free)
+            .flat_map(|connection| {
+                let is_sent = connection.next != connection.unacked;
+                let again = is_sent.then(|| connection.sent_at.saturating_add(RETRANSMIT));
+                let closed = connection.closed_at;
+                again
+                    .into_iter()
+                    .chain(closed.map(|at| at.saturating_add(CLOSING)))
+            })
+            .min()
+    }
 }
 
 /// Sends the FIN after what was written, unless it was sent or there is nobody

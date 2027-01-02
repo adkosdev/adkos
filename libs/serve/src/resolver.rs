@@ -93,6 +93,17 @@ fn is_local(address: adkos_net::Address) -> bool {
     is_special || ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_documentation()
 }
 
+/// When to look up `name`, asked for `since` then, again, if no frame comes
+/// before. It is in the past if that can go on at once.
+pub(crate) fn due(names: &Names, (name, since): (&str, u64), stack: &Stack) -> u64 {
+    if stack.lease().is_none() {
+        return since.saturating_add(NO_NETWORK);
+    }
+    let asked = given(name).ok();
+    let again = asked.and_then(|(name, _)| names.due(name.as_bytes()));
+    again.map_or(0, |at| at.min(since.saturating_add(PATIENCE)))
+}
+
 /// Asks the name server.
 #[derive(Debug)]
 pub struct Resolver {
@@ -250,6 +261,16 @@ impl Questions {
             let sent = answer.is_none_or(&mut deliver);
             !sent && now.saturating_sub(question.since) < PATIENCE
         });
+    }
+
+    /// When [`Self::answer`] has something to do next, if no frame comes before;
+    /// in the past if an answer waits for its client to take it.
+    #[must_use]
+    pub fn due(&self, stack: &Stack) -> Option<u64> {
+        let waiting = self.waiting.iter();
+        waiting
+            .map(|question| due(&self.names, (&question.name, question.since), stack))
+            .min()
     }
 }
 

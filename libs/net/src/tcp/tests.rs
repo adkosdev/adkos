@@ -212,10 +212,12 @@ fn retransmits_then_gives_up() {
     let mut stack = bound();
     let mut out = [0; FRAME];
     stack.listen(0, 7);
+    assert_eq!(stack.due(), None);
     let (reply, _) = send(&mut stack, &segment(7, 100, 0, SYN, &[]));
     let start = reply.unwrap().0;
     assert_eq!(stack.tick(RETRANSMIT - 1, &mut out), (0, None));
     for round in 1..=u64::from(RETRIES) {
+        assert_eq!(stack.due(), Some(round * RETRANSMIT));
         let (len, event) = stack.tick(round * RETRANSMIT, &mut out);
         assert_eq!(
             (answer(&out, len).map(|reply| (reply.0, reply.2)), event),
@@ -228,6 +230,7 @@ fn retransmits_then_gives_up() {
         Some((start + 1, RST))
     );
     assert_eq!(event, Some(Event::Closed(SERVER, PEER, 0)));
+    assert_eq!(stack.due(), None);
 }
 
 #[test]

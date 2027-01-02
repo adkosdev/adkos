@@ -131,6 +131,19 @@ impl Names {
         }
     }
 
+    /// When [`Self::retry`] has something to do next, or `None` if `name` waits
+    /// for no answer.
+    #[must_use]
+    pub fn due(&self, name: &[u8]) -> Option<u64> {
+        let pending = self.0.iter().filter_map(|each| match each.lookup {
+            Lookup::Pending { at, .. } => Some((each.text == name, at)),
+            _ => None,
+        });
+        let is_asked = pending.clone().any(|(is_it, _)| is_it);
+        let first = pending.map(|(_, at)| at.saturating_add(ASK_AGAIN)).min();
+        first.filter(|_| is_asked)
+    }
+
     /// Drops every name, as after a change of server.
     pub fn clear(&mut self) {
         self.0.clear();

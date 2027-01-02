@@ -225,6 +225,7 @@ fn a_machine_that_is_not_there_is_asked_for_three_times() {
         let asked = served.after(0);
         assert_eq!(asked.len(), 1);
         assert!(tcp_of(&asked[0]).is_none());
+        assert_eq!(served.due_in(), Some(1000));
         assert!(served.after(999).is_empty());
         assert!(!served.is_told(connection));
         served.now += 1;
@@ -240,6 +241,7 @@ fn without_a_network_it_waits_ten_seconds() {
     served.stack = Stack::new(OWN, 1);
     served.stack.grant(PROGRAM, Limit::new(1, 0));
     let connection = served.connect(&SERVER, 80).unwrap();
+    assert_eq!(served.due_in(), Some(10_000));
     assert!(served.after(9999).is_empty());
     assert_eq!(served.ends(connection), Err(Failure::Opening));
     assert!(served.after(1).is_empty());
@@ -254,7 +256,9 @@ fn without_a_number_to_start_from_it_waits() {
     served.look(|| None);
     assert!(served.out.frames.is_empty());
     assert_eq!(served.ends(connection), Err(Failure::Opening));
+    assert_eq!(served.due_in(), Some(0));
     assert_eq!(served.after(0).len(), 1);
+    assert_eq!(served.due_in(), None);
 }
 
 #[test]

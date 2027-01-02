@@ -126,6 +126,13 @@ impl Client {
         [self.channel, self.queues.receive.channel]
     }
 
+    /// Whether it waits for the next packet, so that one of its channels tells
+    /// all there is to know; if not, it has to be looked at again soon.
+    #[must_use]
+    pub fn is_waiting(&self) -> bool {
+        self.state == State::Serving && self.queues.waiting
+    }
+
     /// Hears what the driver says of itself, and opens all again if it started
     /// again. Packets on their way are lost, as they are on the wire. Each turn
     /// of `net` starts here, and its packets wait two seconds in all.

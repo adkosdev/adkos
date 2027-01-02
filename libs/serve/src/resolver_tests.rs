@@ -90,6 +90,13 @@ impl Served {
         told.into_inner()
     }
 
+    /// In how many milliseconds `questions` have something to do, if nothing
+    /// comes before.
+    fn asks_in(&self, questions: &Questions) -> Option<u64> {
+        let due = questions.due(&self.stack);
+        due.map(|due| due.saturating_sub(self.now))
+    }
+
     /// The queries that went out.
     fn queries(&mut self) -> Vec<Vec<u8>> {
         core::mem::take(&mut self.out.frames)
@@ -274,6 +281,7 @@ fn a_name_without_an_address_or_an_answer_says_which() {
     let missing = [(1, Err(Failure::NotFound))];
     assert_eq!(served.answers(&mut questions), missing);
     for _ in 0..2 {
+        assert_eq!(served.asks_in(&questions), Some(1000));
         served.now += 999;
         assert_eq!(served.answers(&mut questions), []);
         assert!(served.queries().is_empty());
@@ -284,6 +292,7 @@ fn a_name_without_an_address_or_an_answer_says_which() {
     served.now += 1000;
     let silent = [(2, Err(Failure::TimedOut))];
     assert_eq!(served.answers(&mut questions), silent);
+    assert_eq!(served.asks_in(&questions), None);
     assert!(served.queries().is_empty());
 }
 
@@ -337,6 +346,7 @@ fn without_a_network_or_a_server_it_says_so() {
     let mut questions = Questions::default();
     served.stack = Stack::new(OWN, 1);
     assert!(served.ask_name(&mut questions, 1, "adkos.dev"));
+    assert_eq!(served.asks_in(&questions), Some(10_000));
     served.now += 9999;
     assert_eq!(served.answers(&mut questions), []);
     served.now += 1;
@@ -387,12 +397,40 @@ fn a_question_waits_half_a_minute_at_most() {
 }
 
 #[test]
+fn a_question_that_grows_old_while_it_is_asked_is_due_then() {
+    let mut served = Served::new();
+    let mut questions = Questions::default();
+    assert!(served.ask_name(&mut questions, 1, "adkos.dev."));
+    served.now += 29_500;
+    assert_eq!(served.answers(&mut questions), []);
+    assert_eq!(served.asks_in(&questions), Some(500));
+}
+
+#[test]
+fn a_name_that_nobody_waits_for_any_more_is_asked_for_with_the_others() {
+    let mut served = Served::new();
+    let mut questions = Questions::default();
+    assert!(served.ask_name(&mut questions, 1, "first.dev"));
+    served.now += 29_700;
+    assert_eq!(served.answers(&mut questions), []);
+    served.now += 300;
+    assert!(served.ask_name(&mut questions, 2, "second.dev"));
+    assert_eq!(served.answers(&mut questions).len(), 1);
+    assert_eq!(served.queries().len(), 2);
+    assert_eq!(served.asks_in(&questions), Some(700));
+    served.now += 700;
+    assert_eq!(served.answers(&mut questions), []);
+    assert_eq!(asked(&served.queries()[0]), "first.dev");
+}
+
+#[test]
 fn an_answer_that_is_not_taken_is_told_again() {
     let mut served = Served::new();
     let mut questions = Questions::default();
     assert!(served.ask_name(&mut questions, 1, "a.local"));
     let way = (&served.stack, &mut served.out, served.now);
     questions.answer(&served.resolver, way, || Some(7), |_| false);
+    assert_eq!(served.asks_in(&questions), Some(0));
     let missing = [(1, Err(Failure::NotFound))];
     assert_eq!(served.answers(&mut questions), missing);
     assert_eq!(served.answers(&mut questions), []);
@@ -436,6 +474,7 @@ fn a_connection_opens_to_a_port_of_a_name() {
     assert_eq!(served.ends(connection), Err(tcp::Failure::Opening));
     let queries = served.after(0);
     assert_eq!(asked(&queries[0]), "adkos.test");
+    assert_eq!(served.due_in(), Some(1000));
     assert!(served.after(999).is_empty());
     assert_eq!(served.after(1).len(), 1);
     assert!(!served.is_told(connection));

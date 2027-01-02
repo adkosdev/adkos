@@ -80,6 +80,16 @@ impl Socket {
             })
     }
 
+    /// When it is worth telling the client to try again, if no frame comes before;
+    /// in the past if it was not told yet.
+    pub(crate) fn due(&self, stack: &Stack, now: u64) -> Option<u64> {
+        if self.is_ready(stack, now) {
+            return Some(now);
+        }
+        let asked = self.asked.iter().filter(|asked| !asked.is_told);
+        asked.map(|asked| asked.since.saturating_add(ASKING)).min()
+    }
+
     /// Tells the client through `send` that it is worth trying again, if it is.
     /// What could not be sent is told the next time.
     pub(crate) fn tell(&mut self, stack: &Stack, now: u64, send: impl FnOnce() -> bool) {

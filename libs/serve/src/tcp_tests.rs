@@ -220,12 +220,17 @@ fn a_connection_without_a_channel_stays_for_the_next_try() {
     served.out.has_none = true;
     assert_eq!(served.accept(listener), Err(tcp_listener::Failure::NoRoom));
     assert!(!served.is_told(listener));
+    assert_eq!(served.due_in(), Some(1000));
     served.now += 999;
     assert!(!served.is_told(listener));
     served.now += 1;
     served.out.has_none = false;
     assert!(served.is_told(listener));
-    assert!(served.accept(listener).is_ok());
+    assert_eq!(served.due_in(), None);
+    let (connection, _) = served.accept(listener).unwrap();
+    assert_eq!(served.due_in(), Some(0));
+    assert!(served.is_told(connection));
+    assert_eq!(served.due_in(), None);
 }
 
 #[test]
@@ -371,6 +376,15 @@ fn a_closed_connection_keeps_its_share_a_minute_at_most() {
     let (len, _) = served.stack.tick(60_000, &mut frame);
     assert_eq!(tcp_of(&frame[..len]).unwrap().0, RST);
     assert!(served.accept(listener).is_ok());
+}
+
+#[test]
+fn a_closed_connection_is_looked_at_again_when_its_minute_ends() {
+    let (mut served, _, connection, mut peer) = Served::connected();
+    served.service().close(connection);
+    assert_eq!(served.stack.due(), Some(1000));
+    peer.hears(&mut served.stack, 1);
+    assert_eq!(served.stack.due(), Some(60_000));
 }
 
 #[test]

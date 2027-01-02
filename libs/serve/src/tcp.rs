@@ -19,7 +19,7 @@ use adkos_wire::{self as wire, Bytes, Handle, Header, status};
 
 use crate::directory::Pairs;
 use crate::internet::{Link, NO_NETWORK, Service};
-use crate::resolver::Resolver;
+use crate::resolver::{Resolver, due};
 use crate::udp::is_elsewhere;
 
 /// How long until a channel for a connection is tried again, in milliseconds.
@@ -46,14 +46,20 @@ impl Listener {
         }
     }
 
+    /// When it is worth telling the client to try again, if no frame comes before;
+    /// in the past if it was not told yet.
+    pub(crate) fn due(&self, stack: &Stack) -> Option<u64> {
+        let most = usize::from(stack.limit(self.owner).connections);
+        let is_ready = self.waits
+            && stack.is_waited_for(self.owner, self.port)
+            && stack.connections_of(self.owner) < most;
+        is_ready.then_some(self.not_before)
+    }
+
     /// Tells the client through `send` that it is worth trying again, if it is.
     /// What could not be sent is told the next time.
     pub(crate) fn tell(&mut self, stack: &Stack, now: u64, send: impl FnOnce() -> bool) {
-        let is_ready = self.waits
-            && now >= self.not_before
-            && stack.is_waited_for(self.owner, self.port)
-            && stack.connections_of(self.owner) < usize::from(stack.limit(self.owner).connections);
-        if is_ready && send() {
+        if self.due(stack).is_some_and(|due| now >= due) && send() {
             self.waits = false;
         }
     }
@@ -183,9 +189,10 @@ impl Connection {
         opened
     }
 
-    /// As [`Listener::tell`]. Room is told once half of it is free, so that the
-    /// client does not write a little at a time.
-    pub(crate) fn tell(&mut self, stack: &Stack, send: impl FnOnce() -> bool) {
+    /// Whether there is what the client waits for. Room is told once half of it
+    /// is free, so that the client does not write a little at a time.
+    fn is_ready(&self, stack: &Stack) -> bool {
+        let waits = self.waits_to_read || self.waits_to_write;
         let is_ready = self.opened(stack).map_or_else(
             |failure| failure != tcp::Failure::Opening,
             |(_, status)| {
@@ -196,8 +203,26 @@ impl Connection {
                 (self.waits_to_read && has_news) || (self.waits_to_write && has_room)
             },
         );
-        let waits = self.waits_to_read || self.waits_to_write;
-        if waits && is_ready && send() {
+        waits && is_ready
+    }
+
+    /// As [`Listener::due`], or when it goes on looking for its way.
+    pub(crate) fn due(&self, stack: &Stack) -> Option<u64> {
+        if let Some(naming) = &self.naming {
+            return Some(due(&naming.names, (&naming.name, naming.since), stack));
+        }
+        match self.phase {
+            Phase::Looking(search) if search.asks > 0 || stack.lease().is_none() => {
+                Some(search.until)
+            }
+            Phase::Looking(_) => Some(0),
+            _ => self.is_ready(stack).then_some(0),
+        }
+    }
+
+    /// As [`Listener::tell`].
+    pub(crate) fn tell(&mut self, stack: &Stack, send: impl FnOnce() -> bool) {
+        if self.is_ready(stack) && send() {
             (self.waits_to_read, self.waits_to_write) = (false, false);
         }
     }

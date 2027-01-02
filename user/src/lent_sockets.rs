@@ -254,6 +254,17 @@ impl LentSockets {
         Ok(())
     }
 
+    /// When there is something to do next, if no message and no frame comes
+    /// before; in the past if an answer waits for its client to take it.
+    #[must_use]
+    pub fn due(&self, stack: &Stack, clock: u64) -> Option<u64> {
+        if self.unsent.is_empty() {
+            self.sockets.due(stack, clock)
+        } else {
+            Some(clock)
+        }
+    }
+
     /// Tells each client that waits to try again that it may, and gives back the
     /// share of what ended. A client that does not take its messages is told
     /// later.

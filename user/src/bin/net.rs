@@ -54,6 +54,8 @@ const _: () = assert!(protocol::patience::NET >= 2 * PATIENCE);
 /// that would wait longer and longer.
 const FRAMES: u64 = 32;
 const RETRY: u64 = 2000;
+/// Milliseconds until what could not be done is tried again, as when a client
+/// does not take its messages.
 const PAUSE: u64 = 10;
 
 struct Hardware(Mac);
@@ -164,13 +166,12 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
     let mut issued = SHELL;
     let mut sockets = LentSockets::default();
     let (mut incoming, mut outgoing) = ([0; FRAME], [0; FRAME]);
-    let mut asked = None;
+    let mut ask_at = 0;
     loop {
         card.tend()?;
         let now = clock();
-        let due = asked.is_none_or(|at| now.wrapping_sub(at) >= RETRY);
-        if wanted && stack.lease().is_none() && due {
-            asked = Some(now);
+        if wanted && stack.lease().is_none() && now >= ask_at {
+            ask_at = now.saturating_add(RETRY);
             let len = stack.start(&mut outgoing);
             card.send(filled(&outgoing, len));
         }
@@ -227,14 +228,14 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
         }
         sockets.tell(&mut stack, now);
         if !served && !heard {
-            idle(
-                card,
-                now,
-                clients
-                    .iter()
-                    .map(|client| client.channel)
-                    .chain(sockets.channels()),
-            );
+            let is_asking = wanted && stack.lease().is_none();
+            let asked = clients.iter().map(|client| &client.internet.questions);
+            let dues = asked
+                .map(|questions| questions.due(&stack))
+                .chain([stack.due(), sockets.due(&stack, now)])
+                .chain([is_asking.then_some(ask_at)]);
+            let channels = clients.iter().map(|client| client.channel);
+            idle(card, now, dues, channels.chain(sockets.channels()));
         }
     }
 }
@@ -489,13 +490,26 @@ impl Net<'_> {
     }
 }
 
-fn idle(card: &Card, now: u64, clients: impl Iterator<Item = u64>) {
+/// Waits for a message, a packet or the first of `dues`. What is due already
+/// could not be done yet, so it waits [`PAUSE`] to try again.
+fn idle(
+    card: &Card,
+    now: u64,
+    dues: impl Iterator<Item = Option<u64>>,
+    clients: impl Iterator<Item = u64>,
+) {
+    let soon = now.saturating_add(PAUSE);
+    let due = if card.is_waiting() {
+        dues.flatten().min().map_or(u64::MAX, |due| due.max(soon))
+    } else {
+        soon
+    };
     let handles: Vec<u64> = card.channels().into_iter().chain(clients).collect();
     #[expect(
         clippy::let_underscore_must_use,
         reason = "a wait that ends early or fails only makes the loop look again sooner"
     )]
-    let _ = wait_any(&handles, now.saturating_add(PAUSE));
+    let _ = wait_any(&handles, due);
 }
 
 /// The first `len` bytes of `buffer`, where the network stack, the card or
