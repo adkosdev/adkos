@@ -3,7 +3,7 @@
 //! volume](../../../docs/volume.md#revoking-a-slot)): a removed slot's object
 //! opens no more, whatever older copy of the volume header brings it back.
 //!
-//! Attack: `fuzz tpm_responses`, `mutants libs/tpm/src/revocation.rs`
+//! Attack: `fuzz tpm_responses`, `mutants libs/tpm/src/*.rs`
 
 use alloc::vec::Vec;
 
