@@ -129,3 +129,18 @@ fn a_query_is_sent_again_each_second_and_then_given_up() {
     assert_eq!(known, Some(Resolution::Unanswered));
     assert_eq!(names.known(b"adkos.test", now + 5000), None);
 }
+
+#[test]
+fn a_name_that_waits_is_due_with_the_first_query_to_send_again() {
+    let mut names = Names::new();
+    names.asked(b"first.test", 1, 0);
+    names.asked(b"second.test", 2, 300);
+    assert_eq!(names.due(b"second.test"), Some(ASK_AGAIN));
+    assert_eq!(names.due(b"third.test"), None);
+    assert_eq!(retried(&mut names, ASK_AGAIN).len(), 1);
+    assert_eq!(names.due(b"first.test"), Some(300 + ASK_AGAIN));
+    for name in [b"first.test".as_slice(), b"second.test"] {
+        names.0.retain(|each| each.text != name);
+        assert_eq!(names.due(name), None);
+    }
+}

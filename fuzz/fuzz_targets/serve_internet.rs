@@ -304,7 +304,7 @@ fuzz_target!(|data: &[u8]| {
             );
             let is_late = due.is_some_and(|due| now >= due) && takes && turn.seed.is_some();
             assert!(
-                !is_late || has_acted || turn.due() != due,
+                !is_late || has_acted || turn.due().is_none_or(|next| next > now),
                 "it was due at {due:?}, and did nothing at {now}"
             );
             let asked = core::mem::take(&mut out.last);

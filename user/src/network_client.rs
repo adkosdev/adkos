@@ -126,8 +126,9 @@ impl Client {
         [self.channel, self.queues.receive.channel]
     }
 
-    /// Whether it waits for packets with memory for many, so that one of its channels tells
-    /// all there is to know; if not, it has to be looked at again soon.
+    /// Whether it waits for packets with memory for many, so that one of its
+    /// channels tells all there is to know; if not, it has to be looked at again
+    /// soon.
     #[must_use]
     pub fn is_waiting(&self) -> bool {
         let queues = &self.queues;
