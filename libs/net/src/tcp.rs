@@ -16,7 +16,9 @@ pub const BUFFER: usize = 16 * 1024;
 const CLOSING: u64 = 60 * RETRANSMIT;
 const EPHEMERAL: u16 = 49152;
 const EPHEMERAL_PORTS: u32 = 16384;
-const MSS: usize = 1460;
+/// The most bytes that one segment carries, so that one call of
+/// [`Stack::write`] takes.
+pub const MSS: usize = 1460;
 const RETRIES: u8 = 8;
 const FIN: u8 = 1;
 const SYN: u8 = 2;

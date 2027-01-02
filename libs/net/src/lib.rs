@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 pub const FRAME: usize = 1514;
 use ports::Ports;
 pub use ports::{MAX_WAITING, MAX_WAITING_IN_ALL, MIN_WAITING};
-pub use tcp::{BUFFER, Broken, Closed, RETRANSMIT, Status};
+pub use tcp::{BUFFER, Broken, Closed, MSS, RETRANSMIT, Status};
 pub const DATAGRAM: usize = FRAME - UDP_DATA;
 const NEIGHBORS: usize = 16;
 pub const BACKLOG: usize = 4;

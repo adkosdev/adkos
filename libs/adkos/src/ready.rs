@@ -134,11 +134,13 @@ pub fn wait(sockets: &[&Ready], deadline: u64) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    use core::mem::ManuallyDrop;
+
     use super::*;
 
     #[test]
     fn a_socket_that_lost_an_answer_calls_no_more() {
-        let socket = Ready::new(0, (7, 0, 4));
+        let socket = ManuallyDrop::new(Ready::new(0, (7, 0, 4)));
         socket.lost.set(true);
         let encode = |_, _, _: &mut [u8], _: &mut [u64]| panic!("it must not ask");
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
@@ -148,7 +150,7 @@ mod tests {
 
     #[test]
     fn only_ready_is_remembered_and_nothing_else_forgets_it() {
-        let socket = Ready::new(0, (7, 0, 4));
+        let socket = ManuallyDrop::new(Ready::new(0, (7, 0, 4)));
         let header = |kind, protocol, method| Header {
             kind,
             protocol,
