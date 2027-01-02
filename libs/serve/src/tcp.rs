@@ -3,7 +3,7 @@
 //!
 //! Attack: `fuzz serve_internet`
 
-use adkos_net::{Broken, FRAME, Owner, Stack};
+use adkos_net::{Broken, FRAME, MSS, Owner, Stack};
 use adkos_protocols::tcp::{
     self, MAX_DATA, ReadRequest, ReadResponse, WriteRequest, WriteResponse,
 };
@@ -254,15 +254,12 @@ impl<P: Pairs + Link> Service<'_, P> {
         }
         let (taken, rest) = asked.data.0.split_at(status.room.min(asked.data.0.len()));
         connection.waits_to_write |= !rest.is_empty();
-        let mut written = 0;
-        while let Some(left) = taken.get(written..).filter(|left| !left.is_empty()) {
+        let mut written = 0_usize;
+        for segment in taken.chunks(MSS) {
             let mut frame = [0; FRAME];
-            let (more, sent) = self.stack.write(owner, id, left, &mut frame);
+            let (more, sent) = self.stack.write(owner, id, segment, &mut frame);
             self.send_frame(&frame, sent);
-            match more {
-                Ok(more) if more > 0 => written = written.saturating_add(more),
-                _ => break,
-            }
+            written = written.saturating_add(more.unwrap_or(0));
         }
         Ok(WriteResponse::default().with_written(u32::try_from(written).unwrap_or(u32::MAX)))
     }

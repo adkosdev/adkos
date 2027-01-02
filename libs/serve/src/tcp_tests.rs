@@ -284,6 +284,7 @@ fn a_write_takes_what_there_is_room_for_and_half_of_it_is_told() {
     let all = u32::try_from(BUFFER).unwrap();
     for _ in 0..4 {
         assert_eq!(served.write(connection, &data), Ok(4000));
+        assert!(!served.is_told(connection));
     }
     assert!(!served.is_told(connection));
     assert_eq!(served.write(connection, &data), Ok(all - 16_000));
