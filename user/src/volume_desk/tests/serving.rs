@@ -9,17 +9,20 @@ use adkos_wire::{self as wire, Header, Kind};
 
 use super::*;
 use crate::account::{
-    ClaimRequest, CreateRequest, DiskRequest, GetRequest, PasswordRequest, SetRequest,
+    ClaimRequest, ConfirmRequest, CreateRequest, DiskRequest, GetRequest, PasswordRequest,
+    SetRequest,
 };
 use crate::volume_desk::Channels;
 use crate::{Error, account};
 
 const SHELL: u64 = 1;
+const FILES: u64 = 2;
 const STRAY: u64 = 77;
 
-/// Who speaks next: the shell, or the open session at a place.
+/// Who speaks next: the files service, the shell, or the open session at a place.
 #[derive(Clone, Copy)]
 enum From {
+    Files,
     Shell,
     Session(usize),
     /// No one, until the time it was told to wait to.
@@ -84,10 +87,12 @@ impl<'t> Channels for &'t Talk {
         assert_eq!(self.speaking.get(), None, "a message was not taken");
         self.until.set(until);
         self.waited.replace(channels.to_vec());
+        let heard = usize::from(channels.first() == Some(&FILES));
         let mut script = self.script.borrow_mut();
         let ready = match script.front().ok_or(Error::PeerClosed)?.0 {
-            From::Shell => 0,
-            From::Session(at) => at.checked_add(1).unwrap(),
+            From::Files => 0,
+            From::Shell => heard,
+            From::Session(at) => at.checked_add(heard).unwrap().checked_add(1).unwrap(),
             From::Nobody => {
                 script.pop_front();
                 return Ok(None);
@@ -193,14 +198,14 @@ fn the_shell_and_each_session_get_their_own_answers() {
     let state = Request::Disk(DiskRequest::default());
     talk.says(From::Session(0), &state, None);
 
-    desk.serve(&&talk, SHELL);
+    desk.serve(&&talk, SHELL, FILES);
     let waited = talk.waited.borrow();
-    assert_eq!(waited.len(), 3, "the shell and two sessions");
-    assert_eq!(waited[0], SHELL);
+    assert_eq!(waited[..2], [FILES, SHELL]);
+    assert_eq!(waited.len(), 4, "and two sessions");
     assert_eq!(*talk.limits.borrow(), [(SHELL, 1)]);
     let answers = talk.answers.borrow();
     let to: Vec<_> = answers.iter().map(|(channel, _)| *channel).collect();
-    let (eva, ana) = (waited[1], waited[2]);
+    let (eva, ana) = (waited[2], waited[3]);
     assert_eq!(to, [SHELL, ana, ana, eva, eva]);
     let kinds: Vec<_> = answers.iter().map(|(_, kind)| *kind).collect();
     assert_eq!(kinds[..3], [Kind::Response; 3]);
@@ -217,15 +222,15 @@ fn a_session_that_closes_ends_and_locks_its_account_alone() {
     two_sessions(&mut desk);
     let talk = Talk::default();
     talk.closes(From::Session(0));
-    desk.serve(&&talk, SHELL);
-    assert_eq!(talk.waited.borrow().len(), 2, "the shell and a session");
+    desk.serve(&&talk, SHELL, FILES);
+    assert_eq!(talk.waited.borrow().len(), 3, "files, the shell, a session");
     assert_eq!(unlocked(&mut desk), ["eva"]);
 
     let talk = Talk::default();
     unlocks(&talk);
     gets(&talk, 0);
     talk.lost.set(Some(1));
-    desk.serve(&&talk, SHELL);
+    desk.serve(&&talk, SHELL, FILES);
     assert_eq!(unlocked(&mut desk), ["ana"], "eva got no answer");
 }
 
@@ -251,7 +256,7 @@ fn it_serves_until_the_channel_of_the_shell_fails() {
     talk.says(From::Shell, &state, None);
     talk.closes(From::Shell);
     talk.says(From::Shell, &state, None);
-    desk.serve(&&talk, SHELL);
+    desk.serve(&&talk, SHELL, FILES);
     assert_eq!(talk.script.borrow().len(), 1, "what came after");
     assert_eq!(*talk.answers.borrow(), [(SHELL, Kind::Response); 2]);
 }
@@ -266,9 +271,115 @@ fn it_ends_when_the_shell_gets_no_answer() {
         talk.says(From::Shell, &state, None);
     }
     talk.lost.set(Some(1));
-    desk.serve(&&talk, SHELL);
+    desk.serve(&&talk, SHELL, FILES);
     assert_eq!(talk.answers.borrow().len(), 1);
     assert_eq!(talk.script.borrow().len(), 1, "what came after");
+}
+
+/// Has the files service of `world` start again and say what it asks for.
+fn files_starts_again(world: &World, talk: &Talk) {
+    world.disk.boot();
+    let asked = world.disk.sent.borrow_mut().pop_front();
+    talk.script.borrow_mut().push_back((From::Files, asked));
+}
+
+/// The typing back of `code`.
+fn types_back(talk: &Talk, code: &str) {
+    let confirm = ConfirmRequest::default().with_end(Text(end_of(code)));
+    talk.says(From::Shell, &Request::Confirm(confirm), None);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_files_service_that_starts_again_before_the_secret_gets_it_all_the_same() {
+    let (world, _) = ready();
+    let mut desk = world.boot();
+    let talk = Talk::default();
+    files_starts_again(&world, &talk);
+    desk.serve(&&talk, SHELL, FILES);
+    assert_eq!(state(&mut desk), State::Locked);
+    assert_eq!(start(&mut desk, PASSWORD), Ok(()));
+    assert!(world.disk.holds_no_memory());
+
+    let world = World::default();
+    let mut desk = world.boot();
+    let [code, _] = make(&mut desk, "ana", PASSWORD).unwrap();
+    let talk = Talk::default();
+    files_starts_again(&world, &talk);
+    types_back(&talk, &code);
+    desk.serve(&&talk, SHELL, FILES);
+    assert_eq!(state(&mut desk), State::Open, "the code shown still counts");
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+}
+
+/// A volume out of step waits for the code while `files` waits for it, and a
+/// setup whose disk became another one begins anew.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_files_service_that_starts_again_has_what_it_waited_for_asked_anew() {
+    let (world, _) = ready();
+    world.disk.epoch.set(0);
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("out of step"));
+    let talk = Talk::default();
+    files_starts_again(&world, &talk);
+    desk.serve(&&talk, SHELL, FILES);
+    assert_eq!(state(&mut desk), State::Locked);
+    assert_eq!(world.disk.refused.get(), 0);
+
+    let world = World::default();
+    let mut desk = world.boot();
+    let [code, _] = make(&mut desk, "ana", PASSWORD).unwrap();
+    let other = volume::NewRequest::default().with_partition(PARTITION / 2);
+    world.disk.ask(&volume::Request::New(other));
+    let talk = Talk::default();
+    let asked = world.disk.sent.borrow_mut().pop_back();
+    talk.script.borrow_mut().push_back((From::Files, asked));
+    desk.serve(&&talk, SHELL, FILES);
+    assert_eq!(confirm(&mut desk, end_of(&code)), Err("bad request"));
+}
+
+/// It is refused, which ends it, and `users` stops hearing it once it closed
+/// its channel.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_files_service_that_starts_again_with_the_disk_open_ends() {
+    let (world, _) = ready();
+    let mut desk = world.boot();
+    start(&mut desk, PASSWORD).unwrap();
+    let talk = Talk::default();
+    files_starts_again(&world, &talk);
+    talk.closes(From::Files);
+    talk.says(From::Shell, &Request::Disk(DiskRequest::default()), None);
+    desk.serve(&&talk, SHELL, FILES);
+    assert_eq!(world.disk.refused.get(), 1);
+    assert_eq!(state(&mut desk), State::Open);
+    assert!(world.disk.holds_no_memory());
+    assert_eq!(*talk.waited.borrow(), [SHELL]);
+    assert_eq!(*talk.answers.borrow(), [(SHELL, Kind::Response)]);
+}
+
+/// Only a request is refused: a late answer to a call that was given up is not.
+#[test]
+fn a_late_answer_of_the_files_service_is_passed_over() {
+    let world = World::default();
+    let mut desk = world.boot();
+    for (kind, refused) in [(Kind::Response, 0), (Kind::Error, 0), (Kind::Request, 1)] {
+        let header = Header {
+            kind,
+            protocol: volume::PROTOCOL,
+            method: volume::NEW,
+            transaction: 9,
+        };
+        let talk = Talk::default();
+        let said = (header.encode().to_vec(), None);
+        talk.script
+            .borrow_mut()
+            .push_back((From::Files, Some(said)));
+        desk.serve(&&talk, SHELL, FILES);
+        assert_eq!(world.disk.refused.get(), refused);
+        assert_eq!(state(&mut desk), State::New);
+    }
 }
 
 /// A second `hello` on a channel is refused, so the first was kept.
@@ -283,7 +394,7 @@ fn each_channel_agrees_on_its_level_once() {
         talk.greets(from);
         talk.greets(from);
     }
-    desk.serve(&&talk, SHELL);
+    desk.serve(&&talk, SHELL, FILES);
     let kinds: Vec<_> = talk
         .answers
         .borrow()
@@ -309,19 +420,19 @@ fn it_anchors_the_disk_between_requests_and_when_no_one_asks() {
     talk.says(From::Shell, &Request::Password(change), None);
     let state = Request::Disk(DiskRequest::default());
     talk.says(From::Shell, &state, None);
-    desk.serve(&&talk, SHELL);
+    desk.serve(&&talk, SHELL, FILES);
     assert_eq!(world.disk.epoch.get(), opened.checked_add(1).unwrap());
 
     let talk = Talk::default();
     talk.says(From::Nobody, &state, None);
     let now = world.kernel.now.get();
     world.disk.written.set(true);
-    desk.serve(&&talk, SHELL);
+    desk.serve(&&talk, SHELL, FILES);
     assert!(
         talk.until.get() > now,
         "it waits no longer than to the check"
     );
     world.kernel.now.set(talk.until.get());
-    desk.serve(&&talk, SHELL);
+    desk.serve(&&talk, SHELL, FILES);
     assert_eq!(world.disk.epoch.get(), opened.checked_add(2).unwrap());
 }

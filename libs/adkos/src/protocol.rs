@@ -333,19 +333,28 @@ fn call_on<'b>(
     send_with(channel, |bytes, handles| {
         encode(transaction, bytes, handles)
     })?;
-    answer_to(transaction, line, limit, buffer, hears)
+    answer_to(transaction, line, limit, buffer, hears, |request| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a peer whose channel is full or closed only loses a refusal"
+        )]
+        let _ = answer::<u32>(channel, request, Err(adkos_wire::status::UNKNOWN_METHOD), 0);
+    })
 }
 
 /// Waits up to `limit` milliseconds on `line` for the answer to
 /// `transaction`, passing over late answers to other calls, and that the time
 /// changed: `now` tells the new one. Any other event that `hears` does not take
-/// ends the wait, as its caller would lose it.
+/// ends the wait, as its caller would lose it, and so does a request, as of a
+/// peer that crashed and started again: it `refuses` that, so that the peer does
+/// not wait for it.
 fn answer_to<'b>(
     transaction: u32,
     line: &mut impl Line,
     limit: u64,
     buffer: &'b mut [u8; MAX_MESSAGE],
     hears: impl Fn(&Header) -> bool,
+    refuses: impl FnOnce(&Header),
 ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
     let received = next_within(line, limit, buffer, |message| {
         is_arguments(message)
@@ -358,6 +367,9 @@ fn answer_to<'b>(
     if !is_answer(&header) {
         if let Some(handle) = handle {
             line.release(handle);
+        }
+        if header.kind == Kind::Request && header.transaction != 0 {
+            refuses(&header);
         }
         return Err(Error::WrongObject);
     }
@@ -579,6 +591,10 @@ mod tests {
         }
     }
 
+    fn no_request(request: &Header) {
+        panic!("{request:?} is no request");
+    }
+
     #[test]
     fn a_late_answer_is_not_taken_for_the_answer_to_the_next_call() {
         let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -589,14 +605,21 @@ mod tests {
         ];
         let mut buffer = [0; MAX_MESSAGE];
         let mut line = Queued(late.into(), 0);
-        let (header, ..) = answer_to(8, &mut line, 1000, &mut buffer, |_| false).unwrap();
+        let (header, ..) =
+            answer_to(8, &mut line, 1000, &mut buffer, |_| false, no_request).unwrap();
         assert_eq!((header.kind, header.transaction), (Kind::Response, 8));
         let mut line = Queued(late[..2].iter().copied().collect(), 0);
-        let none = answer_to(8, &mut line, 1000, &mut buffer, |_| false).map(|_| ());
+        let none = answer_to(8, &mut line, 1000, &mut buffer, |_| false, no_request).map(|_| ());
         assert_eq!(none, Err(Error::TimedOut));
         let mut line = Queued([message(Kind::Request, 8)].into(), 0);
-        let asked = answer_to(8, &mut line, 1000, &mut buffer, |_| false).map(|_| ());
+        let mut refused = None;
+        let notes = |request: &Header| refused = Some(*request);
+        let asked = answer_to(8, &mut line, 1000, &mut buffer, |_| false, notes).map(|_| ());
         assert_eq!(asked, Err(Error::WrongObject));
+        assert_eq!(refused.unwrap().encode(), message(Kind::Request, 8));
+        let mut line = Queued([message(Kind::Request, 0)].into(), 0);
+        let told = answer_to(8, &mut line, 1000, &mut buffer, |_| false, no_request).map(|_| ());
+        assert_eq!(told, Err(Error::WrongObject));
     }
 
     #[test]
@@ -605,7 +628,8 @@ mod tests {
         let wait = |kind, hears: fn(&Header) -> bool| {
             let mut buffer = [0; MAX_MESSAGE];
             let mut line = Queued([message(kind, 0), message(Kind::Response, 8)].into(), 0);
-            answer_to(8, &mut line, 1000, &mut buffer, hears).map(|(header, ..)| header.kind)
+            answer_to(8, &mut line, 1000, &mut buffer, hears, |_| {})
+                .map(|(header, ..)| header.kind)
         };
         assert_eq!(wait(Kind::Event, |_| true), Ok(Kind::Response));
         let lost = Err(Error::WrongObject);
@@ -625,7 +649,8 @@ mod tests {
                 transaction: 0,
             };
             let mut line = Queued([event.encode(), message(Kind::Response, 8)].into(), 0);
-            answer_to(8, &mut line, 1000, &mut buffer, |_| false).map(|(header, ..)| header.kind)
+            answer_to(8, &mut line, 1000, &mut buffer, |_| false, no_request)
+                .map(|(header, ..)| header.kind)
         };
         assert_eq!(heard(time::PROTOCOL, time::CHANGED), Ok(Kind::Response));
         let lost = Err(Error::WrongObject);

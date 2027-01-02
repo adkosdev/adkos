@@ -61,7 +61,8 @@ and its symbols, which a developer keeps or a package may bring, that gives the 
 and the lines.
 
 A `panic` of Rust is no fault for the kernel: the program tells the file and the line
-with `gave_up` and exits.
+with `gave_up` and exits with the code that says so, for which the kernel starts a
+service again.
 
 When the kernel itself fails it can only leave little, in a place that is not
 encrypted, that the firmware keeps and that another system started on the machine could

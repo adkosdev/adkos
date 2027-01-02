@@ -45,6 +45,14 @@ fn only_a_link_that_goes_down_opens_all_again() {
 }
 
 #[test]
+fn a_closed_queue_is_a_driver_that_starts_again() {
+    assert_eq!(without_queue(Error::PeerClosed), State::Down);
+    for error in [Error::BadHandle, Error::AccessDenied] {
+        assert_eq!(without_queue(error), State::Gone(error));
+    }
+}
+
+#[test]
 fn a_call_never_has_the_number_of_one_without_answer() {
     let mut call = u32::MAX - 1;
     assert_eq!((next(&mut call), next(&mut call)), (u32::MAX, 1));

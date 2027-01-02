@@ -89,6 +89,9 @@ pub(super) struct Disk {
     /// It closed its channel, so nothing answers it.
     pub(super) gone: Cell<bool>,
     pub(super) with_the_key: Cell<WithTheKey>,
+    /// The request it crashes at, once: when it is answered, or instead of asking
+    /// to move the boot counter on.
+    pub(super) crashes_at: Cell<Option<u32>>,
     /// There is no memory to lend.
     pub(super) full: Cell<bool>,
     /// It asks again to adopt the counter's value once it may.
@@ -129,7 +132,7 @@ impl Disk {
     }
 
     /// Starts again, asking for a new volume or for the one it holds.
-    fn boot(&self) {
+    pub(super) fn boot(&self) {
         self.sent.borrow_mut().clear();
         self.serving.set(false);
         self.refused.set(0);
@@ -148,6 +151,16 @@ impl Disk {
             }
         };
         self.ask(&request);
+    }
+
+    /// Starts again if it is to crash at the request `method`, and says so.
+    fn crashes(&self, method: u32) -> bool {
+        let crashes = self.crashes_at.get() == Some(method);
+        if crashes {
+            self.crashes_at.set(None);
+            self.boot();
+        }
+        crashes
     }
 
     /// Takes the memory `header` names, which `users` gave it.
@@ -243,6 +256,9 @@ impl Disk {
         }
         self.expects.set(next);
         self.lowest.set(self.header().generation());
+        if self.crashes(volume::ADVANCE) {
+            return;
+        }
         let advance = volume::AdvanceRequest::default().with_kept(kept);
         self.ask(&volume::Request::Advance(advance));
     }
@@ -376,6 +392,12 @@ impl Client for &Disk {
         assert_eq!(header.method, asked);
         if header.kind == Kind::Error {
             self.refused.set(self.refused.get().checked_add(1).unwrap());
+            return Ok(());
+        }
+        if self.crashes(asked) {
+            if let Some(handle) = handle {
+                Client::release(self, handle);
+            }
             return Ok(());
         }
         let handles = handle.as_slice();

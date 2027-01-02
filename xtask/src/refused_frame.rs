@@ -66,6 +66,8 @@ pub fn survives(machine: Machine, number: u64) -> Result {
         return Err(format!("memory was not given back, KiB free: {free:?}").into());
     }
     starts_every_service(&session)?;
+    let restarts: Vec<_> = session.saw_all(" restarted ").map(String::as_str).collect();
+    crash_once(&restarts)?;
     ends_cleanly(&mut session)
 }
 
@@ -79,6 +81,15 @@ fn starts_every_service(session: &Session) -> Result {
         {
             return Err(format!("service {id} was never started again: {line:?}").into());
         }
+    }
+    Ok(())
+}
+
+/// At most one service had to start again, as `restarts` tell.
+fn crash_once(restarts: &[&str]) -> Result {
+    let starts = restarts.iter().filter(|line| line.contains(" of 3"));
+    if starts.count() > 1 {
+        return Err(format!("one refused page crashed {restarts:?}").into());
     }
     Ok(())
 }
@@ -118,6 +129,16 @@ mod tests {
         for wrong in ["", "x KiB refused=true", "7 KiB refused=", "7 KiB"] {
             assert_eq!(read(wrong), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn one_refused_page_crashes_one_service_once() {
+        let [files, again, net] = [(14, 1), (14, 2), (15, 1)]
+            .map(|(id, times)| format!("adkos: process {id} restarted {times} of 3"));
+        assert!(crash_once(&[]).is_ok());
+        assert!(crash_once(&[&files]).is_ok());
+        assert!(crash_once(&[&files, &again]).is_err());
+        assert!(crash_once(&[&files, &net]).is_err());
     }
 
     #[test]

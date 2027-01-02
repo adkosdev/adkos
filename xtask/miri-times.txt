@@ -185,6 +185,7 @@
 71 adkos-user shell_loop::tests::each_line_goes_to_the_service_of_its_step
 76 adkos-user shell_loop::tests::the_shell_ends_when_its_keys_or_its_log_do
 33 adkos-user storage::tests::a_file_reads_as_it_was_written_whatever_its_length
+63 adkos-user volume_desk::tests::serving::a_late_answer_of_the_files_service_is_passed_over
 78 adkos-vault account::manage::tests::a_new_account_opens_with_its_password_and_its_code
 58 adkos-vault account::manage::tests::a_recovery_record_left_alone_opens_no_new_account
 49 adkos-vault account::manage::tests::an_account_is_not_made_over_another

@@ -50,6 +50,9 @@ pub const NO_HANDLE: u64 = MAX_ERROR_CODE.wrapping_neg() - 1;
 /// does not know is still an error, [`Error::Unknown`], never a value.
 pub const MAX_ERROR_CODE: u64 = 4095;
 pub const MAX_IMAGE: u64 = 1 << 20;
+/// The code a program exits with when it panics, as it also does when its memory
+/// runs out: the kernel takes it for a crash.
+pub const GAVE_UP: u64 = 255;
 /// The bytes of its device's configuration space a driver reads through
 /// its config record: the standard header and its capability list.
 pub const CONFIG_BYTES: usize = 256;

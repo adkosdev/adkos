@@ -1265,7 +1265,7 @@ fn address(bytes: &[u8]) -> u64 {
 #[cfg(target_os = "none")]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    exit(255)
+    exit(adkos_abi::GAVE_UP)
 }
 
 #[cfg(test)]

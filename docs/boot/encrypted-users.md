@@ -343,7 +343,16 @@ write it over.
   counter could not be recorded or moved. `users` opens the disk only
   once `files` serves the volume, so the shell answers the secret with
   `error: no storage: the files service has ended; its last line says why`,
-  never `disk open`, and every later file command with that same line.
+  never `disk open`, and every later file command with that same line;
+- a `files` that crashes, as when its memory runs out, is started again and asks
+  for the key again. Before the secret is typed it changes nothing. While the
+  volume opens, `users` says `users waits for the disk's secret again: files
+  started again` and the shell asks for it once more: as after a power loss, what
+  the disk holds says how far the crashed one got, and the boot counter moves
+  once (`user/src/volume_desk/tests/crashes.rs`). Once it was told that the
+  counter moved, or while it makes a new volume, `users` no longer has the key
+  and refuses, which ends `files`: the disk stays closed until the next boot,
+  which opens it or sets it up again.
 
 While `files` waits for its answer, `users` serves the shell, which asks
 `disk` (`idl/account.adl`) once before it prints `shell ready`: `open` and

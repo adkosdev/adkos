@@ -570,9 +570,11 @@ fn a_registration_takes_a_handle_of_the_quota_and_a_set_gives_all_back() {
 fn a_set_ends_with_its_run() {
     for restarts in [0, 1] {
         let mut waiting = Waiting::new();
+        waiting.system.supervise(B, None, 1);
+        waiting.b(call::CLOSE, [waiting.set, 0, 0, 0]);
+        waiting.set = waiting.b(call::WAIT_SET, [0; 4]);
         waiting.register(0, 7, READABLE, EDGE);
         let before = waiting.spare();
-        waiting.system.supervise(B, None, 1);
         if restarts == 0 {
             waiting.system.finish(B, crate::UserRun::default());
         } else {

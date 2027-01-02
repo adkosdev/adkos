@@ -3317,7 +3317,7 @@ fn opens_only_by_the_recovery_code(session: &mut Session, code: &str) -> Result 
     session.sees(LOCKED_PROMPT)?;
     session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
     session.expect("adkos: process 9 says error: unavailable")?;
-    session.expect("adkos: process 9 says type the disk recovery code, ")?;
+    session.expect("adkos: process 9 says type it again, or the disk recovery code, ")?;
     opens_the_disk(session, code)?;
     session.expect("adkos: process 9 says disk open")?;
     session.sees("adkos: process 9 says shell ready")?;

@@ -69,6 +69,8 @@ const PENDING: Failure = "pending";
 const NOT_RAISED: Failure = "release not raised";
 /// The files service is gone, or asked for something else.
 const NO_STORAGE: Failure = "no storage";
+/// The files service crashed with the volume's key and asks for it again.
+const STARTED_AGAIN: Failure = "files started again";
 
 /// The only level spoken with `files`, since it sends no `hello`.
 const LEVEL: u32 = volume::speaks::<{ volume::SINCE }>().max;
@@ -265,10 +267,36 @@ struct RaisedHeader {
     raise: Option<(u64, u64)>,
 }
 
-/// What `files` asks for first.
+/// What `files` asks for first, and again when it started again.
 enum Asked {
     New(wire::Header, u64),
     Open(wire::Header, Stored),
+}
+
+impl Asked {
+    /// What `request` of `files`, with its `body` and `handle`, asks for, when it
+    /// is a new volume or to open one. Any other handle is closed.
+    fn read(
+        files: &impl Storage,
+        request: wire::Header,
+        body: &[u8],
+        handle: Option<u64>,
+    ) -> Option<Self> {
+        match volume::Request::decode(&request, body, handle.as_slice(), LEVEL) {
+            Ok(volume::Request::New(new)) => Some(Self::New(request, new.partition)),
+            Ok(volume::Request::Open(open)) => {
+                let copies = files.take(open.copies.raw(), [open.first, open.second])?;
+                let partition = open.partition;
+                Some(Self::Open(request, Stored { copies, partition }))
+            }
+            _ => {
+                if let Some(handle) = handle {
+                    files.release(handle);
+                }
+                None
+            }
+        }
+    }
 }
 
 /// What `users` holds of the machine: the disk, its TPM and the accounts.
@@ -280,6 +308,8 @@ pub struct VolumeDesk<F, S, T> {
     /// The accounts on the volume and what is open of them.
     pub desk: Desk<F, S>,
     tpm: Option<T>,
+    /// Whether the TPM started, or why not.
+    started: Result<(), Failure>,
     machine: Result<MachineSecret, Failure>,
     /// The primary of the seal the TPM released or made this boot, which
     /// authenticates the boot counter.
@@ -325,6 +355,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         Self {
             desk: Desk::new(files, system, cost),
             tpm: None,
+            started: Ok(()),
             machine: Err("starting"),
             pinned: None,
             signing_auth: None,
@@ -354,10 +385,23 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// no disk is made and only the recovery code opens one.
     pub fn begin(&mut self, tpm: Option<T>) {
         self.tpm = tpm;
-        let started = self.tpm.as_mut().map_or(Ok(()), Chip::startup);
+        self.started = self.tpm.as_mut().map_or(Ok(()), Chip::startup);
         match self.first_request() {
-            Ok(Asked::New(request, partition)) => {
-                if let Err(failure) = started {
+            Ok(asked) => self.hold(asked),
+            Err(failure) => self.finish(Disk::Failed, Err(failure)),
+        }
+    }
+
+    /// Keeps what `files` `asked` until the person types a disk secret. A volume
+    /// made already, whose recovery code is being typed back, waits for the new
+    /// request instead of the one before.
+    fn hold(&mut self, asked: Asked) {
+        match (asked, &mut self.disk) {
+            (Asked::New(request, partition), Disk::New(new)) if new.partition == partition => {
+                new.request = request;
+            }
+            (Asked::New(request, partition), _) => {
+                if let Err(failure) = self.started {
                     answers::refuse(&self.desk.files, &request);
                     return self.finish(Disk::Failed, Err(failure));
                 }
@@ -367,8 +411,35 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                     made: None,
                 });
             }
-            Ok(Asked::Open(request, stored)) => self.lock_volume(request, stored, started),
-            Err(failure) => self.finish(Disk::Failed, Err(failure)),
+            (Asked::Open(request, stored), _) => self.lock_volume(request, stored),
+        }
+    }
+
+    /// Holds what `files` `asked` after it crashed before it served the volume,
+    /// and answers that the secret is to be typed again. Nothing it was told
+    /// before counts: as after a power loss, the disk says how far it got.
+    fn hold_again(&mut self, asked: Asked) -> Failure {
+        self.desk.system.say(format_args!(
+            "users waits for the disk's secret again: files started again"
+        ));
+        self.hold(asked);
+        STARTED_AGAIN
+    }
+
+    /// Hears a message of `files` that answers nothing. One that started again
+    /// before it got the volume's key goes on from there. Once it had it, `users`
+    /// no longer holds the key, so it is refused, which ends it, and the disk is
+    /// closed until the next boot.
+    fn hear_files(&mut self, (request, body, handle): Message<'_>) {
+        let asked = Asked::read(&self.desk.files, request, body, handle);
+        match (asked, &self.disk) {
+            (Some(asked), Disk::New(_) | Disk::Locked(_) | Disk::Waiting(_)) => {
+                self.hold_again(asked);
+            }
+            _ if request.kind == wire::Kind::Request => {
+                answers::refuse(&self.desk.files, &request);
+            }
+            _ => {}
         }
     }
 
@@ -378,17 +449,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let files = &self.desk.files;
         let mut buffer = [0; MAX_MESSAGE];
         let (header, body, handle) = files.wait(&mut buffer)?;
-        let asked = match volume::Request::decode(&header, body, handle.as_slice(), LEVEL) {
-            Ok(volume::Request::New(new)) => Some(Asked::New(header, new.partition)),
-            Ok(volume::Request::Open(open)) => files
-                .take(open.copies.raw(), [open.first, open.second])
-                .map(|copies| {
-                    let partition = open.partition;
-                    Asked::Open(header, Stored { copies, partition })
-                }),
-            _ => None,
-        };
-        asked.ok_or_else(|| {
+        Asked::read(files, header, body, handle).ok_or_else(|| {
             answers::refuse(files, &header);
             NO_STORAGE
         })
@@ -461,14 +522,14 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// released from its header already unless it did not start; a header that
     /// does not parse is refused at once, and so is one without a seal when the
     /// TPM did not start, as no such disk opens beside a TPM.
-    fn lock_volume(&mut self, request: wire::Header, stored: Stored, started: Result<(), Failure>) {
+    fn lock_volume(&mut self, request: wire::Header, stored: Stored) {
         let Ok(copies) = stored.read() else {
             answers::refuse(&self.desk.files, &request);
             return self.finish(Disk::Failed, Err("tampered"));
         };
         let claims = copies.claims();
         let sealed = sealing::kept(claims.disk_slot().as_ref(), claims.tpm_profile().as_ref());
-        let machine = if let Err(failure) = started {
+        let machine = if let Err(failure) = self.started {
             if sealed.is_empty() {
                 answers::refuse(&self.desk.files, &request);
                 return self.finish(Disk::Failed, Err(failure));
@@ -782,6 +843,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         } = locked;
         let request = match self.taken_header(&request, &opened.key) {
             Ok(request) => request,
+            Err(STARTED_AGAIN) => return Err(STARTED_AGAIN),
             Err(failure) => return self.fail(failure),
         };
         let resealed = self.resealed_volume(&opened, &stored, machine.ok(), server, password);
@@ -818,7 +880,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// Answers the `request` of `files` to open the volume with its `key`
     /// alone, and waits until it took the header and asks for the reseal. A
     /// header older than the volume takes ends `files` instead, before the TPM
-    /// holds anything for a new seal.
+    /// holds anything for a new seal, and one that crashed asks for the key again.
     fn taken_header(
         &mut self,
         request: &wire::Header,
@@ -829,7 +891,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             .with_reseal(true);
         answers::answer_open(&self.desk.files, request, response, None)?;
         let mut buffer = [0; MAX_MESSAGE];
-        let (header, body) = self.receive(&mut buffer)?;
+        let (header, body, again) = self.receive(&mut buffer)?;
+        if let Some(asked) = again {
+            return Err(self.hold_again(asked));
+        }
         let asked = volume::Request::decode(&header, body, &[], LEVEL);
         if matches!(asked, Ok(volume::Request::Reseal(_))) {
             return Ok(header);
@@ -1277,16 +1342,15 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         self.desk.handle_session(name, request, volume, random)
     }
 
-    /// Waits for the next request of `files`, closing any handle it carries.
+    /// Waits for the next request of `files`, with what it asks for when it is the
+    /// one it starts with.
     fn receive<'b>(
         &self,
         buffer: &'b mut [u8; MAX_MESSAGE],
-    ) -> Result<(wire::Header, &'b [u8]), Failure> {
+    ) -> Result<(wire::Header, &'b [u8], Option<Asked>), Failure> {
         let (header, body, handle) = self.desk.files.wait(buffer)?;
-        if let Some(handle) = handle {
-            Client::release(&self.desk.files, handle);
-        }
-        Ok((header, body))
+        let asked = Asked::read(&self.desk.files, header, body, handle);
+        Ok((header, body, asked))
     }
 
     fn random<const N: usize>(&mut self) -> Result<[u8; N], Failure> {

@@ -77,7 +77,12 @@ fn note_boot_times(lines: &[String]) {
         .extend(times);
 }
 
+/// What each line of a machine's console begins with in a failure.
+pub const CONSOLE_LINE: &str = "    | ";
+
 thread_local! {
+    /// All that the last machine of this thread wrote to its console.
+    static LAST_CONSOLE: Cell<String> = const { Cell::new(String::new()) };
     /// The least time an [`Session::expect`] on this thread had left, since
     /// [`take_least_left`].
     static LEAST_LEFT: Cell<Option<Duration>> = const { Cell::new(None) };
@@ -89,6 +94,12 @@ thread_local! {
 /// as part of the limit.
 pub fn take_least_left() -> Option<Duration> {
     LEAST_LEFT.take()
+}
+
+/// What the last machine that ended on this thread wrote to its console, since
+/// the last call.
+pub fn take_last_console() -> String {
+    LAST_CONSOLE.take()
 }
 
 fn note_left(left: Duration) {
@@ -1909,7 +1920,7 @@ impl Session {
 
     fn log(&self) -> String {
         self.transcript.iter().fold(String::new(), |mut log, line| {
-            let _ = writeln!(log, "    | {line}");
+            let _ = writeln!(log, "{CONSOLE_LINE}{line}");
             log
         })
     }
@@ -1974,6 +1985,7 @@ impl Drop for Session {
             self.transcript.push(line);
         }
         note_boot_times(&self.transcript);
+        LAST_CONSOLE.set(self.log());
         if let Some(tpm) = &mut self.tpm {
             let _ = tpm.kill();
             let _ = tpm.wait();

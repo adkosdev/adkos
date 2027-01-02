@@ -2260,14 +2260,15 @@ fn shared_memory_is_bounded_and_counts_against_the_budget() {
 }
 
 #[test]
-fn a_restart_drops_the_mappings_of_the_killed_run() {
+fn a_restart_drops_the_mappings_and_the_memory_of_the_killed_run() {
     let (mut system, mut user) = system();
     system.supervise(A, None, 1);
     let memory = call(&mut system, &mut user, A, call::SHARE, [PAGE, 0, 0, 0]);
     call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
     assert_eq!(system.restart(A, true), Some((1, 1)));
-    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
     assert_eq!(system.freed(), [0x10_0000]);
+    let closed = call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    assert_eq!(closed, Error::BadHandle.code());
 }
 
 #[test]
@@ -4147,7 +4148,7 @@ fn heap_pages_holding_the_system_call_queue_are_not_freed() {
 }
 
 #[test]
-fn a_restart_keeps_charging_what_the_last_run_lent() {
+fn a_restart_keeps_charging_the_messages_of_the_last_run() {
     let mut system = System::new();
     let bounded = Quota {
         pages: 100,
@@ -4164,7 +4165,7 @@ fn a_restart_keeps_charging_what_the_last_run_lent() {
         call(&mut system, &mut user, A, call::SEND, [0, 0x2000, 8, 0]),
         8
     );
-    let memory = call(&mut system, &mut user, A, call::SHARE, [2 * PAGE, 0, 0, 0]);
+    call(&mut system, &mut user, A, call::SHARE, [2 * PAGE, 0, 0, 0]);
     call(
         &mut system,
         &mut user,
@@ -4175,7 +4176,7 @@ fn a_restart_keeps_charging_what_the_last_run_lent() {
     assert_eq!(system.processes[A].used, 7);
     assert!(system.restart(A, true).is_some());
     user.held = 0;
-    assert_eq!(system.processes[A].used, 2);
+    assert_eq!(system.processes[A].used, 0, "no one holds the memory");
     assert_eq!(system.processes[A].messages, QUOTA.messages - 1);
     call(
         &mut system,
@@ -4185,31 +4186,61 @@ fn a_restart_keeps_charging_what_the_last_run_lent() {
         [0, 0x3000, one(8), 0x4000],
     );
     assert_eq!(system.processes[A].messages, QUOTA.messages);
-    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    assert_eq!(system.processes[A].lent, 0);
+}
+
+#[test]
+fn shared_memory_another_holds_stays_charged_across_a_restart_until_it_is_freed() {
+    let (mut system, mut user) = system();
+    assert!(system.create(B, QUOTA));
+    system.supervise(A, None, 1);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [2 * PAGE, 0, 0, 0]);
+    let (object, _) = system.processes[A]
+        .handles
+        .with(|held| held.get(memory))
+        .unwrap();
+    let kept = system.grant(B, object, Rights::ALL).unwrap();
+    assert_eq!(system.processes[A].used, 2);
+    assert!(system.restart(A, true).is_some());
+    assert_eq!(system.processes[A].used, 2);
+    call(&mut system, &mut user, B, call::CLOSE, [kept, 0, 0, 0]);
     assert_eq!(system.processes[A].used, 0);
     assert_eq!(system.processes[A].lent, 0);
 }
 
 #[test]
-fn shared_memory_stays_charged_across_a_restart_until_it_is_freed() {
+fn a_restart_closes_what_was_got_since_boot_and_tells_the_other_end() {
     let (mut system, mut user) = system();
-    system.supervise(A, None, 1);
-    let memory = call(&mut system, &mut user, A, call::SHARE, [2 * PAGE, 0, 0, 0]);
-    let copy = call(
-        &mut system,
-        &mut user,
-        A,
-        call::DUPLICATE,
-        [memory, Rights::ALL.0, FOREVER, 0],
+    assert!(system.create(B, QUOTA));
+    let [near, far] = system.channel();
+    let granted = system.grant(A, near, Rights::ALL).unwrap();
+    let other = system.grant(B, far, Rights::ALL).unwrap();
+    let [closed, _] = system.channel();
+    let closed = system.grant(A, closed, Rights::ALL).unwrap();
+    system.supervise(A, None, 2);
+    assert_eq!(
+        call(&mut system, &mut user, A, call::CLOSE, [closed, 0, 0, 0]),
+        0
     );
-    assert_eq!(system.processes[A].used, 2);
-    assert!(system.restart(A, true).is_some());
-    assert_eq!(system.processes[A].used, 2);
-    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
-    assert_eq!(system.processes[A].used, 2);
-    call(&mut system, &mut user, A, call::CLOSE, [copy, 0, 0, 0]);
-    assert_eq!(system.processes[A].used, 0);
-    assert_eq!(system.processes[A].lent, 0);
+    for attempt in 1..=2 {
+        let [near, far] = system.channel();
+        let later = system.grant(A, near, Rights::ALL).unwrap();
+        let peer = system.grant(B, far, Rights::ALL).unwrap();
+        assert_eq!(system.restart(A, true), Some((attempt, 2)));
+        let send = |system: &mut System, user: &mut User, id, channel| {
+            call(system, user, id, call::SEND, [channel, 0x2000, 8, 0])
+        };
+        assert_eq!(
+            send(&mut system, &mut user, A, later),
+            Error::BadHandle.code()
+        );
+        assert_eq!(
+            send(&mut system, &mut user, B, peer),
+            Error::PeerClosed.code()
+        );
+        assert_eq!(send(&mut system, &mut user, A, granted), 8);
+        assert_eq!(send(&mut system, &mut user, B, other), 8);
+    }
 }
 
 #[test]

@@ -227,18 +227,27 @@ impl<T: Copy> Table<T> {
     }
 
     pub fn expire(&mut self, now: u64) -> Vec<T> {
-        self.take_entries(|&(_, _, until)| until <= now && until != FOREVER)
+        self.take_slots(|_, slot| {
+            let until = slot.entry.as_ref().map(|&(_, _, until)| until);
+            until.is_some_and(|until| until <= now && until != FOREVER)
+        })
     }
 
-    /// Ends every handle to an object `wanted` holds for.
-    pub fn take_all(&mut self, wanted: impl Fn(&T) -> bool) -> Vec<T> {
-        self.take_entries(|(object, _, _)| wanted(object))
+    /// How many handles the table has given, when none was closed yet.
+    pub const fn given(&self) -> usize {
+        self.slots.len()
     }
 
-    fn take_entries(&mut self, wanted: impl Fn(&Entry<T>) -> bool) -> Vec<T> {
+    /// Ends every handle but those of the `first` ones that are still held.
+    pub fn take_later(&mut self, first: usize) -> Vec<T> {
+        self.take_slots(|index, slot| index >= first || slot.generation != 0)
+    }
+
+    fn take_slots(&mut self, mut wanted: impl FnMut(usize, &Slot<T>) -> bool) -> Vec<T> {
         let mut taken = Vec::new();
-        for slot in &mut self.slots {
-            if let Some((object, _, _)) = slot.empty_if(|entry| wanted(entry)) {
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            let wanted = wanted(index, slot);
+            if let Some((object, _, _)) = slot.empty_if(|_| wanted) {
                 taken.push(object);
             }
         }

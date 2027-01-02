@@ -334,10 +334,11 @@ struct Peer {
     /// What a client that speaks `block_queue` lent, or `None` if it may not
     /// speak it.
     queue: Option<Queue<Lent>>,
-    /// The client sent `open` or `buffer` already: another is refused, so
-    /// the driver maps at most two pieces of its memory, besides the regions
-    /// of its queue.
-    opened: bool,
+    /// The client may not lend memory for a lane.
+    inline: bool,
+    /// The client sent `buffer` already, or may not: another is refused, so the
+    /// driver maps at most two pieces of its memory, besides the regions of its
+    /// queue.
     lent: bool,
 }
 
@@ -547,7 +548,7 @@ impl Server {
                 lane: None,
                 buffer: None,
                 queue: Some(Queue::default()),
-                opened: false,
+                inline: false,
                 lent: false,
             },
             session: protocol::Session::default(),
@@ -561,13 +562,15 @@ impl Server {
     #[must_use]
     pub fn inline(client: u64) -> Self {
         let mut server = Self::new(client);
-        (server.peer.opened, server.peer.lent) = (true, true);
+        (server.peer.inline, server.peer.lent) = (true, true);
         server.peer.queue = None;
         server
     }
 
     /// Answers `message`, received on the client's channel with the handle
-    /// `moved`; a message cut short (`None`) is dropped.
+    /// `moved`; a message cut short (`None`) is dropped. A lane is the first that a
+    /// client opens, so with another it started again, and what the one before
+    /// lent is dropped.
     pub fn answer(&mut self, disk: &mut impl Disk, message: Option<&[u8]>, moved: Option<u64>) {
         let drop_moved = || {
             if let Some(moved) = moved {
@@ -580,9 +583,10 @@ impl Server {
         let mut taken = [0; MESSAGE];
         let (bytes, carried) = match Bell::read(message, moved) {
             Some(Bell::Open(memory)) => {
-                if core::mem::replace(&mut self.peer.opened, true) {
+                if self.peer.inline {
                     release(memory);
                 } else {
+                    *self = Self::new(self.peer.channel);
                     self.peer.lane = Lane::accept(memory).ok();
                 }
                 return;

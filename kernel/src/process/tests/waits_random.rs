@@ -240,6 +240,7 @@ impl Watched {
             5 | 6 => self.allocate(),
             7 => {
                 assert!(self.waiting.system.restart(A, true).is_some());
+                self.peer = None;
                 self.settle();
                 let held = self.below(300) as u64;
                 self.waiting.system.admit(A, held, 0);

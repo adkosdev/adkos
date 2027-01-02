@@ -807,6 +807,7 @@ impl End {
 /// Boots the machine `seed` draws and prints how it ended; keeps the output
 /// of a failed boot that `again` repeats.
 fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>) -> End {
+    qemu::take_last_console();
     let result = scenarios::prepare(esp, &format!("chaos-{worker}")).and_then(|copy| {
         let machine = draw.machine(copy);
         match draw.interruption {
@@ -868,6 +869,7 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
             let failure = format!("chaos boot seed={seed} {draw} ... FAILED\n{error}");
             match again {
                 Some(again) => {
+                    let failure = with_console(failure, &qemu::take_last_console());
                     let failure = format!("{failure}\nrepeat it with: {again}");
                     let kept = keep_failure(&build::target_directory(), seed, &failure);
                     println!("{failure}\n{kept}");
@@ -877,6 +879,15 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: Option<String>)
             End::Failed(error.to_string())
         }
     }
+}
+
+/// `failure` with all that the machine wrote to its `console`, unless it tells it
+/// already.
+fn with_console(failure: String, console: &str) -> String {
+    if failure.contains(qemu::CONSOLE_LINE) || console.is_empty() {
+        return failure;
+    }
+    format!("{failure}\n{}", console.trim_end())
 }
 
 /// Slows the scratch disk to `iops` operations a second and gives the
@@ -922,6 +933,15 @@ mod tests {
             std::fs::read_to_string(&file).ok().as_deref(),
             Some("what the boot printed\n")
         );
+    }
+
+    #[test]
+    fn a_failure_tells_the_console_once() {
+        let console = format!("{}adkos: idle\n", qemu::CONSOLE_LINE);
+        let told = with_console("no answer".to_owned(), &console);
+        assert_eq!(told, "no answer\n    | adkos: idle");
+        assert_eq!(with_console(told.clone(), &console), told);
+        assert_eq!(with_console("no QEMU".to_owned(), ""), "no QEMU");
     }
 
     #[test]

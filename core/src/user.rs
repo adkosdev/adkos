@@ -411,7 +411,7 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
             let mut events = Events::borrow();
             let (restart, testing) = {
                 let mut system = SYSTEM.lock();
-                let restart = system.restart(id, run.outcome.is_none() || killed(&run));
+                let restart = system.restart(id, run.outcome.is_none() || run.crashed());
                 events.gather(&mut system);
                 (restart, system.testing())
             };
@@ -536,7 +536,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
     }
     let reachable = if !cleared {
         Some("iommu could not clear its domain")
-    } else if killed(&run) && device.is_some_and(|pci| crate::iommu::unconfined(&pci)) {
+    } else if run.crashed() && device.is_some_and(|pci| crate::iommu::unconfined(&pci)) {
         Some("no iommu holds its device back")
     } else {
         None
@@ -552,12 +552,6 @@ fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
         (run.frames, run.released) = space.release(crate::free_frame);
     }
     run
-}
-
-/// Whether the run may be followed by another, whose device gets bus mastering
-/// back.
-const fn killed(run: &UserRun) -> bool {
-    matches!(run.outcome, Some(UserOutcome::Killed(_)))
 }
 
 /// Maps a page at each end of one top-level entry, 512 GiB of address space,
