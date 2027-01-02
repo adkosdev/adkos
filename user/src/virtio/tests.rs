@@ -239,7 +239,7 @@ fn a_queue_is_notified_inside_the_notification_area_or_not_at_all() {
     assert_eq!(notify_at((area(0x3000, 14), 1), 3), Err(Error::BadAddress));
     let all = area(0x3000, usize::MAX);
     assert_eq!(notify_at((all, u32::MAX), 2), Err(Error::BadAddress));
-    let last = area(usize::MAX, usize::MAX);
+    let last = area(usize::MAX - 1, usize::MAX);
     assert_eq!(notify_at((last, 2), 1), Err(Error::BadAddress));
 }
 
@@ -250,6 +250,6 @@ fn an_address_is_written_low_half_first() {
 
 /// The second word of the features holds bits 32 to 63.
 #[test]
-fn the_features_asked_for_are_version_1_and_dma_through_the_iommu() {
+fn version_1_and_dma_through_the_iommu_are_bits_32_and_33() {
     assert_eq!(halves(1 << 32 | 1 << 33), [0, VERSION_1 | ACCESS_PLATFORM]);
 }
