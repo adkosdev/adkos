@@ -116,6 +116,7 @@ mod tests {
     /// A slot image of parts that are all zero, with its lengths.
     fn blank() -> Vec<u8> {
         let mut image = vec![0; 4096 + 4 * 512];
+        image[..16].copy_from_slice(&adkos_gpt::base_slot::MAGIC);
         for (at, length) in [(16, 700_u64), (24, 10), (48, 512)] {
             image[at..at + 8].copy_from_slice(&length.to_le_bytes());
         }

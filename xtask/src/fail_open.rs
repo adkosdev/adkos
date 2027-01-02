@@ -57,11 +57,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "a FADT too short to hold the 8042 flag does not say, and is read like one older than ACPI 2.0",
     ),
     (
-        "boot/src/slots.rs",
-        "map_or(true, |len| len > capacity)",
-        "a length past u64 is too long: refused",
-    ),
-    (
         "core/src/user.rs",
         "let cleared = device.is_none_or",
         "a process with no device has no IOMMU domain to clear",
