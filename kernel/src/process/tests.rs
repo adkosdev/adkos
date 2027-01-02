@@ -22,6 +22,7 @@ mod many_handles;
 type System = super::System<crate::lock::host::Host>;
 mod entropy;
 mod extreme;
+mod interrupts;
 mod message_slots;
 mod quotas;
 mod unread_answers;
@@ -2167,31 +2168,6 @@ fn a_closing_peer_wakes_its_waiter() {
     );
     system.remove(A);
     assert!(system.wakes().is_empty());
-}
-
-#[test]
-fn interrupts_are_waited_on_and_consumed() {
-    let (mut system, mut user) = connected();
-    let line = system
-        .grant(A, Object::Interrupt { number: 50 }, Rights::READ)
-        .unwrap();
-    assert_eq!(
-        wait(&mut system, &mut user, A, &[1, line], 300),
-        Outcome::Block(300)
-    );
-    user.interrupts.push(50);
-    assert_eq!(
-        wait(&mut system, &mut user, A, &[1, line], 300),
-        Outcome::Return(1)
-    );
-    assert_eq!(
-        wait(&mut system, &mut user, A, &[line], 300),
-        Outcome::Block(300)
-    );
-    assert_eq!(
-        call(&mut system, &mut user, A, call::MAP, [line, 1, 0x2000, 0]),
-        Error::AccessDenied.code()
-    );
 }
 
 #[test]

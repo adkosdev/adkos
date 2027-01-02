@@ -8,7 +8,7 @@
 use adkos_hid::{Press, Scancodes, Typed};
 use adkos_user::keyboard_controller::{self, Controller, READY};
 use adkos_user::{
-    Error, FOREVER, deadline, input, keys, port_in, port_out, release, sleep, wait_any,
+    Error, FOREVER, Interrupts, deadline, input, keys, port_in, port_out, release, sleep,
 };
 
 adkos_user::entry!(main);
@@ -97,6 +97,7 @@ fn main(argument: u64) -> u64 {
                 .filter(|&has| has)
                 .count();
     let mut state = Scancodes::default();
+    let interrupts = Interrupts::new(lines);
     loop {
         let typed = keyboard(&mut state).map(Typed::Press);
         let received = serial().map(Typed::Byte);
@@ -118,7 +119,7 @@ fn main(argument: u64) -> u64 {
                 clippy::let_underscore_must_use,
                 reason = "a wait that ends early or fails only makes the loop poll the lines again sooner"
             )]
-            let _ = wait_any(lines, until);
+            let _ = interrupts.wait(&[], until);
         }
     }
 }

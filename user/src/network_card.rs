@@ -16,7 +16,7 @@ use adkos_wire::{Handle, Header, Kind as Message, MAX_MESSAGE, Wire, status};
 
 use super::block::Lent;
 use super::protocol::{self, Speaks};
-use super::{Error, channel, clock, release, wait_any, yield_now};
+use super::{Error, Interrupts, channel, clock, release, yield_now};
 
 /// The packets that a card sends at once, each in a slot of its own.
 pub const SLOTS: usize = MAX_DEPTH as usize;
@@ -36,8 +36,8 @@ pub trait Hardware {
     fn sent(&mut self) -> Result<Option<u16>, Error>;
     /// The length of the next packet that came, copied to `packet`.
     fn receive(&mut self, packet: &mut [u8; PACKET]) -> Result<Option<usize>, Error>;
-    /// The interrupt of the card, if it has one.
-    fn line(&self) -> Option<u64>;
+    /// The interrupts of the card, if it has any.
+    fn interrupts(&self) -> Option<&Interrupts>;
 }
 
 /// A request still to be answered, and the level of its answer.
@@ -542,7 +542,7 @@ impl<H: Hardware> Server<'_, H> {
 
     /// Waits for the card or a message: all that the driver waits for.
     fn rest(&self) {
-        let Some(line) = self.hardware.line() else {
+        let Some(interrupts) = self.hardware.interrupts() else {
             return yield_now();
         };
         let sending = self.sending.as_ref().map(|queue| queue.peer.channel);
@@ -550,16 +550,13 @@ impl<H: Hardware> Server<'_, H> {
         let due = receiving.and_then(|receiving| receiving.queue.due());
         let receiving = receiving.map(|queue| queue.peer.channel);
         let channels = [Some(self.client.channel), sending, receiving];
-        let handles: Vec<u64> = [line]
-            .into_iter()
-            .chain(channels.into_iter().flatten())
-            .collect();
+        let channels: Vec<u64> = channels.into_iter().flatten().collect();
         let until = clock().saturating_add(PAUSE);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "a wait that ends early or fails only makes the loop look again sooner"
         )]
-        let _ = wait_any(&handles, until.min(due.unwrap_or(u64::MAX)));
+        let _ = interrupts.wait(&channels, until.min(due.unwrap_or(u64::MAX)));
     }
 }
 
