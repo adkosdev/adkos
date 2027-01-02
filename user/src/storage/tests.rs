@@ -311,6 +311,8 @@ fn the_headers_go_both_ways_whole() {
 
     let storage = failing(Fault::Status(1));
     assert!(storage.headers().is_err());
+    assert!(storage.is_written().is_err());
+    assert!(storage.record_epoch(1).is_err());
     assert_eq!(storage.replace_header(0, b"header"), Err("storage"));
     assert_eq!(storage.0.released.get(), HANDLE);
 }

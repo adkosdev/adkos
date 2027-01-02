@@ -379,7 +379,7 @@ fn read_payload(boot: &impl Boot, entry: &staging::Entry) -> Result<Vec<u8>, Fai
     if len > adkos_bootinfo::MAX_EVENT_LOG {
         return Err("staging too large");
     }
-    let mut bytes = alloc::vec![0; len.next_multiple_of(block::SECTOR)];
+    let mut bytes = vec![0; len.next_multiple_of(block::SECTOR)];
     if !boot.read(entry.offset / SECTOR_BYTES, &mut bytes) {
         return Err("staging unreadable");
     }

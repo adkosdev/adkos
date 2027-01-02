@@ -34,15 +34,7 @@ fn serving(count: usize) -> (System, User, Vec<u64>) {
 /// Answers on `end` until it is refused and returns how many were taken.
 fn answers(system: &mut System, user: &mut User, end: u64) -> usize {
     (0..=CHANNEL_DEPTH)
-        .take_while(|_| {
-            call(
-                system,
-                user,
-                SERVICE,
-                call::SEND,
-                [end, 0x2000, 1, NO_HANDLE],
-            ) == 1
-        })
+        .take_while(|_| call(system, user, SERVICE, call::SEND, [end, 0x2000, 1, 0]) == 1)
         .count()
 }
 
@@ -70,7 +62,7 @@ fn one_program_with_every_message_unread_ends_in_a_refusal_that_reading_lifts() 
     assert!(unread_match(&system));
     let last = *ends.last().unwrap();
     assert_eq!(answers(&mut system, &mut user, last), 0);
-    let read = [1, 0x3000, 16, 0x4000];
+    let read = [1, 0x3000, one(16), 0x4000];
     assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, read), 1);
     assert_eq!(answers(&mut system, &mut user, last), 1);
     assert!(unread_match(&system));
@@ -84,7 +76,7 @@ fn a_channel_takes_its_whole_depth_while_the_others_hold_less_than_half() {
         assert_eq!(answers(&mut system, &mut user, end), CHANNEL_DEPTH);
     }
     assert_eq!(answers(&mut system, &mut user, *first), 1);
-    let read = [2, 0x3000, 16, 0x4000];
+    let read = [2, 0x3000, one(16), 0x4000];
     for _ in 0..CHANNEL_DEPTH {
         assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, read), 1);
     }
@@ -96,14 +88,14 @@ fn what_a_program_left_unread_counts_against_its_parent_until_it_is_received() {
     let (mut system, mut user, launcher) = launcher();
     let (_, parent) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
     for _ in 0..3 {
-        let sent = [0, 0x2000, 1, NO_HANDLE];
+        let sent = [0, 0x2000, 1, 0];
         let sent = call(&mut system, &mut user, FIRST_LAUNCHED, call::SEND, sent);
         assert_eq!(sent, 1);
     }
     system.finish(FIRST_LAUNCHED, crate::UserRun::default());
     assert_eq!(system.processes[A].unread, 3);
     assert!(unread_match(&system));
-    let read = [parent, 0x3000, 64, 0x3100];
+    let read = [parent, 0x3000, one(64), 0x3100];
     assert_eq!(call(&mut system, &mut user, A, call::RECEIVE, read), 1);
     assert_eq!(system.processes[A].unread, 2);
     call(&mut system, &mut user, A, call::CLOSE, [parent, 0, 0, 0]);
@@ -116,7 +108,7 @@ fn a_program_with_the_number_of_one_that_ended_gets_nothing_for_its_messages() {
     assert_eq!(answers(&mut system, &mut user, ends[0]), CHANNEL_DEPTH);
     system.finish(SERVICE, crate::UserRun::default());
     assert!(system.create(SERVICE, QUOTA));
-    let read = [1, 0x3000, 16, 0x4000];
+    let read = [1, 0x3000, one(16), 0x4000];
     assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, read), 1);
     assert_eq!(system.processes[SERVICE].messages, QUOTA.messages);
     assert!(unread_match(&system));
