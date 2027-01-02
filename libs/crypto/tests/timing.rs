@@ -212,16 +212,21 @@ fn the_check_sees_a_data_dependent_loop() {
 
 /// Both fixed keys a check can draw must reveal a branch on one bit of the key, so that confirming
 /// a measurement with the second key does not hide a leak in the code.
+/// Each step of the branch waits for the one before, as in a real cipher. Steps that wait for
+/// nothing take a CPU about as long as it loses when it guesses the branch wrong, which it does for
+/// the random keys, and the two hide each other (docs/debt/timing-checks.md).
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn the_check_sees_a_branch_on_a_key_bit_under_both_fixed_keys() {
     for seed in [1, 2] {
         let t = t_of(seed, scattered::<32>(seed), |key| {
+            let mut sum = 0u64;
             if key[0] & 1 == 1 {
-                for step in 0..64u64 {
-                    black_box(step);
+                for step in 0..64 {
+                    sum = black_box(sum.wrapping_add(step));
                 }
             }
+            black_box(sum);
         });
         println!("leaky key branch, key {seed}: t = {t:.2}");
         assert!(
