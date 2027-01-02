@@ -31,7 +31,10 @@ pub const NAMESPACE_FIELDS: usize = FORMAT_LIST_AT + 4 * MAX_FORMATS as usize;
 
 /// Where `IDENTIFY` controller data tells of a volatile write cache (`VWC`).
 const CACHE_AT: usize = 525;
-/// The bytes at the start of `IDENTIFY` controller data that [`cached`] reads.
+/// Where it gives the most data of one command (`MDTS`).
+const LONGEST_AT: usize = 77;
+/// The bytes at the start of `IDENTIFY` controller data that [`cached`] and
+/// [`longest`] read.
 pub const CONTROLLER_FIELDS: usize = CACHE_AT + 1;
 
 /// Whether what the controller says is written may still be lost with the
@@ -41,6 +44,19 @@ pub const CONTROLLER_FIELDS: usize = CACHE_AT + 1;
 pub fn cached(identify: &[u8; CONTROLLER_FIELDS]) -> bool {
     let [.., cache] = *identify;
     cache & 1 != 0
+}
+
+/// The most bytes one command may move, up to `limit`, from the controller's
+/// `IDENTIFY` data: a power of two of memory pages of 4 KiB, or any amount if
+/// it says 0.
+#[must_use]
+pub fn longest(identify: &[u8; CONTROLLER_FIELDS], limit: usize) -> usize {
+    let most = match identify[LONGEST_AT] {
+        0 => None,
+        pages => 4096_usize.checked_shl(pages.into()),
+    };
+    most.filter(|&most| most > 0)
+        .map_or(limit, |most| most.min(limit))
 }
 
 /// What the driver needs from the capabilities register.

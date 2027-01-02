@@ -9,7 +9,7 @@ use adkos_disk::ahci::{self, ata_string};
 use adkos_user::protocol::patience;
 use adkos_user::{
     Dma, Error, Patience, Registers,
-    block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
+    block::{self, Bus, Identity, MAX_TRANSFER, MODEL, SECTOR, SERIAL},
     blocked_dma,
     driver::{self, Failure, Step},
     pause, sleep, write,
@@ -75,7 +75,7 @@ const TABLE_AT: usize = 2048;
 const REGION_AT: usize = TABLE_AT + 0x80;
 const DATA: usize = 4096;
 const PAGE: usize = 4096;
-const BYTES: u64 = 2 * PAGE as u64;
+const BYTES: u64 = (DATA + MAX_TRANSFER) as u64;
 const SECTOR_BYTES: u32 = 512;
 const HOST_TO_DEVICE: u8 = 0x27;
 const COMMAND_FIS: u8 = 0x80;
@@ -252,12 +252,16 @@ impl block::Disk for Port {
         self.sectors
     }
 
+    fn most(&self) -> usize {
+        MAX_TRANSFER
+    }
+
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
         let count = u16::try_from(data.len() / SECTOR).map_err(|_| Error::BadAddress)?;
         if self.stuck {
             return Err(Error::WouldBlock);
         }
-        if count == 0 || data.len() > PAGE || write && !self.memory.write(DATA, data) {
+        if count == 0 || data.len() > MAX_TRANSFER || write && !self.memory.write(DATA, data) {
             return Err(Error::BadAddress);
         }
         let opcode = if write { WRITE_EXT } else { READ_EXT };

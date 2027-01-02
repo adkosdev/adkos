@@ -12,7 +12,7 @@ use adkos_disk::nvme::{
 use adkos_user::protocol::patience;
 use adkos_user::{
     Dma, Error, Patience, Registers,
-    block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
+    block::{self, Bus, Identity, MAX_TRANSFER, MODEL, SECTOR, SERIAL},
     blocked_dma,
     driver::{self, Failure, Step},
     pause,
@@ -48,8 +48,11 @@ const ADMIN_SUBMISSION_AT: usize = 0;
 const ADMIN_COMPLETION_AT: usize = PAGE;
 const SUBMISSION_AT: usize = 2 * PAGE;
 const COMPLETION_AT: usize = 3 * PAGE;
-const DATA: usize = 4 * PAGE;
-const BYTES: u64 = 5 * PAGE as u64;
+/// The addresses of the pages of `DATA` after the first, for a command that
+/// moves more than two.
+const PAGES_AT: usize = 4 * PAGE;
+const DATA: usize = 5 * PAGE;
+const BYTES: u64 = (DATA + MAX_TRANSFER) as u64;
 const IDENTIFY: u8 = 0x06;
 const GET_FEATURES: u8 = 0x0a;
 /// The feature `GET_FEATURES` reads in test mode: arbitration, which every
@@ -104,6 +107,8 @@ struct Controller {
     line: Option<u64>,
     next: u16,
     sectors: u64,
+    /// The most bytes of one command.
+    most: usize,
     identity: Identity,
     /// Whether it has a volatile write cache, if it told.
     cached: Option<bool>,
@@ -152,6 +157,7 @@ impl Controller {
             line: interrupts.then_some(INTERRUPT),
             next: 0,
             sectors: 0,
+            most: PAGE,
             identity: Identity::new(Bus::Nvme, &[], &[]),
             cached: None,
             stuck: false,
@@ -163,6 +169,13 @@ impl Controller {
     fn start(&mut self) -> Result<(), Error> {
         if let Ok(identity) = self.identify_controller() {
             self.identity = identity;
+        }
+        for page in 1..MAX_TRANSFER / PAGE {
+            let address = self.address(DATA.saturating_add(page.saturating_mul(PAGE)))?;
+            let at = PAGES_AT.saturating_add(page.saturating_sub(1).saturating_mul(8));
+            if !self.memory.write(at, &address.to_le_bytes()) {
+                return Err(Error::BadAddress);
+            }
         }
         let data = self.address(DATA)?;
         self.admin(IDENTIFY, NAMESPACE, data, [0, 0])?;
@@ -194,7 +207,7 @@ impl Controller {
     }
 
     /// The controller's model and serial numbers, from its `IDENTIFY` data,
-    /// which also tells of its write cache.
+    /// which also tells of its write cache and the most a command moves.
     fn identify_controller(&mut self) -> Result<Identity, Error> {
         let data = self.address(DATA)?;
         self.admin(IDENTIFY, 0, data, [IDENTIFY_CONTROLLER, 0])?;
@@ -205,11 +218,23 @@ impl Controller {
         };
         let fields = self.memory.read(DATA);
         self.cached = fields.as_ref().map(nvme::cached);
+        self.most = fields.map_or(PAGE, |fields| nvme::longest(&fields, MAX_TRANSFER));
         Ok(Identity::new(Bus::Nvme, &model, &serial))
     }
 
     fn address(&self, offset: usize) -> Result<u64, Error> {
         self.memory.bus(offset)
+    }
+
+    /// Where the first `bytes` of `DATA` are, as a command tells it: its first
+    /// page, and its second or the list of the rest.
+    fn pages(&self, bytes: usize) -> Result<[u64; 2], Error> {
+        let rest = match bytes.div_ceil(PAGE) {
+            0 | 1 => 0,
+            2 => self.address(DATA + PAGE)?,
+            _ => self.address(PAGES_AT)?,
+        };
+        Ok([self.address(DATA)?, rest])
     }
 
     fn admin(
@@ -219,17 +244,24 @@ impl Controller {
         data: u64,
         words: [u32; 2],
     ) -> Result<(), Error> {
-        let command = self.command(opcode, namespace, data, [words[0], words[1], 0]);
+        let command = self.command(opcode, namespace, [data, 0], [words[0], words[1], 0]);
         self.submit(false, &command, LIMIT)
     }
 
-    fn command(&mut self, opcode: u8, namespace: u32, data: u64, words: [u32; 3]) -> [u8; COMMAND] {
+    fn command(
+        &mut self,
+        opcode: u8,
+        namespace: u32,
+        data: [u64; 2],
+        words: [u32; 3],
+    ) -> [u8; COMMAND] {
         self.next = self.next.wrapping_add(1);
         let mut command = [0; COMMAND];
         command[0] = opcode;
         command[2..4].copy_from_slice(&self.next.to_le_bytes());
         command[4..8].copy_from_slice(&namespace.to_le_bytes());
-        command[24..32].copy_from_slice(&data.to_le_bytes());
+        command[24..32].copy_from_slice(&data[0].to_le_bytes());
+        command[32..40].copy_from_slice(&data[1].to_le_bytes());
         for (field, word) in command[40..52].as_chunks_mut::<4>().0.iter_mut().zip(words) {
             field.copy_from_slice(&word.to_le_bytes());
         }
@@ -253,7 +285,7 @@ impl Controller {
             return Err(Error::BadAddress);
         }
         self.memory.hand_over(slot..slot + COMMAND)?;
-        self.memory.hand_over(DATA..DATA + PAGE)?;
+        self.memory.hand_over(PAGES_AT..self.memory.len())?;
         queue.tail = (queue.tail + 1) % depth;
         let doorbell = DOORBELLS + 2 * usize::from(queue.id) * stride;
         self.registers.write(doorbell, u32::from(queue.tail));
@@ -270,7 +302,7 @@ impl Controller {
                 pause(self.line, PAUSE);
                 continue;
             }
-            self.memory.take_back(DATA..DATA + PAGE)?;
+            self.memory.take_back(DATA..self.memory.len())?;
             queue.head.advance(depth);
             self.registers
                 .write(doorbell + stride, u32::from(queue.head.index));
@@ -294,18 +326,22 @@ impl block::Disk for Controller {
         self.sectors
     }
 
+    fn most(&self) -> usize {
+        self.most
+    }
+
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
         let count = u32::try_from(data.len() / SECTOR).map_err(|_| Error::BadAddress)?;
         if self.stuck {
             return Err(Error::WouldBlock);
         }
-        if count == 0 || data.len() > PAGE || write && !self.memory.write(DATA, data) {
+        if count == 0 || data.len() > self.most || write && !self.memory.write(DATA, data) {
             return Err(Error::BadAddress);
         }
         let opcode = if write { WRITE } else { READ };
         let [low, high] = halves(sector);
         let words = [low, high, count.saturating_sub(1)];
-        let command = self.command(opcode, NAMESPACE, self.address(DATA)?, words);
+        let command = self.command(opcode, NAMESPACE, self.pages(data.len())?, words);
         self.submit(true, &command, LIMIT)?;
         if write || self.memory.read_into(DATA, data) {
             Ok(())
@@ -316,7 +352,7 @@ impl block::Disk for Controller {
 
     /// Without a volatile write cache the controller completes it at once.
     fn flush(&mut self) -> Result<(), Error> {
-        let command = self.command(FLUSH, NAMESPACE, 0, [0; 3]);
+        let command = self.command(FLUSH, NAMESPACE, [0; 2], [0; 3]);
         self.submit(true, &command, FLUSH_LIMIT)
     }
 
