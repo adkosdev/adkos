@@ -1,8 +1,7 @@
 //! The ports and connections of this program for TCP, over the `internet`,
 //! `tcp_listener` and `tcp` protocols.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocol_bytes`
 
 use adkos_protocols::internet::Address;
 use adkos_protocols::internet::{

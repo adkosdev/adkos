@@ -1,7 +1,6 @@
 //! The addresses of names, over the `internet` protocol.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocol_bytes`
 
 use adkos_protocols::internet::{self, Failure, Request, ResolveRequest, ResolveResponse};
 use adkos_wire::Text;

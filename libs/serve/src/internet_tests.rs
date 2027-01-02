@@ -490,6 +490,22 @@ fn a_socket_remembers_max_asked_machines() {
 }
 
 #[test]
+fn a_socket_that_asks_for_every_machine_remembers_the_last_max_asked() {
+    let mut served = Served::new();
+    let (socket, _) = served.bind(ANY, 7).unwrap();
+    let send = |served: &mut Served, last| served.send(socket, to(&[10, 0, 2, last], 1), b"x");
+    for last in 16..u8::MAX {
+        assert_eq!(send(&mut served, last), Err(Failure::Full));
+    }
+    served.now += ASKING;
+    let first = u8::MAX - u8::try_from(MAX_ASKED).unwrap();
+    for last in first..u8::MAX {
+        assert_eq!(send(&mut served, last), Err(Failure::Unreachable));
+    }
+    assert_eq!(send(&mut served, first - 1), Err(Failure::Full));
+}
+
+#[test]
 fn a_program_has_one_share_of_ports_however_it_opens_them() {
     let mut served = Served::new();
     assert!(served.stack.bind(PROGRAM, 1) && served.stack.bind(PROGRAM, 2));

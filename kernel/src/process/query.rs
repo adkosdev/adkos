@@ -238,6 +238,7 @@ impl<L: Locks> System<L> {
                     ticks,
                     usage: (busy, idle),
                     cpus,
+                    wakes,
                 } = stats;
                 logged(write!(
                     out,
@@ -246,7 +247,10 @@ impl<L: Locks> System<L> {
                 if let Some(clock) = self.boot_time {
                     logged(write!(out, " boot={}", clock.digits()));
                 }
-                say!(out, "\nname=cpu busy={busy} idle={idle} cpus={cpus}");
+                say!(
+                    out,
+                    "\nname=cpu busy={busy} idle={idle} cpus={cpus} wakes={wakes}"
+                );
                 if let Some(release) = self.release {
                     let (keys, floor) = (release.keys, release.floor);
                     say!(out, "name=release keys={keys} floor={floor}");
