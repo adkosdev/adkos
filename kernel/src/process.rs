@@ -638,6 +638,15 @@ struct Exit {
     watchers: BTreeSet<Watcher>,
 }
 
+/// How far the service of an interrupt is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Service {
+    /// It arrived, and no wait gave it yet.
+    Arrived,
+    /// A wait gave it to its driver, which did not confirm it yet.
+    Given,
+}
+
 #[derive(Debug, Default)]
 pub struct System<L: Locks> {
     processes: Processes<Process<L>>,
@@ -649,8 +658,8 @@ pub struct System<L: Locks> {
     waiting: BTreeMap<u32, Vec<Object>>,
     wakes: Vec<u32>,
     wait_sets: Vec<Option<WaitSet>>,
-    /// The interrupts given to their driver, which did not confirm them yet.
-    serving: BTreeSet<u32>,
+    /// The interrupts that arrived and are not confirmed yet.
+    interrupts: BTreeMap<u32, Service>,
     memories: Vec<Option<Memory>>,
     freed: Vec<u64>,
     programs: &'static [u8],
@@ -729,7 +738,7 @@ impl<L: Locks> System<L> {
             waiting: BTreeMap::new(),
             wakes: Vec::new(),
             wait_sets: Vec::new(),
-            serving: BTreeSet::new(),
+            interrupts: BTreeMap::new(),
             memories: Vec::new(),
             freed: Vec::new(),
             programs: &[],
@@ -911,11 +920,11 @@ impl<L: Locks> System<L> {
         supervision.left = supervision.left.saturating_sub(1);
         let attempt = supervision.attempts.saturating_sub(supervision.left);
         let attempts = supervision.attempts;
-        let serving = &mut self.serving;
+        let interrupts = &mut self.interrupts;
         let sets = process.handles.with(|handles| {
             for object in handles.objects() {
                 if let Object::Interrupt { number } = object {
-                    serving.remove(&number);
+                    interrupts.remove(&number);
                 }
             }
             handles.take_all(|object| matches!(object, Object::WaitSet { .. }))

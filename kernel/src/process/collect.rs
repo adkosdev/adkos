@@ -96,7 +96,7 @@ impl<L: Locks> System<L> {
                 Object::Process { id } => self.drop_exit(id),
                 Object::WaitSet { id } => self.drop_set(id),
                 Object::Interrupt { number } => {
-                    self.serving.remove(&number);
+                    self.interrupts.remove(&number);
                 }
                 _ => {}
             }

@@ -496,6 +496,9 @@ pub fn blocked_dma(handle: u64) -> Result<Option<u64>, Error> {
     Ok((read == bytes.len()).then(|| le::u64(bytes)))
 }
 
+/// Waits until `deadline` for one of `handles` and returns its position. Wait
+/// for an interrupt through [`Interrupts`], which confirms it: the kernel
+/// gives no other until then.
 pub fn wait_any(handles: &[u64], deadline: u64) -> Result<usize, Error> {
     let index = checked(
         call::WAIT,

@@ -18,7 +18,8 @@ use crate::lock::Locks;
 
 use super::launch::read_options;
 use super::{
-    CHANNEL_DEPTH, Call, Error, Object, Owner, Rights, System, UserAccess, peer, store, wait_set,
+    CHANNEL_DEPTH, Call, Error, Object, Owner, Rights, Service, System, UserAccess, peer, store,
+    wait_set,
 };
 use wait_set::{CLOSED, Event, LEVEL, MAX_EVENTS, MAX_WATCHES, READABLE, Registration, WRITABLE};
 
@@ -237,10 +238,7 @@ impl<L: Locks> System<L> {
         watch.turn = None;
         let pending = core::mem::take(&mut watch.pending);
         let (object, asked) = (watch.object, watch.asked);
-        let holds = match object {
-            Object::Interrupt { .. } => READABLE,
-            _ => self.signals(owner, object),
-        };
+        let holds = self.signals(owner, object);
         self.starve(owner, (id, registration));
         let signals = pending & holds;
         (signals != 0).then_some(Event {
@@ -262,41 +260,33 @@ impl<L: Locks> System<L> {
             return;
         };
         if let Object::Interrupt { number } = watch.object {
-            self.serving.insert(number);
+            self.interrupts.insert(number, Service::Given);
         } else if watch.asked.mode == LEVEL {
             set.note(event.registration, event.signals);
         }
     }
 
-    /// Looks at each interrupt set `id` watches, once, and tells all that
-    /// watch it there.
+    /// Looks at each interrupt set `id` watches and tells all that watch it
+    /// there, the first of which to report it takes it.
     fn poll_interrupts(&mut self, call: &mut Call<'_, impl UserAccess>, id: usize) {
         let Some(set) = self.set(id) else {
             return;
         };
         let watched = core::mem::take(&mut set.interrupts);
-        let mut last = None;
-        let mut came = Vec::new();
         for &(line, registration) in &watched {
-            let given = match last {
-                Some((looked, given)) if looked == line => given,
-                _ => self.interrupted(call, line),
-            };
-            last = Some((line, given));
-            if given {
-                came.push(registration);
+            if self.interrupted(call, line)
+                && let Some(set) = self.set(id)
+            {
+                set.note(registration, READABLE);
             }
         }
         if let Some(set) = self.set(id) {
-            for registration in came {
-                set.note(registration, READABLE);
-            }
             set.interrupts = watched;
         }
     }
 
     /// The signals that hold for `object` now, as process `owner` sees it.
-    /// An interrupt has none: looking at one takes it.
+    /// An interrupt has one only from when a wait looked for it.
     pub(super) fn signals(&self, owner: u32, object: Object) -> u64 {
         let when = |holds, signal| if holds { signal } else { 0 };
         match object {
@@ -319,6 +309,10 @@ impl<L: Locks> System<L> {
             Object::Pressure { id, serial } => {
                 let gone = self.level((id, serial)).is_none();
                 when(gone, CLOSED) | when(!gone && self.raised(owner, (id, serial)), READABLE)
+            }
+            Object::Interrupt { number } => {
+                let arrived = self.interrupts.get(&number) == Some(&Service::Arrived);
+                when(arrived, READABLE)
             }
             _ => 0,
         }

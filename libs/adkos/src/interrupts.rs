@@ -12,7 +12,7 @@ use super::{Error, address_of, clock, submit, wait_any, yield_now};
 /// The lines of a device. The kernel gives an interrupt once and no other of
 /// its line until its driver confirms it, which the next wait does: a driver
 /// waits, serves its device and waits again. A line belongs to one
-/// `Interrupts`.
+/// `Interrupts`, kept for as long as the line is waited for.
 #[derive(Debug)]
 pub struct Interrupts {
     lines: &'static [u64],

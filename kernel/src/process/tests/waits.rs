@@ -722,17 +722,6 @@ fn a_pressure_reported_when_registered_is_not_reported_again() {
 }
 
 #[test]
-fn an_interrupt_watched_twice_tells_both() {
-    let mut waiting = Waiting::new();
-    let line = Object::Interrupt { number: 5 };
-    let handle = waiting.system.grant(B, line, Rights::READ).unwrap();
-    waiting.register(handle, 1, READABLE, EDGE);
-    waiting.register(handle, 2, READABLE, EDGE);
-    waiting.user.interrupts = vec![5];
-    assert_eq!(waiting.collect(4), [(1, READABLE), (2, READABLE)]);
-}
-
-#[test]
 fn new_messages_of_one_process_reach_no_channel_of_another() {
     let mut waiting = Waiting::new();
     let (first, second) = split(waiting.call(A, call::CHANNEL, [0; 4]));

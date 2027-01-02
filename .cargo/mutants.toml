@@ -243,6 +243,7 @@ exclude_re = [
     "^libs/bootinfo/src/lib\\.rs:\\d+:5: replace insert_sorted with \\(\\)$",
     # adkos: only system calls, which the boot scenarios run.
     "^libs/adkos/src/lane\\.rs:\\d+:\\d+: replace (<impl Bells for Channel>::ring|Lane::(offer|push|call)) ",
+    "^libs/adkos/src/interrupts\\.rs:\\d+:\\d+: replace (Interrupts::wait|confirm_and_wait|pause) ",
     # Loops that then never advance: the scopes never end, or a device entry
     # takes no bytes.
     "^libs/acpi/src/lib\\.rs:\\d+:9: replace <impl Iterator for Scopes<'a>>::next -> Option<Self::Item> with Some\\(Default::default\\(\\)\\)$",

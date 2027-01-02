@@ -134,8 +134,7 @@ pub mod call {
     /// mapped or sent through the handle before stays as it was, and so do
     /// its copies: this revokes nothing.
     pub const NARROW: u64 = 31;
-    /// Says that the interrupt of the handle, which a wait gave, was served:
-    /// once, also when several registrations told of it in one `COLLECT`.
+    /// Says that the interrupt of the handle, which a wait gave, was served.
     /// Until then it is not given again; one that arrived meanwhile is given
     /// by the next wait, and several as one. `NotFound` if none is being
     /// served. 32 to 37 are reserved.
@@ -154,7 +153,8 @@ pub mod call {
     /// when `NARROW` takes away a right it needs.
     pub const REGISTER: u64 = 40;
     /// Ends the registration of the second argument, and drops what it had
-    /// still to report, an interrupt already taken for it included.
+    /// still to report. An interrupt it did not report comes with the next
+    /// wait for its line.
     pub const UNREGISTER: u64 = 41;
     /// Writes the events of a wait set at the second argument, as
     /// [`super::wait_set::Event`] words, and returns how many; it waits for
@@ -599,8 +599,9 @@ pub mod wait_set {
     /// one event, and one that no longer holds then is none.
     pub const EDGE: u64 = 0;
     /// Reports a signal at every call for as long as it lasts. An interrupt
-    /// does not last, so it is refused with `BadCall`: it is taken by the
-    /// first set of a process that collects it.
+    /// does not last, so it is refused with `BadCall`: it is given once,
+    /// by the first wait that reports it, and by one registration of several
+    /// that watch it.
     pub const LEVEL: u64 = 1;
 
     /// What to watch, passed by pointer as [`super::MAX_OPTIONS`] says, with

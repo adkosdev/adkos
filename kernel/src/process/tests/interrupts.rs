@@ -118,13 +118,13 @@ fn nothing_stays_served_when_its_driver_is_gone() {
     driver.arrives();
     assert!(driver.given());
     assert_eq!(driver.call(call::CLOSE, driver.line), 0);
-    assert!(driver.system.serving.is_empty());
+    assert!(driver.system.interrupts.is_empty());
 
     let mut driver = Driver::new();
     driver.arrives();
     assert!(driver.given());
     driver.system.finish(A, crate::UserRun::default());
-    assert!(driver.system.serving.is_empty());
+    assert!(driver.system.interrupts.is_empty());
 }
 
 #[test]
@@ -164,13 +164,21 @@ fn an_interrupt_nobody_heard_of_is_not_being_served() {
 }
 
 #[test]
-fn a_line_works_on_after_a_registration_that_told_nothing_ends() {
+fn an_interrupt_outlives_the_registration_that_did_not_tell_of_it() {
     let (mut waiting, [_, line], [_, number]) = one_of_two();
     assert_eq!(waiting.unregister(number), 0);
     waiting.register(line, 9, READABLE, EDGE);
-    assert_eq!(waiting.collect(4), []);
-    waiting.user.interrupts = vec![51];
     assert_eq!(waiting.collect(4), [(9, READABLE)]);
+    assert_eq!(waiting.collect(4), []);
+}
+
+#[test]
+fn an_interrupt_a_wait_set_did_not_tell_of_comes_with_a_plain_wait() {
+    let (mut waiting, [_, line], _) = one_of_two();
+    let Waiting { system, user, .. } = &mut waiting;
+    let given = wait(system, user, B, &[line], 300);
+    assert_eq!(given, Outcome::Return(0));
+    assert_eq!(waiting.collect(4), []);
 }
 
 #[test]
@@ -183,26 +191,24 @@ fn an_event_that_could_not_be_written_leaves_its_line_unserved() {
     waiting.user.unwritable_from = Some(event_address(0));
     let refused = Outcome::Return(Error::BadAddress.code());
     assert_eq!(waiting.enter(4, 0), refused);
-    assert!(waiting.system.serving.is_empty());
     waiting.user.unwritable_from = None;
+    let unserved = waiting.b(call::CONFIRM, [line, 0, 0, 0]);
+    assert_eq!(unserved, Error::NotFound.code());
     assert_eq!(waiting.collect(4), [(7, READABLE)]);
 }
 
 #[test]
-fn two_registrations_told_apart_are_confirmed_each() {
+fn one_interrupt_is_told_once_however_many_registrations_watch_it() {
     let mut waiting = Waiting::new();
     let object = Object::Interrupt { number: LINE };
     let line = waiting.system.grant(B, object, Rights::READ).unwrap();
     waiting.register(line, 7, READABLE, EDGE);
     waiting.register(line, 8, READABLE, EDGE);
-    waiting.user.interrupts = vec![LINE];
-    for key in [7, 8] {
-        assert_eq!(waiting.collect(1), [(key, READABLE)]);
+    for _ in 0..3 {
+        waiting.user.interrupts = vec![LINE];
+        assert_eq!(waiting.collect(4).len(), 1);
+        assert_eq!(waiting.collect(4), []);
         assert_eq!(waiting.b(call::CONFIRM, [line, 0, 0, 0]), 0);
+        assert_eq!(waiting.collect(4), []);
     }
-    waiting.user.interrupts = vec![LINE];
-    assert_eq!(waiting.collect(4).len(), 2);
-    assert_eq!(waiting.b(call::CONFIRM, [line, 0, 0, 0]), 0);
-    let twice = waiting.b(call::CONFIRM, [line, 0, 0, 0]);
-    assert_eq!(twice, Error::NotFound.code());
 }

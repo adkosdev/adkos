@@ -39,6 +39,8 @@ impl WaitSet {
     /// Reports `key` once for each time one of `signals` comes to `handle`,
     /// and first if one is there already. Returns the number that
     /// [`Self::unregister`] takes. The registration ends with the handle.
+    /// Wait for interrupts through [`super::Interrupts`] instead, which
+    /// confirms them.
     pub fn register(&self, handle: u64, key: u64, signals: u64) -> Result<u64, Error> {
         self.watch(handle, key, signals, EDGE)
     }

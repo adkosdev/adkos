@@ -13,7 +13,7 @@ use crate::lock::Locks;
 use super::handles::Table;
 use super::{
     Call, Channel, Error, FOREVER, Handle, Inbox, MAX_MESSAGE, Message, NO_HANDLE, Object, Owner,
-    Rights, System, UserAccess, peer, take_first, wait_set,
+    Rights, Service, System, UserAccess, peer, take_first, wait_set,
 };
 
 /// How many handles waiting reads from user memory at a time.
@@ -214,9 +214,16 @@ impl<L: Locks> System<L> {
     }
 
     /// Whether interrupt `number` arrived and its driver is not serving it
-    /// already.
-    pub(super) fn interrupted(&self, call: &mut Call<'_, impl UserAccess>, number: u32) -> bool {
-        !self.serving.contains(&number) && call.user.interrupted(number)
+    /// already. It stays so until a wait gives it.
+    pub(super) fn interrupted(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        number: u32,
+    ) -> bool {
+        if !self.interrupts.contains_key(&number) && call.user.interrupted(number) {
+            self.interrupts.insert(number, Service::Arrived);
+        }
+        self.interrupts.get(&number) == Some(&Service::Arrived)
     }
 
     /// Ends the service of an interrupt, so that it can be given again.
@@ -230,11 +237,11 @@ impl<L: Locks> System<L> {
         else {
             return Err(Error::WrongObject);
         };
-        if self.serving.remove(&number) {
-            Ok(0)
-        } else {
-            Err(Error::NotFound)
+        if self.interrupts.get(&number) != Some(&Service::Given) {
+            return Err(Error::NotFound);
         }
+        self.interrupts.remove(&number);
+        Ok(0)
     }
 
     fn ready(&mut self, call: &mut Call<'_, impl UserAccess>, object: Object) -> bool {
@@ -245,7 +252,11 @@ impl<L: Locks> System<L> {
                 })
                 .unwrap_or(true),
             Object::Interrupt { number } => {
-                self.interrupted(call, number) && self.serving.insert(number)
+                let arrived = self.interrupted(call, number);
+                if arrived {
+                    self.interrupts.insert(number, Service::Given);
+                }
+                arrived
             }
             Object::Process { id } => self.exit(id).is_none_or(|exit| exit.report.is_some()),
             Object::Pressure { id, serial } => self.raised(call.id, (id, serial)),
