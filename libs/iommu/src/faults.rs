@@ -1,7 +1,7 @@
 //! The blocked DMA of each device, read from a fault log that the devices
 //! behind one unit share.
 //!
-//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/iommu/src/*.rs`
 
 /// A blocked DMA or interrupt: the requester ID of the device and the
 /// address it used, [`crate::INTERRUPT_REQUESTS`] for an interrupt.
