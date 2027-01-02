@@ -83,6 +83,16 @@ impl Connection {
         received: 0,
     };
 
+    /// Whether the peer sent its last byte, or the connection is gone.
+    const fn ended(&self) -> bool {
+        matches!(self.state, State::Free | State::CloseWait | State::LastAck)
+    }
+
+    /// Whether the peer opened it and nobody accepted it yet.
+    const fn waits(&self) -> bool {
+        !self.accepted && matches!(self.state, State::Established | State::CloseWait)
+    }
+
     fn free(&mut self) -> Event {
         self.state = State::Free;
         Event::Closed(self.address, self.port, self.received)
@@ -185,15 +195,29 @@ impl Stack {
             >= usize::from(self.limit(owner).connections)
     }
 
+    /// Whether [`Self::accept`], [`Self::read`] or [`Self::receive_from`] has
+    /// something for `owner` at any of its ports and connections.
+    #[must_use]
+    pub fn arrived(&self, owner: Owner) -> bool {
+        let taken = |c: &Connection| {
+            c.accepted && c.owner == Some(owner) && (!c.incoming.is_empty() || c.ended())
+        };
+        let waits = |c: &Connection| c.waits() && held(&self.listening, owner, c.local);
+        self.datagrams
+            .iter()
+            .any(|slot| held(&self.bound, owner, slot.port))
+            || self.connections.iter().any(taken)
+            || !self.full(owner) && self.connections.iter().any(waits)
+    }
+
     pub fn accept(&mut self, owner: Owner, port: u16) -> Option<(u16, Address, u16)> {
         if !held(&self.listening, owner, port) || self.full(owner) {
             return None;
         }
-        let connection = self.connections.iter_mut().find(|c| {
-            c.local == port
-                && !c.accepted
-                && matches!(c.state, State::Established | State::CloseWait)
-        })?;
+        let connection = self
+            .connections
+            .iter_mut()
+            .find(|c| c.local == port && c.waits())?;
         connection.accepted = true;
         connection.owner = Some(owner);
         Some((connection.id, connection.address, connection.port))
@@ -263,10 +287,7 @@ impl Stack {
         };
         let taken = connection.incoming.len().min(buffer.len());
         if taken == 0 {
-            let ended = matches!(
-                connection.state,
-                State::Free | State::CloseWait | State::LastAck
-            );
+            let ended = connection.ended();
             return (if ended { Err(Closed) } else { Ok(0) }, 0);
         }
         for (to, from) in buffer.iter_mut().zip(connection.incoming.drain(..taken)) {

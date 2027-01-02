@@ -272,6 +272,9 @@ fn sockets_answer_on_the_stack_and_encode_every_outcome() {
     );
     assert_eq!(ask(connect), "Err(Unreachable)");
     assert_eq!(patience(&connect), 7);
+    let arrived = socket::Request::Arrived(socket::ArrivedRequest::default().with_patience(9));
+    assert_eq!(ask(arrived), "Ok(Arrived(false))");
+    assert_eq!(patience(&arrived), 9);
     assert_eq!(patience(&read), 5);
     assert_eq!(
         ask(socket::Request::Network(socket::NetworkRequest::default())),
@@ -297,6 +300,7 @@ fn every_socket_outcome_encodes() {
         Ok(Outcome::Room(9)),
         Ok(Outcome::Datagram(Some((address, 53, b"d")))),
         Ok(Outcome::Address(address)),
+        Ok(Outcome::Arrived(true)),
         Err(socket::Failure::Closed.value()),
     ];
     let mut bytes = [0; adkos_wire::MAX_MESSAGE];
@@ -312,6 +316,7 @@ fn every_socket_outcome_encodes() {
     }
     assert!(ready(&Ok(Outcome::Done)));
     assert!(!ready(&Ok(Outcome::Data(&[]))));
+    assert!(ready(&Ok(Outcome::Arrived(true))) && !ready(&Ok(Outcome::Arrived(false))));
     assert!(!ready(&Err(socket::Failure::TimedOut)));
 }
 

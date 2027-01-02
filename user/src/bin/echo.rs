@@ -14,7 +14,9 @@ const CONSOLE: u64 = 0;
 const NET: u64 = 1;
 const PORT: u16 = 7;
 const CONNECTIONS: usize = 4;
-const PAUSE: u64 = 10;
+/// How long to wait for something to arrive, in milliseconds, before asking
+/// again.
+const PATIENCE: u32 = 30_000;
 /// How long a write waits for the connection to make room, in
 /// milliseconds, before it tries again.
 const ROOM_PATIENCE: u32 = 1000;
@@ -143,7 +145,9 @@ fn run() -> Result<(), Error> {
             }
         }
         if !busy {
-            sleep(PAUSE);
+            let wait = socket::ArrivedRequest::default().with_patience(PATIENCE);
+            call::<socket::ArrivedResponse>(&Request::Arrived(wait), &mut buffer, &mut slot)
+                .map_err(socket::error)?;
         }
     }
 }

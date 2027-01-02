@@ -1038,8 +1038,73 @@ pub struct ServerResponse;
 
 wire::empty!(ServerResponse);
 
+/// Waits until the caller has something to take: a connection at a port
+/// it listens on, a datagram, bytes, or the end of a connection it did
+/// not close. Says whether there is, and not where.
+///
+/// Fails with [`Failure`].
+pub const ARRIVED: u32 = 14;
+
+/// The request of [`ARRIVED`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ArrivedRequest {
+    pub patience: u32,
+}
+
+impl ArrivedRequest {
+    /// Sets `patience`.
+    #[must_use]
+    pub const fn with_patience(mut self, patience: u32) -> Self {
+        self.patience = patience;
+        self
+    }
+}
+
+impl wire::Wire<'_> for ArrivedRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.patience, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            patience: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`ARRIVED`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ArrivedResponse {
+    pub any: bool,
+}
+
+impl ArrivedResponse {
+    /// Sets `any`.
+    #[must_use]
+    pub const fn with_any(mut self, any: bool) -> Self {
+        self.any = any;
+        self
+    }
+}
+
+impl wire::Wire<'_> for ArrivedResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.any, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            any: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 /// Every call but those that lend a channel.
-pub const LANE: [u32; 12] = [
+pub const LANE: [u32; 13] = [
     LISTEN,
     BIND,
     CONNECT,
@@ -1052,6 +1117,7 @@ pub const LANE: [u32; 12] = [
     SEND_TO,
     RESOLVE,
     SERVER,
+    ARRIVED,
 ];
 
 /// Whether calls with this ordinal may travel on the lane.
@@ -1071,6 +1137,7 @@ pub const fn on_lane(method: u32) -> bool {
             | SEND_TO
             | RESOLVE
             | SERVER
+            | ARRIVED
     )
 }
 
@@ -1092,6 +1159,7 @@ pub enum Request<'a> {
     SendTo(SendToRequest<'a>),
     Resolve(ResolveRequest<'a>),
     Server(ServerRequest),
+    Arrived(ArrivedRequest),
 }
 
 impl<'a> Request<'a> {
@@ -1113,6 +1181,7 @@ impl<'a> Request<'a> {
             Self::SendTo(_) => SEND_TO,
             Self::Resolve(_) => RESOLVE,
             Self::Server(_) => SERVER,
+            Self::Arrived(_) => ARRIVED,
         }
     }
 
@@ -1141,6 +1210,7 @@ impl<'a> Request<'a> {
             SEND_TO => wire::decode(body, handles, level).map(Self::SendTo),
             RESOLVE => wire::decode(body, handles, level).map(Self::Resolve),
             SERVER => wire::decode(body, handles, level).map(Self::Server),
+            ARRIVED => wire::decode(body, handles, level).map(Self::Arrived),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1174,6 +1244,7 @@ impl<'a> Request<'a> {
             Self::SendTo(body) => wire::message(header, body, level, bytes, handles),
             Self::Resolve(body) => wire::message(header, body, level, bytes, handles),
             Self::Server(body) => wire::message(header, body, level, bytes, handles),
+            Self::Arrived(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1232,6 +1303,9 @@ pub fn reply_again(
             header, body, handles, level, bytes, sent,
         ),
         SERVER => wire::arbitrary::reply_again::<ServerResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        ARRIVED => wire::arbitrary::reply_again::<ArrivedResponse>(
             header, body, handles, level, bytes, sent,
         ),
         _ => None,
@@ -1295,6 +1369,8 @@ mod tests {
             round_trip!(ResolveResponse::default(), level);
             round_trip!(ServerRequest::default(), level);
             round_trip!(ServerResponse, level);
+            round_trip!(ArrivedRequest::default(), level);
+            round_trip!(ArrivedResponse::default(), level);
         }
     }
 
@@ -1324,6 +1400,7 @@ mod tests {
             Request::SendTo(SendToRequest::default()),
             Request::Resolve(ResolveRequest::default()),
             Request::Server(ServerRequest::default()),
+            Request::Arrived(ArrivedRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1486,6 +1563,18 @@ mod tests {
                 .with_address(<u32>::default())
                 .with_port(<u16>::default()),
             ServerRequest::default()
+        );
+        assert_eq!(
+            ArrivedRequest::default().with_patience(<u32>::default()),
+            ArrivedRequest::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_3() {
+        assert_eq!(
+            ArrivedResponse::default().with_any(<bool>::default()),
+            ArrivedResponse::default()
         );
     }
 }
@@ -1654,5 +1743,17 @@ mod proofs {
     #[kani::unwind(34)]
     fn server_response() {
         wire::decodes_back!(ServerResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn arrived_request() {
+        wire::decodes_back!(ArrivedRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn arrived_response() {
+        wire::decodes_back!(ArrivedResponse, 32);
     }
 }

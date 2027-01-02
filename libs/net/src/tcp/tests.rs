@@ -610,6 +610,49 @@ fn abandoning_one_owner_leaves_the_others_alone() {
     assert!(stack.listen(0, 8));
 }
 
+#[test]
+fn something_arrived_for_as_long_as_its_owner_has_not_taken_it() {
+    let mut stack = bound();
+    let (mut out, mut buffer) = ([0; FRAME], [0; 8]);
+    let (handle, next) = open(&mut stack);
+    assert!(stack.bind(0, 5300));
+    let arrived = |stack: &Stack| (stack.arrived(0), stack.arrived(1));
+    assert_eq!(arrived(&stack), (false, false));
+
+    stack.receive(&datagram(5300, b"dns"), &mut out);
+    assert_eq!(arrived(&stack), (true, false));
+    stack.receive_from(0, 5300, &mut buffer);
+    assert_eq!(arrived(&stack), (false, false));
+
+    send(&mut stack, &segment(7, 101, next, ACK | PSH, b"hello"));
+    assert_eq!(arrived(&stack), (true, false));
+    assert_eq!(stack.read(0, handle, &mut buffer, &mut out).0, Ok(5));
+    assert_eq!(arrived(&stack), (false, false));
+
+    handshake(&mut stack, 6000);
+    assert_eq!(arrived(&stack), (true, false));
+    assert!(stack.accept(0, 7).is_some());
+    assert_eq!(arrived(&stack), (false, false));
+
+    send(&mut stack, &segment(7, 106, next, ACK | FIN, &[]));
+    assert_eq!(arrived(&stack), (true, false), "the end of a connection");
+    stack.close(0, handle, &mut out);
+    assert_eq!(arrived(&stack), (false, false));
+}
+
+#[test]
+fn a_connection_its_owner_has_no_room_for_did_not_arrive() {
+    let mut stack = bound();
+    assert!(stack.listen(0, 7));
+    for peer in 6000..6004 {
+        handshake(&mut stack, peer);
+        assert!(stack.arrived(0));
+        assert!(stack.accept(0, 7).is_some());
+    }
+    handshake(&mut stack, 6004);
+    assert!(!stack.arrived(0) && stack.accept(0, 7).is_none());
+}
+
 /// Ends `owner` as `net` does, and returns the peer port, the sequence number
 /// and the flags of each segment sent for it.
 fn end(stack: &mut Stack, owner: u16) -> Vec<(u16, u32, u8)> {

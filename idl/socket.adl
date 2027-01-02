@@ -63,10 +63,14 @@ protocol socket = 6 @since(0) {
     /// Sets the name server, or with port 0 goes back to the one the lease
     /// gave; only the shell may.
     @13 server(address: u32, port: u16) -> () ! Failure;
+    /// Waits until the caller has something to take: a connection at a port
+    /// it listens on, a datagram, bytes, or the end of a connection it did
+    /// not close. Says whether there is, and not where.
+    @14 arrived(patience: u32) -> (any: bool) ! Failure;
 
     /// Every call but those that lend a channel.
     lane {
         listen, bind, connect, accept, read, write, writable, close,
-        receive_from, send_to, resolve, server,
+        receive_from, send_to, resolve, server, arrived,
     }
 }

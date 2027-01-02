@@ -264,10 +264,27 @@ impl wire::arbitrary::Arbitrary<'_> for ServerResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for ArrivedRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            patience: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for ArrivedResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            any: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+            true,
         ]) {
             1 => Self::Network(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Listen(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -282,6 +299,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             11 => Self::SendTo(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             12 => Self::Resolve(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             13 => Self::Server(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            14 => Self::Arrived(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

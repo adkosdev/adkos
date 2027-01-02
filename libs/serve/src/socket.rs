@@ -5,8 +5,9 @@
 use adkos_bytes::le;
 use adkos_net::{Address, DATAGRAM, FRAME, Owner, Stack};
 use adkos_protocols::socket::{
-    self, AcceptResponse, CloseResponse, ConnectResponse, Connection, Datagram, Failure,
-    ReadResponse, ReceiveFromResponse, Request, ResolveResponse, WritableResponse, WriteResponse,
+    self, AcceptResponse, ArrivedResponse, CloseResponse, ConnectResponse, Connection, Datagram,
+    Failure, ReadResponse, ReceiveFromResponse, Request, ResolveResponse, WritableResponse,
+    WriteResponse,
 };
 use adkos_wire::{self as wire, Bytes, Header, Kind, Wire, message};
 
@@ -24,6 +25,7 @@ pub enum Outcome<'a> {
     Room(u16),
     Datagram(Option<(Address, u16, &'a [u8])>),
     Address(Address),
+    Arrived(bool),
 }
 
 pub type Answered<'a> = Result<Outcome<'a>, Failure>;
@@ -33,7 +35,8 @@ pub type Answered<'a> = Result<Outcome<'a>, Failure>;
 pub const fn ready(answer: &Answered<'_>) -> bool {
     !matches!(
         answer,
-        Ok(Outcome::Data([]) | Outcome::Room(0)) | Err(Failure::TimedOut | Failure::Unreachable)
+        Ok(Outcome::Data([]) | Outcome::Room(0) | Outcome::Arrived(false))
+            | Err(Failure::TimedOut | Failure::Unreachable)
     )
 }
 
@@ -45,6 +48,7 @@ pub const fn patience(request: &Request<'_>) -> u32 {
         Request::Read(call) => call.patience,
         Request::Writable(call) => call.patience,
         Request::Resolve(call) => call.patience,
+        Request::Arrived(call) => call.patience,
         _ => 0,
     }
 }
@@ -107,6 +111,7 @@ pub fn handle<'r>(
             *frame = len;
             sent.then_some(Outcome::Done).ok_or(Failure::Refused)
         }
+        Request::Arrived(_) => Ok(Outcome::Arrived(stack.arrived(owner))),
         _ => Err(Failure::Refused),
     }
 }
@@ -195,6 +200,12 @@ pub fn encode(
                 into,
             )
         }
+        Ok(Outcome::Arrived(any)) => reply(
+            request,
+            response,
+            &ArrivedResponse::default().with_any(any),
+            into,
+        ),
         Err(code) => reply(request, Kind::Error, &code, into),
     }
 }
