@@ -169,7 +169,7 @@ checksum before it trusts a byte, and drops IPv4 fragments.
 - **DHCP.** Discover, offer, request and acknowledgement; a refusal starts
   again. The discover is resent while there is no lease. `net` sends the first
   one only once somebody asks it for a socket or a name (`echo` listening, the
-  shell's first network command; a channel that the shell lends does not count
+  shell's first lookup or `ping`; a channel that the shell lends does not count
   until its program uses it), or at once in test mode, where `xhci`'s and
   `net`'s argument carries a test-mode bit above the interrupt count; a machine
   nobody uses the network on sends nothing at all, not even its card's address:
