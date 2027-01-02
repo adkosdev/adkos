@@ -11,7 +11,9 @@ use segment::{Reply, emit};
 pub const PROTOCOL: u8 = 6;
 pub const RETRANSMIT: u64 = 1000;
 pub const BUFFER: usize = 16 * 1024;
-const LINGER: u64 = 30 * RETRANSMIT;
+/// How long a closed connection may take to send what was written and to hear
+/// that the peer ended too.
+const CLOSING: u64 = 60 * RETRANSMIT;
 const EPHEMERAL: u16 = 49152;
 const EPHEMERAL_PORTS: u32 = 16384;
 const MSS: usize = 1460;
@@ -66,6 +68,7 @@ pub struct Connection {
     /// Its program ended, and it is still closing.
     orphan: bool,
     fin_sent: bool,
+    closed_at: Option<u64>,
     mac: Mac,
     address: Address,
     port: u16,
@@ -90,6 +93,7 @@ impl Connection {
         owner: None,
         orphan: false,
         fin_sent: false,
+        closed_at: None,
         mac: [0; 6],
         address: [0; 4],
         port: 0,
@@ -478,6 +482,7 @@ impl Stack {
         };
         connection.state = state;
         connection.fin_sent = true;
+        connection.closed_at = Some(now);
         if connection.next == connection.unacked {
             connection.sent_at = now;
         }
@@ -495,17 +500,15 @@ impl Stack {
             if connection.state == State::Free {
                 continue;
             }
-            if connection.next == connection.unacked {
-                if connection.state == State::FinWait && !connection.accepted && waiting >= LINGER {
-                    return (0, Some(connection.free()));
-                }
-                continue;
+            let closed = connection.closed_at;
+            let is_late = closed.is_some_and(|at| now.wrapping_sub(at) >= CLOSING);
+            let is_due = connection.next != connection.unacked && waiting >= RETRANSMIT;
+            if is_late || (is_due && connection.retries >= RETRIES) {
+                let sent = local.send(connection, connection.next, RST, &[], out);
+                return (sent, Some(connection.break_off(Broken::TimedOut)));
             }
-            if waiting < RETRANSMIT {
+            if !is_due {
                 continue;
-            }
-            if connection.retries >= RETRIES {
-                return (0, Some(connection.break_off(Broken::TimedOut)));
             }
             connection.retries = connection.retries.saturating_add(1);
             connection.sent_at = now;

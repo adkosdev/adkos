@@ -123,6 +123,8 @@ exclude_globs = [
     "libs/adkos/src/screen.rs",
     "libs/adkos/src/socket.rs",
     "**/tests.rs",
+    "libs/net/src/peer.rs",
+    "libs/net/src/tcp/peer.rs",
     "**/fuzz.rs",
     "**/proofs.rs",
     "**/arbitrary.rs",

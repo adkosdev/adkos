@@ -608,13 +608,14 @@ impl Link for Out<'_> {
 }
 
 impl Net<'_> {
-    /// An owner that no client and no socket has.
+    /// An owner that no client, no socket and no connection has.
     fn fresh(&mut self, clients: &[Client]) -> Owner {
         loop {
             *self.issued = self.issued.wrapping_add(1).max(SHELL + 1);
             let owner = *self.issued;
             let is_taken = clients.iter().any(|client| client.owner == owner);
-            if owner != RESOLVER && !is_taken && !self.sockets.has(owner) {
+            let is_closing = self.stack.connections_of(owner) > 0;
+            if owner != RESOLVER && !is_taken && !is_closing && !self.sockets.has(owner) {
                 return owner;
             }
         }
@@ -622,6 +623,7 @@ impl Net<'_> {
 
     /// Answers the next message of each socket, and returns whether any came.
     fn serve_sockets(&mut self) -> bool {
+        self.sockets.send_again();
         let mut served = false;
         let channels: Vec<u64> = self.sockets.channels().collect();
         for channel in channels {

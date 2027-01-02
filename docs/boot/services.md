@@ -202,8 +202,9 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   then the connection is dropped; when both sides close at once, each still
   sends again what the other lacks. Segments for unknown connections get a
   reset, and a reset only counts when its sequence number is the expected one.
-  A connection closed with data left unread is reset, so that the other end does
-  not take them as read. One that a program closed counts against its grant, not the port's
+  A connection closed with data left unread, or that gets more later, is reset,
+  so that the other end does not take them as read. So is one that did not finish
+  closing within a minute. One that a program closed counts against its grant, not the port's
   queue, until it has finished closing. When a program ends, its connections
   finish closing without it; at most 16 do at once, and past that those of the
   program that ended first are dropped.
@@ -233,7 +234,7 @@ empty answer means nothing is waiting yet; `connect`, `read`, `writable` and
 `resolve` take a patience in milliseconds (at most 30 s) and `net` answers them
 once something happens or the patience runs out. Only the
 shell may `open` a channel for a program. `net` serves at most 14 programs at
-once besides the shell and `echo`, which with every socket they may open are
+once besides the shell and `echo`, which with every socket and connection that they may open are
 less than half as many channels as the messages it may send, so that it always
 has one for each of them whatever the others leave unread: past them, `open` is refused at once. A
 program whose first message is a lane `net` cannot map (memory too small for
@@ -246,10 +247,11 @@ its slot and its lane's mapping back.
 `bind` and `listen` of `idl/internet.adl`, which give a channel for one UDP or
 TCP port ([the network](../network.md)), and each connection that a TCP port
 takes is a channel too. Whoever holds one calls there, one request and one answer
-at a time, and waits for it with whatever else it waits for: `net` sends `ready`
-once there is something to take after it answered that nothing waited, or a way
-to send after it answered that there was no room, which in a connection is once
-half of its send buffer is free. To a UDP socket, a machine of the local network
+at a time, and an answer that finds no room in the channel waits there for it, as
+what it tells is done. The holder waits for the channel with whatever else it
+waits for: `net` sends `ready` once there is something to take after it answered
+that nothing waited, or a way to send after it answered that there was no room,
+which in a connection is once half of its send buffer is free. To a UDP socket, a machine of the local network
 that does not tell where it is within a second is `unreachable`. Each socket
 counts as a port of the client that opened it until its channel closes, also when
 that client ended before. `listen` sets apart as many connections as it asks for,

@@ -216,6 +216,10 @@ fn a_connection_without_a_channel_stays_for_the_next_try() {
     TcpPeer::open(&mut served.stack, 5000, 7).unwrap();
     served.out.has_none = true;
     assert_eq!(served.accept(listener), Err(tcp_listener::Failure::NoRoom));
+    assert!(!served.is_told(listener));
+    served.now += 999;
+    assert!(!served.is_told(listener));
+    served.now += 1;
     served.out.has_none = false;
     assert!(served.is_told(listener));
     assert!(served.accept(listener).is_ok());
@@ -311,6 +315,66 @@ fn a_client_is_told_of_bytes_only_after_it_read_fewer_than_it_asked_for() {
     assert!(served.is_told(connection));
     assert_eq!(served.read(connection, 4, false), Ok((vec![], true)));
     assert!(!served.is_told(connection));
+}
+
+#[test]
+fn bytes_that_a_client_kept_are_not_news() {
+    let (mut served, _, connection, mut peer) = Served::connected();
+    assert!(served.is_told(connection));
+    peer.say(&mut served.stack, b"abc");
+    for _ in 0..2 {
+        assert_eq!(
+            served.read(connection, 9, true),
+            Ok((b"abc".to_vec(), false))
+        );
+        assert!(!served.is_told(connection));
+    }
+    peer.say(&mut served.stack, b"d");
+    assert!(served.is_told(connection));
+    served.read(connection, 9, true).unwrap();
+    served.read(connection, 3, false).unwrap();
+    assert!(!served.is_told(connection));
+    served.read(connection, 1, false).unwrap();
+    peer.say(&mut served.stack, b"e");
+    assert!(served.is_told(connection));
+    served.read(connection, 9, true).unwrap();
+    peer.breaks_off(&mut served.stack);
+    assert!(served.is_told(connection));
+    assert_eq!(served.read(connection, 9, true), Err(Failure::Reset));
+    assert_eq!(served.read(connection, 1, true), Ok((b"e".to_vec(), false)));
+    assert_eq!(
+        served.read(connection, 9, false),
+        Ok((b"e".to_vec(), false))
+    );
+}
+
+#[test]
+fn a_closed_connection_keeps_its_share_a_minute_at_most() {
+    let (mut served, listener, connection, mut peer) = Served::connected();
+    while served.write(connection, &[7; 4000]) != Ok(0) {}
+    served.service().close(connection);
+    let mut frame = [0; FRAME];
+    for second in 1..60 {
+        if second % 7 == 0 {
+            peer.hears(&mut served.stack, 1);
+        }
+        let (len, event) = served.stack.tick(second * 1000, &mut frame);
+        assert_eq!(event, None);
+        assert!(len == 0 || tcp_of(&frame[..len]).unwrap().0 & RST == 0);
+    }
+    TcpPeer::open(&mut served.stack, 5001, 7).unwrap();
+    assert_eq!(served.accept(listener), Err(tcp_listener::Failure::NoRoom));
+    let (len, _) = served.stack.tick(60_000, &mut frame);
+    assert_eq!(tcp_of(&frame[..len]).unwrap().0, RST);
+    assert!(served.accept(listener).is_ok());
+}
+
+#[test]
+fn what_comes_after_the_close_breaks_the_connection_off() {
+    let (mut served, _, connection, mut peer) = Served::connected();
+    served.service().close(connection);
+    let answer = peer.say(&mut served.stack, b"never read");
+    assert_eq!(tcp_of(&answer).unwrap().0, RST);
 }
 
 #[test]

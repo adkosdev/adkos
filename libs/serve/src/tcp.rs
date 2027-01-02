@@ -13,6 +13,9 @@ use adkos_wire::{self as wire, Bytes, Handle, Header, status};
 use crate::directory::Pairs;
 use crate::internet::{Link, Service};
 
+/// How long until a channel for a connection is tried again, in milliseconds.
+const PAUSE: u64 = 1000;
+
 /// A port where connections come in.
 #[derive(Debug)]
 pub struct Listener {
@@ -20,6 +23,8 @@ pub struct Listener {
     pub(crate) port: u16,
     /// Whether the client waits to be told that there is one to take.
     waits: bool,
+    /// When a channel for a connection may be tried again, after there was none.
+    not_before: u64,
 }
 
 impl Listener {
@@ -28,13 +33,15 @@ impl Listener {
             owner,
             port,
             waits: true,
+            not_before: 0,
         }
     }
 
     /// Tells the client through `send` that it is worth trying again, if it is.
     /// What could not be sent is told the next time.
-    pub(crate) fn tell(&mut self, stack: &Stack, send: impl FnOnce() -> bool) {
+    pub(crate) fn tell(&mut self, stack: &Stack, now: u64, send: impl FnOnce() -> bool) {
         let is_ready = self.waits
+            && now >= self.not_before
             && stack.is_waited_for(self.owner, self.port)
             && stack.connections_of(self.owner) < usize::from(stack.limit(self.owner).connections);
         if is_ready && send() {
@@ -53,6 +60,8 @@ pub struct Connection {
     /// write.
     waits_to_read: bool,
     waits_to_write: bool,
+    /// How many of the bytes that wait it read and kept.
+    seen: usize,
 }
 
 impl Connection {
@@ -62,6 +71,7 @@ impl Connection {
             id,
             waits_to_read: true,
             waits_to_write: true,
+            seen: 0,
         }
     }
 
@@ -69,7 +79,7 @@ impl Connection {
     /// client does not write a little at a time.
     pub(crate) fn tell(&mut self, stack: &Stack, send: impl FnOnce() -> bool) {
         let is_ready = stack.status(self.owner, self.id).is_none_or(|status| {
-            let has_news = status.unread > 0 || status.has_ended;
+            let has_news = status.unread > self.seen || status.has_ended;
             let has_room = status.room >= adkos_net::BUFFER / 2 || status.broken.is_some();
             (self.waits_to_read && has_news) || (self.waits_to_write && has_room)
         });
@@ -103,7 +113,12 @@ impl<P: Pairs + Link> Service<'_, P> {
     ) -> Result<(usize, usize), wire::Error> {
         let taken = match request {
             tcp_listener::Request::Accept(_) => {
-                self.accept(channel).map_err(tcp_listener::Failure::value)
+                let taken = self.accept(channel);
+                let listener = self.sockets.listeners.get_mut(&channel);
+                if let Some(listener) = listener.filter(|_| taken.is_err()) {
+                    listener.waits = true;
+                }
+                taken.map_err(tcp_listener::Failure::value)
             }
             _ => Err(status::UNKNOWN_METHOD),
         };
@@ -128,13 +143,14 @@ impl<P: Pairs + Link> Service<'_, P> {
         let listener = listener.ok_or(tcp_listener::Failure::None)?;
         let (owner, port) = (listener.owner, listener.port);
         if !self.stack.is_waited_for(owner, port) {
-            listener.waits = true;
             return Err(tcp_listener::Failure::None);
         }
         let most = usize::from(self.stack.limit(owner).connections);
-        let pair = (self.stack.connections_of(owner) < most).then(|| self.pairs.pair());
-        let Some([own, given]) = pair.flatten() else {
-            listener.waits = true;
+        if self.stack.connections_of(owner) >= most {
+            return Err(tcp_listener::Failure::NoRoom);
+        }
+        let Some([own, given]) = self.pairs.pair() else {
+            listener.not_before = self.now.saturating_add(PAUSE);
             return Err(tcp_listener::Failure::NoRoom);
         };
         let Some((id, address, remote)) = self.stack.accept(owner, port) else {
@@ -183,7 +199,9 @@ impl<P: Pairs + Link> Service<'_, P> {
         }
     }
 
-    /// Reads to `data`, and returns how many bytes and whether no more come.
+    /// Reads to `data`, and returns how many bytes and whether no more come. Of a
+    /// connection that broke off, one who keeps the bytes learns how when it asks
+    /// for more than there are.
     fn read(
         &mut self,
         channel: u64,
@@ -199,7 +217,8 @@ impl<P: Pairs + Link> Service<'_, P> {
         if most == 0 {
             return Err(tcp::Failure::Refused);
         }
-        if status.unread == 0
+        let wants_more = asked.keep && len < most;
+        if (status.unread == 0 || wants_more)
             && let Some(broken) = status.broken
         {
             return Err(failure(broken));
@@ -210,7 +229,9 @@ impl<P: Pairs + Link> Service<'_, P> {
         if asked.keep {
             let unread = self.stack.unread(owner, id).get(..len);
             data.copy_from_slice(unread.ok_or(tcp::Failure::Refused)?);
+            connection.seen = connection.seen.max(len);
         } else {
+            connection.seen = connection.seen.saturating_sub(len);
             let mut frame = [0; FRAME];
             let (_, sent) = self.stack.read(owner, id, data, &mut frame);
             self.send_frame(&frame, sent);

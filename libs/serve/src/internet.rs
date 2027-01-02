@@ -94,7 +94,7 @@ impl Sockets {
             socket.tell(stack, now, || send(*channel, Kind::Udp));
         }
         for (channel, listener) in &mut self.listeners {
-            listener.tell(stack, || send(*channel, Kind::Listener));
+            listener.tell(stack, now, || send(*channel, Kind::Listener));
         }
         for (channel, connection) in &mut self.connections {
             connection.tell(stack, || send(*channel, Kind::Connection));

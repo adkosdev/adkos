@@ -166,6 +166,10 @@ fn on_segment(
         let seq = connection.next;
         return (local.send(connection, seq, ACK, &[], out), None);
     }
+    if connection.closed_at.is_some() && !segment.data.is_empty() {
+        let sent = local.send(connection, connection.next, RST, &[], out);
+        return (sent, Some(connection.free()));
+    }
     let room = BUFFER.saturating_sub(connection.incoming.len());
     let taken = segment.data.get(..room).unwrap_or(segment.data);
     connection.incoming.extend_from_slice(taken);

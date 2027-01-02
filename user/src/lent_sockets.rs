@@ -5,6 +5,7 @@
 //! mutants; what answers is attacked by `fuzz serve_internet`
 
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 
 use adkos_net::Stack;
 use adkos_protocols::{internet, tcp, tcp_listener, udp};
@@ -31,6 +32,31 @@ pub struct Now<'n, L> {
 pub struct LentSockets {
     sockets: Sockets,
     sessions: BTreeMap<u64, Session>,
+    /// The answers that did not fit in their channel, which are sent before its
+    /// next request is read: what they tell was done already.
+    unsent: BTreeMap<u64, Answer>,
+}
+
+/// An answer, and the handle that goes with it.
+#[derive(Debug)]
+struct Answer {
+    bytes: Vec<u8>,
+    given: Option<u64>,
+}
+
+impl Answer {
+    /// Sends it on `channel`, and returns it if there is no room yet. Its handle
+    /// is closed if it cannot arrive any more.
+    fn send(self, channel: u64) -> Option<Self> {
+        match send(channel, &self.bytes, self.given) {
+            Ok(_) => None,
+            Err(Error::WouldBlock) => Some(self),
+            Err(_) => {
+                self.given.into_iter().for_each(release);
+                None
+            }
+        }
+    }
 }
 
 /// The channels of this process and the way out to the network.
@@ -54,8 +80,18 @@ impl<L: Link> Link for Kernel<'_, L> {
 }
 
 impl LentSockets {
+    /// The channels where a request may be read.
     pub fn channels(&self) -> impl Iterator<Item = u64> {
-        self.sockets.channels()
+        let all = self.sockets.channels();
+        all.filter(|channel| !self.unsent.contains_key(channel))
+    }
+
+    /// Sends the answers that did not fit before, if they fit now.
+    pub fn send_again(&mut self) {
+        let unsent = core::mem::take(&mut self.unsent).into_iter();
+        self.unsent = unsent
+            .filter_map(|(channel, answer)| Some((channel, answer.send(channel)?)))
+            .collect();
     }
 
     /// Whether `owner` is that of a socket.
@@ -82,11 +118,16 @@ impl LentSockets {
                 return Ok(());
             };
             let request = internet::Request::decode(header, body, moved.as_slice(), level);
-            reply(channel, header, |bytes, handles| match request {
+            let answer = written(header, |bytes, handles| match request {
                 Ok(request) => with(&mut self.sockets, now, |service| {
                     service.answer(opener, (header, &request), (level, bytes, handles))
                 }),
                 Err(error) => refuse(header, error, (level, bytes)),
+            })?;
+            let unsent = answer.send(channel);
+            unsent.map_or(Ok(()), |answer| {
+                answer.given.into_iter().for_each(release);
+                Err(Error::WouldBlock)
             })
         });
         moved.into_iter().for_each(release);
@@ -106,6 +147,7 @@ impl LentSockets {
             Err(Error::WouldBlock) => return false,
             Err(Error::PeerClosed) => {
                 self.sessions.remove(&channel);
+                self.unsent.remove(&channel);
                 with(&mut self.sockets, now, |service| service.close(channel));
                 Ok(())
             }
@@ -113,8 +155,8 @@ impl LentSockets {
         };
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "a client that takes no answers loses them, and a closed channel is found \
-                      by the next message"
+            reason = "what is no request gets no answer, and a closed channel is found by the \
+                      next message"
         )]
         let _ = answered;
         true
@@ -140,7 +182,7 @@ impl LentSockets {
             return Ok(());
         };
         let moved = moved.as_slice();
-        reply(channel, header, |bytes, handles| {
+        let answer = written(header, |bytes, handles| {
             with(&mut self.sockets, now, |service| match kind {
                 Socket::Udp => match udp::Request::decode(header, body, moved, level) {
                     Ok(request) => service.answer_udp(channel, (header, &request), (level, bytes)),
@@ -159,7 +201,10 @@ impl LentSockets {
                     Err(error) => refuse(header, error, (level, bytes)),
                 },
             })
-        })
+        })?;
+        let unsent = answer.send(channel).map(|answer| (channel, answer));
+        self.unsent.extend(unsent);
+        Ok(())
     }
 
     /// Tells each client that waits to try again that it may, and gives back the
@@ -167,8 +212,11 @@ impl LentSockets {
     /// later.
     pub fn tell(&mut self, stack: &mut Stack, clock: u64) {
         self.sockets.settle(stack);
-        let sessions = &self.sessions;
+        let (sessions, unsent) = (&self.sessions, &self.unsent);
         self.sockets.tell(stack, clock, |channel, kind| {
+            if unsent.contains_key(&channel) {
+                return false;
+            }
             let level = sessions.get(&channel).and_then(Session::level);
             let sent = protocol::send_with(channel, |bytes, handles| match kind {
                 Socket::Udp => udp::Event::Ready(udp::ReadyEvent::default()).encode(
@@ -216,23 +264,20 @@ fn accepted(
     protocol::accept(channel, session, header, body, speaks)
 }
 
-/// Sends what `answer` writes on `channel`, unless nobody waits for it. A handle
-/// that does not reach the client is closed.
-fn reply(
-    channel: u64,
+/// What `answer` writes, unless nobody waits for it.
+fn written(
     header: &Header,
     answer: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), wire::Error>,
-) -> Result<(), Error> {
+) -> Result<Answer, Error> {
     let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; 1]);
     let (len, count) = answer(&mut bytes, &mut handles).map_err(|_| Error::BadCall)?;
     let given = (count == 1).then_some(handles[0]);
-    let sent = if header.transaction == 0 {
-        Err(Error::BadCall)
-    } else {
-        let message = bytes.get(..len).unwrap_or_default();
-        send(channel, message, given).map(drop)
-    };
-    sent.inspect_err(|_| given.into_iter().for_each(release))
+    if header.transaction == 0 {
+        given.into_iter().for_each(release);
+        return Err(Error::BadCall);
+    }
+    let bytes = bytes.iter().take(len).copied().collect();
+    Ok(Answer { bytes, given })
 }
 
 /// Answers a request that does not decode.

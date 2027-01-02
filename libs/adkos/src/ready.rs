@@ -23,6 +23,8 @@ pub struct Ready {
     /// What had nothing or no room since then, so that asking again would tell
     /// the same.
     dry: Cell<u8>,
+    /// Whether a call got no answer, so that nobody knows what it did.
+    lost: Cell<bool>,
 }
 
 /// Something to take, for [`Ready::dries`].
@@ -37,18 +39,24 @@ impl Ready {
             speaks,
             told: Cell::new(false),
             dry: Cell::new(0),
+            lost: Cell::new(false),
         }
     }
 
-    /// Calls the service with the request that `encode` writes.
+    /// Calls the service with the request that `encode` writes. Once one got no
+    /// answer in time, the socket serves no more: its bytes could be lost or go
+    /// twice.
     pub(crate) fn ask<'b, T: Wire<'b>, F>(
         &self,
         encode: impl FnOnce(u32, u32, &mut [u8], &mut [u64]) -> Result<(usize, usize), WireError>,
         answer: (&'b mut [u8; MAX_MESSAGE], &'b mut u64),
         failure: fn(u32) -> Option<F>,
     ) -> Result<T, Fault<F>> {
+        if self.lost.get() {
+            return Err(Fault::Channel(Error::PeerClosed));
+        }
         let (_, level, _) = self.speaks;
-        protocol::ask_hearing(
+        let answer = protocol::ask_hearing(
             self.channel,
             patience::NET,
             |call, bytes, handles| encode(call, level, bytes, handles),
@@ -56,7 +64,10 @@ impl Ready {
             level,
             failure,
             |header| self.hears(header),
-        )
+        );
+        let timed_out = matches!(answer, Err(Fault::Channel(Error::TimedOut)));
+        self.lost.set(timed_out);
+        answer
     }
 
     /// Remembers that there was no `what`, until the service tells `ready`.
@@ -124,6 +135,16 @@ pub fn wait(sockets: &[&Ready], deadline: u64) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_socket_that_lost_an_answer_calls_no_more() {
+        let socket = Ready::new(0, (7, 0, 4));
+        socket.lost.set(true);
+        let encode = |_, _, _: &mut [u8], _: &mut [u64]| panic!("it must not ask");
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let answer: Result<u32, Fault<u32>> = socket.ask(encode, (&mut buffer, &mut slot), Some);
+        assert!(matches!(answer, Err(Fault::Channel(Error::PeerClosed))));
+    }
 
     #[test]
     fn only_ready_is_remembered_and_nothing_else_forgets_it() {
