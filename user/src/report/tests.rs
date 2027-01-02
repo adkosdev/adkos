@@ -113,18 +113,20 @@ fn refuses_a_report_that_does_not_fit() {
     assert_eq!(texts(&mut disk).len(), 1);
 }
 
-/// A disk without end where each sector starts a record without text, which
-/// counts its reads.
-struct Endless(usize);
+/// A disk where each of its `sectors` starts a record without text.
+struct Promising {
+    sectors: u64,
+    reads: usize,
+}
 
-impl Disk for Endless {
+impl Disk for Promising {
     fn sectors(&self) -> u64 {
-        u64::MAX
+        self.sectors
     }
 
     fn transfer(&mut self, write: bool, _: u64, data: &mut [u8]) -> Result<(), Error> {
         assert!(!write, "a full zone is written");
-        self.0 += 1;
+        self.reads += 1;
         data.fill(0);
         data[..MAGIC.len()].copy_from_slice(&MAGIC);
         Ok(())
@@ -137,12 +139,15 @@ impl Disk for Endless {
 
 #[test]
 fn a_zone_that_always_promises_one_more_record_is_not_read_for_ever() {
-    let mut disk = Endless(0);
+    let mut disk = Promising {
+        sectors: u64::MAX,
+        reads: 0,
+    };
     assert_eq!(append(&mut disk, b"one more"), Err(Fault::Full));
-    assert_eq!(disk.0, MAX_RECORDS);
+    assert_eq!(disk.reads, MAX_RECORDS);
     assert_eq!(newest(&mut disk), Ok(Some(Vec::new())));
     assert_eq!(marks(&mut disk, |salt| salt), Ok(None));
-    assert_eq!(disk.0, 3 * MAX_RECORDS);
+    assert_eq!(disk.reads, 3 * MAX_RECORDS);
 }
 
 #[test]
