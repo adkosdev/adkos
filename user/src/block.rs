@@ -28,11 +28,11 @@ pub type Fault = protocol::Fault<Failure>;
 
 /// Memory a client lent, as `adkos_serve` reads and writes it.
 #[derive(Debug)]
-struct Lent(Shared);
+pub(crate) struct Lent(Shared);
 
 impl Lent {
     /// Maps `memory` and closes its handle.
-    fn map(memory: u64) -> Option<Self> {
+    pub(crate) fn map(memory: u64) -> Option<Self> {
         let mapped = Shared::map_lent(memory);
         release(memory);
         mapped.ok().map(Self)

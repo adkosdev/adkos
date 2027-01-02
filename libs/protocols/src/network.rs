@@ -518,6 +518,8 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+/// A client asks this first: it closes the queues that were open, those of
+/// a client that ended.
 pub const DESCRIBE: u32 = 1;
 
 /// The request of [`DESCRIBE`].

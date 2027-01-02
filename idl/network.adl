@@ -101,6 +101,8 @@ protocol network = 31 @since(0) {
         failed = 4,
     }
 
+    /// A client asks this first: it closes the queues that were open, those of
+    /// a client that ended.
     @1 describe() -> (description: Description);
     @2 link() -> (link: Link);
     /// Only the last change is sent to a client that is behind.

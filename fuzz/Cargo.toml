@@ -223,6 +223,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "serve_network"
+path = "fuzz_targets/serve_network.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serve_network_queue"
+path = "fuzz_targets/serve_network_queue.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "serve_program"
 path = "fuzz_targets/serve_program.rs"
 test = false
