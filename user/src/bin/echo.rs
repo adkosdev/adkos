@@ -4,93 +4,75 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::socket::{self, Failure, Fault, Request};
-use adkos_user::{Error, clock, udp, write};
-use adkos_wire::{Bytes, MAX_MESSAGE, Wire};
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+use adkos_user::ready::{self, Ready};
+use adkos_user::tcp::{self, Connection, Listener};
+use adkos_user::{Error, FOREVER, MAX_MESSAGE, udp, write};
 
 adkos_user::entry!(main);
 
 const CONSOLE: u64 = 0;
 const NET: u64 = 1;
 const PORT: u16 = 7;
-const CONNECTIONS: usize = 4;
-const PAUSE: u64 = 10;
-/// How long a write waits for the connection to make room, in
-/// milliseconds, before it tries again.
-const ROOM_PATIENCE: u32 = 1000;
+const CONNECTIONS: u32 = 4;
 
-fn call<'b, T: Wire<'b>>(
-    request: &Request<'_>,
-    buffer: &'b mut [u8; MAX_MESSAGE],
-    slot: &'b mut u64,
-) -> Result<T, Fault> {
-    socket::call(NET, request, buffer, slot)
+/// A connection, and what it sent that was not sent back yet.
+struct Echo {
+    connection: Connection,
+    data: Vec<u8>,
+    has_ended: bool,
 }
 
-/// Whether the call failed because the connection is gone, or an error that ends echo.
-fn gone(fault: Fault) -> Result<(), Error> {
-    match fault {
-        Fault::Failed(Failure::Closed) => Ok(()),
-        fault => Err(socket::error(fault)),
+impl Echo {
+    const fn new(connection: Connection) -> Self {
+        Self {
+            connection,
+            data: Vec::new(),
+            has_ended: false,
+        }
+    }
+
+    /// Sends back what there is room for, and returns whether it did anything.
+    fn serve(&mut self) -> Result<bool, tcp::Fault> {
+        if self.data.is_empty() {
+            let mut data = [0; tcp::MAX_DATA];
+            let (len, ended) = self.connection.read(&mut data)?;
+            self.data.extend(data.iter().take(len));
+            self.has_ended = ended;
+        }
+        if self.data.is_empty() {
+            return Ok(false);
+        }
+        let written = self.connection.write(&self.data)?;
+        self.data.drain(..written);
+        Ok(written > 0)
+    }
+
+    const fn is_done(&self) -> bool {
+        self.has_ended && self.data.is_empty()
     }
 }
 
-/// Closes `id`, which failed with `fault`, unless the fault ends echo.
-fn end(id: u16, fault: Fault) -> Result<Option<usize>, Error> {
-    gone(fault)?;
-    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-    let close = Request::Close(socket::CloseRequest::default().with_id(id));
-    call::<socket::CloseResponse>(&close, &mut buffer, &mut slot).map_err(socket::error)?;
-    Ok(None)
-}
-
-/// Waits until `id` has room to write, or `ROOM_PATIENCE` passes.
-fn wait_for_room(id: u16, buffer: &mut [u8; MAX_MESSAGE], slot: &mut u64) -> Result<(), Fault> {
-    let wait = Request::Writable(
-        socket::WritableRequest::default()
-            .with_id(id)
-            .with_patience(ROOM_PATIENCE),
-    );
-    call::<socket::WritableResponse>(&wait, buffer, slot).map(drop)
-}
-
-/// Echoes what arrived on `id`: how many bytes, or `None` once it closed.
-fn echo(id: u16) -> Result<Option<usize>, Error> {
-    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-    let mut data = [0; socket::MAX_DATA];
-    let read = Request::Read(socket::ReadRequest::default().with_id(id).with_patience(0));
-    let received: &[u8] = match call::<socket::ReadResponse<'_>>(&read, &mut buffer, &mut slot) {
-        Ok(read) => {
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "decoding bounds the data by MAX_DATA, the buffer's length"
-            )]
-            let received = &mut data[..read.data.0.len()];
-            received.copy_from_slice(read.data.0);
-            received
+/// Serves each connection of `open`, closes those that ended, and returns
+/// whether any did anything.
+fn serve(open: &mut Vec<Echo>) -> Result<bool, Error> {
+    let mut is_busy = false;
+    let mut lost = Ok(());
+    open.retain_mut(|echo| match echo.serve() {
+        Ok(served) => {
+            is_busy |= served;
+            !echo.is_done()
         }
-        Err(fault) => return end(id, fault),
-    };
-    let mut rest = received;
-    while !rest.is_empty() {
-        let write = Request::Write(
-            socket::WriteRequest::default()
-                .with_id(id)
-                .with_data(Bytes(rest)),
-        );
-        let written = match call::<socket::WriteResponse>(&write, &mut buffer, &mut slot) {
-            Ok(written) => usize::from(written.written),
-            Err(fault) => return end(id, fault),
-        };
-        let (_, unsent) = rest.split_at_checked(written).ok_or(Error::BadAddress)?;
-        rest = unsent;
-        if written == 0
-            && let Err(fault) = wait_for_room(id, &mut buffer, &mut slot)
-        {
-            return end(id, fault);
+        Err(tcp::Fault::Failed(_)) => false,
+        Err(_) => {
+            lost = Err(Error::PeerClosed);
+            false
         }
-    }
-    Ok(Some(received.len()))
+    });
+    lost.map(|()| is_busy)
 }
 
 /// Sends the next message that waits back to where it came from, and returns
@@ -108,39 +90,22 @@ fn echo_message(messages: &udp::Socket) -> Result<bool, Error> {
 }
 
 fn run() -> Result<(), Error> {
-    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-    let listen = Request::Listen(socket::ListenRequest::default().with_port(PORT));
-    call::<socket::ListenResponse>(&listen, &mut buffer, &mut slot).map_err(socket::error)?;
+    let listener = Listener::open(NET, PORT, CONNECTIONS);
+    let (listener, _) = listener.map_err(|_| Error::AccessDenied)?;
     let (messages, _) = udp::Socket::bind(NET, PORT).map_err(|_| Error::AccessDenied)?;
     write(CONSOLE, b"echo listening on tcp and udp port 7")?;
-    let mut open = [None; CONNECTIONS];
+    let mut open = Vec::new();
     loop {
-        let mut busy = false;
-        let accept = Request::Accept(socket::AcceptRequest::default().with_port(PORT));
-        if let Ok(socket::AcceptResponse {
-            connection: Some(connection),
-            ..
-        }) = call(&accept, &mut buffer, &mut slot)
-            && let Some(free) = open.iter_mut().find(|free| free.is_none())
-        {
-            *free = Some(connection.id);
-            busy = true;
-        }
-        busy |= echo_message(&messages)?;
-        for slot in &mut open {
-            if let Some(id) = *slot {
-                match echo(id)? {
-                    Some(0) => {}
-                    Some(_) => busy = true,
-                    None => *slot = None,
-                }
-            }
-        }
-        if !busy {
-            match messages.wait(clock().saturating_add(PAUSE)) {
-                Ok(()) | Err(Error::TimedOut) => {}
-                Err(error) => return Err(error),
-            }
+        let taken = listener.accept().map_err(|_| Error::PeerClosed)?;
+        let mut is_busy = taken.is_some();
+        open.extend(taken.map(Echo::new));
+        is_busy |= echo_message(&messages)?;
+        is_busy |= serve(&mut open)?;
+        if !is_busy {
+            let sockets: [&Ready; 2] = [listener.as_ref(), messages.as_ref()];
+            let connections = open.iter().map(|echo| echo.connection.as_ref());
+            let sockets: Vec<&Ready> = sockets.into_iter().chain(connections).collect();
+            ready::wait(&sockets, FOREVER)?;
         }
     }
 }

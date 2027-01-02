@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 pub const FRAME: usize = 1514;
 use ports::Ports;
 pub use ports::{MAX_WAITING, MAX_WAITING_IN_ALL, MIN_WAITING};
-pub use tcp::{BUFFER, Closed, RETRANSMIT};
+pub use tcp::{BUFFER, Broken, Closed, MSS, RETRANSMIT, Status};
 pub const DATAGRAM: usize = FRAME - UDP_DATA;
 const NEIGHBORS: usize = 16;
 pub const BACKLOG: usize = 4;
@@ -475,6 +475,11 @@ impl Stack {
     #[must_use]
     pub fn is_bound(&self, port: u16) -> bool {
         self.bound.owner(port).is_some()
+    }
+
+    #[must_use]
+    pub fn is_listening(&self, port: u16) -> bool {
+        open(&self.listening, port)
     }
 
     /// Lets go of `port`, if it is of `owner`, and of what waits there.

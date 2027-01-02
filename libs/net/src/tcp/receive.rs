@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 
 use super::segment::{Reply, Segment, emit, parse};
-use super::{ACK, BUFFER, Connection, FIN, Local, RST, SYN, State, count};
+use super::{ACK, BUFFER, Broken, Connection, FIN, Local, RST, SYN, State, count};
 use crate::{BACKLOG, Event, FRAME, Ipv4, Mac, Stack, open};
 
 impl Stack {
@@ -104,7 +104,7 @@ fn on_segment(
         let acceptable = segment.flags & ACK != 0 && segment.ack == connection.next;
         if segment.flags & RST != 0 || !acceptable || segment.flags & SYN == 0 {
             let reset = segment.flags & RST != 0 && acceptable;
-            return (0, reset.then(|| connection.free()));
+            return (0, reset.then(|| connection.break_off(Broken::Reset)));
         }
         connection.expected = segment.seq.wrapping_add(1);
         connection.unacked = segment.ack;
@@ -118,7 +118,8 @@ fn on_segment(
         );
     }
     if segment.flags & RST != 0 {
-        let event = (segment.seq == connection.expected).then(|| connection.free());
+        let event =
+            (segment.seq == connection.expected).then(|| connection.break_off(Broken::Reset));
         return (0, event);
     }
     if segment.flags & SYN != 0 {
@@ -164,6 +165,10 @@ fn on_segment(
     if segment.seq != connection.expected || !open {
         let seq = connection.next;
         return (local.send(connection, seq, ACK, &[], out), None);
+    }
+    if connection.closed_at.is_some() && !segment.data.is_empty() {
+        let sent = local.send(connection, connection.next, RST, &[], out);
+        return (sent, Some(connection.free()));
     }
     let room = BUFFER.saturating_sub(connection.incoming.len());
     let taken = segment.data.get(..room).unwrap_or(segment.data);

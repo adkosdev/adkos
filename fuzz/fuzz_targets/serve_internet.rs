@@ -6,16 +6,18 @@
 //! back.
 #![no_main]
 
-use adkos_net::peer::leased;
-use adkos_net::{FRAME, Limit, Owner};
-use adkos_protocols::{internet, udp};
+use adkos_net::peer::{TcpPeer, leased};
+use adkos_net::{FRAME, Limit, Owner, Stack};
+use adkos_protocols::{internet, tcp, tcp_listener, udp};
 use adkos_serve::directory::Pairs;
-use adkos_serve::internet::{Link, Opener, Service, Sockets};
+use adkos_serve::internet::{Kind as Socket, Link, Opener, Service, Sockets};
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{Header, Kind, MAX_MESSAGE};
 use libfuzzer_sys::fuzz_target;
 
 const OWNERS: Owner = 4;
+/// The ports that listeners ask for and that connections come to.
+const PORTS: usize = 4;
 const GRANT: Limit = Limit::new(4, 4);
 
 #[derive(Default)]
@@ -45,18 +47,58 @@ fn header(protocol: u32, method: u32) -> Header {
     }
 }
 
+/// Something that the other end of a connection does.
+fn play(peer: &mut TcpPeer, stack: &mut Stack, source: &mut Source<'_>) {
+    match source.below(4) {
+        0 => peer.ends(stack),
+        1 => peer.breaks_off(stack),
+        2 => peer.hears(stack, u32::from(u16::arbitrary(source, 0))),
+        _ => drop(peer.say(stack, source.bytes(1000))),
+    }
+}
+
+/// Answers a request on `channel` in what it speaks.
+fn answer(
+    service: &mut Service<'_, Out>,
+    channel: u64,
+    source: &mut Source<'_>,
+    bytes: &mut [u8; MAX_MESSAGE],
+) {
+    let into = &mut bytes[..];
+    let answer = match service.sockets.kind(channel) {
+        Some(Socket::Udp) => {
+            let request = udp::Request::arbitrary(source, udp::SINCE);
+            let asked = (&header(udp::PROTOCOL, request.method()), &request);
+            service.answer_udp(channel, asked, (udp::SINCE, into))
+        }
+        Some(Socket::Listener) => {
+            let request = tcp_listener::Request::arbitrary(source, tcp_listener::SINCE);
+            let asked = (&header(tcp_listener::PROTOCOL, request.method()), &request);
+            let into = (tcp_listener::SINCE, into, &mut [0; 1][..]);
+            service.answer_listener(channel, asked, into)
+        }
+        _ => {
+            let request = tcp::Request::arbitrary(source, tcp::SINCE);
+            let asked = (&header(tcp::PROTOCOL, request.method()), &request);
+            service.answer_tcp(channel, asked, (tcp::SINCE, into))
+        }
+    };
+    assert!(answer.is_ok(), "a request has no answer");
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut source = Source::new(data);
     let mut stack = leased(GRANT);
-    let mut sockets = Sockets::new();
+    let mut sockets = Sockets::default();
     let mut out = Out::default();
+    let mut peers: Vec<TcpPeer> = Vec::new();
     let mut issued = 100;
     let mut now = 0;
     let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; 1]);
     while !source.is_empty() {
-        let step = source.below(8);
-        let nth = source.below(sockets.len().max(1));
-        let channel = sockets.keys().copied().nth(nth);
+        let step = source.below(10);
+        let nth = source.below(sockets.channels().count().max(1));
+        let channel = sockets.channels().nth(nth);
         if step == 0 {
             let frame = source.bytes(FRAME);
             let _ = stack.receive(frame, &mut [0; FRAME]);
@@ -65,9 +107,10 @@ fuzz_target!(|data: &[u8]| {
         if step == 1 {
             now += u64::from(u16::arbitrary(&mut source, 0));
             let takes = bool::arbitrary(&mut source, 0);
-            for socket in sockets.values_mut() {
-                socket.tell(&stack, now, || takes);
-            }
+            sockets.tell(&stack, now, |_, _| takes);
+            let (sent, _) = stack.tick(now, &mut [0; FRAME]);
+            assert!(sent <= FRAME);
+            sockets.settle(&mut stack);
             continue;
         }
         let mut service = Service {
@@ -87,12 +130,15 @@ fuzz_target!(|data: &[u8]| {
                     service.stack.unbind(owner, port);
                 }
             }
-            (4.., Some(channel)) => {
-                let request = udp::Request::arbitrary(&mut source, udp::SINCE);
-                let asked = (&header(udp::PROTOCOL, request.method()), &request);
-                let answer = service.answer_udp(channel, asked, (udp::SINCE, &mut bytes));
-                assert!(answer.is_ok(), "{request:?} has no answer");
+            (4 | 5, _) => {
+                let port = u16::try_from(source.below(PORTS)).unwrap_or(0);
+                let peer = peers.len().max(1);
+                match peers.get_mut(source.below(peer)) {
+                    Some(peer) if step == 5 => play(peer, service.stack, &mut source),
+                    _ => peers.extend(TcpPeer::open(service.stack, u16::arbitrary(&mut source, 0), port)),
+                }
             }
+            (7.., Some(channel)) => answer(&mut service, channel, &mut source, &mut bytes),
             _ => {
                 issued += 1;
                 let owner = Owner::try_from(source.below(usize::from(OWNERS))).unwrap_or(0);
@@ -101,7 +147,15 @@ fuzz_target!(|data: &[u8]| {
                     socket: issued,
                     seed: u32::arbitrary(&mut source, 0),
                 };
-                let request = internet::Request::arbitrary(&mut source, internet::SINCE);
+                let request = if step == 6 {
+                    let port = u16::try_from(source.below(PORTS)).unwrap_or(0);
+                    let asked = internet::ListenRequest::default()
+                        .with_at(internet::Place::default().with_port(port))
+                        .with_connections(u32::from(u8::arbitrary(&mut source, 0) % 8));
+                    internet::Request::Listen(asked)
+                } else {
+                    internet::Request::arbitrary(&mut source, internet::SINCE)
+                };
                 let asked = (&header(internet::PROTOCOL, request.method()), &request);
                 let into = (internet::SINCE, &mut bytes[..], &mut handles[..]);
                 let answer = service.answer(opener, asked, into);
@@ -109,8 +163,8 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
-    let open: Vec<u64> = sockets.keys().copied().collect();
-    assert!(open.len() <= usize::from(OWNERS) * usize::from(GRANT.ports));
+    let open: Vec<u64> = sockets.channels().collect();
+    assert!(open.len() <= usize::from(OWNERS) * usize::from(GRANT.ports + GRANT.connections));
     for channel in open {
         let mut service = Service {
             stack: &mut stack,
@@ -120,6 +174,12 @@ fuzz_target!(|data: &[u8]| {
         };
         service.close(channel);
     }
+    for _ in 0..100 {
+        now += 1000;
+        stack.tick(now, &mut [0; FRAME]);
+    }
+    sockets.settle(&mut stack);
+    assert!(!(100..=issued).any(|owner| sockets.has(owner)));
     for owner in 0..OWNERS {
         assert_eq!(stack.limit(owner), GRANT, "a loan did not come back");
     }

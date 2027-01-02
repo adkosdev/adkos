@@ -37,7 +37,7 @@ program can watch its own pressure with `adkos::pressure()`.
 | `dates()` | the dates by the time of day, reckoned from one answer: `dates()?.now()` is the date in nanoseconds since 1970, in UTC. It is for people, as nobody vouches for it ([time](time.md)) |
 | `Network::ask()` | asks for the network lent with `with net`; refused otherwise |
 | `network.resolve(name)` | resolves a name through DNS |
-| `network.connect(address, port)` | opens a TCP stream, closed when dropped |
+| `network.connect(address, port)` | opens a TCP stream, closed when dropped; if something was left to read, what was written may not arrive |
 | `stream.write_all(bytes)`, `stream.read_to_end()` | sends and receives on that stream |
 | `Handle` | owns a raw handle and closes it when dropped |
 

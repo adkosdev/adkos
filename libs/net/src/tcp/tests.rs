@@ -10,7 +10,7 @@ use crate::{ANY, ETHERNET, Event, FRAME, IPV4, Ipv4, Stack, ethernet, parse_ipv4
 const PEER: u16 = 5000;
 const WINDOW: u32 = 16 * 1024;
 /// Written out, not imported, so a mutated constant in `tcp.rs` is noticed.
-const LINGER: u64 = 30_000;
+const LINGER: u64 = 60_000;
 
 type Answer = (u32, u32, u8, Vec<u8>);
 
@@ -222,8 +222,12 @@ fn retransmits_then_gives_up() {
             (Some((start, SYN | ACK)), None)
         );
     }
-    let gone = stack.tick(u64::from(RETRIES + 1) * RETRANSMIT, &mut out);
-    assert_eq!(gone, (0, Some(Event::Closed(SERVER, PEER, 0))));
+    let (reset, event) = tick(&mut stack, u64::from(RETRIES + 1) * RETRANSMIT);
+    assert_eq!(
+        reset.map(|reply| (reply.0, reply.2)),
+        Some((start + 1, RST))
+    );
+    assert_eq!(event, Some(Event::Closed(SERVER, PEER, 0)));
 }
 
 #[test]
@@ -447,10 +451,9 @@ fn a_closed_connection_lingers_then_frees_but_idle_ones_stay() {
         (None, None)
     );
     assert_eq!(tick(&mut stack, LINGER - 1), (None, None));
-    assert_eq!(
-        tick(&mut stack, LINGER),
-        (None, Some(Event::Closed(SERVER, PEER, 0)))
-    );
+    let (reset, event) = tick(&mut stack, LINGER);
+    assert_eq!(reset.map(|reply| reply.2), Some(RST));
+    assert_eq!(event, Some(Event::Closed(SERVER, PEER, 0)));
     assert_eq!(tick(&mut stack, 2 * LINGER), (None, None));
     let (idle, _, _) = stack.accept(0, 7).unwrap();
     assert_eq!(tick(&mut stack, 3 * LINGER), (None, None));

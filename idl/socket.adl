@@ -55,6 +55,8 @@ protocol socket = 6 @since(0) {
     @7 write(id: u16, data: bytes<MAX_DATA>) -> (written: u16) ! Failure;
     /// Room to write; waits until there is some.
     @8 writable(id: u16, patience: u32) -> (room: u16) ! Failure;
+    /// What was written is still sent, unless something was left to read: then
+    /// the peer is told that it broke off.
     @9 close(id: u16) -> () ! Failure;
     @10 receive_from(port: u16) -> (datagram: Datagram?) ! Failure;
     @11 send_to(port: u16, address: u32, remote: u16, data: bytes<MAX_DATAGRAM>) -> () ! Failure;

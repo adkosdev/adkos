@@ -4,6 +4,7 @@
 
 extern crate std;
 
+use core::cell::Cell;
 use std::vec;
 use std::vec::Vec;
 
@@ -20,17 +21,17 @@ use crate::directory::Pairs;
 use crate::internet::{EPHEMERAL, Link, Opener, Service, Sockets};
 use crate::udp::{ASKING, MAX_ASKED, MAX_BURST, peer};
 
-const PROGRAM: u16 = 1;
+pub(crate) const PROGRAM: u16 = 1;
 const UNKNOWN: Address = [10, 0, 2, 9];
 const ANY: &[u8] = &[];
 
 /// Channels by number, the one given after the one kept, and the frames sent.
 #[derive(Default)]
-struct Out {
+pub(crate) struct Out {
     made: u64,
     closed: Vec<u64>,
-    has_none: bool,
-    frames: Vec<Vec<u8>>,
+    pub has_none: bool,
+    pub frames: Vec<Vec<u8>>,
 }
 
 impl Pairs for Out {
@@ -50,36 +51,34 @@ impl Link for Out {
     }
 }
 
-struct Served {
-    stack: Stack,
-    sockets: Sockets,
-    out: Out,
-    now: u64,
-    seed: u32,
+pub(crate) struct Served {
+    pub stack: Stack,
+    pub sockets: Sockets,
+    pub out: Out,
+    pub now: u64,
+    pub seed: u32,
     opened: u16,
-    bytes: [u8; MAX_MESSAGE],
-    handles: [u64; 1],
+    pub bytes: [u8; MAX_MESSAGE],
 }
 
 impl Served {
     /// A program that may have two ports, on a stack with an address that knows
     /// where its router is.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut stack = leased(Limit::new(0, 2));
         stack.receive(&udp_frame((SERVER, GIVEN), (1, 1), b""), &mut [0; FRAME]);
         Self {
             stack,
-            sockets: Sockets::new(),
+            sockets: Sockets::default(),
             out: Out::default(),
             now: 5000,
             seed: 0,
             opened: 100,
             bytes: [0; MAX_MESSAGE],
-            handles: [0],
         }
     }
 
-    fn header(protocol: u32, method: u32) -> Header {
+    pub(crate) fn header(protocol: u32, method: u32) -> Header {
         Header {
             kind: Kind::Request,
             protocol,
@@ -88,7 +87,7 @@ impl Served {
         }
     }
 
-    fn service(&mut self) -> Service<'_, Out> {
+    pub(crate) fn service(&mut self) -> Service<'_, Out> {
         Service {
             stack: &mut self.stack,
             sockets: &mut self.sockets,
@@ -97,7 +96,10 @@ impl Served {
         }
     }
 
-    fn internet(&mut self, request: &internet::Request<'_>) -> Result<(u64, u16), u32> {
+    pub(crate) fn open<T: for<'a> Wire<'a>>(
+        &mut self,
+        request: &internet::Request<'_>,
+    ) -> Result<T, u32> {
         self.opened += 1;
         let opener = Opener {
             owner: PROGRAM,
@@ -105,12 +107,16 @@ impl Served {
             seed: self.seed,
         };
         let header = Self::header(internet::PROTOCOL, request.method());
-        let (mut bytes, mut handles) = (self.bytes, self.handles);
+        let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; 1]);
         let answer = (0, &mut bytes[..], &mut handles[..]);
         let answered = self.service().answer(opener, (&header, request), answer);
         let (len, count) = answered.unwrap();
         let (head, body) = Header::decode(&bytes[..len]).unwrap();
-        let bound = reply::<BindResponse>(&head, body, &handles[..count], 0).unwrap();
+        reply::<T>(&head, body, &handles[..count], 0).unwrap()
+    }
+
+    fn internet(&mut self, request: &internet::Request<'_>) -> Result<(u64, u16), u32> {
+        let bound = self.open::<BindResponse>(request);
         bound.map(|bound| (bound.socket.raw() - 1, bound.port))
     }
 
@@ -158,14 +164,14 @@ impl Served {
     }
 
     /// Whether the client of `on` is told to try again.
-    fn is_told(&mut self, on: u64) -> bool {
-        let mut is_told = false;
-        let socket = self.sockets.get_mut(&on).unwrap();
-        socket.tell(&self.stack, self.now, || {
-            is_told = true;
-            true
+    pub(crate) fn is_told(&mut self, on: u64) -> bool {
+        let told = Cell::new(false);
+        let (stack, now) = (&self.stack, self.now);
+        self.sockets.tell(stack, now, |channel, _| {
+            told.set(told.get() || channel == on);
+            channel == on
         });
-        is_told
+        told.get()
     }
 }
 
@@ -179,7 +185,7 @@ fn to(ip: &[u8], port: u16) -> Burst<'_> {
 fn a_socket_receives_what_comes_to_its_port_and_answers_it() {
     let mut served = Served::new();
     let (socket, port) = served.bind(ANY, 7).unwrap();
-    assert_eq!((served.sockets[&socket].owner(), port), (101, 7));
+    assert_eq!((served.sockets.udp[&socket].owner, port), (101, 7));
     served.arrives(7, b"hello");
     served.arrives(7, b"");
     for keep in [true, false] {
@@ -230,8 +236,8 @@ fn a_port_is_of_one_socket_until_it_closes() {
     let (again, _) = served.bind(ANY, 7).unwrap();
     assert_eq!(served.receive(again, false), Err(Failure::None));
     assert_eq!(served.receive(first, false), Err(Failure::Refused));
-    assert_eq!(served.sockets.len(), 2);
-    assert!(served.sockets.contains_key(&second));
+    assert_eq!(served.sockets.udp.len(), 2);
+    assert!(served.sockets.udp.contains_key(&second));
 }
 
 #[test]
@@ -278,7 +284,7 @@ fn a_socket_is_only_at_an_address_of_this_machine() {
     let at = internet::Place::default().with_address(address);
     let request = internet::Request::Bind(BindRequest::default().with_at(at));
     assert_eq!(served.internet(&request), Err(Refusal::NotHere.value()));
-    assert!(served.sockets.is_empty());
+    assert!(served.sockets.channels().next().is_none());
 }
 
 #[test]
@@ -368,7 +374,7 @@ fn a_client_is_told_once_when_a_message_waits_after_it_found_none() {
     assert_eq!(served.receive(socket, false), Err(Failure::None));
     assert!(!served.is_told(socket));
     served.arrives(7, b"asked");
-    let held = served.sockets.get_mut(&socket).unwrap();
+    let held = served.sockets.udp.get_mut(&socket).unwrap();
     let takes_nothing = || false;
     held.tell(&served.stack, served.now, takes_nothing);
     assert!(served.is_told(socket) && !served.is_told(socket));

@@ -192,6 +192,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "without a cycle counter there is nothing to time; the round trips already passed",
     ),
     (
+        "libs/serve/src/tcp.rs",
+        "let is_ready = stack.status(self.owner, self.id).is_none_or(",
+        "a connection that the stack forgot is news: its client is told to ask, and learns that it ended",
+    ),
+    (
         "user/src/bin/echo.rs",
         "Ok(()) | Err(udp::Fault::Failed(_)) => Ok(true),",
         "`true` only tells that a message came; one that cannot go back now is lost",

@@ -1,15 +1,19 @@
 //! The `internet` protocol, which opens sockets that are each a channel of its
-//! own, served by `net` over its TCP/IP stack. Only `bind` is served yet.
+//! own, served by `net` over its TCP/IP stack. `bind` and `listen` are served yet.
 //!
 //! Attack: `fuzz serve_internet`
 
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 
 use adkos_net::{Address, Limit, Owner, Stack};
-use adkos_protocols::internet::{BindResponse, Failure, Place, Request};
+use adkos_protocols::internet::{
+    BindResponse, Failure, ListenRequest, ListenResponse, Place, Request,
+};
 use adkos_wire::{self as wire, Handle, Header, status};
 
 use crate::directory::Pairs;
+use crate::tcp::{Connection, Listener};
 use crate::udp::Socket;
 
 /// The first of the ports that a program gets when it asks for any.
@@ -30,8 +34,85 @@ pub struct Opener {
     pub seed: u32,
 }
 
-/// The UDP sockets that are open, by their channel.
-pub type Sockets = BTreeMap<u64, Socket>;
+/// What is open, by its channel.
+#[derive(Debug, Default)]
+pub struct Sockets {
+    pub(crate) udp: BTreeMap<u64, Socket>,
+    pub(crate) listeners: BTreeMap<u64, Listener>,
+    pub(crate) connections: BTreeMap<u64, Connection>,
+    /// The owners of ports whose listener closed, which keep their share until
+    /// their last connection ends.
+    pub(crate) ending: Vec<Owner>,
+}
+
+/// What the channel of a socket speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Udp,
+    Listener,
+    Connection,
+}
+
+impl Sockets {
+    #[must_use]
+    pub fn kind(&self, channel: u64) -> Option<Kind> {
+        if self.udp.contains_key(&channel) {
+            Some(Kind::Udp)
+        } else if self.listeners.contains_key(&channel) {
+            Some(Kind::Listener)
+        } else {
+            let is_open = self.connections.contains_key(&channel);
+            is_open.then_some(Kind::Connection)
+        }
+    }
+
+    pub fn channels(&self) -> impl Iterator<Item = u64> {
+        let (udp, listeners) = (self.udp.keys(), self.listeners.keys());
+        udp.chain(listeners).chain(self.connections.keys()).copied()
+    }
+
+    /// Whether `owner` is that of a socket, for the stack.
+    #[must_use]
+    pub fn has(&self, owner: Owner) -> bool {
+        self.udp.values().any(|socket| socket.owner == owner)
+            || self
+                .listeners
+                .values()
+                .any(|listener| listener.owner == owner)
+            || self
+                .connections
+                .values()
+                .any(|connection| connection.owner == owner)
+            || self.ending.contains(&owner)
+    }
+
+    /// Tells each client that waits to try again that it may, through `send`,
+    /// which is false for one that does not take its messages: it is told the
+    /// next time.
+    pub fn tell(&mut self, stack: &Stack, now: u64, send: impl Fn(u64, Kind) -> bool) {
+        for (channel, socket) in &mut self.udp {
+            socket.tell(stack, now, || send(*channel, Kind::Udp));
+        }
+        for (channel, listener) in &mut self.listeners {
+            listener.tell(stack, now, || send(*channel, Kind::Listener));
+        }
+        for (channel, connection) in &mut self.connections {
+            connection.tell(stack, || send(*channel, Kind::Connection));
+        }
+    }
+
+    /// Gives back the share of each port that closed and whose last connection
+    /// ended.
+    pub fn settle(&mut self, stack: &mut Stack) {
+        self.ending.retain(|owner| {
+            let is_used = stack.connections_of(*owner) > 0;
+            if !is_used {
+                stack.release(*owner);
+            }
+            is_used
+        });
+    }
+}
 
 /// What answers a request: the stack, the sockets, and what goes out.
 #[derive(Debug)]
@@ -76,31 +157,64 @@ impl<P: Pairs + Link> Service<'_, P> {
         (header, request): (&Header, &Request<'_>),
         (level, bytes, handles): (u32, &mut [u8], &mut [u64]),
     ) -> Result<(usize, usize), wire::Error> {
-        let bound = match request {
-            Request::Bind(bind) => self.bind(opener, &bind.at).map_err(Failure::value),
-            _ => Err(status::UNKNOWN_METHOD),
+        match request {
+            Request::Bind(bind) => {
+                let bound = self.bind(opener, &bind.at).map(|(channel, port)| {
+                    BindResponse::default()
+                        .with_socket(Handle::new(channel))
+                        .with_port(port)
+                });
+                let bound = bound.as_ref().map_err(|failure| failure.value());
+                wire::answer(header, bound, level, bytes, handles)
+            }
+            Request::Listen(listen) => {
+                let listener = self.listen(opener, listen).map(|(channel, port)| {
+                    ListenResponse::default()
+                        .with_listener(Handle::new(channel))
+                        .with_port(port)
+                });
+                let listener = listener.as_ref().map_err(|failure| failure.value());
+                wire::answer(header, listener, level, bytes, handles)
+            }
+            _ => {
+                let unknown = Err::<&u32, _>(status::UNKNOWN_METHOD);
+                wire::answer(header, unknown, level, bytes, handles)
+            }
+        }
+    }
+
+    /// Opens a port for connections: the end of its channel for the client, and
+    /// its number. No `keep` is served yet.
+    fn listen(&mut self, opener: Opener, asked: &ListenRequest<'_>) -> Result<(u64, u16), Failure> {
+        self.is_here(&asked.at)?;
+        let connections = u8::try_from(asked.connections).unwrap_or(u8::MAX);
+        if asked.keep != 0 || connections == 0 {
+            return Err(Failure::Refused);
+        }
+        let port = self.free_port(asked.at.port, opener.seed, Stack::is_listening)?;
+        let share = Limit::new(connections, 1);
+        let lent = self.stack.lend(opener.owner, opener.socket, share);
+        let is_whole = u32::from(lent.connections) == asked.connections && lent.ports == 1;
+        let pair = if is_whole && self.stack.listen(opener.socket, port) {
+            self.pairs.pair()
+        } else {
+            None
         };
-        let response = bound.map(|(channel, port)| {
-            BindResponse::default()
-                .with_socket(Handle::new(channel))
-                .with_port(port)
-        });
-        let response = response.as_ref().map_err(|code| *code);
-        wire::answer(header, response, level, bytes, handles)
+        let Some([own, given]) = pair else {
+            self.stack.unlisten(opener.socket, port);
+            self.stack.release(opener.socket);
+            return Err(Failure::Full);
+        };
+        let listener = Listener::new(opener.socket, port);
+        self.sockets.listeners.insert(own, listener);
+        Ok((given, port))
     }
 
     /// Opens a socket at `at`, a port of the share of the client: the end of its channel for the client, and its
     /// port.
     fn bind(&mut self, opener: Opener, at: &Place<'_>) -> Result<(u64, u16), Failure> {
         self.is_here(at)?;
-        if self.stack.is_bound(at.port) {
-            return Err(Failure::InUse);
-        }
-        let port = if at.port == 0 {
-            self.any_port(opener.seed).ok_or(Failure::Full)?
-        } else {
-            at.port
-        };
+        let port = self.free_port(at.port, opener.seed, Stack::is_bound)?;
         self.stack
             .lend(opener.owner, opener.socket, Limit::new(0, 1));
         let pair = if self.stack.bind(opener.socket, port) {
@@ -112,7 +226,8 @@ impl<P: Pairs + Link> Service<'_, P> {
             self.release(opener.socket, port);
             return Err(Failure::Full);
         };
-        self.sockets.insert(own, Socket::new(opener.socket, port));
+        let socket = Socket::new(opener.socket, port);
+        self.sockets.udp.insert(own, socket);
         Ok((given, port))
     }
 
@@ -131,20 +246,39 @@ impl<P: Pairs + Link> Service<'_, P> {
         }
     }
 
-    /// A port that nobody has, which others cannot guess.
-    fn any_port(&self, seed: u32) -> Option<u16> {
+    /// The port `asked` for, or if it is 0 one that others cannot guess, unless
+    /// it `is_used`.
+    fn free_port(
+        &self,
+        asked: u16,
+        seed: u32,
+        is_used: impl Fn(&Stack, u16) -> bool,
+    ) -> Result<u16, Failure> {
+        if asked != 0 {
+            let is_free = !is_used(self.stack, asked);
+            return is_free.then_some(asked).ok_or(Failure::InUse);
+        }
         let first = u16::try_from(seed >> 16).unwrap_or_default() | EPHEMERAL;
         (first..=u16::MAX)
             .chain(EPHEMERAL..first)
-            .find(|port| !self.stack.is_bound(*port))
+            .find(|port| !is_used(self.stack, *port))
+            .ok_or(Failure::Full)
     }
 
-    /// Forgets a socket whose client closed its channel.
+    /// Ends what was open on a channel that its client closed.
     pub fn close(&mut self, channel: u64) {
-        if let Some(socket) = self.sockets.remove(&channel) {
+        if let Some(socket) = self.sockets.udp.remove(&channel) {
             self.release(socket.owner, socket.port);
         }
+        if let Some(connection) = self.sockets.connections.remove(&channel) {
+            self.end_connection(&connection);
+        }
+        if let Some(listener) = self.sockets.listeners.remove(&channel) {
+            self.end_listener(&listener);
+            self.sockets.ending.push(listener.owner);
+        }
         self.pairs.close(channel);
+        self.sockets.settle(self.stack);
     }
 
     fn release(&mut self, socket: Owner, port: u16) {

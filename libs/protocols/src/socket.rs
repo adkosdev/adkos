@@ -741,6 +741,8 @@ impl wire::Wire<'_> for WritableResponse {
     }
 }
 
+/// What was written is still sent, unless something was left to read: then
+/// the peer is told that it broke off.
 ///
 /// Fails with [`Failure`].
 pub const CLOSE: u32 = 9;

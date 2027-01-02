@@ -43,17 +43,18 @@ const FIXED: [u64; 2] = [1, 2];
 const CARD: u64 = 3;
 /// Programs served at once besides the fixed clients; past it, a new one is
 /// refused. Each maps its lane, so it stays below the mappings a process may
-/// hold. With the sockets that each may open, one for each port granted, they
-/// are less than half as many as the messages of a service, so that there is
+/// hold. With the sockets and connections that each may open they are less
+/// than half as many as the messages of a service, so that there is
 /// always one for each channel, whatever the others leave unread
 /// ([`SERVICE_MESSAGES`]).
 const LENT_CLIENTS: usize = 14;
 const _: () = assert!(LENT_CLIENTS < MAX_MAPPINGS);
-const _: () = assert!((LENT_CLIENTS + FIXED.len() + PORTS) * 2 <= SERVICE_MESSAGES);
+const _: () = assert!((LENT_CLIENTS + FIXED.len() + PORTS + CONNECTIONS) * 2 <= SERVICE_MESSAGES);
 const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
 const PORTS: usize = GRANTS[0].ports as usize + GRANTS[1].ports as usize;
+const CONNECTIONS: usize = GRANTS[0].connections as usize + GRANTS[1].connections as usize;
 const RESOLVING: Limit = Limit::new(0, 1);
 /// The levels of `socket` this service answers.
 const LEVELS: protocol::Speaks = socket::speaks::<{ socket::SINCE }>();
@@ -231,7 +232,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             report(event, mac, &stack, card, &mut outgoing)?;
             resolver.hear(now, &mut clients, &mut stack);
         }
-        sockets.tell(&stack, now);
+        sockets.tell(&mut stack, now);
         if !served && !heard {
             idle(
                 card,
@@ -605,13 +606,14 @@ impl Link for Out<'_> {
 }
 
 impl Net<'_> {
-    /// An owner that no client and no socket has.
+    /// An owner that no client, no socket and no connection has.
     fn fresh(&mut self, clients: &[Client]) -> Owner {
         loop {
             *self.issued = self.issued.wrapping_add(1).max(SHELL + 1);
             let owner = *self.issued;
             let is_taken = clients.iter().any(|client| client.owner == owner);
-            if owner != RESOLVER && !is_taken && !self.sockets.has(owner) {
+            let is_closing = self.stack.connections_of(owner) > 0;
+            if owner != RESOLVER && !is_taken && !is_closing && !self.sockets.has(owner) {
                 return owner;
             }
         }
@@ -619,6 +621,7 @@ impl Net<'_> {
 
     /// Answers the next message of each socket, and returns whether any came.
     fn serve_sockets(&mut self) -> bool {
+        self.sockets.send_again();
         let mut served = false;
         let channels: Vec<u64> = self.sockets.channels().collect();
         for channel in channels {

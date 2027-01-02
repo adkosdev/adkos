@@ -11,10 +11,14 @@ use segment::{Reply, emit};
 pub const PROTOCOL: u8 = 6;
 pub const RETRANSMIT: u64 = 1000;
 pub const BUFFER: usize = 16 * 1024;
-const LINGER: u64 = 30 * RETRANSMIT;
+/// How long a closed connection may take to send what was written and to hear
+/// that the peer ended too.
+const CLOSING: u64 = 60 * RETRANSMIT;
 const EPHEMERAL: u16 = 49152;
 const EPHEMERAL_PORTS: u32 = 16384;
-const MSS: usize = 1460;
+/// The most bytes that one segment carries, so that one call of
+/// [`Stack::write`] takes.
+pub const MSS: usize = 1460;
 const RETRIES: u8 = 8;
 const FIN: u8 = 1;
 const SYN: u8 = 2;
@@ -36,6 +40,27 @@ enum State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
+/// How a connection broke off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Broken {
+    /// The peer broke it off.
+    Reset,
+    /// The peer stopped answering.
+    TimedOut,
+}
+
+/// What its program may do with a connection now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    /// The bytes that wait to be read.
+    pub unread: usize,
+    /// How many more the service takes to send.
+    pub room: usize,
+    /// Whether no more than those come: the peer ended, or it is broken.
+    pub has_ended: bool,
+    pub broken: Option<Broken>,
+}
+
 #[derive(Debug)]
 pub struct Connection {
     state: State,
@@ -45,6 +70,7 @@ pub struct Connection {
     /// Its program ended, and it is still closing.
     orphan: bool,
     fin_sent: bool,
+    closed_at: Option<u64>,
     mac: Mac,
     address: Address,
     port: u16,
@@ -58,6 +84,7 @@ pub struct Connection {
     sent_at: u64,
     retries: u8,
     received: usize,
+    broken: Option<Broken>,
 }
 
 impl Connection {
@@ -68,6 +95,7 @@ impl Connection {
         owner: None,
         orphan: false,
         fin_sent: false,
+        closed_at: None,
         mac: [0; 6],
         address: [0; 4],
         port: 0,
@@ -81,11 +109,25 @@ impl Connection {
         sent_at: 0,
         retries: 0,
         received: 0,
+        broken: None,
     };
+
+    /// Whether it is open and waits on `port` to be accepted.
+    fn waits(&self, port: u16) -> bool {
+        self.local == port
+            && !self.accepted
+            && matches!(self.state, State::Established | State::CloseWait)
+    }
 
     fn free(&mut self) -> Event {
         self.state = State::Free;
         Event::Closed(self.address, self.port, self.received)
+    }
+
+    /// Ends it as `broken` says.
+    fn break_off(&mut self, broken: Broken) -> Event {
+        self.broken = Some(broken);
+        self.free()
     }
 
     /// Records the window a segment sent now advertises, and returns it.
@@ -178,7 +220,8 @@ impl Stack {
     }
 
     /// How many connections count against the limit of `owner`.
-    pub(super) fn connections_of(&self, owner: Owner) -> usize {
+    #[must_use]
+    pub fn connections_of(&self, owner: Owner) -> usize {
         self.connections
             .iter()
             .filter(|c| c.owner == Some(owner) && (c.accepted || c.state != State::Free))
@@ -193,11 +236,7 @@ impl Stack {
         if !held(&self.listening, owner, port) || self.full(owner) {
             return None;
         }
-        let connection = self.connections.iter_mut().find(|c| {
-            c.local == port
-                && !c.accepted
-                && matches!(c.state, State::Established | State::CloseWait)
-        })?;
+        let connection = self.connections.iter_mut().find(|c| c.waits(port))?;
         connection.accepted = true;
         connection.owner = Some(owner);
         Some((connection.id, connection.address, connection.port))
@@ -329,6 +368,50 @@ impl Stack {
         (Ok(data.len()), sent)
     }
 
+    /// What can be done with a connection, if `owner` has it.
+    #[must_use]
+    pub fn status(&self, owner: Owner, handle: u16) -> Option<Status> {
+        let connection = self.connections.iter().find(|connection| {
+            connection.id == handle && connection.accepted && connection.owner == Some(owner)
+        })?;
+        let takes = matches!(connection.state, State::Established | State::CloseWait);
+        let room = BUFFER.saturating_sub(connection.pending.len());
+        Some(Status {
+            unread: connection.incoming.len(),
+            room: if takes { room } else { 0 },
+            has_ended: matches!(
+                connection.state,
+                State::Free | State::CloseWait | State::LastAck
+            ),
+            broken: connection.broken,
+        })
+    }
+
+    /// The bytes that wait to be read, which stay.
+    #[must_use]
+    pub fn unread(&self, owner: Owner, handle: u16) -> &[u8] {
+        let connection = self.connections.iter().find(|connection| {
+            connection.id == handle && connection.accepted && connection.owner == Some(owner)
+        });
+        connection.map_or(&[], |connection| &connection.incoming)
+    }
+
+    /// Whether a connection waits on `port` for `owner` to accept it.
+    #[must_use]
+    pub fn is_waited_for(&self, owner: Owner, port: u16) -> bool {
+        held(&self.listening, owner, port)
+            && self
+                .connections
+                .iter()
+                .any(|connection| connection.waits(port))
+    }
+
+    /// Takes no more connections on `port`, if it is of `owner`. Those that wait
+    /// there are broken off by [`Self::reset_unheard`].
+    pub fn unlisten(&mut self, owner: Owner, port: u16) {
+        self.listening.retain(|slot| *slot != (port, owner));
+    }
+
     /// Takes back what `owner`, which ended, still holds: one connection a
     /// call, whose last segment goes to `out`, until there is none left. The
     /// connections waiting on its ports go too, as no program can accept them.
@@ -346,8 +429,8 @@ impl Stack {
     }
 
     /// Resets one connection that waits to be accepted on a port where no
-    /// program listens any more.
-    fn reset_unheard(&mut self, out: &mut [u8; FRAME]) -> Option<usize> {
+    /// program listens any more, until there is none left.
+    pub fn reset_unheard(&mut self, out: &mut [u8; FRAME]) -> Option<usize> {
         let local = self.local();
         let connection = self.connections.iter_mut().find(|connection| {
             connection.state != State::Free
@@ -376,6 +459,8 @@ impl Stack {
         }
     }
 
+    /// Ends a connection, once what was written is sent. If something was left
+    /// to read, the peer is told that it broke off.
     pub fn close(
         &mut self,
         owner: Owner,
@@ -388,8 +473,8 @@ impl Stack {
         };
         connection.accepted = false;
         let state = match connection.state {
-            State::Established => State::FinWait,
-            State::CloseWait => State::LastAck,
+            State::Established if connection.incoming.is_empty() => State::FinWait,
+            State::CloseWait if connection.incoming.is_empty() => State::LastAck,
             State::Free => return (0, None),
             _ => {
                 let seq = connection.next;
@@ -399,6 +484,7 @@ impl Stack {
         };
         connection.state = state;
         connection.fin_sent = true;
+        connection.closed_at = Some(now);
         if connection.next == connection.unacked {
             connection.sent_at = now;
         }
@@ -416,17 +502,15 @@ impl Stack {
             if connection.state == State::Free {
                 continue;
             }
-            if connection.next == connection.unacked {
-                if connection.state == State::FinWait && !connection.accepted && waiting >= LINGER {
-                    return (0, Some(connection.free()));
-                }
-                continue;
+            let closed = connection.closed_at;
+            let is_late = closed.is_some_and(|at| now.wrapping_sub(at) >= CLOSING);
+            let is_due = connection.next != connection.unacked && waiting >= RETRANSMIT;
+            if is_late || (is_due && connection.retries >= RETRIES) {
+                let sent = local.send(connection, connection.next, RST, &[], out);
+                return (sent, Some(connection.break_off(Broken::TimedOut)));
             }
-            if waiting < RETRANSMIT {
+            if !is_due {
                 continue;
-            }
-            if connection.retries >= RETRIES {
-                return (0, Some(connection.free()));
             }
             connection.retries = connection.retries.saturating_add(1);
             connection.sent_at = now;
@@ -447,8 +531,12 @@ impl Stack {
     }
 }
 
+#[cfg(any(test, feature = "peer"))]
+pub(crate) mod peer;
 mod receive;
 mod segment;
+#[cfg(test)]
+mod status_tests;
 #[cfg(test)]
 mod tests;
 
