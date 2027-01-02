@@ -159,6 +159,23 @@ fn slots(ram: &Rc<Ram>, sectors: u64) -> [(u64, Slot); 2] {
 }
 
 #[test]
+fn a_driver_that_names_no_limit_moves_what_every_driver_does() {
+    struct Plain;
+
+    impl Driver for Plain {
+        fn transfer(&self, _: bool, _: u64, _: &mut [u8]) -> bool {
+            true
+        }
+
+        fn flush(&self) -> bool {
+            true
+        }
+    }
+
+    assert_eq!(Plain.most(), MAX_SECTORS * SECTOR);
+}
+
+#[test]
 fn nothing_past_the_end_of_a_part_is_reached() {
     let ram = Rc::new(Ram::default());
     let part = span(&ram, 10, 20);

@@ -235,12 +235,12 @@ pub fn scrub(log: &[u8]) -> Vec<u8> {
     kept
 }
 
-/// Adds `word` to `kept` with its addresses replaced. A sentence's final
-/// `.` is not part of an address, and an IPv4 address can be followed by
+/// Adds `word` to `kept` with its addresses replaced. The punctuation after
+/// an address is not part of it, and an IPv4 address can be followed by
 /// `:port`.
 fn scrub_word(word: &[u8], kept: &mut Vec<u8>) {
     let mut body = word;
-    while let Some(shorter) = body.strip_suffix(b".") {
+    while let [shorter @ .., b'.' | b':' | b'-'] = body {
         body = shorter;
     }
     if is_mac(body) {

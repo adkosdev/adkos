@@ -44,8 +44,8 @@ struct Talk {
     until: Cell<u64>,
     /// The handles closed, each with how many answers came before.
     released: RefCell<Vec<(u64, usize)>>,
-    /// The channel it said was ready.
-    speaking: Cell<u64>,
+    /// The channel it said was ready, until its message is taken.
+    speaking: Cell<Option<u64>>,
 }
 
 struct Channel<'t>(&'t Talk, u64);
@@ -76,6 +76,7 @@ impl<'t> Channels for &'t Talk {
     }
 
     fn ready(&self, channels: &[u64], until: u64) -> Result<Option<usize>, Error> {
+        assert_eq!(self.speaking.get(), None, "a message was not taken");
         self.until.set(until);
         self.waited.replace(channels.to_vec());
         let mut script = self.script.borrow_mut();
@@ -88,7 +89,7 @@ impl<'t> Channels for &'t Talk {
             }
         };
         match channels.get(ready) {
-            Some(channel) => self.speaking.set(*channel),
+            Some(channel) => self.speaking.set(Some(*channel)),
             None => drop(script.pop_front()),
         }
         Ok(Some(ready))
@@ -100,7 +101,7 @@ impl<'t> Channels for &'t Talk {
         buffer: &'b mut [u8; MAX_MESSAGE],
     ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
         assert!(buffer.iter().all(|&byte| byte == 0), "the message before");
-        assert_eq!(channel, self.speaking.get());
+        assert_eq!(Some(channel), self.speaking.take());
         let (_, said) = self.script.borrow_mut().pop_front().unwrap();
         let (message, handle) = said.ok_or(Error::PeerClosed)?;
         buffer[..message.len()].copy_from_slice(&message);

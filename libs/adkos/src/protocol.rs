@@ -1,5 +1,5 @@
 //! Messages in the IDL wire format (`docs/wire.md`), whose types `adkos_protocols`
-//! generates. The kernel moves at most one handle per message for now.
+//! generates. What receives here takes one handle from each message.
 //!
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
@@ -14,7 +14,7 @@ use zeroize::Zeroize;
 
 use super::lane::{self, Lane};
 use super::waiting::{self, Line};
-use super::{Error, FOREVER, Patience, is_arguments, release, send};
+use super::{Error, FOREVER, MAX_MESSAGE_HANDLES, Patience, is_arguments, release, send_handles};
 
 /// How long a caller waits for an answer, in milliseconds. Each limit is
 /// longer than what its service may itself wait for on hardware that works,
@@ -129,12 +129,13 @@ pub fn send_with(
     encode: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
 ) -> Result<u64, Error> {
     let mut bytes = [0; MAX_MESSAGE];
-    let mut handles = [0; 1];
+    let mut handles = [0; MAX_MESSAGE_HANDLES];
     let encoded = encode(&mut bytes, &mut handles).map_err(|_| Error::BadCall);
     let written = encoded.map_or(MAX_MESSAGE, |(len, _)| len.min(MAX_MESSAGE));
     let sent = encoded.and_then(|(len, count)| {
         let message = bytes.get(..len).ok_or(Error::BadCall)?;
-        send(channel, message, (count == 1).then_some(handles[0]))
+        let handles = handles.get(..count).ok_or(Error::BadCall)?;
+        send_handles(channel, message, handles)
     });
     if let Some(used) = bytes.get_mut(..written) {
         used.zeroize();
@@ -165,7 +166,8 @@ pub fn send_waiting(
     }
 }
 
-/// A channel of this process.
+/// A channel of this process. A message the process has no room for is
+/// dropped, so that it does not hold back the next ones.
 pub(crate) struct Channel(pub u64);
 
 impl Line for Channel {
@@ -174,7 +176,12 @@ impl Line for Channel {
     }
 
     fn receive(&mut self, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
-        super::receive(self.0, buffer)
+        super::receive(self.0, buffer).or_else(|error| {
+            if error == Error::NoMemory {
+                super::discard(self.0)?;
+            }
+            Err(error)
+        })
     }
 
     fn release(&mut self, handle: u64) {
