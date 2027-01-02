@@ -508,3 +508,13 @@ fn loans_go_back_up_even_when_the_lender_ends_first() {
     stack.release(4);
     assert_eq!(stack.limit(1), Limit::NONE);
 }
+
+#[test]
+fn who_lent_a_share_is_known_until_it_goes_back() {
+    let mut stack = crate::peer::leased(Limit::new(2, 2));
+    assert_eq!(stack.lender(20), None);
+    stack.lend(3, 20, Limit::new(1, 0));
+    assert_eq!(stack.lender(20), Some(3));
+    stack.release(20);
+    assert_eq!(stack.lender(20), None);
+}

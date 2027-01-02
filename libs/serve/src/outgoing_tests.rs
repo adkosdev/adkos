@@ -277,6 +277,32 @@ fn only_one_other_machine_can_be_connected_to() {
 }
 
 #[test]
+fn an_address_within_another_network_is_not_reached() {
+    let mut served = Served::outgoing();
+    let address = internet::Address::default()
+        .with_ip(Bytes(&SERVER))
+        .with_network(1);
+    let to = internet::Place::default()
+        .with_address(address)
+        .with_port(80);
+    let request = internet::Request::Connect(ConnectRequest::default().with_to(to));
+    let started = served.open::<ConnectResponse>(&request).unwrap();
+    let connection = started.connection.raw() ^ 1;
+    assert!(served.after(0).is_empty());
+    assert_eq!(served.ends(connection), Err(Failure::Unreachable));
+}
+
+#[test]
+fn a_connection_that_the_stack_has_no_room_for_says_so() {
+    let mut served = Served::outgoing();
+    let connection = served.connect(&SERVER, 80).unwrap();
+    let owner = served.sockets.connections[&connection].owner;
+    served.stack.release(owner);
+    assert!(served.after(0).is_empty());
+    assert_eq!(served.ends(connection), Err(Failure::Full));
+}
+
+#[test]
 fn connections_count_in_the_share_from_the_start() {
     let mut served = Served::outgoing();
     let looking = served.connect(&NEIGHBOUR, 80).unwrap();
