@@ -316,6 +316,7 @@ impl UserAccess for Memory {
             ticks: 0,
             usage: (0, 0),
             cpus: 1,
+            wakes: 0,
         }
     }
     fn clock(&mut self) -> u64 {

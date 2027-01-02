@@ -192,6 +192,16 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "without a cycle counter there is nothing to time; the round trips already passed",
     ),
     (
+        "user/src/bin/echo.rs",
+        "Ok(()) | Err(udp::Fault::Failed(_)) => Ok(true),",
+        "`true` only tells that a message came; one with no way back is lost",
+    ),
+    (
+        "user/src/bin/net.rs",
+        "let Ok(seed) = net.pool.next() else",
+        "`true` only tells that a message came; without entropy it opens nothing",
+    ),
+    (
         "user/src/bin/net.rs",
         "asked.is_none_or(|at|",
         "never asked yet means due now",

@@ -1,8 +1,7 @@
 //! The sockets that `net` has open, each on a channel of its own with its
 //! level.
 //!
-//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
-//! mutants; what answers is attacked by `fuzz serve_internet`
+//! Attack: `fuzz serve_internet`
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
