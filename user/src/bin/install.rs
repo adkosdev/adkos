@@ -123,6 +123,7 @@ fn look_at(index: u64, token: u64, place: usize) -> Option<Looked> {
 
 /// Answers the shell until its channel closes.
 fn serve(attached: &Attached) -> u64 {
+    protocol::limit(SHELL, install::MESSAGE_HANDLES);
     let mut buffer = [0; MAX_MESSAGE];
     let mut session = protocol::Session::default();
     let levels = install::speaks::<{ install::SINCE }>();

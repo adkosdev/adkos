@@ -106,6 +106,8 @@ struct Machine {
 }
 
 impl System for &Machine {
+    fn limit(&self, _: u64, _: usize) {}
+
     fn clock(&self) -> u64 {
         self.now.get()
     }
