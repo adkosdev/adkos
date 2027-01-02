@@ -130,7 +130,7 @@ fn finds_the_start_of_the_newest_report() {
     let long: Vec<u8> = (0..=NEWEST).map(|at| at.to_le_bytes()[0]).collect();
     append(&mut disk, &long).unwrap();
     assert_eq!(newest(&mut disk), Ok(Some(long[..NEWEST].to_vec())));
-    assert!(NEWEST >= 4 << 10, "more than a summary takes");
+    const { assert!(NEWEST >= 4 << 10, "more than a summary takes") };
     append(&mut disk, b"").unwrap();
     assert_eq!(newest(&mut disk), Ok(Some(Vec::new())));
     let mut none = Memory(Vec::new());
