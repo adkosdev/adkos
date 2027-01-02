@@ -26,6 +26,10 @@ const NOT_TESTED: &str = "Not tested:";
 const ROADMAP: &str = "](../roadmap.md#";
 const DEBT: &str = "](../debt.md#";
 const TEST_ATTRIBUTES: &[&str] = &["#[test]", "#[kani::proof]"];
+const MIRI_IGNORE: &str = "#[cfg_attr(miri,ignore";
+
+/// The commands of `cargo xtask` and the arguments they run tests with.
+const COMMANDS: &str = include_str!("main.rs");
 
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
@@ -285,31 +289,73 @@ pub fn test_problem(workspace: &Path, test: &str) -> Option<String> {
             .is_file()
     } else if let Some((file, function)) = test.split_once("::") {
         fs::read_to_string(workspace.join(file)).is_ok_and(|source| {
-            is_test(&source, function) || file == SCENARIOS_FILE && is_check(&source, function)
+            is_test(file, &source, function)
+                || file == SCENARIOS_FILE && is_check(&source, function)
         })
     } else {
         false
     };
-    (!found).then(|| format!("no such test: `{test}`"))
+    (!found).then(|| {
+        format!("no such test, or one ignored with no `cargo xtask` command that runs it: `{test}`")
+    })
 }
 
-/// Whether `source` defines `function` as a test or a Kani proof: one of
-/// the attributes written between the item before it and its `fn` line
-/// marks it so.
-fn is_test(source: &str, function: &str) -> bool {
+/// Whether `source`, the text of `file`, defines `function` as a test or a
+/// Kani proof: one of the attributes written between the item before it
+/// and its `fn` line marks it so, and, if it is ignored, a `cargo xtask`
+/// command runs it.
+fn is_test(file: &str, source: &str, function: &str) -> bool {
     let lines: Vec<&str> = source.lines().collect();
     definitions(&lines, function).any(|index| {
-        lines[..index]
+        let attributes = attributes_before(&lines, index);
+        let marked = TEST_ATTRIBUTES
             .iter()
-            .rev()
-            .map(|line| line.trim())
-            .take_while(|line| !line.is_empty() && !line.ends_with(['}', ';', '{']))
-            .any(|line| {
-                TEST_ATTRIBUTES
-                    .iter()
-                    .any(|attribute| line.starts_with(attribute))
-            })
+            .any(|attribute| attributes.contains(attribute));
+        marked && (!is_ignored(&attributes) || runs_ignored(file, function))
     })
+}
+
+/// The attributes between the item before line `index` and it, with
+/// comments and all spaces taken out.
+fn attributes_before(lines: &[&str], index: usize) -> String {
+    let code = |line: &&str| {
+        line.split("//")
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    let mut attributes: Vec<String> = lines[..index]
+        .iter()
+        .rev()
+        .map(code)
+        .take_while(|line| !line.ends_with(['}', ';', '{']))
+        .collect();
+    attributes.reverse();
+    attributes.concat().replace(char::is_whitespace, "")
+}
+
+/// Whether `attributes`, spaces taken out, ignore the test on a normal run:
+/// only an ignore under Miri, a run of its own, leaves it running.
+fn is_ignored(attributes: &str) -> bool {
+    attributes.replace(MIRI_IGNORE, "").contains("ignore")
+}
+
+/// Whether a `cargo xtask` command runs the ignored tests of `file`'s
+/// test target (`--test <stem> -- --ignored`) or those whose name starts
+/// with its filter (`-- --ignored <prefix>`), `function` among them.
+fn runs_ignored(file: &str, function: &str) -> bool {
+    let commands = COMMANDS.replace(char::is_whitespace, "");
+    let stem = Path::new(file)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let by_target = format!("\"--test\",\"{stem}\",\"--\",\"--ignored\"");
+    let by_prefix = commands.split("\"--ignored\",\"").skip(1).any(|rest| {
+        let prefix = rest.split('"').next().unwrap_or_default();
+        !prefix.is_empty() && !prefix.starts_with('-') && function.starts_with(prefix)
+    });
+    file.contains("/tests/") && (commands.contains(&by_target) || by_prefix)
 }
 
 /// Whether `source` defines `function` and calls it, as a boot scenario
@@ -444,7 +490,11 @@ Intro text, with `ignored` spans.
             entry_problems(&untested, true, &exists),
             [format!("{LIST}/a.md: no claim names a test")]
         );
-        let missing = |test: &str| Some(format!("no such test: `{test}`"));
+        let missing = |test: &str| {
+            Some(format!(
+                "no such test, or one ignored with no `cargo xtask` command that runs it: `{test}`"
+            ))
+        };
         assert_eq!(entry_problems(&entries[0], false, &missing).len(), 2);
         let bare = Entry {
             anchor: "b".into(),
@@ -504,6 +554,10 @@ fn proved() {}
 fn split_attribute() {}
 
 #[test]
+#[ignore = \"needs a release build; run by cargo xtask timing\"]
+fn run_by_a_command() {}
+
+#[test]
 fn before() {}
 fn helper() {}
 
@@ -511,12 +565,28 @@ fn check() {
     helper();
 }
 ";
-        assert!(is_test(source, "plain"));
-        assert!(is_test(source, "proved"));
-        assert!(is_test(source, "split_attribute"));
-        assert!(!is_test(source, "helper"));
-        assert!(!is_test(source, "check"));
-        assert!(!is_test(source, "plai"));
+        assert!(is_test("libs/a/tests/timing.rs", source, "plain"));
+        assert!(is_test("libs/a/tests/timing.rs", source, "proved"));
+        assert!(is_test("libs/a/tests/timing.rs", source, "split_attribute"));
+        assert!(is_test(
+            "libs/a/tests/timing.rs",
+            source,
+            "run_by_a_command"
+        ));
+        let never_run = [
+            "#[test]\n#[ignore]\nfn t() {}\n",
+            "#[test] #[ignore]\nfn t() {}\n",
+            "#[test]\n#[cfg_attr(not(miri), ignore)]\nfn t() {}\n",
+            "#[test]\n# [ignore = \"x\"] // cargo xtask timing\nfn t() {}\n",
+            "#[ignore]\n\n/// Runs.\n#[test]\nfn t() {}\n",
+        ];
+        for source in never_run {
+            assert!(!is_test("libs/a/tests/other.rs", source, "t"), "{source}");
+        }
+        assert!(!is_test("libs/a/src/timing.rs", never_run[0], "t"));
+        assert!(!is_test("libs/a/tests/timing.rs", source, "helper"));
+        assert!(!is_test("libs/a/tests/timing.rs", source, "check"));
+        assert!(!is_test("libs/a/tests/timing.rs", source, "plai"));
         assert!(is_check(source, "helper"));
         assert!(!is_check(source, "check"));
         assert!(!is_check(source, "absent"));
