@@ -156,7 +156,7 @@ fn formats() -> Vec<(&'static str, Answer)> {
         ("adkos-crypt5", vault()),
         ("adkos-keys-2", release()),
         ("adkos-boot-3", release()),
-        ("adkos-slot-2", release()),
+        ("adkos-slot-2", attacked(&["fuzz base_slot"])),
         ("adkos-program-1", release()),
         (
             "adkos-signed-1",
@@ -184,7 +184,6 @@ const STARTING_PENDING: &[&str] = &[
     "adkos-boot-3",
     "adkos-keys-2",
     "adkos-program-1",
-    "adkos-slot-2",
     "boot/src/enrol.rs",
     "boot/src/handoff.rs",
     "boot/src/iommu.rs",

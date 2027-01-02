@@ -4,6 +4,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod base_slot;
 pub mod device_path;
 pub mod installed;
 

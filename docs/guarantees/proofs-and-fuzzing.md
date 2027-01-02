@@ -92,6 +92,11 @@ Part of the [guarantees](../guarantees.md).
   with its token is the one booted; a boot token is never 0; and the mode
   the loader reads is that of the first data partition:
   `fuzz gpt_table`.
+- Whatever the header of a base slot says, which the loader reads before any
+  signature, the kernel, the initrd and the loader it takes from it lie in
+  order, apart, and inside the slot's partition:
+  `libs/gpt/src/base_slot/proofs.rs::whatever_the_header_says_the_parts_lie_in_order_inside_the_slot`,
+  `fuzz base_slot`.
 - A hostile UEFI device path makes the loader read only node headers,
   reached node by node from the start and none starting past 4 KiB; a
   length it takes ends at an end node; and the disk it takes as the one it

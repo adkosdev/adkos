@@ -3,17 +3,16 @@ use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-use adkos_bytes::Fields;
+use adkos_gpt::base_slot::{
+    HEADER, INITRD_LEN_AT, KERNEL_AT, KERNEL_LEN_AT, LOADER_LEN_AT, MAGIC, Parts, RELEASE_AT,
+    SIGNATURE_AT,
+};
 use adkos_gpt::{BLOCK, Disk, ESP, Header, Partition, Slot, TABLE_BUFFER, Table, installed};
 use adkos_vault::header::{COPY, Copies, read};
 
 use crate::Result;
 use crate::build::{INITRD_PATH, KERNEL_PATH, LOADER_PATH, RELEASE_PATH, SIGNATURE_PATH};
 
-const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
-/// Up to the end of the last field of a slot's header.
-const HEADER: usize = 56;
-const KERNEL_AT: usize = 4096;
 /// The unique GUIDs of an installed test disk's partitions, in order. The
 /// two slots' GUIDs differ where their boot tokens look, so a boot from one
 /// is confirmed on that one.
@@ -33,13 +32,17 @@ pub fn image(esp: &Path) -> Result<Vec<u8>> {
     let initrd = fs::read(esp.join(INITRD_PATH)).unwrap_or_default();
     let loader = fs::read(esp.join(LOADER_PATH))?;
     let mut image = vec![0; KERNEL_AT];
-    image[..16].copy_from_slice(MAGIC);
-    image[16..24].copy_from_slice(&u64::try_from(kernel.len())?.to_le_bytes());
-    image[24..32].copy_from_slice(&u64::try_from(initrd.len())?.to_le_bytes());
-    image[32..48].copy_from_slice(&fs::read(esp.join(RELEASE_PATH))?);
-    image[48..56].copy_from_slice(&u64::try_from(loader.len())?.to_le_bytes());
+    image[..MAGIC.len()].copy_from_slice(&MAGIC);
+    for (at, part) in [
+        (KERNEL_LEN_AT, &kernel),
+        (INITRD_LEN_AT, &initrd),
+        (LOADER_LEN_AT, &loader),
+    ] {
+        image[at..at + 8].copy_from_slice(&u64::try_from(part.len())?.to_le_bytes());
+    }
+    image[RELEASE_AT..LOADER_LEN_AT].copy_from_slice(&fs::read(esp.join(RELEASE_PATH))?);
     let signature = fs::read(esp.join(SIGNATURE_PATH))?;
-    image[BLOCK..BLOCK + signature.len()].copy_from_slice(&signature);
+    image[SIGNATURE_AT..SIGNATURE_AT + signature.len()].copy_from_slice(&signature);
     for part in [&kernel, &initrd, &loader] {
         image.extend_from_slice(part);
         image.resize(image.len().next_multiple_of(BLOCK), 0);
@@ -78,19 +81,13 @@ pub fn loader_offset(image: &[u8]) -> Result<usize> {
 /// What the loader reads of a slot `image`: the fields of its header, the
 /// signature, the kernel, the initrd and the loader.
 pub fn parts(image: &[u8]) -> Result<[Range<usize>; 5]> {
-    let length = |at: usize| -> Result<usize> {
-        let length = Fields::new(image).u64_le(at).ok_or("short slot image")?;
-        Ok(usize::try_from(length)?)
-    };
-    let (kernel, initrd, loader) = (length(16)?, length(24)?, length(48)?);
-    let initrd_at = KERNEL_AT + kernel.next_multiple_of(BLOCK);
-    let loader_at = initrd_at + initrd.next_multiple_of(BLOCK);
+    let parts = Parts::read(image, image.len() as u64).ok_or("invalid slot image")?;
     Ok([
         0..HEADER,
-        BLOCK..BLOCK + adkos_sign::SIGNATURE,
-        KERNEL_AT..KERNEL_AT + kernel,
-        initrd_at..initrd_at + initrd,
-        loader_at..loader_at + loader,
+        SIGNATURE_AT..SIGNATURE_AT + adkos_sign::SIGNATURE,
+        parts.kernel,
+        parts.initrd,
+        parts.loader,
     ])
 }
 
@@ -508,8 +505,12 @@ mod tests {
         let scratch = Scratch::new("image")?;
         scratch.base(&[9; BLOCK + 1])?;
         let image = image(&scratch.esp())?;
-        let length = |at: usize| Fields::new(&image).u64_le(at).unwrap_or_default();
-        assert_eq!(&image[..16], MAGIC);
+        let length = |at: usize| {
+            adkos_bytes::Fields::new(&image)
+                .u64_le(at)
+                .unwrap_or_default()
+        };
+        assert_eq!(&image[..16], b"adkos-slot-2\0\0\0\0");
         assert_eq!((length(16), length(24), length(48)), (513, 6, 6));
         assert_eq!(&image[32..48], &[1; 16]);
         assert_eq!(&image[BLOCK..BLOCK + 9], b"signature");

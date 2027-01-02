@@ -55,6 +55,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "base_slot"
+path = "fuzz_targets/base_slot.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "boot_handoff"
 path = "fuzz_targets/boot_handoff.rs"
 test = false
