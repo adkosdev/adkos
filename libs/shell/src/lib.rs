@@ -8,12 +8,14 @@
 extern crate alloc;
 
 pub mod asked;
+pub mod clock;
 pub mod danger;
 pub mod disk;
 pub mod files;
 pub mod grammar;
 pub mod help;
 pub mod home;
+pub mod keyboard;
 pub mod net;
 pub mod records;
 pub mod run;
@@ -54,7 +56,8 @@ pub struct Request<'a> {
 
 /// What the shell echoes of a typed line, which the log and the history
 /// keep. A line on a user, as `unlock user ana`, shows only what
-/// [`users::write_shown`] does, and one that writes a text below `~` only
+/// [`users::write_shown`] does, one that may change the disk only what
+/// [`disk::write_shown`] does, and one that writes a text below `~` only
 /// what [`home::write_shown`] does: any other word may be a secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Echo<'a>(pub &'a str);
@@ -63,6 +66,8 @@ impl fmt::Display for Echo<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         if users::is_on_a_user(self.0) {
             users::write_shown(self.0, out)
+        } else if disk::hides(self.0) {
+            disk::write_shown(self.0, out)
         } else if home::hides(self.0) {
             home::write_shown(self.0, out)
         } else {
@@ -77,7 +82,7 @@ impl fmt::Display for Error {
             Self::BadFilter => {
                 "a filter does not follow its form: where <field> <op> <value>, sort <field> [desc], pick <field>..., count, first <n> or last <n>"
             }
-            Self::TooManyRecords => "more records than the shell holds; narrow them with where",
+            Self::TooManyRecords => "more records than the shell holds",
             Self::NoField => "no record shown has that field; help names the fields",
             Self::Output => "the console could not be written",
         })

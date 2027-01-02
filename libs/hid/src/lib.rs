@@ -4,9 +4,14 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod keys;
+mod layout;
+pub mod requests;
 pub mod xhci;
 
 use adkos_bytes::{Fields, be, le};
+pub use keys::{Held, Press, Scancodes, Typed, pressed};
+pub use layout::{Layout, MOST_WRITTEN, Writer};
 
 pub const REPORT: usize = 8;
 const INTERFACE: u8 = 4;
@@ -16,29 +21,6 @@ const BOOT: u8 = 1;
 const KEYBOARD: u8 = 1;
 const INTERRUPT: u8 = 3;
 const IN: u8 = 0x80;
-const SHIFTS: u8 = 0x22;
-const CONTROLS: u8 = 0x11;
-const C: u8 = 0x06;
-/// What Ctrl+C sends, as a serial terminal sends it.
-const STOP: u8 = 0x03;
-const FIRST_LETTER: u8 = 0x04;
-const LETTERS: &[u8; 26] = b"abcdefghijklmnopqrstuvwxyz";
-const FIRST_DIGIT: u8 = 0x1e;
-const DIGITS: &[u8; 10] = b"1234567890";
-const SHIFTED_DIGITS: &[u8; 10] = b"!@#$%^&*()";
-const SYMBOLS: [(u8, u8, u8); 11] = [
-    (0x2d, b'-', b'_'),
-    (0x2e, b'=', b'+'),
-    (0x2f, b'[', b'{'),
-    (0x30, b']', b'}'),
-    (0x31, b'\\', b'|'),
-    (0x33, b';', b':'),
-    (0x34, b'\'', b'"'),
-    (0x35, b'`', b'~'),
-    (0x36, b',', b'<'),
-    (0x37, b'.', b'>'),
-    (0x38, b'/', b'?'),
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Keyboard {
@@ -88,74 +70,6 @@ pub fn find_keyboard(descriptors: &[u8]) -> Option<Keyboard> {
     }
     None
 }
-
-#[must_use]
-pub fn translate(usage: u8, shifted: bool) -> Option<u8> {
-    let pick = |plain: u8, shift: u8| if shifted { shift } else { plain };
-    if let Some(letter) = entry(LETTERS, FIRST_LETTER, usage) {
-        return Some(pick(letter, letter.to_ascii_uppercase()));
-    }
-    if let (Some(digit), Some(symbol)) = (
-        entry(DIGITS, FIRST_DIGIT, usage),
-        entry(SHIFTED_DIGITS, FIRST_DIGIT, usage),
-    ) {
-        return Some(pick(digit, symbol));
-    }
-    match usage {
-        0x28 => Some(b'\n'),
-        0x2a => Some(0x08),
-        0x2c => Some(b' '),
-        _ => SYMBOLS
-            .iter()
-            .find(|entry| entry.0 == usage)
-            .map(|&(_, plain, shift)| pick(plain, shift)),
-    }
-}
-
-/// The byte of `table` for `usage`, when `table` lists usages from `first`.
-fn entry(table: &[u8], first: u8, usage: u8) -> Option<u8> {
-    table.get(usize::from(usage.checked_sub(first)?)).copied()
-}
-
-/// The VT sequence an editing key sends, as a serial terminal sends it: the
-/// arrows, home, end and delete.
-fn editing(usage: u8) -> Option<&'static [u8]> {
-    EDITING
-        .iter()
-        .find(|&&(code, _)| code == usage)
-        .map(|&(_, bytes)| bytes)
-}
-
-/// Passes to `key` the bytes of the keys pressed in `report` and not in
-/// `previous`. With Ctrl held, only C sends one, 3.
-pub fn pressed(previous: &[u8; REPORT], report: &[u8; REPORT], mut key: impl FnMut(u8)) {
-    let shifted = report[0] & SHIFTS != 0;
-    let controlled = report[0] & CONTROLS != 0;
-    for &usage in &report[2..] {
-        if usage <= 3 || previous[2..].contains(&usage) {
-            continue;
-        }
-        if controlled {
-            if usage == C {
-                key(STOP);
-            }
-        } else if let Some(byte) = translate(usage, shifted) {
-            key(byte);
-        } else if let Some(bytes) = editing(usage) {
-            bytes.iter().copied().for_each(&mut key);
-        }
-    }
-}
-
-const EDITING: [(u8, &[u8]); 7] = [
-    (0x4a, b"\x1b[H"),
-    (0x4c, b"\x1b[3~"),
-    (0x4d, b"\x1b[F"),
-    (0x4f, b"\x1b[C"),
-    (0x50, b"\x1b[D"),
-    (0x51, b"\x1b[B"),
-    (0x52, b"\x1b[A"),
-];
 
 const STORAGE: u8 = 8;
 const SCSI: u8 = 6;
@@ -278,8 +192,26 @@ pub fn capacity(answer: &[u8; 8]) -> Option<(u64, u32)> {
         .then(|| (u64::from(last) + 1, size))
 }
 
+/// SCSI READ CAPACITY (10), whose answer [`capacity`] reads.
+pub const READ_CAPACITY: [u8; 10] = [0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
 /// SCSI SYNCHRONIZE CACHE (10) for the whole medium.
 pub const SYNCHRONIZE_CACHE: [u8; 10] = [0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// The bytes of fixed-format SCSI sense data that [`REQUEST_SENSE`] asks for.
+pub const SENSE: usize = 18;
+/// REQUEST SENSE for the 18 bytes of fixed-format sense data, which also
+/// clears the condition a stick reported, such as a unit attention.
+pub const REQUEST_SENSE: [u8; 6] = [0x03, 0, 0, 0, 18, 0];
+
+/// Whether `sense`, asked for once a device failed a command, says that it
+/// does not take the command, or gives no reason at all: its key is ILLEGAL
+/// REQUEST or NO SENSE. Any other means that something went wrong.
+#[must_use]
+pub const fn refuses(sense: &[u8; SENSE]) -> bool {
+    let [_, _, key, ..] = *sense;
+    matches!(key & 0xf, 0 | 5)
+}
 
 /// SCSI READ (10) of `count` blocks from `block`.
 #[must_use]

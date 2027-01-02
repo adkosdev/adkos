@@ -4,18 +4,33 @@
 //! Attack: none, declares modules and re-exports, with no logic
 #![no_std]
 #![forbid(unsafe_code)]
+#![allow(
+    clippy::large_enum_variant,
+    reason = "messages are kept inline, so nothing allocates"
+)]
+#![allow(
+    clippy::deprecated_attributes_without_since,
+    reason = "the note names the protocol level, which is not a version of this crate"
+)]
 
+pub mod accessibility;
 pub mod account;
 pub mod audio;
+pub mod audio_stream;
 pub mod block;
+pub mod block_queue;
+pub mod byte_stream;
 pub mod clock;
 pub mod compute;
+pub mod compute_context;
 pub mod device;
 pub mod device_firmware;
 pub mod device_health;
 pub mod device_power;
+pub mod directory;
+pub mod display;
+pub mod display_frames;
 pub mod echo;
-pub mod file;
 pub mod firmware;
 pub mod gpio;
 #[cfg(test)]
@@ -23,20 +38,238 @@ pub mod greeter;
 pub mod health;
 pub mod i2c;
 pub mod input;
+pub mod input_device;
 pub mod install;
+pub mod internet;
 pub mod lane;
+pub mod launch;
+pub mod launch_program;
+pub mod log;
+pub mod log_reader;
+pub mod metrics;
+pub mod metrics_reader;
+pub mod network;
+pub mod network_queue;
+pub mod offer;
+pub mod open_file;
+pub mod output_aid;
+pub mod pointer;
 pub mod power_source;
 pub mod process;
+pub mod program;
 #[cfg(test)]
 pub mod sample;
 pub mod screen;
+pub mod sealed;
 pub mod sensor;
 pub mod serial;
 pub mod socket;
 pub mod spi;
+pub mod surface;
+pub mod surfaces;
+pub mod tcp;
+pub mod tcp_listener;
+pub mod terminal;
+pub mod time;
+pub mod transfer;
+pub mod udp;
+pub mod usb_c;
 pub mod usb_device;
 pub mod usb_endpoint;
+pub mod video;
+pub mod video_session;
+pub mod video_stream;
 pub mod volume;
+pub mod window_input;
+pub mod wireless;
+
+/// Calls the macro `$run` with `$given` and three lists: the modules with
+/// requests, with events and with replies.
+#[cfg(feature = "arbitrary")]
+#[macro_export]
+macro_rules! every_protocol {
+    ($run:ident, $($given:expr),*) => {
+        $run!(
+            $($given,)*
+            [
+                accessibility,
+                account,
+                audio,
+                audio_stream,
+                block,
+                block_queue,
+                byte_stream,
+                clock,
+                compute,
+                compute_context,
+                device,
+                device_firmware,
+                device_health,
+                device_power,
+                directory,
+                display,
+                display_frames,
+                echo,
+                firmware,
+                gpio,
+                health,
+                i2c,
+                input_device,
+                install,
+                internet,
+                lane,
+                launch,
+                launch_program,
+                log,
+                log_reader,
+                metrics,
+                metrics_reader,
+                network,
+                network_queue,
+                offer,
+                open_file,
+                output_aid,
+                pointer,
+                power_source,
+                program,
+                screen,
+                sealed,
+                sensor,
+                serial,
+                socket,
+                spi,
+                surface,
+                surfaces,
+                tcp,
+                tcp_listener,
+                terminal,
+                time,
+                transfer,
+                udp,
+                usb_c,
+                usb_device,
+                usb_endpoint,
+                video,
+                video_session,
+                video_stream,
+                volume,
+                window_input,
+                wireless,
+            ],
+            [
+                accessibility,
+                audio,
+                audio_stream,
+                block_queue,
+                byte_stream,
+                clock,
+                compute,
+                compute_context,
+                device,
+                device_firmware,
+                device_health,
+                device_power,
+                directory,
+                display,
+                display_frames,
+                gpio,
+                health,
+                input,
+                input_device,
+                internet,
+                launch_program,
+                log,
+                log_reader,
+                metrics,
+                metrics_reader,
+                network,
+                output_aid,
+                power_source,
+                process,
+                program,
+                sensor,
+                serial,
+                surface,
+                surfaces,
+                tcp,
+                tcp_listener,
+                terminal,
+                time,
+                transfer,
+                udp,
+                usb_c,
+                video,
+                video_session,
+                video_stream,
+                window_input,
+                wireless,
+            ],
+            [
+                accessibility,
+                account,
+                audio,
+                audio_stream,
+                block,
+                block_queue,
+                byte_stream,
+                clock,
+                compute,
+                compute_context,
+                device,
+                device_firmware,
+                device_health,
+                device_power,
+                directory,
+                display,
+                display_frames,
+                echo,
+                firmware,
+                gpio,
+                health,
+                i2c,
+                input_device,
+                install,
+                internet,
+                launch,
+                launch_program,
+                log,
+                log_reader,
+                metrics,
+                metrics_reader,
+                network,
+                network_queue,
+                offer,
+                open_file,
+                output_aid,
+                pointer,
+                power_source,
+                program,
+                sealed,
+                sensor,
+                serial,
+                socket,
+                spi,
+                surface,
+                surfaces,
+                tcp,
+                tcp_listener,
+                terminal,
+                time,
+                transfer,
+                udp,
+                usb_c,
+                usb_device,
+                usb_endpoint,
+                video,
+                video_session,
+                video_stream,
+                volume,
+                window_input,
+                wireless,
+            ]
+        )
+    };
+}
 
 #[cfg(test)]
 mod tests;

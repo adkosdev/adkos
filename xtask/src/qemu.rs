@@ -9,7 +9,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
-use std::{env, fs, thread};
+use std::{env, fs, mem, thread};
 
 use adkos_bytes::be;
 
@@ -20,6 +20,7 @@ use adkos_fs::v7::memory::Memory;
 use adkos_fs::v7::volume::{New, Volume};
 
 use crate::ek::Issuer;
+use crate::registers::{self, Registers};
 use crate::{Result, run};
 
 const SHIFT_HOLD_MS: u64 = 20;
@@ -33,12 +34,12 @@ pub const SCRATCH_SECTORS: usize = 20480;
 const INSTALLED_SECTORS: usize = 12288;
 const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
-pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
+pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1,addr=0x1c";
 /// A second PCI root bus, which the firmware sees by the port on it.
 pub const SECOND_ROOT: &str = "pxb-pcie,id=root2,bus=pcie.0,bus_nr=64";
 /// The password that opens the scratch disk's encrypted volume, and that
 /// the scenarios which set up a disk give its first user.
-pub const DISK_PASSWORD: &str = "hunter42";
+pub const DISK_PASSWORD: &str = "basalt42fennel";
 /// The label `files` derives a volume's seal key under.
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
@@ -48,6 +49,33 @@ const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// How long the lines a stopped machine wrote last may take to arrive.
+const LAST_LINES: Duration = Duration::from_millis(100);
+/// What the kernel writes before how long the boot took to start the drivers
+/// and services, by the machine's own clock.
+const DRIVERS_STARTED: &str = "adkos: loader to drivers ms=";
+/// Those times, in milliseconds, of the boots since [`take_boot_times`].
+static BOOT_TIMES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// How long each boot since the last call took from its loader to its drivers,
+/// in milliseconds, where the console said so.
+pub fn take_boot_times() -> Vec<u64> {
+    mem::take(&mut *BOOT_TIMES.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Keeps the boot times that the console `lines` of a machine tell. The last
+/// line may be cut short, so it is not read.
+fn note_boot_times(lines: &[String]) {
+    let whole = lines.split_last().map_or(lines, |(_, whole)| whole);
+    let times = whole
+        .iter()
+        .filter_map(|line| line.split_once(DRIVERS_STARTED)?.1.parse::<u64>().ok());
+    BOOT_TIMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(times);
+}
 
 thread_local! {
     /// The least time an [`Session::expect`] on this thread had left, since
@@ -220,14 +248,25 @@ pub struct Machine {
     /// Boots OVMF's Secure Boot build, which starts in setup mode with a
     /// new variable store.
     secure_boot: bool,
+    /// The firmware's code, when it is not the build that is installed.
+    firmware: Option<PathBuf>,
+    /// Where swtpm writes every command of a boot.
+    tpm_log: Option<PathBuf>,
     /// A second disk the machine has besides the one it boots.
     other_disk: Option<(PathBuf, Attached)>,
     /// An error the scratch disk returns, as QEMU's `blkdebug` serves it.
     disk_error: Option<DiskError>,
+    /// The UNIX socket of the NBD server that holds the scratch disk.
+    served_disk: Option<PathBuf>,
+    /// The options that send its packets through a [`crate::bad_network`].
+    network_through: Vec<String>,
     /// The I/O port and PC-AT line of the UART the session reads, which the
     /// SPCR table names; with the second UART, the first goes nowhere.
     console: (u16, u8),
 }
+
+/// QEMU's option that ties the clock to the instructions run, which needs emulation.
+const COUNT: &str = "-icount";
 
 /// A machine's TPM.
 #[derive(Debug, Clone, Copy)]
@@ -244,6 +283,9 @@ impl Tpm {
     }
 }
 
+/// The extension of a TPM's state while [`Machine::take_the_tpm_storage`] has it.
+pub const TAKEN_TPM: &str = "tpm-taken";
+
 impl Machine {
     pub fn new(esp: PathBuf) -> Self {
         Self {
@@ -259,8 +301,12 @@ impl Machine {
             installed: false,
             kept: false,
             secure_boot: false,
+            firmware: None,
+            tpm_log: None,
             other_disk: None,
             disk_error: None,
+            served_disk: None,
+            network_through: Vec::new(),
             console: FIRST_UART,
         }
     }
@@ -292,6 +338,21 @@ impl Machine {
             "max"
         };
         self.option("-cpu", model)
+    }
+
+    /// Runs one instruction each nanosecond of its clock, emulated wherever
+    /// it runs, so that a time it gives counts instructions and is the same
+    /// on every host.
+    pub fn counted(self) -> Self {
+        self.option(COUNT, "shift=0,sleep=off")
+    }
+
+    fn accelerator(&self) -> &'static str {
+        if self.options.contains(&COUNT) {
+            "tcg"
+        } else {
+            accelerator()
+        }
     }
 
     pub fn cpus(self, cpus: u32) -> Self {
@@ -396,6 +457,18 @@ impl Machine {
         sibling(&self.esp, "tpm")
     }
 
+    /// Takes the TPM's storage away while the machine runs: from the next
+    /// command that stores something on, the TPM answers each with an error,
+    /// as a chip whose memory wore out.
+    pub fn take_the_tpm_storage(&self) -> Result {
+        Ok(fs::rename(self.tpm_state(), sibling(&self.esp, TAKEN_TPM))?)
+    }
+
+    /// Gives the storage of [`Self::take_the_tpm_storage`] back to the next boot.
+    pub fn return_the_tpm_storage(&self) -> Result {
+        Ok(fs::rename(sibling(&self.esp, TAKEN_TPM), self.tpm_state())?)
+    }
+
     /// Attaches the disk image at `path`, with the serial number `target01`,
     /// as well as the disk the machine boots.
     pub fn other_disk(self, path: PathBuf) -> Self {
@@ -422,9 +495,31 @@ impl Machine {
         }
     }
 
+    /// Makes the scratch disk the one served on the UNIX socket `socket`.
+    pub fn served_disk(self, socket: &Path) -> Self {
+        Self {
+            served_disk: Some(socket.to_owned()),
+            ..self
+        }
+    }
+
+    /// Sends the packets of its network through the one QEMU's `options` name.
+    pub fn network_through(self, options: Vec<String>) -> Self {
+        Self {
+            network_through: options,
+            ..self
+        }
+    }
+
     /// The scratch disk's `-drive` option: through `blkdebug` when it fails
     /// on purpose, with the rules in a file beside the disk.
     fn scratch_drive_option(&self) -> Result<String> {
+        if let Some(socket) = &self.served_disk {
+            return Ok(format!(
+                "if=none,id=scratch,driver=raw,file.driver=nbd,file.server.type=unix,file.server.path={}",
+                escape(socket)
+            ));
+        }
         let disk = escape(&self.scratch_drive()?);
         let Some(error) = self.disk_error else {
             return Ok(format!("if=none,id=scratch,format=raw,file={disk}"));
@@ -470,6 +565,23 @@ impl Machine {
         }
     }
 
+    /// Boots the firmware whose code is at `code`.
+    pub fn firmware(self, code: PathBuf) -> Self {
+        Self {
+            firmware: Some(code),
+            ..self
+        }
+    }
+
+    /// Has the TPM write every command of the boot to `log`, a new one each
+    /// time.
+    pub fn tpm_log(self, log: PathBuf) -> Self {
+        Self {
+            tpm_log: Some(log),
+            ..self
+        }
+    }
+
     /// A CRB TPM with only the SHA-256 PCR bank, as many PC TPMs have.
     pub fn crb_tpm(self) -> Self {
         Self {
@@ -499,7 +611,12 @@ impl Machine {
 
     pub fn boot(self) -> Result<Session> {
         let tpm = match self.tpm {
-            Some(tpm) => Some(start_tpm(&self.esp, tpm.banks, self.tpm_issuer)?),
+            Some(tpm) => Some(start_tpm(
+                &self.esp,
+                tpm.banks,
+                self.tpm_issuer,
+                self.tpm_log.as_deref(),
+            )?),
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
@@ -571,7 +688,7 @@ impl Machine {
         if !self.options.contains(&"-cpu") {
             options.extend(["-cpu".to_owned(), "qemu64".to_owned()]);
         }
-        if accelerator() == "kvm" {
+        if self.accelerator() == "kvm" {
             let controls = host_has_branch_controls();
             for pair in options.as_chunks_mut::<2>().0 {
                 if pair[0] == "-cpu" {
@@ -656,7 +773,9 @@ impl Machine {
     /// [`Session::echo_port`] and [`Session::stream_port`] ask it which.
     fn command(&self, serial: &str, display: &str) -> Result<Command> {
         let firmware = Firmware::locate()?;
-        let code = if self.secure_boot {
+        let code = if let Some(code) = &self.firmware {
+            code.clone()
+        } else if self.secure_boot {
             firmware
                 .secure_code()
                 .ok_or("OVMF's Secure Boot build not found: set ADKOS_OVMF_SECURE_CODE")?
@@ -673,7 +792,7 @@ impl Machine {
                 "-machine",
                 "q35",
                 "-accel",
-                accelerator(),
+                self.accelerator(),
                 "-smp",
                 &self.cpus.to_string(),
             ])
@@ -722,6 +841,7 @@ impl Machine {
                     self.virtio.properties()
                 ),
             ])
+            .args(&self.network_through)
             .args(self.iommu.map_or(Vec::new(), |device| {
                 vec!["-machine", "kernel-irqchip=split", "-device", device]
             }))
@@ -752,31 +872,56 @@ impl Machine {
     }
 }
 
-/// An input/output error a disk returns for every read or every write that
-/// touches one sector: once, as a disk that recovers on a retry, or every
+/// What a disk refuses with an input/output error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The reads that touch this sector, or all of them.
+    Read(Option<u64>),
+    /// The writes that touch this sector, or all of them.
+    Write(Option<u64>),
+    /// The flush of this number, from 1, and those after it.
+    Flush(u32),
+}
+
+/// An error a disk returns: once, as a disk that recovers on a retry, or every
 /// time, as a bad sector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskError {
-    pub write: bool,
-    pub sector: u64,
+    pub refused: Refused,
     pub once: bool,
 }
 
 impl DiskError {
-    /// The `blkdebug` rules that make the error.
+    /// The `blkdebug` rules that make the error. Those of a flush count the
+    /// flushes before it in its states, which start at 1.
     fn rules(self) -> String {
+        let once = if self.once { "on" } else { "off" };
+        let (operation, sector) = match self.refused {
+            Refused::Read(sector) => ("read", sector),
+            Refused::Write(sector) => ("write", sector),
+            Refused::Flush(number) => {
+                let counts = (1..number).map(|state| {
+                    let after = state + 1;
+                    format!(
+                        "[set-state]\nevent = \"flush_to_disk\"\nstate = \"{state}\"\nnew_state = \"{after}\"\n"
+                    )
+                });
+                let fails = format!(
+                    "[inject-error]\nevent = \"flush_to_disk\"\niotype = \"flush\"\nstate = \"{number}\"\nerrno = \"5\"\nonce = \"{once}\"\n"
+                );
+                return counts.chain([fails]).collect();
+            }
+        };
+        let sector = sector.map_or_else(String::new, |sector| format!("sector = \"{sector}\"\n"));
         format!(
-            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\nsector = \"{}\"\nerrno = \"5\"\nonce = \"{}\"\n",
-            if self.write { "write" } else { "read" },
-            self.sector,
-            if self.once { "on" } else { "off" },
+            "[inject-error]\nevent = \"none\"\niotype = \"{operation}\"\n{sector}errno = \"5\"\nonce = \"{once}\"\n"
         )
     }
 }
 
 /// Starts swtpm on the TPM state the machine kept, or on a new TPM with
-/// `banks` allocated.
-fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
+/// `banks` allocated. It writes its commands to `log`, if there is one.
+fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>, log: Option<&Path>) -> Result<Child> {
     let state = sibling(esp, "tpm");
     let socket = socket(esp, "tpm.sock")?;
     if !state.exists() {
@@ -795,6 +940,7 @@ fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
         .arg(format!("dir={}", state.display()))
         .arg("--ctrl")
         .arg(format!("type=unixio,path={}", socket.display()))
+        .args(log.map(|log| format!("--log=file={},level=20,truncate", log.display())))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
@@ -952,7 +1098,7 @@ pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
 /// in `sun_path` (108 bytes), which a deep or spaced checkout overruns, so
 /// they live in a private directory under the temporary one, named after
 /// the user that owns `esp`, under a name derived from `esp`.
-fn socket(esp: &Path, suffix: &str) -> Result<PathBuf> {
+pub fn socket(esp: &Path, suffix: &str) -> Result<PathBuf> {
     let owner = fs::metadata(esp)?.uid();
     let directory = env::temp_dir().join(format!("adkos-{owner}"));
     match fs::DirBuilder::new().mode(0o700).create(&directory) {
@@ -1013,7 +1159,7 @@ fn monitor_argument(path: &Path) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn escape(path: &Path) -> String {
+pub fn escape(path: &Path) -> String {
     path.display().to_string().replace(',', ",,")
 }
 
@@ -1085,6 +1231,11 @@ fn parse_version(text: &str) -> Option<(u32, u32)> {
         .split('.')
         .map(|part| part.parse().ok());
     Some((numbers.next()??, numbers.next()??))
+}
+
+/// Where the installed firmware's code is.
+pub fn firmware_code() -> Result<PathBuf> {
+    Firmware::locate().map(|firmware| firmware.code)
 }
 
 /// Whether OVMF's Secure Boot build is installed.
@@ -1276,6 +1427,27 @@ impl Session {
         }
     }
 
+    /// The next line that holds `pattern`, if it comes within `limit`.
+    pub fn expect_within(&mut self, limit: Duration, pattern: &str) -> Result<Option<String>> {
+        let end = Instant::now() + limit;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    self.transcript.push(line.clone());
+                    if line.contains(pattern) {
+                        return Ok(Some(line));
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Err(RecvTimeoutError::Disconnected) => {
+                    let reason = self.exit_reason();
+                    return Err(self.failure(pattern, &reason));
+                }
+            }
+        }
+    }
+
     /// Resets the machine as its reset button does and forgets what it wrote
     /// until then, so that every later check reads the new boot only. Fails if
     /// the boot it interrupts had already gone wrong. The machine must be one
@@ -1294,6 +1466,7 @@ impl Session {
         self.drain()?;
         self.reject("panic")?;
         self.reject("exception")?;
+        note_boot_times(&self.transcript);
         self.transcript.clear();
         self.firmware = Some(FirmwareWork::new(self.firmware_progress()?));
         self.monitor("cont")
@@ -1447,6 +1620,8 @@ impl Session {
         Ok(())
     }
 
+    /// Presses the keys that print `text` on a US keyboard, or on a Spanish one
+    /// for the signs that only it has.
     pub fn press_keys(&self, text: &str) -> Result {
         let mut monitor = UnixStream::connect(&self.monitor)?;
         monitor.set_read_timeout(Some(Duration::from_secs(1)))?;
@@ -1458,10 +1633,17 @@ impl Session {
                 '|' => "shift-backslash",
                 '>' => "shift-dot",
                 '=' => "equal",
+                '\t' => "tab",
+                '*' => "kp_multiply",
+                '+' => "kp_add",
+                '<' => "less",
                 '\x03' => "ctrl-c",
+                'ñ' => "semicolon",
+                '´' => "apostrophe",
+                '@' => "alt_r-2",
                 key => &key.to_string(),
             };
-            if name.starts_with("shift-") {
+            if name.starts_with("shift-") || name.starts_with("alt_r-") {
                 writeln!(monitor, "sendkey {name} {SHIFT_HOLD_MS}")?;
                 thread::sleep(Duration::from_millis(SHIFT_HOLD_MS * 4));
             } else {
@@ -1475,9 +1657,24 @@ impl Session {
     }
 
     /// The reply of the QEMU monitor to `command`, which never reaches the
-    /// guest's console.
+    /// guest's console. The registers are read only through
+    /// [`Self::registers`], since what it prints of them depends on the host.
     pub fn monitor(&self, command: &str) -> Result<String> {
+        if registers::asks(command) {
+            return Err("read the registers through `registers`".into());
+        }
         self.monitor_within(command, MONITOR_TIMEOUT)
+    }
+
+    /// The registers of every CPU.
+    pub fn registers(&self) -> Result<Registers> {
+        self.monitor_within(registers::ASK_EVERY_CPU, MONITOR_TIMEOUT)
+            .map(Registers::new)
+    }
+
+    pub fn registers_of_first_cpu(&self) -> Result<Registers> {
+        self.monitor_within(registers::ASK_FIRST_CPU, MONITOR_TIMEOUT)
+            .map(Registers::new)
     }
 
     /// As [`Self::monitor`], waiting at most `patience` for each read.
@@ -1487,6 +1684,21 @@ impl Session {
         read_to_prompt(&mut monitor)?;
         writeln!(monitor, "{command}")?;
         read_to_prompt(&mut monitor)
+    }
+
+    /// Takes the disk of [`Machine::nvme_behind_a_root_port`] out with no
+    /// warning to the system: turns the power of its slot off, in the Slot
+    /// Control register of its root port, through the I/O ports, which the
+    /// system leaves alone. QEMU still lists the disk, but it answers nothing.
+    pub fn pull_the_disk(&self) -> Result {
+        const SLOT_CONTROL: u32 = 0x8000_0000 | 0x1c << 11 | 0x6c;
+        const POWER_AND_ITS_LIGHT_OFF: u32 = 0x700;
+        self.monitor(&format!("o /w 0xcf8 {SLOT_CONTROL:#x}"))?;
+        self.monitor(&format!("o /h 0xcfc {POWER_AND_ITS_LIGHT_OFF:#x}"))?;
+        if !self.monitor("i /h 0xcfc")?.contains("= 0x0700") {
+            return Err("the slot of the disk kept its power".into());
+        }
+        Ok(())
     }
 
     /// Stops QEMU for `pause`, as a busy host does when it runs other work
@@ -1664,11 +1876,19 @@ impl Session {
     }
 
     fn instruction_pointer(&self) -> Result<String> {
-        let registers = self.monitor_within("info registers", STATE_PATIENCE)?;
-        instruction_pointer(&registers).ok_or_else(|| "no instruction pointer".into())
+        Registers::new(self.monitor_within(registers::ASK_FIRST_CPU, STATE_PATIENCE)?)
+            .instruction_pointer()
+            .ok_or_else(|| "no instruction pointer".into())
     }
 
-    fn first_cpu_resets(&self) -> usize {
+    /// Whether QEMU's log says the guest triple faulted, which it does only
+    /// under TCG.
+    pub fn triple_faulted(&self) -> bool {
+        fs::read_to_string(reset_log(&self.monitor))
+            .is_ok_and(|resets| resets.contains("Triple fault"))
+    }
+
+    pub fn first_cpu_resets(&self) -> usize {
         first_cpu_resets(&fs::read_to_string(reset_log(&self.monitor)).unwrap_or_default())
     }
 
@@ -1702,19 +1922,6 @@ impl Session {
 /// firmware's.
 fn starts_adkos(line: &str) -> bool {
     line.contains("BdsDxe: starting") || line.contains("adkos-boot:")
-}
-
-/// The `RIP=` (or, outside long mode, `EIP=`) value of the monitor's
-/// `info registers`.
-fn instruction_pointer(registers: &str) -> Option<String> {
-    registers
-        .split_whitespace()
-        .find_map(|field| {
-            field
-                .strip_prefix("RIP=")
-                .or_else(|| field.strip_prefix("EIP="))
-        })
-        .map(|value| format!("0x{value}"))
 }
 
 /// The state the monitor's `info status` names, such as `running`.
@@ -1763,6 +1970,10 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        while let Ok(line) = self.lines.recv_timeout(LAST_LINES) {
+            self.transcript.push(line);
+        }
+        note_boot_times(&self.transcript);
         if let Some(tpm) = &mut self.tpm {
             let _ = tpm.kill();
             let _ = tpm.wait();
@@ -1867,7 +2078,7 @@ fn volume_header(key: &adkos_vault::Key, len: u64) -> Result<Vec<u8>> {
     header.state = State::Ready;
     let password = Password {
         hint: NO_ACCOUNT,
-        policy: 1,
+        policy: 2,
         cost: COST_FLOOR,
     };
     let random = crate::build::random::<SLOT_RANDOM>()?;
@@ -1978,6 +2189,24 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_rules_of_a_failing_flush_count_those_before_it() {
+        let rules = |number| {
+            let refused = Refused::Flush(number);
+            DiskError {
+                refused,
+                once: false,
+            }
+            .rules()
+        };
+        assert_eq!(rules(1).matches("[set-state]").count(), 0);
+        let third = rules(3);
+        assert!(third.contains("state = \"1\"\nnew_state = \"2\""));
+        assert!(third.contains("state = \"2\"\nnew_state = \"3\""));
+        assert!(third.contains("iotype = \"flush\"\nstate = \"3\""));
+        assert_eq!(third.matches("state = ").count(), 5);
+    }
+
     /// Of two waits whose line comes, the nearer to its limit counts, and one
     /// that runs out had no time left, however much an earlier one had.
     #[test]
@@ -2011,6 +2240,20 @@ mod tests {
         assert_eq!(take_least_left(), Some(Duration::ZERO));
         assert_eq!(take_least_left(), None);
         Ok(())
+    }
+
+    #[test]
+    fn keeps_the_boot_times_the_console_tells() {
+        let lines = [
+            "adkos: loader to hardware ms=120",
+            "adkos: loader to drivers ms=340",
+            "adkos: drivers started display=yes",
+            "adkos: loader to drivers ms=",
+            "adkos: loader to drivers ms=12",
+        ];
+        note_boot_times(&lines.map(str::to_owned));
+        assert_eq!(take_boot_times(), [340]);
+        assert!(take_boot_times().is_empty());
     }
 
     #[test]
@@ -2191,18 +2434,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_where_a_silent_machine_is() {
-        let registers = "info registers\r\nCPU#0\r\nRAX=0000000000000001 RBX=0\r\n\
-            RIP=000000007fe9a3c1 RFL=00000246 [---Z-P-] CPL=0\r\n(qemu) ";
-        assert_eq!(
-            instruction_pointer(registers).as_deref(),
-            Some("0x000000007fe9a3c1")
-        );
-        assert_eq!(
-            instruction_pointer("EIP=0000fff0 EFL=00000002").as_deref(),
-            Some("0x0000fff0")
-        );
-        assert_eq!(instruction_pointer("(qemu) "), None);
+    fn reads_the_state_of_a_silent_machine() {
         let status = "info status\r\nVM status: paused (internal-error)\r\n(qemu) ";
         assert_eq!(
             vm_status(status).as_deref(),

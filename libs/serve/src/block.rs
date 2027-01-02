@@ -4,24 +4,62 @@
 
 use adkos_abi::Error;
 use adkos_protocols::block::{
-    BufferRequest, Bus, Failure, MAX_DATA, MAX_SECTORS, MODEL, ReadRequest, Request, SECTOR,
-    SERIAL, WriteRequest, on_lane,
+    BufferRequest, Bus, Failure, MAX_DATA, MAX_SECTORS, MODEL, ReadRequest, Request, SERIAL,
+    WriteRequest, on_lane,
 };
+
+pub use adkos_protocols::block::SECTOR;
 
 /// The most bytes one call moves.
 pub const MAX_BYTES: usize = SECTOR * MAX_SECTORS;
 
+/// The most bytes the drivers move at once: what is left of their DMA memory
+/// beside their queues.
+pub const MAX_TRANSFER: usize = 32 << 10;
+
 pub trait Disk {
     fn sectors(&self) -> u64;
-    /// `data` holds 1 to `MAX_SECTORS` whole sectors.
+    /// The most bytes one `transfer` moves: whole sectors, and [`MAX_BYTES`]
+    /// at least.
+    fn most(&self) -> usize {
+        MAX_BYTES
+    }
+    /// `data` holds whole sectors, one at least and no more than `most`.
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error>;
-    /// Puts every write answered so far on stable storage.
+    /// Puts every write answered so far on stable storage, or answers
+    /// `AccessDenied` if the disk refuses to, and always will.
     fn flush(&mut self) -> Result<(), Error>;
     /// The disk's bus, model name and serial number, which only a disk
     /// driver knows; no model or serial number unless it read them from the
     /// disk.
     fn identity(&self) -> Option<Identity> {
         None
+    }
+    /// Whether a write answered can still be lost with the power, until
+    /// `flush`; `None` if the disk does not tell.
+    fn cached(&self) -> Option<bool> {
+        None
+    }
+}
+
+/// What a log says of [`Disk::cached`].
+#[must_use]
+pub const fn cache_name(cached: Option<bool>) -> &'static str {
+    match cached {
+        Some(true) => "volatile",
+        Some(false) => "none",
+        None => "unknown",
+    }
+}
+
+/// What a log says of a disk asked to empty its cache, which answers
+/// `AccessDenied` if it refuses.
+#[must_use]
+pub const fn flush_name(answer: Result<(), Error>) -> &'static str {
+    match answer {
+        Ok(()) => "accepted",
+        Err(Error::AccessDenied) => "refused",
+        Err(_) => "failed",
     }
 }
 
@@ -259,10 +297,10 @@ pub fn answer<'d>(
             data: inline,
             ..
         }) => transfer(disk, page, (true, sector, count), inline.0, data).map(|_| Answer::Written),
-        Request::Flush(_) => disk
-            .flush()
-            .map(|()| Answer::Flushed)
-            .map_err(|_| Failure::Failed),
+        Request::Flush(_) => match disk.flush() {
+            Ok(()) | Err(Error::AccessDenied) => Ok(Answer::Flushed),
+            Err(_) => Err(Failure::Failed),
+        },
         Request::Identity(_) => disk.identity().map(Answer::Identity).ok_or(Failure::Failed),
         _ => return Answer::Unknown,
     };

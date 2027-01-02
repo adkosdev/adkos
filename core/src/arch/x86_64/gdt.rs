@@ -112,6 +112,7 @@ pub fn load(index: usize) {
             "mov ss, {data:x}",
             "mov fs, {null:x}",
             "mov gs, {null:x}",
+            "lldt {null:x}",
             "ltr {task:x}",
             pointer = in(reg) &raw const pointer,
             code = const KERNEL_CODE as u64,

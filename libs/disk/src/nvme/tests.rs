@@ -1,4 +1,7 @@
-use super::{Capabilities, Completion, NAMESPACE_FIELDS, Position, namespace_sectors, queue_depth};
+use super::{
+    CONTROLLER_FIELDS, Capabilities, Completion, NAMESPACE_FIELDS, Position, cached, longest,
+    namespace_sectors, queue_depth,
+};
 
 extern crate std;
 
@@ -193,4 +196,28 @@ fn more_than_64_formats_is_refused() {
 #[test]
 fn the_fields_read_end_with_the_last_of_64_lba_formats() {
     assert_eq!(NAMESPACE_FIELDS, 128 + 4 * 64);
+}
+
+#[test]
+fn bit_0_of_byte_525_alone_tells_of_a_write_cache() {
+    let mut identify = [0xff; CONTROLLER_FIELDS];
+    for byte in 0..=u8::MAX {
+        identify[525] = byte;
+        assert_eq!(cached(&identify), byte % 2 == 1);
+    }
+}
+
+#[test]
+fn byte_77_alone_tells_the_most_a_command_moves() {
+    let mut identify = [0xff; CONTROLLER_FIELDS];
+    for byte in 0..=u8::MAX {
+        identify[77] = byte;
+        let most = match byte {
+            1 => 8 << 10,
+            2 => 16 << 10,
+            _ => 32 << 10,
+        };
+        assert_eq!(longest(&identify, 32 << 10), most, "{byte}");
+        assert_eq!(longest(&identify, 4096), 4096);
+    }
 }

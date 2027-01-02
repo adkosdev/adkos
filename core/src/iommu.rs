@@ -17,17 +17,17 @@ use adkos_iommu::faults::Faults;
 use adkos_iommu::{DmaRules, Hardware};
 use adkos_kernel::Use;
 use adkos_kernel::process::{Error, Pci};
-use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
-use adkos_pci::registers::{class, multifunction};
+use adkos_kernel::topology::{self, Bridge, Lost, Scope, Topology};
+use adkos_pci::registers::class;
 
 use crate::arch::{self, Arch, Chipset, Cpu, DeviceIsolation, IommuEngine as Engine, Timer};
-use crate::registers;
+use crate::registers::{self, Mmio};
 use crate::sync::SpinLock;
 
-const PROBE_SOURCE: u64 = 0x80;
-const PROBE_TARGET: u64 = 0x88;
-const PROBE_COUNT: u64 = 0x90;
-const PROBE_COMMAND: u64 = 0x98;
+const PROBE_SOURCE: usize = 0x80;
+const PROBE_TARGET: usize = 0x88;
+const PROBE_COUNT: usize = 0x90;
+const PROBE_COMMAND: usize = 0x98;
 const PROBE_BUFFER: u64 = 0x4_0000;
 const RUN: u64 = 1;
 const TO_MEMORY: u64 = 2;
@@ -41,11 +41,11 @@ const BUS_MASTER: u32 = 1 << 2;
 
 const PAGE: u64 = 0x1000;
 const CLASS: u8 = 0x08;
-const HEADER_TYPE: u8 = 0x0c;
 
 /// The registers of one IOMMU unit and the frames it has taken.
 pub struct Unit {
     base: u64,
+    registers: Mmio,
     /// Frames this unit has taken one at a time so far.
     taken: u64,
 }
@@ -121,37 +121,6 @@ pub(crate) fn bridge(source: u16) -> Option<Bridge> {
     Bridge::read(source, |offset| config(source, offset))
 }
 
-/// Reads every bridge and function of segment 0, whose root buses are `roots`, turning on the ACS
-/// isolation each offers.
-fn topology(roots: Option<Buses>) -> Topology {
-    let (mut bridges, mut functions) = (Vec::new(), Vec::new());
-    for bus in 0..=u16::from(u8::MAX) {
-        for device in 0..32 {
-            let first = bus << 8 | device << 3;
-            if config(first, 0) & 0xffff == 0xffff {
-                continue;
-            }
-            let last = if multifunction(config(first, HEADER_TYPE)) {
-                first | 7
-            } else {
-                first
-            };
-            for source in first..=last {
-                if config(source, 0) & 0xffff == 0xffff {
-                    continue;
-                }
-                bridges.extend(bridge(source));
-                let acs = topology::enable_acs(
-                    |offset| crate::pci::read(source, offset),
-                    |offset, value| crate::pci::write(source, offset, value),
-                );
-                functions.push(Function { source, acs });
-            }
-        }
-    }
-    Topology::new(roots, bridges, functions)
-}
-
 fn owner<'a>(units: &'a mut [Remapper], lost: &Lost, source: u16) -> Option<&'a mut Remapper> {
     let scopes = units
         .iter()
@@ -166,26 +135,18 @@ fn window<T>(physical: u64) -> *mut T {
 
 impl Hardware for Unit {
     fn read(&mut self, offset: u32, wide: bool) -> u64 {
-        let at = self.base.saturating_add(u64::from(offset));
-        // SAFETY: the registers of the remapping unit lie inside the physical window and are only reached under the IOMMU lock.
-        unsafe {
-            if wide {
-                window::<u64>(at).read_volatile()
-            } else {
-                u64::from(window::<u32>(at).read_volatile())
-            }
+        if wide {
+            self.registers.read(offset as usize)
+        } else {
+            self.registers.read::<u32>(offset as usize).into()
         }
     }
 
     fn write(&mut self, offset: u32, value: u64, wide: bool) {
-        let at = self.base.saturating_add(u64::from(offset));
-        // SAFETY: the registers of the remapping unit lie inside the physical window and are only reached under the IOMMU lock.
-        unsafe {
-            if wide {
-                window::<u64>(at).write_volatile(value);
-            } else {
-                window::<u32>(at).write_volatile(value as u32);
-            }
+        if wide {
+            self.registers.write(offset as usize, value);
+        } else {
+            self.registers.write(offset as usize, value as u32);
         }
     }
 
@@ -223,15 +184,15 @@ impl Hardware for Unit {
     }
 }
 
-/// Whether a unit at `base` can be driven: on segment 0, on a whole page, where
+/// The registers of a unit at `base` that can be driven: on segment 0, on a whole page, where
 /// [`registers::allowed`] lets registers lie, and apart from the started units, the interrupt
 /// controllers and the PCI configuration space, so that no register is driven as two things.
-fn usable(
+fn driven(
     units: &[Remapper],
     memory: &[MemoryRegion],
     (segment, base, size): (u16, u64, u64),
-) -> bool {
-    segment == 0
+) -> Option<Mmio> {
+    let usable = segment == 0
         && base.is_multiple_of(PAGE)
         && registers::allowed(memory, base, size)
         && stands_apart(
@@ -241,7 +202,9 @@ fn usable(
                 .map(|remapper| (remapper.unit.base, remapper.size))
                 .chain(Arch::interrupt_controller_registers())
                 .chain(crate::pci::regions()),
-        )
+        );
+    // SAFETY: the registers lie inside the physical window and on no memory.
+    usable.then(|| unsafe { Mmio::at(arch::physical_window(base), size as usize) })
 }
 
 /// The bytes of registers `measure` reads from the unit at `base`, or one
@@ -252,10 +215,13 @@ pub fn register_bytes(
     measure: impl FnOnce(&mut Unit) -> u64,
 ) -> u64 {
     let units = &IOMMU.lock().units;
-    if !usable(units, memory, (segment, base, PAGE)) {
-        return PAGE;
-    }
-    measure(&mut Unit { base, taken: 0 })
+    driven(units, memory, (segment, base, PAGE)).map_or(PAGE, |registers| {
+        measure(&mut Unit {
+            base,
+            registers,
+            taken: 0,
+        })
+    })
 }
 
 /// Records the unit the firmware lists at `base`, with `size` bytes of
@@ -271,10 +237,14 @@ pub fn add_unit(
     let state = &mut *IOMMU.lock();
     state.present = true;
     state.registers.push((base, size));
-    if !usable(&state.units, memory, (segment, base, size)) {
+    let Some(registers) = driven(&state.units, memory, (segment, base, size)) else {
         return Err(serves);
-    }
-    let mut unit = Unit { base, taken: 0 };
+    };
+    let mut unit = Unit {
+        base,
+        registers,
+        taken: 0,
+    };
     let Some((engine, found_translating)) = start(&mut unit) else {
         return Err(serves);
     };
@@ -391,7 +361,10 @@ pub fn isolate(pci: &Pci) -> bool {
 /// isolated before this has run.
 pub fn read_topology(roots: Option<Buses>) -> (usize, usize) {
     let mut state = IOMMU.lock();
-    let topology = state.topology.insert(topology(roots));
+    let topology =
+        state
+            .topology
+            .insert(Topology::scan(roots, crate::pci::read, crate::pci::write));
     (topology.isolating(), topology.groups())
 }
 
@@ -621,17 +594,14 @@ pub fn probe(
     let mapped = with_domain(pci, |iommu, unit| {
         iommu.map(unit, source(pci), MAPPED, &[from, to]).is_ok()
     }) == Some(true);
-    let register = |offset: u64| window::<u64>(bar.saturating_add(offset));
+    // SAFETY: the kernel claimed the probe device's registers at `bar` as a driver's, and the page lies inside the physical window.
+    let registers = unsafe { Mmio::at(arch::physical_window(bar), PAGE as usize) };
     let transfer = |source: u64, target: u64, command: u64| {
-        // SAFETY: the probe device's registers lie inside the physical window and nothing else drives it.
-        unsafe {
-            register(PROBE_SOURCE).write_volatile(source);
-            register(PROBE_TARGET).write_volatile(target);
-            register(PROBE_COUNT).write_volatile(8);
-            register(PROBE_COMMAND).write_volatile(command | RUN);
-        }
-        // SAFETY: as above.
-        let finished = || unsafe { register(PROBE_COMMAND).read_volatile() & RUN == 0 };
+        registers.write(PROBE_SOURCE, source);
+        registers.write(PROBE_TARGET, target);
+        registers.write(PROBE_COUNT, 8_u64);
+        registers.write(PROBE_COMMAND, command | RUN);
+        let finished = || registers.read::<u64>(PROBE_COMMAND) & RUN == 0;
         let deadline = Arch::ticks().saturating_add(PROBE_TICKS);
         for _ in 0..PROBE_WAITS {
             if finished() || Arch::ticks() >= deadline {

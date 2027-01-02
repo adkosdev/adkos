@@ -3,7 +3,8 @@
 //! `core/src/arch/x86_64/port.rs` and the loader's `boot/src/x86_64/port.rs`,
 //! which reads the PM timer the FADT names, hold the `in` and `out`
 //! instructions, and
-//! any other Rust file that opens a port with `Port::new` says how many times
+//! any other Rust file that opens a port with `Port::new`, or with
+//! `Port::of_firmware` one the FADT names, says how many times
 //! and why in a `//! Ports (<count>):` line, so that a new fixed legacy port
 //! (the PIT, the PCI configuration ports, COM1) changes that line in the diff:
 //! each port must come from a firmware table, a grant, or a reason a reviewer
@@ -15,7 +16,7 @@ use crate::Result;
 const INSTRUCTIONS: &[&str] = &["core/src/arch/x86_64/port.rs", "boot/src/x86_64/port.rs"];
 /// This check, whose tests spell out what it looks for.
 const ITSELF: &str = "xtask/src/ports.rs";
-const OPENS_A_PORT: &str = "Port::new(";
+const OPENS_A_PORT: &[&str] = &["Port::new(", "Port::of_firmware("];
 const REASON: &str = "//! Ports (";
 /// String instructions, which reach a port whatever their operands.
 const STRING_INSTRUCTIONS: &[&str] = &[
@@ -65,18 +66,16 @@ fn problem(text: &str) -> Option<String> {
     }
     let opened = code
         .iter()
-        .map(|line| line.matches(OPENS_A_PORT).count())
+        .flat_map(|line| OPENS_A_PORT.iter().map(|opens| line.matches(opens).count()))
         .sum::<usize>();
     let declared = declared(text);
     match declared {
         _ if opened == 0 => None,
         Some(count) if count == opened => None,
         Some(count) => Some(format!(
-            "opens a port {opened} times with `Port::new`, but its `//! Ports ({count}):` line says otherwise"
+            "opens a port {opened} times, but its `//! Ports ({count}):` line says otherwise"
         )),
-        None => Some(
-            "opens a port with `Port::new` but has no `//! Ports (<count>): <why>` line".to_owned(),
-        ),
+        None => Some("opens a port but has no `//! Ports (<count>): <why>` line".to_owned()),
     }
 }
 
@@ -147,6 +146,8 @@ mod tests {
     #[test]
     fn a_file_that_opens_ports_says_how_often_and_why() {
         let opens = "let port = unsafe { Port::new(0xcf8) };";
+        let named = "let port = Port::of_firmware(timer.port);";
+        assert!(checked("core/src/apic.rs", named).is_err());
         assert!(checked("core/src/pci.rs", opens).is_err());
         for line in [
             "//! Ports (1):",

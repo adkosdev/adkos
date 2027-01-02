@@ -4,6 +4,12 @@
 //!
 //! Attack: `fuzz shell_line`
 
+use alloc::format;
+use alloc::string::String;
+use core::time::Duration;
+
+use der::DateTime;
+
 /// A size in bytes: digits, then `K`, `M`, `G` or `T` for powers of 1024,
 /// or nothing for bytes.
 #[must_use]
@@ -31,7 +37,7 @@ pub fn duration(text: &str) -> Option<u64> {
     number::<u64>(text.strip_suffix(unit)?)?.checked_mul(seconds)
 }
 
-/// A day, and a minute of it, in local time.
+/// A day, and a minute of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Date {
     pub year: u16,
@@ -39,6 +45,17 @@ pub struct Date {
     pub day: u8,
     pub hour: u8,
     pub minute: u8,
+}
+
+impl Date {
+    /// Its start in UTC, in nanoseconds since 1970: none before that year, nor
+    /// past what 64 bits hold, in 2554.
+    #[must_use]
+    pub fn nanoseconds(self) -> Option<u64> {
+        let (year, month, day) = (self.year, self.month, self.day);
+        let date = DateTime::new(year, month, day, self.hour, self.minute, 0).ok()?;
+        u64::try_from(date.unix_duration().as_nanos()).ok()
+    }
 }
 
 /// A date written `2026-12-01`, or `2026-12-01T14:30` with the time.
@@ -64,6 +81,17 @@ pub fn date(text: &str) -> Option<Date> {
         && date.hour < 24
         && date.minute < 60;
     valid.then_some(date)
+}
+
+/// The date of a file, in nanoseconds since 1970, as [`date`] reads it back to
+/// the minute: none for 0, which says that nobody told the time.
+#[must_use]
+pub fn dated(nanoseconds: u64) -> Option<String> {
+    let since_1970 = Some(nanoseconds).filter(|&date| date != 0)?;
+    let date = DateTime::from_unix_duration(Duration::from_nanos(since_1970)).ok()?;
+    let (year, month, day) = (date.year(), date.month(), date.day());
+    let (hour, minute) = (date.hour(), date.minutes());
+    Some(format!("{year}-{month:02}-{day:02}T{hour:02}:{minute:02}"))
 }
 
 /// `N` numbers of fixed widths split by `separator`.
@@ -96,7 +124,9 @@ fn number<T: core::str::FromStr>(digits: &str) -> Option<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Date, date, duration, size};
+    use super::{Date, date, dated, duration, size};
+
+    const MINUTE: u64 = 60_000_000_000;
 
     #[test]
     fn sizes_are_powers_of_1024() {
@@ -144,6 +174,21 @@ mod tests {
             "30000000000000000w",
         ] {
             assert_eq!(duration(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_date_is_shown_to_the_minute_and_none_is_not() {
+        assert_eq!(dated(0), None);
+        for (nanoseconds, shown) in [
+            (1, "1970-01-01T00:00"),
+            (1_709_251_199_999_999_999, "2024-02-29T23:59"),
+            (1_796_565_729_000_000_000, "2026-12-06T14:02"),
+            (u64::MAX, "2554-07-21T23:34"),
+        ] {
+            assert_eq!(dated(nanoseconds).as_deref(), Some(shown));
+            let back = date(shown).and_then(Date::nanoseconds);
+            assert_eq!(back, Some(nanoseconds / MINUTE * MINUTE));
         }
     }
 

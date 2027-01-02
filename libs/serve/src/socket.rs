@@ -112,20 +112,20 @@ pub fn handle<'r>(
 }
 
 /// Encodes `answer`, or the error code it fails with, as the reply to
-/// `request` into `bytes`; returns its length.
+/// `request` at the level and into the bytes of `into`; returns its length.
 pub fn encode(
     request: &Header,
     answer: Result<Outcome<'_>, u32>,
-    bytes: &mut [u8],
+    into: (u32, &mut [u8]),
 ) -> Result<usize, wire::Error> {
     fn reply<'v, T: Wire<'v>>(
         request: &Header,
         kind: Kind,
         value: &T,
-        bytes: &mut [u8],
+        (level, bytes): (u32, &mut [u8]),
     ) -> Result<usize, wire::Error> {
         let header = Header { kind, ..*request };
-        message(header, value, socket::SINCE, bytes, &mut []).map(|(len, _)| len)
+        message(header, value, level, bytes, &mut []).map(|(len, _)| len)
     }
     let connection = |(id, address, port): (u16, Address, u16)| {
         Connection::default()
@@ -135,12 +135,12 @@ pub fn encode(
     };
     let response = Kind::Response;
     match answer {
-        Ok(Outcome::Done) => reply(request, response, &CloseResponse::default(), bytes),
+        Ok(Outcome::Done) => reply(request, response, &CloseResponse::default(), into),
         Ok(Outcome::Id(id)) => reply(
             request,
             response,
             &ConnectResponse::default().with_id(id),
-            bytes,
+            into,
         ),
         Ok(Outcome::Accepted(accepted)) => {
             let connection = accepted.map(connection);
@@ -148,7 +148,7 @@ pub fn encode(
                 request,
                 response,
                 &AcceptResponse::default().with_connection(connection),
-                bytes,
+                into,
             )
         }
         Ok(Outcome::Data(data)) => {
@@ -157,20 +157,20 @@ pub fn encode(
                 request,
                 response,
                 &ReadResponse::default().with_data(data),
-                bytes,
+                into,
             )
         }
         Ok(Outcome::Written(written)) => reply(
             request,
             response,
             &WriteResponse::default().with_written(written),
-            bytes,
+            into,
         ),
         Ok(Outcome::Room(room)) => reply(
             request,
             response,
             &WritableResponse::default().with_room(room),
-            bytes,
+            into,
         ),
         Ok(Outcome::Datagram(received)) => {
             let datagram = received.map(|(address, port, data)| {
@@ -183,7 +183,7 @@ pub fn encode(
                 request,
                 response,
                 &ReceiveFromResponse::default().with_datagram(datagram),
-                bytes,
+                into,
             )
         }
         Ok(Outcome::Address(address)) => {
@@ -192,9 +192,9 @@ pub fn encode(
                 request,
                 response,
                 &ResolveResponse::default().with_address(address),
-                bytes,
+                into,
             )
         }
-        Err(code) => reply(request, Kind::Error, &code, bytes),
+        Err(code) => reply(request, Kind::Error, &code, into),
     }
 }

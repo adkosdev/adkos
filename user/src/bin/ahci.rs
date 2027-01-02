@@ -9,7 +9,7 @@ use adkos_disk::ahci::{self, ata_string};
 use adkos_user::protocol::patience;
 use adkos_user::{
     Dma, Error, Patience, Registers,
-    block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
+    block::{self, Bus, Identity, MAX_TRANSFER, MODEL, SECTOR, SERIAL},
     blocked_dma,
     driver::{self, Failure, Step},
     pause, sleep, write,
@@ -74,8 +74,8 @@ const RECEIVED_AT: usize = 1024;
 const TABLE_AT: usize = 2048;
 const REGION_AT: usize = TABLE_AT + 0x80;
 const DATA: usize = 4096;
-const PAGES: u64 = 2;
 const PAGE: usize = 4096;
+const BYTES: u64 = (DATA + MAX_TRANSFER) as u64;
 const SECTOR_BYTES: u32 = 512;
 const HOST_TO_DEVICE: u8 = 0x27;
 const COMMAND_FIS: u8 = 0x80;
@@ -105,6 +105,8 @@ struct Port {
     index: u32,
     sectors: u64,
     identity: Identity,
+    /// Whether it writes to a volatile cache first, if it tells.
+    cached: Option<bool>,
     line: Option<u64>,
     /// A request timed out and the device may still own its buffers, so no
     /// other request is sent.
@@ -118,13 +120,14 @@ impl Port {
         if linked == 0 {
             return Ok(None);
         }
-        let memory = allocate(&registers, PAGES).step("memory")?;
+        let memory = allocate(&registers, BYTES).step("memory")?;
         let mut port = Self {
             registers,
             memory,
             index: 0,
             sectors: 0,
             identity: Identity::new(Bus::Sata, &[], &[]),
+            cached: None,
             line: None,
             stuck: false,
         };
@@ -177,6 +180,7 @@ impl Port {
             .read::<{ ahci::IDENTIFY }>(DATA)
             .ok_or(Error::BadAddress)?;
         self.sectors = ahci::sectors(&identify).ok_or(Error::WrongObject)?;
+        self.cached = ahci::cached(&identify);
         self.identity = self.read_identity();
         Ok(())
     }
@@ -248,12 +252,16 @@ impl block::Disk for Port {
         self.sectors
     }
 
+    fn most(&self) -> usize {
+        MAX_TRANSFER
+    }
+
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
         let count = u16::try_from(data.len() / SECTOR).map_err(|_| Error::BadAddress)?;
         if self.stuck {
             return Err(Error::WouldBlock);
         }
-        if count == 0 || data.len() > PAGE || write && !self.memory.write(DATA, data) {
+        if count == 0 || data.len() > MAX_TRANSFER || write && !self.memory.write(DATA, data) {
             return Err(Error::BadAddress);
         }
         let opcode = if write { WRITE_EXT } else { READ_EXT };
@@ -271,6 +279,10 @@ impl block::Disk for Port {
 
     fn identity(&self) -> Option<Identity> {
         Some(self.identity)
+    }
+
+    fn cached(&self) -> Option<bool> {
+        self.cached
     }
 }
 
@@ -364,7 +376,7 @@ impl Stray {
             return Ok(None);
         }
         let index = linked.trailing_zeros();
-        let memory = allocate(&registers, 1).step("memory")?;
+        let memory = allocate(&registers, PAGE as u64).step("memory")?;
         Ok(Some(Self {
             registers,
             memory,
@@ -438,16 +450,16 @@ fn prove_blocked_dma() -> u64 {
         }
     };
     driver::say_disk_proof(CONSOLE, "ahci", blocked, || {
-        Dma::allocate(MEMORY, 1).is_ok()
+        Dma::allocate(MEMORY, PAGE as u64).is_ok()
     });
     0
 }
 
-/// `pages` of DMA memory the controller can reach: below 4 GiB when it only
+/// `bytes` of DMA memory the controller can reach: below 4 GiB when it only
 /// takes 32-bit addresses, whose upper halves it would drop.
-fn allocate(registers: &Registers, pages: u64) -> Result<Dma, Error> {
+fn allocate(registers: &Registers, bytes: u64) -> Result<Dma, Error> {
     let wide = registers.read(CAPABILITIES) & WIDE_ADDRESSES != 0;
-    Dma::allocate_within(MEMORY, pages, if wide { 64 } else { 32 })
+    Dma::allocate_within(MEMORY, bytes, if wide { 64 } else { 32 })
 }
 
 /// Points port `index`'s command list and received FIS area at `list` and

@@ -1,0 +1,357 @@
+/// A window, or a part or a menu of one, as the program that draws it sees it.
+/// The program draws pictures in memory that it lends, and each `commit` puts
+/// one in place of the last, whole: nobody sees one half drawn.
+///
+/// Sizes and places are in pixels, unless said, and `scale` says how many of them
+/// make a unit, which is as large to the eye on every screen. A window belongs to
+/// no screen: it may move to another, lie on two or be on none, and the program
+/// is told by a new `Configuration` and never started again for it.
+///
+/// The compositor trusts nothing here. It never waits for the program: until a
+/// picture is finished, the last one stays. A program that draws in a picture
+/// that is still shown spoils only its own window. When the channel closes, what
+/// it showed goes away, and its parts and menus with it, and each `done` is
+/// raised once its picture is let go. The memory is the client's again when
+/// `take_back` is answered or all those have come.
+///
+/// A client that opened a lane sends every call the lane takes there and none
+/// on the channel. The others count only the commits that were answered.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol surface = 57 @since(0) {
+    const MAX_TITLE = 256;
+    const MAX_LAYERS = 4;
+    const MAX_DAMAGE = 16;
+
+    /// As in `display_frames`.
+    struct Format {
+        fourcc: u32;
+        modifier: u64;
+    }
+
+    /// As in `display_frames`.
+    struct Layer {
+        region: u32;
+        stride: u32;
+        offset: u64;
+    }
+
+    /// As in `display_frames`.
+    struct Picture {
+        width: u32;
+        height: u32;
+        format: Format;
+        layers: vec<Layer, MAX_LAYERS>;
+    }
+
+    struct Rectangle {
+        x: i32;
+        y: i32;
+        width: u32;
+        height: u32;
+    }
+
+    /// How much of each side.
+    struct Edges {
+        left: u32;
+        top: u32;
+        right: u32;
+        bottom: u32;
+    }
+
+    enum Turn : u8 { none = 0, quarter = 1, half = 2, three_quarters = 3 }
+
+    bits States : u16 {
+        /// Some of it can be seen, or could if it had a picture. Else nothing
+        /// needs to be drawn.
+        visible = 0x1,
+        /// What the person types goes to it.
+        focused = 0x2,
+        /// It has a whole screen for itself.
+        whole = 0x4,
+        /// It fills a place it was given, beside others.
+        tiled = 0x8,
+        /// The person is changing its size.
+        resizing = 0x10,
+    }
+
+    /// With what the person can act, with no word of which devices.
+    bits Inputs : u16 {
+        keys = 0x1,
+        pointer = 0x2,
+        touch = 0x4,
+        pen = 0x8,
+        game = 0x10,
+    }
+
+    /// What the screen it is on, or most of it, can show. Of color and light it
+    /// is rounded, not to tell one screen from others alike.
+    struct Screen {
+        /// Nanoseconds between two pictures, at the soonest.
+        refresh: u32;
+        /// Whether the next may come later than that, when it is ready.
+        varies: bool;
+        /// The nearest of the primaries of ITU-T H.273 that it shows in full.
+        primaries: u8;
+        /// How many times brighter than plain white it can show now, and at
+        /// best, in hundredths: 100 for a screen without HDR.
+        room: u16;
+        most: u16;
+    }
+
+    struct Configuration {
+        /// Which it is, to say in `Frame` that it was followed.
+        number: u64;
+        /// The size to have, or 0 if the program may choose, as in a part. That
+        /// of a menu is what fitted of the last `place`.
+        width: u32;
+        height: u32;
+        /// Pixels in a unit, in 120ths.
+        scale: u32;
+        /// The `turn` of a frame that can be shown without drawing it again. The
+        /// size above is that of the window, not turned.
+        turn: Turn;
+        states: States;
+        /// What the shape of the screen or a bar of the base may hide: nothing
+        /// that matters goes there.
+        hidden: Edges;
+        /// What the keyboard on the screen covers now.
+        covered: Edges;
+        inputs: Inputs;
+        /// The one of `inputs` that the person used last.
+        main: Inputs;
+        screen: Screen;
+    }
+
+    /// Kinds of size.
+    bits Classes : u16 {
+        /// As narrow as a telephone.
+        compact = 0x1,
+        medium = 0x2,
+        wide = 0x4,
+    }
+
+    /// What sizes the window admits, in units. The person may still make
+    /// it smaller, and then sees a part.
+    struct Sizes {
+        least_width: u32;
+        least_height: u32;
+        /// Or 0 for any.
+        most_width: u32;
+        most_height: u32;
+        classes: Classes;
+    }
+
+    enum Side : u8 { below = 0, above = 1, right = 2, left = 3 }
+
+    /// Where a menu goes: touching a rectangle of this surface, such as its
+    /// button, of which only what is seen counts. If it does not fit there, it
+    /// goes to the other side, moves along or gets smaller, in this order, and so
+    /// it does again when its size changes.
+    struct Beside {
+        rectangle: Rectangle;
+        side: Side;
+        width: u32;
+        height: u32;
+        /// It only tells something, such as what a button does: what the person
+        /// does goes through it to this surface, and to no other.
+        passive: bool;
+    }
+
+    /// A color, in 50,000ths of the CIE 1931 `x` and `y`.
+    struct Chroma {
+        x: u16;
+        y: u16;
+    }
+
+    /// The screen that the picture was made on, as in SMPTE ST 2086, and how
+    /// bright it gets.
+    struct Mastering {
+        red: Chroma;
+        green: Chroma;
+        blue: Chroma;
+        white: Chroma;
+        /// In 10,000ths of a candela for each square metre.
+        brightest: u32;
+        darkest: u32;
+        /// Candelas for each square metre of its brightest pixel and of the
+        /// brightest picture on the whole, or 0 if not known.
+        pixel: u16;
+        average: u16;
+    }
+
+    /// What the numbers of a picture mean, with the codes of ITU-T H.273.
+    /// `docs/surfaces.md` lists those that are always taken.
+    struct Color {
+        primaries: u8;
+        transfer: u8;
+        matrix: u8;
+        full: bool;
+        siting: u8;
+        /// With `primaries` 2, those are the ones of the picture. Without it, 2
+        /// is `refused`.
+        mastering: Mastering?;
+        /// Candelas for each square metre of plain white, such as that of a page,
+        /// or 0 for what is usual with that transfer. In the linear one it is 1,
+        /// and more is brighter.
+        white: u16;
+        /// Its colors are not to be changed to look better on this screen, for
+        /// one who judges them.
+        exact: bool;
+    }
+
+    enum Blend : u8 { premultiplied = 0, straight = 1, opaque = 2 }
+
+    /// A value of a timeline that `follow` named.
+    struct Point {
+        timeline: u32;
+        value: u64;
+    }
+
+    bits When : u16 {
+        /// It takes its turn after the last one was shown for a refresh, and does
+        /// not take the place of one that waits. While the surface cannot be
+        /// seen, the turns go on, at least one a second, and they are
+        /// `unseen`.
+        each = 0x1,
+        /// It may be shown at once, with a part of the last above it, if it has
+        /// the whole screen. With `each`, only if its turn has passed.
+        tear = 0x2,
+        /// For a part: once it is answered, the next commit of what it is a part
+        /// of takes it along, and the two are one frame: ready when both are,
+        /// lost if either fails, and passed on to the next one if it is
+        /// replaced. Its own `each` and `at` do not count.
+        together = 0x4,
+        /// `seen` or `unseen` tells what became of it.
+        tell = 0x8,
+    }
+
+    /// All that is shown from now on. Nothing is kept from the last one.
+    struct Frame {
+        /// The client's own, larger each time.
+        number: u64;
+        /// The last configuration that it follows, or 0.
+        configuration: u64;
+        /// Absent, the surface is not seen.
+        picture: u32?;
+        /// It waits for this, so that the picture is finished. If the timeline
+        /// fails, the frame is not shown.
+        ready: Point?;
+        /// Raised once nobody reads the picture for this frame any more, shown
+        /// or not, nor for any other of this surface with a lower value of the
+        /// same timeline.
+        done: Point?;
+        /// The part of the picture, with 16 bits after the point. All zeros is
+        /// all of it.
+        source: Rectangle;
+        /// Where that goes, scaled to fit: `x` and `y` are for a part, from the
+        /// corner of what it is a part of. One that follows an older
+        /// configuration is scaled to the new one; else a window in a size that is
+        /// not the one to have is cut or has a border.
+        place: Rectangle;
+        /// For a part: which is over which, and below 0 under what it is a part
+        /// of. Of two alike the newer is over.
+        height: i16;
+        /// How the picture comes turned, clockwise, after `mirror`, which swaps
+        /// left and right.
+        turn: Turn;
+        mirror: bool;
+        blend: Blend;
+        /// Absent, it is sRGB in its whole range.
+        color: Color?;
+        /// What changed since the last one that was committed, shown or not, in
+        /// pixels of the picture. Empty is all of it.
+        damage: vec<Rectangle, MAX_DAMAGE>;
+        when: When;
+        /// Not before this moment of the `boot` clock, a second ahead at most.
+        at: u64?;
+    }
+
+    bits How : u16 {
+        /// The device told the moment, and the compositor did not reckon it.
+        measured = 0x1,
+        /// It was shown without drawing it again.
+        direct = 0x2,
+        torn = 0x4,
+        /// Its colors are as `exact` asked.
+        exact = 0x8,
+    }
+
+    struct Seen {
+        number: u64;
+        /// When it began to be shown, on the `boot` clock.
+        at: u64;
+        /// Nanoseconds until the next can be, at the soonest.
+        refresh: u32;
+        how: How;
+    }
+
+    enum Failure : u32 {
+        /// A number that names nothing, or a value out of range.
+        refused = 1,
+        /// A format, a size or a layout that is not taken.
+        unsupported = 2,
+        /// Too many frames wait, or too many that say `tell` and whose word was
+        /// not taken yet, or too much is lent or open.
+        full = 3,
+    }
+
+    /// Lends memory, which is named by the number returned and only read.
+    /// Refused for memory that the client holds for a limited time.
+    @1 lend(memory: handle<memory>) -> (region: u32) ! Failure;
+    /// Refused while a picture is in it.
+    @2 take_back(region: u32) -> () ! Failure;
+    /// Names a timeline: to signal it in `done`, or else to wait for it in
+    /// `ready`. `forget` is refused while a frame uses it.
+    @3 follow(timeline: handle<timeline>, signals: bool) -> (timeline: u32) ! Failure;
+    @4 forget(timeline: u32) -> () ! Failure;
+    /// Refused if a layer goes past its region.
+    @5 picture(picture: Picture) -> (picture: u32) ! Failure;
+    /// Refused while a frame uses it.
+    @6 drop(picture: u32) -> () ! Failure;
+
+    /// How to draw it from now on.
+    @7 configuration() -> (configuration: Configuration);
+    /// The configuration changed. It is sent once until the next
+    /// `configuration`.
+    @8 event changed();
+    /// Shows a frame. Without `each`, once it is `ready` and its `at` came, it
+    /// takes the place of all that wait before it, which go on until then. One
+    /// that fails leaves its timelines as they are. The answer may wait, so that
+    /// one program does not take the time of the others.
+    @9 commit(frame: Frame) -> () ! Failure;
+    /// Asks for one `draw`, when it is time to draw the frame after the last one
+    /// that was committed. Nothing comes while the surface is not visible.
+    @10 pace() -> ();
+    /// Drawn now and committed before `by`, it is seen at `target`, both on the
+    /// `boot` clock. The time in between is what the last frames took.
+    @11 event draw(target: u64, by: u64);
+    @12 event seen(seen: Seen);
+    /// It never was: another took its place, its timeline failed, or the surface
+    /// could not be seen.
+    @13 event unseen(number: u64);
+
+    /// A surface that is a part of this one, such as a video in a page. What goes
+    /// past the edge is not seen.
+    @14 part() -> (part: handle<surface>) ! Failure;
+    /// A surface for a short while, which may go past the edge, such as a menu.
+    /// There is one at a time. Refused if the person did not just act on this
+    /// surface, or for a passive one is not pointing at it; one of a menu that is
+    /// open needs neither. It ends, with `close`, when they act elsewhere, and
+    /// that same act opens none.
+    @15 menu(beside: Beside) -> (menu: handle<surface>) ! Failure;
+    /// These are for windows, and `refused` for the rest.
+    @16 title(title: string<MAX_TITLE> @text) -> () ! Failure;
+    @17 sizes(sizes: Sizes) -> () ! Failure;
+    /// Asks for a whole screen, or for none. A new configuration tells if it is
+    /// so, and it never is for one that the person is not using.
+    @18 fill(whole: bool) -> () ! Failure;
+    /// The person wants it closed. The program asks what it must and closes the
+    /// channel. A menu is gone already.
+    @19 event close();
+    /// What the person does on this window or menu. It is given once, and
+    /// `refused` after that and for a part.
+    @20 input() -> (input: handle<window_input>) ! Failure;
+
+    lane { commit, pace }
+}

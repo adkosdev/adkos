@@ -31,7 +31,7 @@ impl Stack {
         let waiting = self
             .connections
             .iter()
-            .filter(|connection| connection.local == segment.local && !connection.accepted)
+            .filter(|connection| connection.local == segment.local && connection.owner.is_none())
             .filter(|connection| connection.state != State::Free)
             .count();
         let listening = open(&self.listening, segment.local) && waiting < BACKLOG;
@@ -133,11 +133,12 @@ fn on_segment(
         return (0, None);
     }
     let acked = segment.ack.wrapping_sub(connection.unacked);
-    if acked > connection.next.wrapping_sub(connection.unacked) {
+    let is_new = acked <= connection.next.wrapping_sub(connection.unacked);
+    if !is_new && !is_old(connection, segment.ack) {
         let seq = connection.next;
         return (local.send(connection, seq, ACK, &[], out), None);
     }
-    if acked > 0 {
+    if is_new && acked > 0 {
         let mut bytes = usize::try_from(acked).unwrap_or(usize::MAX);
         if connection.state == State::SynReceived {
             connection.state = State::Established;
@@ -172,14 +173,24 @@ fn on_segment(
     let mut event = None;
     if fin && taken.len() == segment.data.len() {
         connection.expected = connection.expected.wrapping_add(1);
-        if connection.state == State::FinWait {
+        if connection.state == State::FinWait && connection.unacked == connection.next {
             let seq = connection.next;
             let sent = local.send(connection, seq, ACK, &[], out);
             event = Some(connection.free());
             return (sent, event);
         }
-        connection.state = State::CloseWait;
+        connection.state = match connection.state {
+            State::FinWait => State::LastAck,
+            _ => State::CloseWait,
+        };
     }
     let seq = connection.next;
     (local.send(connection, seq, ACK, &[], out), event)
+}
+
+/// Whether `ack` is no further behind than what this side may have on its way
+/// at once, a full buffer and its FIN: a segment that arrives late carries
+/// such a one, and its data is as good (RFC 5961, section 5.2).
+fn is_old(connection: &Connection, ack: u32) -> bool {
+    connection.unacked.wrapping_sub(ack) <= count(BUFFER).wrapping_add(1)
 }

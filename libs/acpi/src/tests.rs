@@ -1,5 +1,7 @@
 extern crate std;
 
+mod fpdt;
+
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
@@ -291,24 +293,60 @@ fn finds_the_pm_timer_port_and_width() {
     assert_eq!(
         timer(fadt(0x608, None, TIMER_32_BITS)),
         Ok(Some(PmTimer {
-            port: 0x608,
+            port: FadtPort(0x608),
             wide: true
         }))
     );
     assert_eq!(
         timer(fadt(0x408, Some((SYSTEM_IO, 0x508)), 0)),
         Ok(Some(PmTimer {
-            port: 0x508,
+            port: FadtPort(0x508),
             wide: false
         }))
     );
     assert_eq!(
         timer(fadt(0x408, Some((0, 0xfed0_0000)), 0)),
         Ok(Some(PmTimer {
-            port: 0x408,
+            port: FadtPort(0x408),
             wide: false
         }))
     );
+}
+
+#[test]
+fn finds_the_register_that_restarts_the_machine() {
+    let register = |space: u8, port: u64, flags: u32| {
+        let mut table = fadt(0, None, flags);
+        table[RESET_REGISTER] = space;
+        table[RESET_REGISTER + 4..][..8].copy_from_slice(&port.to_le_bytes());
+        table[RESET_VALUE] = 6;
+        checksum(&mut table, 9);
+        table
+    };
+    let found = |table| reset_register(&with_fadt(table), RSDP);
+    let reset = ResetRegister {
+        port: FadtPort(0xcf9),
+        value: 6,
+    };
+    let there = register(SYSTEM_IO, 0xcf9, HAS_RESET_REGISTER);
+    assert_eq!(found(there.clone()), Ok(Some(reset)));
+    assert_eq!(reset.port.number(), 0xcf9);
+    let mut short = there;
+    short.truncate(RESET_VALUE);
+    short[4] = 128;
+    checksum(&mut short, 9);
+    for none in [
+        register(SYSTEM_IO, 0xcf9, !HAS_RESET_REGISTER),
+        register(SYSTEM_MEMORY, 0xcf9, HAS_RESET_REGISTER),
+        register(2, 0xcf9, HAS_RESET_REGISTER),
+        register(SYSTEM_IO, 0, HAS_RESET_REGISTER),
+        register(SYSTEM_IO, 0x1_0cf9, HAS_RESET_REGISTER),
+        short,
+    ] {
+        assert_eq!(found(none), Ok(None));
+    }
+    assert_eq!(reset_register(&machine(2, standard_madt()), RSDP), Ok(None));
+    assert!(reset_register(&machine(2, standard_madt()), 0).is_err());
 }
 
 #[test]
@@ -1136,6 +1174,20 @@ fn two_regions_cannot_share_configuration_space() {
 }
 
 #[test]
+fn a_table_with_a_region_for_every_bus_keeps_only_the_first() {
+    let ecam = |bus| Ecam {
+        base: 0xb000_0000,
+        segment: 0,
+        first_bus: bus,
+        last_bus: bus,
+    };
+    let mut zero = SegmentZero::EMPTY;
+    let kept = (0..=u8::MAX).filter(|&bus| zero.add(ecam(bus), 1 << 32, []));
+    assert_eq!(kept.collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(zero.ranges().count(), MAX_SEGMENT_ZERO_REGIONS);
+}
+
+#[test]
 fn a_region_in_low_memory_or_in_ram_is_refused() {
     let ecam = |base, first_bus, last_bus| Ecam {
         base,
@@ -1255,4 +1307,24 @@ fn a_register_block_stands_apart_only_from_blocks_it_does_not_touch() {
     assert!(!apart(0xfec0_0400, 0x400));
     assert!(!apart(0, u64::MAX));
     assert!(stands_apart(unit, []));
+}
+
+#[test]
+fn a_register_lies_whole_and_aligned_inside_its_block() {
+    use crate::registers::register_at;
+
+    let block = (0x1004, 0x0c);
+    assert_eq!(register_at(block, 0, 4), Some(0x1004));
+    assert_eq!(register_at(block, 8, 4), Some(0x100c));
+    assert_eq!(register_at(block, 11, 1), Some(0x100f));
+    assert_eq!(register_at(block, 4, 8), Some(0x1008));
+
+    assert_eq!(register_at(block, 0, 8), None);
+    assert_eq!(register_at(block, 2, 4), None);
+    assert_eq!(register_at(block, 9, 4), None);
+    assert_eq!(register_at(block, 12, 4), None);
+    assert_eq!(register_at(block, 12, 1), None);
+    assert_eq!(register_at(block, usize::MAX, 1), None);
+    assert_eq!(register_at((usize::MAX, usize::MAX), 1, 1), None);
+    assert_eq!(register_at((0, 0), 0, 1), None);
 }

@@ -161,7 +161,7 @@ const PRESENT: &[&str] = &["Some", "Ok"];
 
 /// Whether `#[test]` or a `#[cfg(..)]` that names `test` or `kani`, and not
 /// their absence, is among `attributes`.
-fn only_for_tests(attributes: &[Attribute]) -> bool {
+pub fn only_for_tests(attributes: &[Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         let path = attribute.path();
         path.is_ident("test")

@@ -13,10 +13,14 @@ use adkos_gpt::installed::Mode;
 use adkos_tpm::genuine::{self, Cas, Checks, Proof, Refusal};
 use adkos_tpm::{Hash, certificate, manufacturers};
 
-use crate::{MAX_MESSAGE, Patience, Registers, sleep};
+use crate::{MAX_MESSAGE, Patience, Registers, sleep, yield_now};
 
 /// Milliseconds a TPM may take to answer an ordinary command.
 pub const PATIENCE: u64 = 10_000;
+/// Milliseconds a wait for the TPM looks again as soon as the CPU is free, as
+/// most commands end within them, before it sleeps between looks: a sleep ends
+/// only at the timer's tick, long after a quick answer.
+const KEEN: u64 = 50;
 /// How many times a command the TPM asks to retry is sent, [`RETRY_PAUSE`]
 /// milliseconds apart: a second in all, while it records a failure.
 const RETRIES: usize = 100;
@@ -136,6 +140,7 @@ impl Tpm {
 
     fn within(&self, limit: u64, ready: impl Fn(&Self) -> bool) -> Option<()> {
         let mut patience = Patience::new(limit);
+        let mut keen = Patience::new(KEEN);
         loop {
             if ready(self) {
                 return Some(());
@@ -143,7 +148,11 @@ impl Tpm {
             if patience.ran_out() {
                 return None;
             }
-            sleep(1);
+            if keen.ran_out() {
+                sleep(1);
+            } else {
+                yield_now();
+            }
         }
     }
 
@@ -356,9 +365,24 @@ impl Device for Tpm {
     }
 }
 
+/// A TPM that may not have opened: each command then answers why.
+impl<D: Device> Device for Result<D, Failure> {
+    fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
+        self.as_mut()
+            .map_err(|failure| *failure)?
+            .call_within(command, patience)
+    }
+
+    fn flush(&mut self, handle: u32) {
+        if let Ok(device) = self {
+            device.flush(handle);
+        }
+    }
+}
+
 /// A TPM that only reads: it sends only the commands
-/// `adkos_tpm::probe::reads_only` allows, so its holder cannot change the
-/// TPM, as test mode requires.
+/// `adkos_tpm::probe::reads_only` allows and, last, the one that announces a
+/// restart, so its holder cannot change the TPM, as test mode requires.
 #[derive(Debug)]
 pub struct ReadOnly(Tpm);
 
@@ -374,6 +398,13 @@ impl ReadOnly {
             return Err("not read-only");
         }
         self.0.call(command)
+    }
+
+    /// Tells the TPM that the machine restarts, so that it does not count a
+    /// wrong guess towards its lockout.
+    pub fn shut_down(mut self) -> Result<(), Failure> {
+        let answer = self.0.call(&adkos_tpm::shutdown())?;
+        adkos_tpm::done(&answer).map_err(|_| "refused")
     }
 }
 

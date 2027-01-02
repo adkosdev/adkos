@@ -6,7 +6,7 @@ use adkos_wire::control::{HELLO, Hello, Welcome};
 
 use super::*;
 use crate::MAX_MESSAGE;
-use crate::account::{Disk, DiskRequest, UnlockRequest};
+use crate::account::{Disk, DiskRequest, MAX_LISTED, MAX_NAME, State, UnlockRequest};
 
 const ASKED: u32 = 9;
 /// The far end of a new session's channel.
@@ -91,10 +91,20 @@ fn each_answer_reaches_the_client_whole() {
         .with_session(Handle::new(SESSION));
     let setup = SetupResponse::default()
         .with_recovery(Text("one"))
-        .with_secret(Text("two"))
-        .with_account(Text("three"));
+        .with_secret(Text("two"));
     let unlocked = UnlockResponse::default().with_session(Handle::new(SESSION));
+    let ana = account::Account::default()
+        .with_name(Text("ana"))
+        .with_state(State::Locked);
+    let listed = ListResponse::default()
+        .with_accounts(List::from_slice(&[ana]).unwrap())
+        .with_more(true);
     for (answer, expected, handle) in [
+        (
+            Answer::Accounts(vec![("ana".to_string(), State::Locked)], true),
+            body(&listed),
+            None,
+        ),
         (Answer::Done, body(&PasswordResponse::default()), None),
         (
             Answer::Pending(secret("code")),
@@ -118,17 +128,28 @@ fn each_answer_reaches_the_client_whole() {
             None,
         ),
         (
-            Answer::Disk(Disk::Locked),
-            body(&DiskResponse::default().with_state(Disk::Locked)),
+            Answer::Disk {
+                state: Disk::Locked,
+                keyboard: 2,
+            },
+            body(
+                &DiskResponse::default()
+                    .with_state(Disk::Locked)
+                    .with_keyboard(2),
+            ),
             None,
         ),
         (
             Answer::Setup {
                 recovery: secret("one"),
                 secret: secret("two"),
-                account: secret("three"),
             },
             body(&setup),
+            None,
+        ),
+        (
+            Answer::Confirmed(secret("key")),
+            body(&ConfirmResponse::default().with_account(Text("key"))),
             None,
         ),
         (
@@ -243,4 +264,21 @@ fn a_channel_agrees_its_level_once() {
     let asker = Asker::default();
     answer_message(&asker, &mut session, (&header, &hello), unserved).unwrap();
     assert_eq!(asker.error(), status::LATE_HELLO);
+
+    let asker = Asker::default();
+    let one_way = Header {
+        transaction: 0,
+        ..header
+    };
+    answer_message(&asker, &mut session, (&one_way, &hello), unserved).unwrap();
+    assert!(asker.got.borrow().is_empty());
+}
+
+#[test]
+fn the_longest_list_of_accounts_fits_one_message() {
+    let account = ("a".repeat(MAX_NAME), State::FirstUnlock);
+    let asker = Asker::default();
+    let longest = vec![account; MAX_LISTED];
+    asks(&asker, ASKED, Ok(Answer::Accounts(longest, true))).unwrap();
+    assert_eq!(asker.only().0, Kind::Response);
 }

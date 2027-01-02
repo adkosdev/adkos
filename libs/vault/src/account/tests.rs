@@ -615,3 +615,100 @@ fn no_memory_to_check_a_password_counts_no_attempt() {
         Ok(KEY_BYTES)
     );
 }
+
+const SECRET: [u8; PHRASE] = [5; PHRASE];
+
+/// The account of [`account`] with [`SECRET`] as its recovery key.
+fn with_words() -> Memory {
+    let store = account();
+    set_recovery_words(&store, "ana", &SECRET, &KEY_BYTES, &RANDOM, CHEAP).unwrap();
+    store
+}
+
+fn recover(store: &Memory, typed: &str) -> Result<Key, Failure> {
+    let attempt = Attempt {
+        machine: &[4; 32],
+        ..attempt(typed.as_bytes(), Record::Recovery)
+    };
+    check_shown(store, &mut Attempts::new(0), at(0), attempt, CHEAP)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "each word reads the whole list")]
+fn a_recovery_key_in_words_opens_the_account_on_any_machine() {
+    let store = with_words();
+    let words = phrase::write(&SECRET, Kind::User).expose().clone();
+    assert_eq!(recover(&store, &words), Ok(KEY_BYTES));
+    assert_eq!(recover(&store, &words.to_uppercase()), Ok(KEY_BYTES));
+    assert_eq!(recover(&store, "code"), Err(MISTYPED), "the one before");
+    assert_eq!(store.failures(), Some(0));
+    let another = phrase::write(&[6; PHRASE], Kind::User).expose().clone();
+    assert_eq!(recover(&store, &another), Err(WRONG));
+    assert_eq!(store.failures(), Some(1));
+}
+
+/// A record with its words, as version 2 will always be: made at [`crate::COST`] and
+/// checked by its digest.
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_known_recovery_record_opens_with_its_words() {
+    let store = Memory::default();
+    set_recovery_words(&store, "ana", &SECRET, &KEY_BYTES, &RANDOM, crate::COST).unwrap();
+    let record = store.read(&path("ana", "recovery")).unwrap();
+    let digest = adkos_crypto::sha384(&record);
+    assert_eq!(digest[..8], [53, 48, 76, 70, 112, 250, 58, 197]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "each word reads the whole list")]
+fn a_mistyped_recovery_key_is_no_attempt() {
+    let store = with_words();
+    let device = phrase::write(&SECRET, Kind::Device).expose().clone();
+    for typed in ["", "code", "abandon"] {
+        assert_eq!(recover(&store, typed), Err(MISTYPED));
+    }
+    assert_eq!(recover(&store, &device), Err(DEVICE_PHRASE));
+    let attempt = attempt(b"\xff", Record::Recovery);
+    let mistyped = check_shown(&store, &mut Attempts::new(0), at(0), attempt, CHEAP);
+    assert_eq!(mistyped, Err(MISTYPED));
+    assert_eq!(store.failures(), None);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "each word reads the whole list")]
+fn a_recovery_key_in_words_is_what_the_document_says() {
+    let store = with_words();
+    let record = store.read(&path("ana", "recovery")).unwrap();
+    let sealed = crate::wrap("ana/recovery/2", &SECRET, &[], &RANDOM, &KEY_BYTES, CHEAP);
+    assert_eq!(record, [&[2][..], &sealed.unwrap()].concat());
+    assert_eq!(record.len(), RECORD_SIZE);
+    assert_eq!(
+        set_recovery_words(&store, "a/b", &SECRET, &KEY_BYTES, &RANDOM, CHEAP),
+        Err(BAD_NAME)
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "each word reads the whole list")]
+fn a_record_in_words_changed_or_put_elsewhere_opens_nothing() {
+    let words = phrase::write(&SECRET, Kind::User).expose().clone();
+    let store = with_words();
+    let record = store.read(&path("ana", "recovery")).unwrap();
+    for at in 0..record.len() {
+        let mut changed = record.clone();
+        changed[at] ^= 1;
+        store.write(&path("ana", "recovery"), &changed).unwrap();
+        let expected = if at == 0 { TAMPERED } else { WRONG };
+        assert_eq!(recover(&store, &words), Err(expected), "{at}");
+        store.write(&path("ana", "failures"), &[0; 4]).unwrap();
+        store
+            .write(&path("ana", "recovery"), &record[..at])
+            .unwrap();
+        let expected = if at == crate::RECORD { OLDER } else { TAMPERED };
+        assert_eq!(recover(&store, &words), Err(expected), "{at}");
+    }
+    store.write(&path("ana", "key"), &record).unwrap();
+    let as_key = attempt(words.as_bytes(), Record::Key);
+    let opened = check_shown(&store, &mut Attempts::new(0), at(0), as_key, CHEAP);
+    assert_eq!(opened, Err(TAMPERED));
+}

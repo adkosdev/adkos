@@ -1,6 +1,6 @@
 //! Any run of requests, each a method and a body, sent to a session of a
 //! registry protocol or of a third-party one: a third-party server serves
-//! nothing before a `hello` with its name, and the first level fixed never
+//! nothing before a `hello` with its name, nothing is served below the floor, and the first level fixed never
 //! changes.
 #![no_main]
 
@@ -15,7 +15,9 @@ fuzz_target!(|data: &[u8]| {
     };
     let speaks = Speaks {
         name: (first & 1 == 1).then_some(NAME),
-        ..Speaks::levels(u32::from(first >> 4), u32::from(first >> 1 & 7))
+        first: 1,
+        floor: u32::from(first >> 4 & 3),
+        max: u32::from(first >> 1 & 7),
     };
     let mut session = Session::default();
     let mut fixed = None;
@@ -25,7 +27,10 @@ fuzz_target!(|data: &[u8]| {
         let method = if len & 1 == 1 { HELLO } else { 7 };
         let level = match session.accept(method, body, speaks) {
             Accepted::Serve(level) => {
-                assert!(fixed.is_some() || speaks.name.is_none(), "served before a named hello");
+                assert!(
+                    fixed.is_some() || speaks.name.is_none(),
+                    "served before a named hello"
+                );
                 level
             }
             Accepted::Hello(Ok(welcome)) => {
@@ -34,6 +39,7 @@ fuzz_target!(|data: &[u8]| {
             }
             Accepted::Hello(Err(_)) => continue,
         };
+        assert!(level >= speaks.floor, "served below the floor");
         assert_eq!(*fixed.get_or_insert(level), level, "the level changed");
     }
 });

@@ -1,21 +1,21 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 
-use adkos_kernel::{Cause, Killed, logged, say};
+use adkos_kernel::{Cause, Fault, Killed, logged, say};
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::gdt::{FAULT_STACK, KERNEL_CODE, Pointer};
-use super::halt;
-use crate::console::Serial;
+use crate::console::{Addresses, Serial};
+use crate::stop;
 
 const EXCEPTIONS: usize = 32;
 const STUB_SIZE: u64 = 16;
 const PAGE_FAULT: u64 = 14;
+/// The hardware failed, whatever ran: no program is to blame.
+const MACHINE_CHECK: u64 = 18;
 const INTERRUPT_GATE: u64 = 0x8e;
-const USER_GATE: u64 = 0xee;
-const SYSCALL_VECTOR: u8 = 0x80;
 
 const NAMES: [&str; EXCEPTIONS] = [
     "divide-error",
@@ -271,8 +271,6 @@ extern "sysv64" fn device(vector: u32) {
 
 #[unsafe(link_section = ".bss.user_entry")]
 static TABLE: [[AtomicU64; 2]; 256] = [const { [const { AtomicU64::new(0) }; 2] }; 256];
-/// The table's limit: its size less one.
-const TABLE_LIMIT: u16 = (size_of::<[[AtomicU64; 2]; 256]>() - 1) as u16;
 
 const fn gate(handler: u64, stack: u8, kind: u64) -> [u64; 2] {
     [
@@ -301,8 +299,6 @@ pub fn load() {
     for (slot, vector) in (FIRST_DEVICE..=RESCHEDULE_VECTOR).enumerate() {
         set(vector, gate(stub(devices, slot), 0, INTERRUPT_GATE));
     }
-    let syscall = (&raw const super::user::adkos_syscall_stub).addr() as u64;
-    set(SYSCALL_VECTOR, gate(syscall, 0, USER_GATE));
     install();
 }
 
@@ -322,24 +318,37 @@ const fn stub(first: u64, index: usize) -> u64 {
 }
 
 pub fn install() {
-    // SAFETY: the table is static and fully built before it is loaded.
+    use_table(&TABLE);
+}
+
+/// Raises an exception with no table of handlers, nor one for the faults that
+/// follow: the CPU shuts down, and the machine restarts.
+pub fn triple_fault() -> ! {
+    use_table(&[]);
+    super::inject(Fault::NullDereference)
+}
+
+/// Loads `table`, whose gates only [`set`] writes; without gates no exception has a handler.
+fn use_table(table: &'static [[AtomicU64; 2]]) {
+    let pointer = Pointer {
+        limit: size_of_val(table).saturating_sub(1) as u16,
+        base: table.as_ptr().addr() as u64,
+    };
+    // SAFETY: the table is static, and its gates, if it has any, are fully built before it is loaded.
     unsafe {
-        let pointer = Pointer {
-            limit: TABLE_LIMIT,
-            base: (&raw const TABLE).addr() as u64,
-        };
         asm!("lidt [{}]", in(reg) &raw const pointer, options(readonly, nostack, preserves_flags));
     }
 }
 
 extern "sysv64" fn report(frame: &Frame) -> ! {
+    stop::halt_if_another_stops();
     debug_assert!(super::flags_are_clean());
     let name = usize::try_from(frame.vector)
         .ok()
         .and_then(|vector| NAMES.get(vector))
         .unwrap_or(&"unknown");
     let address = (frame.vector == PAGE_FAULT).then(super::fault_address);
-    if frame.code_segment & 3 == 3 {
+    if frame.code_segment & 3 == 3 && frame.vector != MACHINE_CHECK {
         crate::user::kill(Killed {
             cause: cause(frame.vector),
             fault: name,
@@ -348,15 +357,22 @@ extern "sysv64" fn report(frame: &Frame) -> ! {
             address,
         });
     }
-    let mut serial = Serial::console();
-    logged(write!(
-        serial,
-        "adkos: exception {name} code={:#x} rip={:#x} rsp={:#x}",
-        frame.error_code, frame.instruction, frame.stack
-    ));
-    if let Some(address) = address {
-        logged(write!(serial, " address={address:#x}"));
-    }
-    say!(serial);
-    halt()
+    stop::after(|| {
+        let mut serial = Serial::console();
+        logged(write!(
+            serial,
+            "adkos: exception {name} code={:#x}",
+            frame.error_code
+        ));
+        let mut addresses = Addresses;
+        logged(write!(
+            addresses,
+            " rip={:#x} rsp={:#x}",
+            frame.instruction, frame.stack
+        ));
+        if let Some(address) = address {
+            logged(write!(addresses, " address={address:#x}"));
+        }
+        say!(serial);
+    })
 }

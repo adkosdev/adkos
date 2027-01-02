@@ -10,11 +10,10 @@ use alloc::vec::Vec;
 use adkos_crypto::{Cost, Secret};
 use adkos_gpt::installed::Mode;
 use adkos_protocols::account::Request;
-use adkos_vault::account::manage::Owner;
-use adkos_vault::account::{self as records, DiskAttempts, WRONG, valid};
-use adkos_vault::disk_secret::{CODE, as_shown, code_text, parse_code, strong_pin};
+use adkos_vault::account::{self as records, DiskAttempts, WRONG};
+use adkos_vault::disk_secret::{CODE, as_shown, parse_code, strong_pin};
 use adkos_vault::header::{
-    COST_FLOOR, Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password,
+    Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password, Proved,
     SECRET, SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
 };
 use adkos_vault::{COST, KEY, Key, Refused};
@@ -22,28 +21,41 @@ use adkos_wire as wire;
 
 use crate::account_answers::Answer;
 use crate::account_desk::{Desk, Files, System, short_of_memory};
-use crate::chip::{Chip, MachineSecret, Pinned, SealedBlob};
+use crate::chip::{Chip, MachineSecret, Pinned, Sealable, SealedBlob};
 use crate::client::{Client, Message};
 use crate::own_key::Boot;
+use crate::refusal::NOT_STARTED;
 use crate::{MAX_MESSAGE, account, refusal, seal as sealing, volume};
 
+mod anchor;
 mod answers;
 mod lockout;
 mod release;
+mod renewing;
 mod revocation;
 mod secret;
 mod secure_boot;
 mod serving;
+mod settling;
+mod setup;
 
+use anchor::Anchor;
 pub use lockout::report as report_lockout;
 use revocation::Revocation;
 use secret::counter_for_reseal;
 pub use serving::Channels;
+use settling::{Pending, Waiting};
+use setup::{New, nothing_shown};
 
 const ROOT: &str = records::ROOT;
-/// The rule a disk password is accepted under, as its slot records it:
-/// [`strong_pin`].
-const PASSWORD_RULE: u8 = 1;
+/// The rule a disk password with the TPM is accepted under, as its slot records
+/// it: [`strong_pin`].
+const RULE_WITH_TPM: u8 = 1;
+/// The rule of one without the TPM: also [`MIN_ALONE`] characters, since whoever
+/// has a copy of the disk searches it with no other factor.
+const RULE_ALONE: u8 = 2;
+/// The fewest characters of a disk password without the TPM.
+const MIN_ALONE: usize = 14;
 /// Why a locked disk's machine secret is not released yet: its seal needs the
 /// disk secret, which is not typed yet.
 const PENDING: Failure = "pending";
@@ -58,6 +70,9 @@ const NOT_RAISED: Failure = "release not raised";
 /// The files service is gone, or asked for something else.
 const NO_STORAGE: Failure = "no storage";
 
+/// The only level spoken with `files`, since it sends no `hello`.
+const LEVEL: u32 = volume::speaks::<{ volume::SINCE }>().max;
+
 type Failure = &'static str;
 
 /// The files service, which holds the disk and asks `users` for its key.
@@ -66,10 +81,20 @@ pub trait Storage: Files + Client {
     fn wait<'b>(&self, buffer: &'b mut [u8; MAX_MESSAGE]) -> Result<Message<'b>, Failure>;
     /// Whether it serves the volume it was answered.
     fn serving(&self) -> Result<(), Failure>;
+    /// Whether the volume changed since it last recorded an epoch.
+    fn is_written(&self) -> Result<bool, Failure>;
+    /// Records `epoch` in the volume, safe from a power loss once it answers.
+    fn record_epoch(&self, epoch: u64) -> Result<(), Failure>;
     /// New shared memory with both `headers`, to give away.
     fn lend(&self, headers: [&[u8]; 2]) -> Option<u64>;
     /// The headers of `lens` bytes that `memory` holds, which it closes.
     fn take(&self, memory: u64, lens: [u32; 2]) -> Option<[Vec<u8>; 2]>;
+    /// The copies of the header that the disk holds now, and the bytes of its
+    /// partition.
+    fn headers(&self) -> Result<([Vec<u8>; 2], u64), Failure>;
+    /// Stores `header`, which follows the disk's, over the copy at `place` and
+    /// then over the other.
+    fn replace_header(&self, place: u8, header: &[u8]) -> Result<(), Failure>;
 }
 
 /// The machine `users` runs on, besides its TPM; a clone is the same machine.
@@ -80,16 +105,20 @@ pub trait Machine: Boot + Clone {
     fn enforced_release(&self) -> Option<(u64, u64)>;
     /// The number of the mode the kernel says the loader named.
     fn named_mode(&self) -> Option<u64>;
+    /// Has the time service tell that it was so many `nanoseconds` since 1970
+    /// when the kernel's clock was `at` its own.
+    fn set_time(&self, nanoseconds: u64, at: u64) -> Result<(), Failure>;
 }
 
 /// What the encrypted disk waits for; `New` and `Locked` keep the request
 /// of `files` until the shell gives a disk secret, with the bytes of the
-/// partition, and `Open` keeps the volume header, whose slots prove the
-/// machine's owner.
+/// partition, `Waiting` until it gives the recovery code, and `Open` keeps the
+/// volume header, whose slots prove the machine's owner.
 enum Disk {
     Open(Header),
-    New(wire::Header, u64),
+    New(New),
     Locked(Locked),
+    Waiting(Waiting),
     Failed,
 }
 
@@ -124,6 +153,20 @@ struct Locked {
     machine: Result<MachineSecret, Failure>,
 }
 
+impl Locked {
+    /// Whether the recovery code may seal the disk again, and why not. It may
+    /// too while the TPM only waits for the password, which the person forgot.
+    fn takes_a_reseal(&self) -> Result<(), Failure> {
+        match self.machine {
+            Err(failure) if !self.resealable && failure != PENDING => {
+                Err(refusal::unreleased(failure))
+            }
+            Ok(_) if !self.resealable => Err("bad request"),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// A new volume: its key, its header, the bytes of that header while the
 /// volume is being made and once finished, the boot counter's value, and the
 /// machine secret with its sealed blob.
@@ -144,6 +187,7 @@ struct Built {
 /// A disk secret stretched for the slot whose salt and nonce are `random`.
 struct NewSecret {
     factor: Factor,
+    cost: Cost,
     random: [u8; SLOT_RANDOM],
 }
 
@@ -155,8 +199,8 @@ struct Seal {
     writer: Option<Writer>,
     /// The number of the revocation index the seal requires.
     revocation: u32,
-    /// The mode the boot that sealed measured, which the header records.
-    mode: Mode,
+    /// The boot it was sealed to, which the header records.
+    boot: Option<Sealable>,
 }
 
 /// A seal a reseal replaces, with the name of the Secure Boot key its
@@ -166,6 +210,9 @@ struct OldSeal<'a> {
     writer: &'a [u8],
     /// The writer's blob.
     key: &'a [u8],
+    /// The record of the boot the new seal must be made on, when that is the
+    /// one the header has.
+    boot: Option<&'a [u8]>,
 }
 
 /// The Secure Boot key that writes the release index, by its name and
@@ -181,6 +228,9 @@ struct Writer {
 struct Opened {
     key: Secret<Key>,
     header: Header,
+    /// The boot its header records, when this is still that one: not on the
+    /// first boot under the keys the machine enrolled.
+    boot: Option<Vec<u8>>,
     sealed: Vec<u8>,
 }
 
@@ -192,13 +242,12 @@ struct Unlocked {
 }
 
 /// A volume sealed again to a changed TPM: the server's new secret, if any,
-/// the machine secret with its new sealed blob, the new header, and the boot
-/// counter with whether the volume adopts it.
+/// the machine secret, the new header, and the boot counter with whether the
+/// volume adopts it.
 struct Resealed {
     secret: Option<Secret<String>>,
     auth: Secret<[u8; SECRET]>,
     machine: MachineSecret,
-    sealed: Vec<u8>,
     header: Header,
     /// The copy to store the header in first, and its bytes.
     stored: (usize, Vec<u8>),
@@ -250,6 +299,16 @@ pub struct VolumeDesk<F, S, T> {
     /// machine secret is withheld (see [`NOT_RAISED`]).
     release_lags: bool,
     disk: Disk,
+    /// Whether the disk may hold another header than [`Self::disk`] does,
+    /// after one that was not stored for certain.
+    header_in_doubt: bool,
+    /// A new recovery code, as shown, that the person has yet to type back.
+    new_code: Option<Secret<String>>,
+    /// None while no open volume is checked against the boot counter.
+    anchor: Option<Anchor>,
+    /// The number of the keyboard layout that typed the secret of the request
+    /// being served, for the header to record; 0 when it told none.
+    keyboard: u16,
     /// Wrong disk secrets since the last right one, and when the last came.
     disk_attempts: DiskAttempts,
 }
@@ -273,6 +332,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             raise: None,
             release_lags: false,
             disk: Disk::Failed,
+            header_in_doubt: false,
+            new_code: None,
+            anchor: None,
+            keyboard: 0,
             disk_attempts: DiskAttempts::default(),
         }
     }
@@ -287,26 +350,35 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
 
     /// Starts the TPM and takes the one `volume` request of `files`: `new`
     /// and `open` wait for the shell. When `files` finds no volume it ends,
-    /// and the disk stays closed.
-    pub fn begin(&mut self, tpm: Result<Option<T>, Failure>) {
-        match self.first_request(tpm) {
-            Ok(Asked::New(request, partition)) => self.disk = Disk::New(request, partition),
-            Ok(Asked::Open(request, stored)) => self.lock_volume(request, stored),
+    /// and the disk stays closed. When the TPM of the machine does not start,
+    /// no disk is made and only the recovery code opens one.
+    pub fn begin(&mut self, tpm: Option<T>) {
+        self.tpm = tpm;
+        let started = self.tpm.as_mut().map_or(Ok(()), Chip::startup);
+        match self.first_request() {
+            Ok(Asked::New(request, partition)) => {
+                if let Err(failure) = started {
+                    answers::refuse(&self.desk.files, &request);
+                    return self.finish(Disk::Failed, Err(failure));
+                }
+                self.disk = Disk::New(New {
+                    request,
+                    partition,
+                    made: None,
+                });
+            }
+            Ok(Asked::Open(request, stored)) => self.lock_volume(request, stored, started),
             Err(failure) => self.finish(Disk::Failed, Err(failure)),
         }
     }
 
-    /// The first request of `files`, once the `tpm` started; any but one for
-    /// a new volume or to open one is refused.
-    fn first_request(&mut self, tpm: Result<Option<T>, Failure>) -> Result<Asked, Failure> {
-        self.tpm = tpm?;
-        if let Some(tpm) = &mut self.tpm {
-            tpm.startup()?;
-        }
+    /// The first request of `files`; any but one for a new volume or to open
+    /// one is refused.
+    fn first_request(&self) -> Result<Asked, Failure> {
         let files = &self.desk.files;
         let mut buffer = [0; MAX_MESSAGE];
         let (header, body, handle) = files.wait(&mut buffer)?;
-        let asked = match volume::Request::decode(&header, body, handle.as_slice(), volume::SINCE) {
+        let asked = match volume::Request::decode(&header, body, handle.as_slice(), LEVEL) {
             Ok(volume::Request::New(new)) => Some(Asked::New(header, new.partition)),
             Ok(volume::Request::Open(open)) => files
                 .take(open.copies.raw(), [open.first, open.second])
@@ -386,16 +458,25 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     }
 
     /// Keeps an `open` request waiting for the shell, with the TPM's secret
-    /// released from its header already; a header that does not parse is
-    /// refused at once.
-    fn lock_volume(&mut self, request: wire::Header, stored: Stored) {
+    /// released from its header already unless it did not start; a header that
+    /// does not parse is refused at once, and so is one without a seal when the
+    /// TPM did not start, as no such disk opens beside a TPM.
+    fn lock_volume(&mut self, request: wire::Header, stored: Stored, started: Result<(), Failure>) {
         let Ok(copies) = stored.read() else {
             answers::refuse(&self.desk.files, &request);
             return self.finish(Disk::Failed, Err("tampered"));
         };
         let claims = copies.claims();
         let sealed = sealing::kept(claims.disk_slot().as_ref(), claims.tpm_profile().as_ref());
-        let machine = if self.other_mode(claims.record(RecordKind::Mode)) {
+        let machine = if let Err(failure) = started {
+            if sealed.is_empty() {
+                answers::refuse(&self.desk.files, &request);
+                return self.finish(Disk::Failed, Err(failure));
+            }
+            let system = &self.desk.system;
+            system.say(format_args!("users tpm not started reason={failure}"));
+            Err(NOT_STARTED)
+        } else if self.other_mode(claims.record(RecordKind::Mode)) {
             Err("boot options")
         } else if sealed.is_empty() {
             self.release(&sealed, &[])
@@ -447,98 +528,46 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         }
     }
 
+    /// The keyboard layout the disk's header records, proved or not, or 0.
+    fn recorded_keyboard(&self) -> u16 {
+        match &self.disk {
+            Disk::Locked(locked) => locked
+                .stored
+                .read()
+                .map_or(0, |copies| copies.claims().keyboard()),
+            Disk::Open(header) => header.keyboard(),
+            Disk::New(_) | Disk::Waiting(_) | Disk::Failed => 0,
+        }
+    }
+
+    /// Records in `header`, and in the copy `stored` for the disk, the keyboard
+    /// layout that typed the disk's secret. A header with no room left keeps
+    /// the one it had.
+    fn record_keyboard(
+        &self,
+        header: &mut Header,
+        stored: &mut Option<(usize, Vec<u8>)>,
+        proved: &Proved<'_>,
+        key: &Key,
+    ) {
+        let mut taken = header.clone();
+        if taken.set_keyboard(self.keyboard)
+            && let Some(replaced) = proved.replace(&taken, key)
+        {
+            *stored = Some(replaced);
+            *header = taken;
+        }
+    }
+
     fn disk_state(&self) -> account::Disk {
         match self.disk {
             Disk::Open(_) => account::Disk::Open,
             Disk::New(..) => account::Disk::New,
             Disk::Locked(_) => account::Disk::Locked,
+            Disk::Waiting(ref held) if held.is_only_read() => account::Disk::OnlyRead,
+            Disk::Waiting(_) => account::Disk::OutOfStep,
             Disk::Failed => account::Disk::Failed,
         }
-    }
-
-    /// Sets up a new disk for `name` and its password, or for a server
-    /// when `name` is empty, then creates that first account. The shell
-    /// never sends an empty name: the server path is kept for the advanced
-    /// install ([installer](../../docs/installer.md#the-installer)).
-    fn setup(&mut self, name: &str, password: &str) -> Result<Answer, Failure> {
-        let Disk::New(request, partition) = self.disk else {
-            return Err("bad request");
-        };
-        let server = name.is_empty();
-        if !server && !valid(name) {
-            return Err("bad name");
-        }
-        if !server && !strong_pin(password.as_bytes()) {
-            return Err("weak password");
-        }
-        let built = self.server_secret(server).and_then(|secret| {
-            let pin = secret.as_ref().map_or(password, |secret| secret.expose());
-            let code = self.random_secret::<CODE>()?;
-            let built = self.build_volume(pin.as_bytes(), code.expose(), partition)?;
-            Ok((secret, code, built))
-        });
-        let (secret, code, built) = match built {
-            Ok(built) => built,
-            Err(failure) => {
-                answers::refuse(&self.desk.files, &request);
-                return self.fail(failure);
-            }
-        };
-        let response = volume::NewResponse::default()
-            .with_key(wire::Bytes(built.key.expose()))
-            .with_epoch(built.epoch);
-        let answered = answers::answer_new(
-            &self.desk.files,
-            &request,
-            response,
-            [&built.first, &built.finished],
-        )
-        .and_then(|()| self.desk.files.serving());
-        if let Err(failure) = answered {
-            return self.fail(failure);
-        }
-        let machine = self.mounted(&built.sealed, built.auth.expose(), Ok(built.machine));
-        if machine.is_ok() {
-            self.set_lockout(&built.sealed, built.lockout);
-        }
-        self.finish(Disk::Open(built.header), machine);
-        let account = match (server, self.machine()) {
-            (false, Ok(machine)) => {
-                let owner = Owner {
-                    name,
-                    password,
-                    machine: machine.expose(),
-                };
-                let (tpm, system) = (&mut self.tpm, &self.desk.system);
-                let random = &mut |bytes: &mut [u8]| fill_random(system, tpm, bytes);
-                self.desk
-                    .accounts(random)
-                    .create(owner)
-                    .map_or_else(|_| nothing_shown(), |(code, _)| code)
-            }
-            _ => nothing_shown(),
-        };
-        Ok(Answer::Setup {
-            recovery: shown(code_text(code.expose()).expose())?,
-            secret: secret.unwrap_or_else(nothing_shown),
-            account,
-        })
-    }
-
-    /// A random disk secret for a server, as shown, or `None` for a
-    /// personal machine, whose password is the disk secret.
-    fn server_secret(&mut self, server: bool) -> Result<Option<Secret<String>>, Failure> {
-        if !server {
-            return Ok(None);
-        }
-        for _ in 0..4 {
-            let code = self.random_secret::<CODE>()?;
-            let text = code_text(code.expose());
-            if strong_pin(text.expose()) {
-                return shown(text.expose()).map(Some);
-            }
-        }
-        Err("entropy")
     }
 
     /// A new volume for a partition of `partition` bytes: its key, sealed
@@ -554,11 +583,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let key = self.random_secret::<KEY>()?;
         let mut header = Header::new(Suite::AesXts, self.random()?, len);
         self.derive_keys(&header, key.expose());
-        let random = self.random::<SLOT_RANDOM>()?;
-        let recovery = Factor::random(code, salt_of(&random)?);
-        header
-            .wrap_slot(&NewSlot::Recovery, &recovery, key.expose(), &random)
-            .ok_or("too large")?;
+        self.add_recovery(&mut header, key.expose(), code)?;
         let secret = self.new_secret(pin)?;
         let auth = secret.factor.auth();
         let machine = self.new_machine_secret()?;
@@ -591,12 +616,34 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         })
     }
 
-    /// The disk secret `pin` stretched for a new slot.
+    /// Adds the slot of the recovery `code` to `header`, of the volume with
+    /// `key`.
+    fn add_recovery(
+        &mut self,
+        header: &mut Header,
+        key: &Key,
+        code: &[u8; CODE],
+    ) -> Result<(), Failure> {
+        let random = self.random::<SLOT_RANDOM>()?;
+        let recovery = Factor::random(code, salt_of(&random)?);
+        header
+            .wrap_slot(&NewSlot::Recovery, &recovery, key, &random)
+            .map(drop)
+            .ok_or("too large")
+    }
+
+    /// The disk secret `pin` stretched for a new slot, at the cost this machine
+    /// bears.
     fn new_secret(&mut self, pin: &[u8]) -> Result<NewSecret, Failure> {
         let random = self.random::<SLOT_RANDOM>()?;
-        let factor = Factor::password(pin, salt_of(&random)?, COST_FLOOR)
-            .map_err(|_| short_of_memory(&self.desk.system))?;
-        Ok(NewSecret { factor, random })
+        let system = &self.desk.system;
+        let (factor, cost) = Factor::new_password(pin, salt_of(&random)?, || system.clock())
+            .map_err(|_| short_of_memory(system))?;
+        Ok(NewSecret {
+            factor,
+            cost,
+            random,
+        })
     }
 
     /// Makes `header`, of the volume with `key`, the one of a machine
@@ -612,6 +659,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         secret: &NewSecret,
         seal: &Seal,
     ) -> Result<(), Failure> {
+        header.set_keyboard(self.keyboard);
         header.remove_password_slots();
         let lockout = header
             .record(RecordKind::LockoutAuth, 0)
@@ -620,17 +668,19 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let blob = &seal.sealed.blob;
         let profile = sealing::profile(blob, seal.revocation).and_then(|profile| profile.encode());
         let writer = seal.writer.as_ref();
-        let mode = (seal.mode != Mode::Strict).then(|| alloc::vec![seal.mode.value()]);
+        let boot = seal.boot.as_ref();
+        let mode = boot.map(|boot| boot.mode);
+        let mode = mode.filter(|mode| *mode != Mode::Strict);
         for (kind, body) in [
             (RecordKind::LockoutAuth, lockout),
             (RecordKind::TpmProfile, profile),
-            (RecordKind::Boot, self.boot_record(blob)?),
+            (RecordKind::Boot, boot.map(Sealable::record)),
             (RecordKind::Writer, writer.map(|writer| writer.name.clone())),
             (
                 RecordKind::WriterKey,
                 writer.map(|writer| writer.blob.clone()),
             ),
-            (RecordKind::Mode, mode),
+            (RecordKind::Mode, mode.map(|mode| alloc::vec![mode.value()])),
         ] {
             header.remove_record(kind);
             if body.is_some_and(|body| !header.set_record(kind, 0, body)) {
@@ -639,8 +689,12 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         }
         let password = Password {
             hint: NO_ACCOUNT,
-            policy: PASSWORD_RULE,
-            cost: COST_FLOOR,
+            policy: if blob.is_empty() {
+                RULE_ALONE
+            } else {
+                RULE_WITH_TPM
+            },
+            cost: secret.cost,
         };
         let slot = if blob.is_empty() {
             NewSlot::Password { password }
@@ -660,11 +714,15 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
 
     /// Opens a locked disk whose TPM changed with its recovery `code`, seals
     /// a new machine secret, or the one a TPM that only lost the boot counter
-    /// released, and answers `files` with the volume key and a
-    /// header whose disk secret is `password`, or a new server secret when it
+    /// released, once `files` took the header with the volume key, and answers
+    /// it a header whose disk secret is `password`, or a new server secret when it
     /// is empty, which it answers (the shell never sends an empty one; it is
     /// kept for the advanced install). The slot for the old disk secret is
     /// dropped: its seal is replaced.
+    ///
+    /// A disk whose TPM still waits for its password is sealed again too: the
+    /// person forgot it. The machine secret is then a new one, so each account
+    /// opens next with its recovery key.
     ///
     /// Only the boot the header records, which its MAC under the volume key
     /// covers, seals again: a new or cleared TPM in the same machine. A new
@@ -677,18 +735,33 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// and drop every account's machine binding.
     fn reseal(&mut self, code: &str, password: &str) -> Result<Answer, Failure> {
         let locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
-            Disk::Locked(locked) if locked.resealable => locked,
+            Disk::Locked(locked) => {
+                let may = locked.takes_a_reseal().and_then(|()| {
+                    let claimed = locked.stored.read()?;
+                    let may = locked.resealable || self.may_reseal_as(claimed.claims());
+                    may.then_some(()).ok_or(refusal::unreleased("locked"))
+                });
+                if let Err(failure) = may {
+                    self.disk = Disk::Locked(locked);
+                    return Err(failure);
+                }
+                locked
+            }
+            Disk::Waiting(held) if held.shows_secret() && password.is_empty() => {
+                return self.go_on(held, code).map(resealed_answer);
+            }
             other => {
                 self.disk = other;
                 return Err("bad request");
             }
         };
         let server = password.is_empty();
-        let opened = if !server && !strong_pin(password.as_bytes()) {
-            Err("weak password")
+        let taken = if server {
+            Ok(())
         } else {
-            self.open_reseal(&locked.stored, code)
+            check_password(password, self.tpm.is_some())
         };
+        let opened = taken.and_then(|()| self.open_reseal(&locked.stored, code));
         let opened = match opened {
             Ok(opened) => opened,
             Err(failure) => {
@@ -707,6 +780,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             machine,
             ..
         } = locked;
+        let request = match self.taken_header(&request, &opened.key) {
+            Ok(request) => request,
+            Err(failure) => return self.fail(failure),
+        };
         let resealed = self.resealed_volume(&opened, &stored, machine.ok(), server, password);
         let resealed = match resealed {
             Ok(resealed) => resealed,
@@ -715,29 +792,50 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 return self.fail(failure);
             }
         };
-        let response = volume::OpenResponse::default()
-            .with_key(wire::Bytes(opened.key.expose()))
+        let response = volume::ResealResponse::default()
             .with_epoch(resealed.epoch)
             .with_adopt(resealed.adopt);
-        let stored = Some(&resealed.stored);
-        let answered = answers::answer_open(&self.desk.files, &request, response, stored)
-            .and_then(|()| self.answer_advance(false))
-            .and_then(|_| self.desk.files.serving());
-        if let Err(failure) = answered {
+        let (files, replaced) = (&self.desk.files, &resealed.stored);
+        if let Err(failure) = answers::answer_reseal(files, &request, response, replaced) {
             return self.fail(failure);
         }
-        let machine = self.mounted(
-            &resealed.sealed,
-            resealed.auth.expose(),
-            Ok(resealed.machine),
-        );
-        if machine.is_ok() {
-            self.set_lockout(&resealed.sealed, resealed.lockout);
+        let settled = self.settle(Pending {
+            before: opened.header,
+            header: resealed.header,
+            epoch: resealed.epoch,
+            machine: Ok(resealed.machine),
+            auth: Some(resealed.auth),
+            raise: None,
+            lockout: resealed.lockout.map(|auth| (auth, true)),
+            older: false,
+            may_keep: false,
+            secret: resealed.secret,
+            adopted: false,
+        });
+        settled.map(resealed_answer)
+    }
+
+    /// Answers the `request` of `files` to open the volume with its `key`
+    /// alone, and waits until it took the header and asks for the reseal. A
+    /// header older than the volume takes ends `files` instead, before the TPM
+    /// holds anything for a new seal.
+    fn taken_header(
+        &mut self,
+        request: &wire::Header,
+        key: &Secret<Key>,
+    ) -> Result<wire::Header, Failure> {
+        let response = volume::OpenResponse::default()
+            .with_key(wire::Bytes(key.expose()))
+            .with_reseal(true);
+        answers::answer_open(&self.desk.files, request, response, None)?;
+        let mut buffer = [0; MAX_MESSAGE];
+        let (header, body) = self.receive(&mut buffer)?;
+        let asked = volume::Request::decode(&header, body, &[], LEVEL);
+        if matches!(asked, Ok(volume::Request::Reseal(_))) {
+            return Ok(header);
         }
-        self.finish(Disk::Open(resealed.header), machine);
-        Ok(Answer::Resealed(
-            resealed.secret.unwrap_or_else(nothing_shown),
-        ))
+        answers::refuse(&self.desk.files, &header);
+        Err(NO_STORAGE)
     }
 
     /// Whether this boot measured a mode other than the one a volume header
@@ -753,7 +851,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// on the boot its header records.
     fn open_reseal(&mut self, stored: &Stored, typed: &str) -> Result<Opened, Failure> {
         let copies = stored.read()?;
-        let key = self.open_by_code(copies.claims(), typed)?;
+        let key = self.open_by_code(|code| copies.claims().recover(code), typed)?;
         let proved = copies.prove_ready(key.expose()).ok_or("tampered")?;
         let header = proved.header();
         let writer = header.record(RecordKind::Writer, 0).ok_or("tampered")?;
@@ -762,6 +860,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         if !self.may_reseal(boot, writer, Some(staging_key.expose())) {
             return Err("tampered");
         }
+        let same_boot = boot.filter(|_| self.same_boot(boot)).map(Vec::from);
         let recorded = sealing::mode_value(header.record(RecordKind::Mode, 0)).ok_or("tampered")?;
         if recorded != self.boot_mode()?.value() {
             return Err("tampered");
@@ -769,6 +868,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         Ok(Opened {
             key,
             header: header.clone(),
+            boot: same_boot,
             sealed: sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref()),
         })
     }
@@ -806,17 +906,17 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             sealed: &opened.sealed,
             writer: record(RecordKind::Writer)?,
             key: record(RecordKind::WriterKey)?,
+            boot: opened.boot.as_deref(),
         };
         let seal = self.fresh(machine, auth.expose(), &opened.header, Some(old))?;
         let (mut header, key) = (opened.header.clone(), opened.key.expose());
         self.fill_header(&mut header, key, &typed, &seal)?;
         let lockout = self.lockout_to_set(&mut header, &seal.machine);
-        let replaced = stored
-            .read()?
-            .prove_ready(key)
-            .ok_or("tampered")?
-            .replace(&header, key)
-            .ok_or("too large")?;
+        let copies = stored.read()?;
+        let proved = copies.prove_ready(key).ok_or("tampered")?;
+        let mut replaced = proved.replace(&header, key);
+        self.record_running(&mut header, &mut replaced, &proved, key);
+        let replaced = replaced.ok_or("too large")?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
         let is_new = !sealing::same_tpm(&opened.header, &header);
@@ -825,7 +925,6 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             secret,
             auth,
             machine: seal.machine,
-            sealed: seal.sealed.blob,
             header,
             stored: replaced,
             epoch,
@@ -834,16 +933,19 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         })
     }
 
-    /// The volume key, from the recovery slot that the code `typed` opens in
-    /// the header with these `claims`; wrong attempts are delayed as at the
-    /// disk prompt.
-    fn open_by_code(&mut self, claims: Claims<'_>, typed: &str) -> Result<Secret<Key>, Failure> {
+    /// The volume key `recover` gets from the recovery slot that the code
+    /// `typed` opens; wrong attempts are delayed as at the disk prompt.
+    fn open_by_code(
+        &mut self,
+        recover: impl Fn(&[u8; CODE]) -> Option<Secret<Key>>,
+        typed: &str,
+    ) -> Result<Secret<Key>, Failure> {
         let system = &self.desk.system;
         self.disk_attempts.attempt(
             || system.clock(),
             || {
                 parse_code(typed.as_bytes())
-                    .and_then(|code| claims.recover(code.expose()))
+                    .and_then(|code| recover(code.expose()))
                     .ok_or(WRONG)
             },
         )
@@ -869,6 +971,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     fn start(&mut self, typed: &str) -> Result<Answer, Failure> {
         let mut locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
             Disk::Locked(locked) => locked,
+            Disk::Waiting(held) if !held.shows_secret() => {
+                return self.go_on(held, typed).map(|_| self.opened());
+            }
             other => {
                 self.disk = other;
                 return Err("bad request");
@@ -883,10 +988,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         self.disk_attempts = attempts;
         match unlocked {
             Ok(unlocked) => {
-                if matches!(locked.machine, Err(PENDING)) {
+                if matches!(locked.machine, Err(PENDING | NOT_STARTED)) {
                     locked.machine = Err("opened by recovery code");
                 }
-                self.open_volume(locked, &unlocked)
+                self.open_volume(locked, unlocked)
             }
             Err(failure) => {
                 self.disk = Disk::Locked(locked);
@@ -911,7 +1016,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             None => self
                 .unlock_by_password(locked, slot.as_ref(), typed)
                 .map_err(|failure| match failure {
-                    "tpm changed" | "boot options" if code.is_some() => WRONG,
+                    "tpm changed" | "boot options" | NOT_STARTED if code.is_some() => WRONG,
                     _ => failure,
                 })?,
         };
@@ -991,7 +1096,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// accounts stay unavailable. A TPM that releases the secret but lost the
     /// counter answers `reseal`, and the disk stays locked until the recovery
     /// code seals it again with a new counter.
-    fn open_volume(&mut self, mut locked: Locked, unlocked: &Unlocked) -> Result<Answer, Failure> {
+    fn open_volume(&mut self, mut locked: Locked, unlocked: Unlocked) -> Result<Answer, Failure> {
         let key = unlocked.key.expose();
         let copies = locked.stored.read()?;
         let proved = copies.prove_ready(key).ok_or("tampered")?;
@@ -1020,51 +1125,59 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 .filter(|_| checked)
                 .map(|(place, bytes)| (place, Vec::from(bytes)))
         };
-        let (mut header, mut stored, mut raise) = match raised {
+        let (mut header, mut stored, raise) = match raised {
             Some(raised) => (raised.header, Some(raised.stored), raised.raise),
             None => (proved.header().clone(), repaired(), None),
         };
         if checked {
             self.record_running(&mut header, &mut stored, &proved, key);
         }
-        let mut lockout = match (&locked.machine, &epoch) {
+        if checked && !older {
+            self.record_keyboard(&mut header, &mut stored, &proved, key);
+        }
+        let lockout = match (&locked.machine, &epoch) {
             (Ok(machine), Ok(1..)) if !older => {
                 self.lockout_on_open(&mut header, &mut stored, &proved, key, machine)
             }
             _ => None,
         };
-        let answered = epoch.and_then(|epoch| {
-            let response = volume::OpenResponse::default()
-                .with_key(wire::Bytes(key))
-                .with_epoch(epoch);
-            answers::answer_open(&self.desk.files, &locked.request, response, stored.as_ref())?;
-            let kept = epoch != 0 && self.answer_advance(true)?;
-            self.desk.files.serving().map(|()| kept)
-        });
-        match answered {
-            Ok(true) => {
-                header = proved.header().clone();
-                self.release_lags |= raise.take().is_some();
-                lockout = lockout.filter(|(_, written)| !written);
-            }
-            Ok(false) => {}
+        let epoch = match epoch {
+            Ok(epoch) => epoch,
             Err(failure) => {
-                if epoch.is_err() {
-                    answers::refuse(&self.desk.files, &locked.request);
-                }
+                answers::refuse(&self.desk.files, &locked.request);
                 return self.fail(failure);
             }
+        };
+        let response = volume::OpenResponse::default()
+            .with_key(wire::Bytes(key))
+            .with_epoch(epoch);
+        let answered =
+            answers::answer_open(&self.desk.files, &locked.request, response, stored.as_ref());
+        if let Err(failure) = answered {
+            return self.fail(failure);
         }
-        let sealed = sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref());
-        let auth = unlocked.auth.as_ref().map_or(&[][..], |auth| auth.expose());
-        let machine = self.mounted(&sealed, auth, locked.machine);
-        let machine = release::unless_older(older, machine);
-        if machine.is_ok() {
-            self.set_lockout(&sealed, lockout.map(|(auth, _)| auth));
+        let before = proved.header().clone();
+        self.settle(Pending {
+            before,
+            header,
+            epoch,
+            machine: locked.machine,
+            auth: unlocked.auth,
+            raise,
+            lockout,
+            older,
+            may_keep: true,
+            secret: None,
+            adopted: false,
+        })
+        .map(|_| self.opened())
+    }
+
+    /// What a disk that just opened answers.
+    fn opened(&self) -> Answer {
+        Answer::Opened {
+            only_read: self.desk.check_writable().is_err(),
         }
-        self.raise = raise;
-        self.finish(Disk::Open(header), machine);
-        Ok(Answer::Done)
     }
 
     /// The value of the boot counter, 0 without a TPM.
@@ -1093,7 +1206,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     }
 
     /// Leaves the disk closed for good after `failure`.
-    fn fail(&mut self, failure: Failure) -> Result<Answer, Failure> {
+    fn fail<A>(&mut self, failure: Failure) -> Result<A, Failure> {
         self.finish(Disk::Failed, Err(failure));
         Err(failure)
     }
@@ -1101,11 +1214,34 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// Answers a request on the shell's channel: the disk, and creating,
     /// unlocking and managing accounts.
     pub fn handle(&mut self, request: &Request<'_>) -> Result<Answer, Failure> {
+        self.keyboard = match request {
+            Request::Setup(setup) => setup.keyboard,
+            Request::Start(start) => start.keyboard,
+            Request::Reseal(reseal) => reseal.keyboard,
+            Request::RenewDisk(renew) => renew.keyboard,
+            _ => 0,
+        };
         match request {
-            Request::Disk(_) => Ok(Answer::Disk(self.disk_state())),
+            Request::Disk(_) => Ok(Answer::Disk {
+                state: self.disk_state(),
+                keyboard: self.recorded_keyboard(),
+            }),
             Request::Setup(setup) => self.setup(setup.name.0, setup.password.0),
+            Request::Confirm(confirm) => self.confirm(confirm.end.0),
             Request::Start(start) => self.start(start.secret.0),
             Request::Reseal(reseal) => self.reseal(reseal.code.0, reseal.password.0),
+            Request::RenewDisk(renew) => self.renew_disk(renew.proof.0, renew.password.0),
+            Request::NewDiskCode(new) => self.new_disk_code(new.proof.0),
+            Request::ConfirmDiskCode(typed) => self.confirm_disk_code(typed.proof.0, typed.end.0),
+            Request::SetTime(set) => {
+                self.prove_open(set.proof.0)?;
+                self.desk.system.set_time(set.nanoseconds, set.at)?;
+                Ok(Answer::Done)
+            }
+            Request::List(list) => match self.disk {
+                Disk::Open(_) => self.desk.list(list.after.0),
+                _ => Err(NO_STORAGE),
+            },
             _ => {
                 let machine = self.machine()?;
                 let system = self.desk.system.clone();
@@ -1116,44 +1252,29 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                     disk_attempts,
                     ..
                 } = self;
-                desk.handle(
+                let answer = desk.handle(
                     request,
                     machine.expose(),
                     &mut |bytes| fill_random(&system, tpm, bytes),
                     |typed| prove_owner(&system, disk, disk_attempts, typed, &machine),
-                )
+                );
+                if desk.take_revoked() {
+                    self.anchor_soon();
+                }
+                answer
             }
         }
     }
 
     /// Answers a request on the session of account `name`: only its items.
     pub fn handle_session(&mut self, name: &str, request: &Request<'_>) -> Result<Answer, Failure> {
-        let (tpm, system) = (&mut self.tpm, self.desk.system.clone());
-        self.desk
-            .handle_session(name, request, &mut |bytes| fill_random(&system, tpm, bytes))
-    }
-
-    /// Moves the boot counter on once `files` asks, and answers whether the
-    /// disk kept its header before; refused then unless it `may_keep` it.
-    fn answer_advance(&mut self, may_keep: bool) -> Result<bool, Failure> {
-        let mut buffer = [0; MAX_MESSAGE];
-        let (header, body) = self.receive(&mut buffer)?;
-        let request = volume::Request::decode(&header, body, &[], volume::SINCE);
-        let (kept, epoch) = match request {
-            Ok(volume::Request::Advance(advance)) if advance.kept && !may_keep => {
-                (true, Err("disk header not stored"))
-            }
-            Ok(volume::Request::Advance(advance)) => {
-                let epoch = match (&mut self.tpm, &self.pinned) {
-                    (Some(tpm), Some(pinned)) => tpm.advance(pinned),
-                    _ => Err("gone"),
-                };
-                (advance.kept, epoch)
-            }
-            _ => (false, Err(NO_STORAGE)),
+        let Disk::Open(header) = &self.disk else {
+            return Err(NO_STORAGE);
         };
-        answers::answer_advance(&self.desk.files, &header, epoch)?;
-        Ok(kept)
+        let volume = (header.suite, header.volume);
+        let (tpm, system) = (&mut self.tpm, self.desk.system.clone());
+        let random = &mut |bytes: &mut [u8]| fill_random(&system, tpm, bytes);
+        self.desk.handle_session(name, request, volume, random)
     }
 
     /// Waits for the next request of `files`, closing any handle it carries.
@@ -1183,7 +1304,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
 }
 
 /// Checks that `typed` is the disk password or the disk recovery code (see
-/// [`Header::proves_owner`]); a server's own secret is not enough. Wrong attempts
+/// [`Header::owner_key`]); a server's own secret is not enough. Wrong attempts
 /// are delayed as at the disk prompt.
 fn prove_owner(
     system: &impl System,
@@ -1195,11 +1316,35 @@ fn prove_owner(
     let Disk::Open(header) = disk else {
         return Err(NO_STORAGE);
     };
+    owner_key(system, header, attempts, typed, machine).map(drop)
+}
+
+/// Refuses `text` as the password of a disk, `with_tpm` or without: it has to be
+/// a [`strong_pin`], long enough alone, and not of the shape of a recovery code,
+/// which the prompt would take it for.
+fn check_password(text: &str, with_tpm: bool) -> Result<(), Failure> {
+    if !with_tpm && text.chars().count() < MIN_ALONE {
+        return Err("short without a tpm");
+    }
+    if !strong_pin(text.as_bytes()) || parse_code(text.as_bytes()).is_some() {
+        return Err("weak password");
+    }
+    Ok(())
+}
+
+/// The key of the volume with `header`, once `typed` proves its owner.
+fn owner_key(
+    system: &impl System,
+    header: &Header,
+    attempts: &mut DiskAttempts,
+    typed: &str,
+    machine: &MachineSecret,
+) -> Result<Secret<Key>, Failure> {
     attempts.attempt(
         || system.clock(),
         || {
             header
-                .proves_owner(typed.as_bytes(), machine)
+                .owner_key(typed.as_bytes(), machine)
                 .map_err(|refused| match refused {
                     Refused::NoMemory => short_of_memory(system),
                     Refused::Wrong => WRONG,
@@ -1221,9 +1366,9 @@ fn salt_of(random: &[u8; SLOT_RANDOM]) -> Result<&[u8; 32], Failure> {
     random.first_chunk().ok_or("entropy")
 }
 
-/// The text of an answer that shows no code or disk secret.
-const fn nothing_shown() -> Secret<String> {
-    Secret::new(String::new())
+/// The answer to a reseal, with the server's `secret` when it made one.
+fn resealed_answer(secret: Option<Secret<String>>) -> Answer {
+    Answer::Resealed(secret.unwrap_or_else(nothing_shown))
 }
 
 /// A code or a disk secret as the text a person is shown.

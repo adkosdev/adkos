@@ -339,6 +339,66 @@ fn a_sender_out_of_messages_hears_when_it_may_send_again() {
     waiting.system.processes.get_mut(B).unwrap().messages = messages;
 }
 
+/// `B` with 2 messages left and 4 unread, one of them on a channel it
+/// watches, where it was refused another, and two on channel 0.
+fn crowded() -> (Waiting, [u64; 4]) {
+    let mut waiting = Waiting::new();
+    let (theirs, other) = waiting.channel();
+    let (_, third) = waiting.channel();
+    waiting.system.processes.get_mut(B).unwrap().messages = 6;
+    waiting.register(other, 7, WRITABLE, EDGE);
+    assert_eq!(waiting.collect(4), [(7, WRITABLE)]);
+    let send = [other, 0x2000, 1, NO_HANDLE];
+    assert_eq!(waiting.b(call::SEND, send), 1);
+    for channel in [0, 0, third] {
+        assert_eq!(waiting.b(call::SEND, [channel, 0x2000, 1, NO_HANDLE]), 1);
+    }
+    assert_eq!(waiting.b(call::SEND, send), Error::WouldBlock.code());
+    assert_eq!(waiting.enter(4, FOREVER), Outcome::Block(FOREVER));
+    (waiting, [theirs, 0x3000, 64, 0x3100])
+}
+
+#[test]
+fn a_sender_with_too_much_unread_hears_when_its_channel_is_read_empty() {
+    let (mut waiting, read) = crowded();
+    waiting.system.processes.get_mut(B).unwrap().messages = 0;
+    assert_eq!(waiting.call(A, call::RECEIVE, read), 1);
+    assert_eq!(waiting.system.wakes(), [B]);
+    assert_eq!(waiting.collect(4), [(7, WRITABLE)]);
+    assert!(waiting.system.processes[B].crowded.is_empty());
+}
+
+#[test]
+fn a_sender_with_too_much_unread_hears_when_other_channels_are_read() {
+    let (mut waiting, _) = crowded();
+    assert_eq!(waiting.receive(A, 1), 1);
+    assert_eq!(waiting.system.wakes(), [], "as many wait as it has left");
+    assert_eq!(waiting.receive(A, 1), 1);
+    assert_eq!(waiting.system.wakes(), [B]);
+    assert_eq!(waiting.collect(4), [(7, WRITABLE)]);
+    assert!(waiting.system.processes[B].crowded.is_empty());
+}
+
+#[test]
+fn a_sender_to_a_full_channel_sleeps_while_only_others_are_read() {
+    let mut waiting = Waiting::new();
+    let (theirs, other) = waiting.channel();
+    waiting.register(0, 7, WRITABLE, EDGE);
+    assert_eq!(waiting.collect(4), [(7, WRITABLE)]);
+    assert_eq!(waiting.b(call::SEND, [other, 0x2000, 1, NO_HANDLE]), 1);
+    let send = [0, 0x2000, 1, NO_HANDLE];
+    for _ in 0..CHANNEL_DEPTH {
+        assert_eq!(waiting.b(call::SEND, send), 1);
+    }
+    assert_eq!(waiting.b(call::SEND, send), Error::WouldBlock.code());
+    assert_eq!(waiting.enter(4, FOREVER), Outcome::Block(FOREVER));
+    let read = [theirs, 0x3000, 64, 0x3100];
+    assert_eq!(waiting.call(A, call::RECEIVE, read), 1);
+    assert_eq!(waiting.system.wakes(), []);
+    assert_eq!(waiting.receive(A, 1), 1);
+    assert_eq!(waiting.system.wakes(), [B]);
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "watches 65 channels, minutes under Miri")]
 fn a_full_set_reports_in_the_order_things_came_and_leaves_none_behind() {
@@ -407,13 +467,13 @@ fn a_childs_end_and_its_memory_pressure_are_reported() {
     waiting.register(process, 1, READABLE, EDGE);
     waiting.register(level, 2, READABLE, EDGE);
     assert_eq!(waiting.enter(4, FOREVER), Outcome::Block(FOREVER));
-    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    waiting.call(child, call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
     assert_eq!(waiting.system.wakes(), [B]);
     assert_eq!(waiting.collect(4), [(2, READABLE)]);
-    waiting.call(child, call::ALLOCATE, [1, 0, 0, 0]);
+    waiting.call(child, call::ALLOCATE, [PAGE_BYTES, 0, 0, 0]);
     assert_eq!(waiting.collect(4), []);
     waiting.receive(B, level);
-    waiting.call(child, call::ALLOCATE, [15, 0, 0, 0]);
+    waiting.call(child, call::ALLOCATE, [15 * PAGE_BYTES, 0, 0, 0]);
     assert_eq!(waiting.collect(4), [(2, READABLE)]);
     waiting.system.finish(child, crate::UserRun::default());
     let mut events = waiting.collect(4);
@@ -424,7 +484,7 @@ fn a_childs_end_and_its_memory_pressure_are_reported() {
 #[test]
 fn only_what_can_be_waited_for_is_registered() {
     let mut waiting = Waiting::new();
-    let memory = waiting.b(call::SHARE, [1, 0, 0, 0]);
+    let memory = waiting.b(call::SHARE, [PAGE_BYTES, 0, 0, 0]);
     let own = waiting.b(call::PRESSURE, [NO_HANDLE, 0, 0, 0]);
     let set = waiting.set;
     let before = waiting.spare();
@@ -601,10 +661,10 @@ fn child(waiting: &mut Waiting) -> (u32, u64) {
         .unwrap();
     waiting.user.memory.insert(0x2000, b"hello".to_vec());
     let options = Launch {
-        quota: Quota {
+        quota: lending(Quota {
             pages: 101,
             ..Quota::default()
-        },
+        }),
         ..Launch::default()
     };
     waiting
@@ -625,7 +685,7 @@ fn a_pressure_that_falls_and_rises_again_is_reported_again() {
         waiting.register(level, 2, READABLE, mode);
         let take = |waiting: &mut Waiting| {
             assert_eq!(
-                waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]),
+                waiting.call(child, call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]),
                 0x9000_0000
             );
         };
@@ -634,7 +694,10 @@ fn a_pressure_that_falls_and_rises_again_is_reported_again() {
         if read {
             assert_eq!(waiting.receive(B, level), 8);
         }
-        assert_eq!(waiting.call(child, call::FREE, [0x9000_0000, 80, 0, 0]), 0);
+        assert_eq!(
+            waiting.call(child, call::FREE, [0x9000_0000, 80 * PAGE_BYTES, 0, 0]),
+            0
+        );
         if read {
             assert_eq!(waiting.receive(B, level), 8);
         }
@@ -654,11 +717,11 @@ fn a_blocked_wait_hears_the_pressure_that_rose_again() {
             .system
             .run(B, &mut waiting.user, call::WAIT, [0x7000, 1, FOREVER, 0])
     };
-    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    waiting.call(child, call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
     assert_eq!(wait(&mut waiting), Outcome::Return(0));
-    waiting.call(child, call::FREE, [0x9000_0000, 80, 0, 0]);
+    waiting.call(child, call::FREE, [0x9000_0000, 80 * PAGE_BYTES, 0, 0]);
     assert_eq!(wait(&mut waiting), Outcome::Block(FOREVER));
-    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    waiting.call(child, call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
     assert_eq!(waiting.system.wakes(), [B]);
 }
 
@@ -666,10 +729,10 @@ fn a_blocked_wait_hears_the_pressure_that_rose_again() {
 fn a_pressure_reported_when_registered_is_not_reported_again() {
     let mut waiting = Waiting::new();
     let (child, level) = child(&mut waiting);
-    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    waiting.call(child, call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
     waiting.register(level, 2, READABLE, EDGE);
     assert_eq!(waiting.collect(4), [(2, READABLE)]);
-    waiting.b(call::ALLOCATE, [1, 0, 0, 0]);
+    waiting.b(call::ALLOCATE, [PAGE_BYTES, 0, 0, 0]);
     assert_eq!(waiting.collect(4), [], "the level did not change");
 }
 
@@ -833,12 +896,12 @@ fn a_pressure_no_higher_than_the_one_read_is_not_reported() {
     let mut waiting = Waiting::new();
     let (child, level) = child(&mut waiting);
     waiting.register(level, 2, READABLE, EDGE);
-    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    waiting.call(child, call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
     assert_eq!(waiting.receive(B, level), 8);
     assert_eq!(waiting.collect(4), []);
-    waiting.call(child, call::FREE, [0x9000_0000, 80, 0, 0]);
+    waiting.call(child, call::FREE, [0x9000_0000, 80 * PAGE_BYTES, 0, 0]);
     blocks(&mut waiting);
-    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    waiting.call(child, call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
     assert_eq!(waiting.system.wakes(), []);
 }
 
@@ -854,17 +917,17 @@ fn the_pressure_of_an_ended_child_is_not_that_of_the_next_with_its_number() {
     let (second, new) = child(&mut waiting);
     assert_eq!(first, second);
     waiting.register(new, 2, READABLE, EDGE);
-    waiting.call(second, call::ALLOCATE, [80, 0, 0, 0]);
+    waiting.call(second, call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
     assert_eq!(waiting.collect(4), [(2, READABLE)]);
     assert_eq!(waiting.unregister(watched), 0);
-    waiting.call(second, call::ALLOCATE, [16, 0, 0, 0]);
+    waiting.call(second, call::ALLOCATE, [16 * PAGE_BYTES, 0, 0, 0]);
     assert_eq!(waiting.collect(4), [(2, READABLE)]);
 }
 
 #[test]
 fn a_process_that_collects_is_awake_when_its_mapping_expires() {
     let mut waiting = Waiting::new();
-    let memory = waiting.b(call::SHARE, [1, 0, 0, 0]);
+    let memory = waiting.b(call::SHARE, [PAGE_BYTES, 0, 0, 0]);
     let brief = waiting.b(call::DUPLICATE, [memory, rights::ALL, 500, 0]);
     waiting.b(call::MAP, [brief, 0, 0x6000, 0]);
     assert_eq!(waiting.enter(4, FOREVER), Outcome::Block(500));
@@ -895,12 +958,30 @@ fn a_pressure_that_comes_back_after_a_restart_is_reported() {
 }
 
 #[test]
+fn a_restarted_process_hears_the_pressure_its_last_run_read() {
+    let mut waiting = Waiting::new();
+    let process = waiting.system.processes.get_mut(B).unwrap();
+    (process.budget, process.table_budget) = (100, 100);
+    let serial = process.serial;
+    let own = Object::Pressure { id: B, serial };
+    let handle = waiting.system.grant(B, own, Rights::READ).unwrap();
+    waiting.system.supervise(B, None, 1);
+    waiting.b(call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
+    assert_eq!(waiting.receive(B, handle), 8);
+    assert!(waiting.system.restart(B, true).is_some());
+    waiting.set = waiting.b(call::WAIT_SET, [0; 4]);
+    waiting.b(call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
+    waiting.register(handle, 1, READABLE, LEVEL);
+    assert_eq!(waiting.collect(4), [(1, READABLE)]);
+}
+
+#[test]
 fn a_childs_end_that_leaves_the_pressure_as_it_was_reports_nothing() {
     let mut waiting = Waiting::new();
     let process = waiting.system.processes.get_mut(B).unwrap();
     (process.budget, process.table_budget) = (110, 1 << 20);
     let (child, _) = child(&mut waiting);
-    let memory = waiting.call(child, call::SHARE, [90, 0, 0, 0]);
+    let memory = waiting.call(child, call::SHARE, [90 * PAGE_BYTES, 0, 0, 0]);
     let sent = waiting.call(child, call::SEND, [0, 0x2000, 1, memory]);
     assert_eq!(sent, 1);
     let own = waiting.b(call::PRESSURE, [NO_HANDLE, 0, 0, 0]);
@@ -915,10 +996,10 @@ fn a_childs_end_that_leaves_the_pressure_as_it_was_reports_nothing() {
 fn a_pressure_that_stays_at_its_level_is_not_reported_again() {
     let mut waiting = Waiting::new();
     let (child, level) = child(&mut waiting);
-    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    waiting.call(child, call::ALLOCATE, [80 * PAGE_BYTES, 0, 0, 0]);
     waiting.register(level, 2, READABLE, EDGE);
     assert_eq!(waiting.collect(4), [(2, READABLE)]);
-    waiting.call(child, call::ALLOCATE, [1, 0, 0, 0]);
+    waiting.call(child, call::ALLOCATE, [PAGE_BYTES, 0, 0, 0]);
     assert_eq!(waiting.collect(4), []);
 }
 

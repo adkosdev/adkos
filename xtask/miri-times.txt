@@ -83,7 +83,6 @@
 37 adkos-kernel process::tests::quotas::the_free_memory_reserve_holds_against_every_charge_ten_times_over
 36 adkos-kernel random::tests::a_counter_without_jitter_gives_no_layout_word
 63 adkos-kernel random::tests::layout_words_never_repeat_with_or_without_cpu_generators
-135 adkos-kernel shares::tests::a_service_is_short_only_when_its_share_may_not_start_its_image
 35 adkos-kernel tests::a_bar_over_memory_leaves_its_device_off_and_the_next_one_is_claimed
 154 adkos-kernel tests::a_closed_boot_leaves_every_disk_off_and_test_mode_serves_none
 33 adkos-kernel tests::a_legacy_only_virtio_device_gets_no_driver_and_keeps_its_registers_reserved
@@ -121,6 +120,7 @@
 86 adkos-kernel tests::the_image_that_ships_serves_no_echo_even_in_test_mode
 79 adkos-kernel tests::the_kernel_writes_a_message_table_only_on_the_device_own_pages
 154 adkos-kernel tests::the_keyboard_and_serial_lines_go_to_input_through_the_io_apic
+80 adkos-kernel tests::the_time_service_gets_the_clock_and_its_three_clients_a_channel_to_it
 33 adkos-kernel tests::the_usb_controller_the_iommu_isolates_is_driven_even_past_a_gap
 273 adkos-kernel tests::the_users_service_learns_whether_a_tpm_was_found
 107 adkos-kernel tests::too_little_memory_for_the_services_stops_the_machine
@@ -131,6 +131,7 @@
 41 adkos-kernel topology::tests::a_switch_that_fills_every_bus_is_grouped_without_walking_it_for_each_function
 101 adkos-kernel topology::tests::no_forged_bridge_splits_a_group_or_drops_an_alias
 48 adkos-kernel::devicetree counts_ten_times_max_virtio_mmio_devices_without_keeping_them
+103 adkos-net tcp::tests::listeners_that_end_leave_no_connection_behind
 465 adkos-secure-boot tests::a_damaged_secure_boot_log_never_panics
 55 adkos-secure-boot tests::a_log_the_tpm_does_not_vouch_for_gives_no_key
 54 adkos-secure-boot tests::an_unparsed_variable_before_the_separator_is_refused
@@ -146,7 +147,7 @@
 92 adkos-shell::limits the_shell_lists_max_records_and_refuses_more
 412 adkos-sign tests::either_broken_half_rejects_the_signature
 149 adkos-sign tests::hybrid_keys_and_signatures_interoperate
-412 adkos-tpm endorsement::tests::a_credential_is_made_as_the_specification_makes_it
+412 adkos-tpm endorsement::tests::the_certifier_is_wrapped_to_the_endorsement_key_as_the_specification_says
 482 adkos-tpm genuine::tests::a_chain_to_another_root_or_none_is_refused
 400 adkos-tpm genuine::tests::a_changed_or_cut_certificate_is_refused
 741 adkos-tpm genuine::tests::a_manufacturers_ek_certificate_proves_its_key
@@ -164,6 +165,7 @@
 360 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification_with_sha384
 83 adkos-user account_desk::tests::a_claim_without_a_channel_can_be_made_again
 64 adkos-user account_desk::tests::a_name_that_could_leave_its_home_is_refused
+113 adkos-user account_desk::tests::the_accounts_are_listed_by_name_each_with_what_it_waits_for
 81 adkos-user disk_parts::tests::a_disk_that_fails_while_a_slot_is_confirmed_keeps_both_slots
 31 adkos-user disk_parts::tests::a_long_transfer_goes_in_pieces_and_arrives_whole
 42 adkos-user disk_parts::tests::a_partition_missing_repeated_or_overlapped_is_not_used
@@ -204,6 +206,12 @@
 183 adkos-vault account::tests::the_right_password_opens_and_clears_the_count
 185 adkos-vault attempts::limits::a_million_failures_keep_only_kept_names_and_no_wait_ends_early
 122 adkos-vault disk_secret::tests::a_typo_in_any_group_is_caught
+156 adkos-vault file_key::tests::a_block_matches_one_made_apart_and_opens
+137 adkos-vault file_key::tests::a_block_opens_only_in_its_place_of_its_file
+103 adkos-vault file_key::tests::a_changed_name_or_that_of_another_directory_does_not_open
+70 adkos-vault file_key::tests::a_key_changes_class_and_keeps_its_content
+103 adkos-vault file_key::tests::a_wrapped_key_opens_in_no_other_place_class_or_release
+56 adkos-vault file_key::tests::what_seal_never_makes_does_not_open_though_genuine
 50 adkos-vault header::disk::power_cuts::a_copy_that_is_not_whole_takes_one_unit
 110 adkos-vault header::disk::power_cuts::a_cut_setup_still_asks_for_a_setup
 72 adkos-vault header::disk::power_cuts::a_setup_ends_with_one_finished_copy_on_a_worn_disk
@@ -212,13 +220,6 @@
 36 adkos-vault header::disk::power_cuts::only_a_header_being_made_is_an_unfinished_setup
 32 adkos-vault header::tests::a_file_system_past_the_partition_is_refused
 75 adkos-vault header::tests::each_key_of_the_file_system_is_of_its_label_suite_and_volume
-41 adkos-vault items::tests::a_locked_account_opens_only_kept_items
-142 adkos-vault items::tests::a_stored_text_past_the_limit_is_too_large
-45 adkos-vault items::tests::a_text_past_the_limit_is_not_stored
-90 adkos-vault items::tests::a_write_grows_the_item_and_keeps_its_class
-81 adkos-vault items::tests::a_write_past_the_end_or_the_limit_changes_nothing
-31 adkos-vault items::tests::an_item_opens_to_what_was_stored
-74 adkos-vault tests::files_have_their_own_key_and_detect_tampering_or_renaming
 538 adkos-vault tests::the_user_key_needs_the_password_the_machine_secret_and_the_name
 43 adkos-vault::freed_memory an_item_frees_no_text_unwiped
 331 adkos-vault::freed_memory unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped

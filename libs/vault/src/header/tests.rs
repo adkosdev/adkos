@@ -101,6 +101,30 @@ fn the_bytes_are_where_the_document_says() {
 }
 
 #[test]
+fn each_kind_has_the_number_the_document_gives_it() {
+    for (kind, number) in [
+        (Kind::TpmPassword, 1),
+        (Kind::Password, 2),
+        (Kind::Recovery, 3),
+        (Kind::TpmNetwork, 4),
+        (Kind::Escrow, 5),
+        (Kind::Boot, 6),
+        (Kind::Writer, 7),
+        (Kind::Mode, 8),
+        (Kind::WriterKey, 9),
+        (Kind::SlotAuth, 10),
+        (Kind::LockoutAuth, 11),
+        (Kind::TpmProfile, 12),
+        (Kind::ReleaseSeen, 13),
+        (Kind::Phrase, 14),
+        (Kind::Keyboard, 15),
+    ] {
+        assert_eq!(kind as u16, number, "{kind:?}");
+        assert_eq!(Record::new(kind, 0, vec![]).known(), Some(kind));
+    }
+}
+
+#[test]
 fn a_header_is_read_back_and_proved_only_by_its_key() {
     let header = header();
     let bytes = stored(&header);
@@ -194,6 +218,20 @@ fn a_repair_leaves_the_genuine_header_in_both_copies() {
     }
     let copies = read([&new, &new], PARTITION).unwrap();
     assert_eq!(copies.prove(&KEY).unwrap().repair(), None);
+}
+
+#[test]
+fn headers_say_the_same_at_any_generation_and_nothing_else() {
+    let old = header();
+    let bytes = stored(&newer(&old));
+    let copies = read([&bytes, &[]], PARTITION).unwrap();
+    assert_eq!(copies.claims().generation(), old.generation() + 1);
+    let next = copies.prove(&KEY).unwrap().header().clone();
+    assert_ne!(next, old);
+    assert!(next.says_the_same(&old) && old.says_the_same(&next));
+    let mut changed = next.clone();
+    assert!(changed.remove_slot(1));
+    assert!(!changed.says_the_same(&next) && !next.says_the_same(&changed));
 }
 
 #[test]
@@ -469,6 +507,30 @@ fn the_release_seen_is_kept_as_the_document_says() {
     for refused in [body, vec![0; 41], vec![0; 39]] {
         assert!(header.set_record(Kind::ReleaseSeen, 0, refused));
         assert_eq!(header.encode(&KEY), None);
+    }
+}
+
+#[test]
+fn the_keyboard_is_kept_as_the_document_says() {
+    let mut header = header();
+    assert_eq!(header.keyboard(), 0);
+    assert!(!header.set_keyboard(0));
+    assert_eq!(header.record(Kind::Keyboard, 0), None);
+    for (number, changes) in [(0x0102, true), (0x0102, false), (0, false), (2, true)] {
+        assert_eq!(header.set_keyboard(number), changes, "{number}");
+        let read = reread(&stored(&header));
+        assert_eq!(read, header);
+        assert_eq!(read.keyboard(), if number == 2 { 2 } else { 0x0102 });
+    }
+    assert_eq!(header.record(Kind::Keyboard, 0), Some(&[2, 0][..]));
+    let bytes = stored(&header);
+    let copies = read([&bytes, &[]], PARTITION).unwrap();
+    assert_eq!(copies.claims().keyboard(), 2);
+    let record = header.records.last().unwrap();
+    assert_eq!((record.kind, record.flags, record.id), (15, 0, 0));
+    for len in [0, 1, 3] {
+        assert!(header.set_record(Kind::Keyboard, 0, vec![0; len]));
+        assert_eq!(header.encode(&KEY), None, "{len}");
     }
 }
 

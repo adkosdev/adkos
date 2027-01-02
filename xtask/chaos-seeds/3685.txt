@@ -1,0 +1,5 @@
+cpus=2 online=1 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand seal-cut=accounts@705976895717ac49
+No boot of this machine is known to have failed on main. It is kept so that
+every change boots one machine that draws a power cut while another account
+is made, claimed and removed. The cut comes while its user claims it, near
+when the account gets its password and its recovery key.

@@ -5,7 +5,8 @@
 //! it. Every on-disk format in `docs/naming.md` names its fuzz target in
 //! [`formats`]. A file or a format
 //! without an answer fails `ci-fast`, and so does an answer whose attack is
-//! gone.
+//! gone. A file that answers the requests of a protocol names a fuzz target, since
+//! one message that ends a shared service ends it for all its clients.
 //!
 //! Only the files and formats in [`STARTING_PENDING`] may wait for their
 //! attack: anything new comes with one, and the list only shrinks. The check
@@ -163,6 +164,7 @@ fn formats() -> Vec<(&'static str, Answer)> {
                 "planned; no code reads it yet, and its reader lands with its fuzz target".to_owned(),
             ),
         ),
+        ("adkos-phrase-1", attacked(&["fuzz sealed_phrase"])),
         (
             "adkos-report-1",
             NoOutsideInput(
@@ -203,9 +205,7 @@ const STARTING_PENDING: &[&str] = &[
     "kernel/src/lib.rs",
     "kernel/src/topology.rs",
     "libs/adkos/src/app.rs",
-    "libs/adkos/src/file.rs",
     "libs/adkos/src/input.rs",
-    "libs/adkos/src/lane.rs",
     "libs/adkos/src/lib.rs",
     "libs/adkos/src/protocol.rs",
     "libs/adkos/src/screen.rs",
@@ -216,18 +216,13 @@ const STARTING_PENDING: &[&str] = &[
     "libs/crypto/src/lib.rs",
     "libs/crypto/src/p256.rs",
     "libs/crypto/src/sha256.rs",
-    "libs/gpt/src/installed.rs",
     "libs/iommu/src/amd.rs",
     "libs/iommu/src/amd/format.rs",
     "libs/iommu/src/entry.rs",
     "libs/iommu/src/faults.rs",
     "libs/iommu/src/lib.rs",
-    "libs/protocols/src/account.rs",
-    "libs/protocols/src/audio.rs",
     "libs/protocols/src/block.rs",
-    "libs/protocols/src/compute.rs",
     "libs/protocols/src/device.rs",
-    "libs/protocols/src/file.rs",
     "libs/protocols/src/input.rs",
     "libs/protocols/src/install.rs",
     "libs/protocols/src/lane.rs",
@@ -236,12 +231,6 @@ const STARTING_PENDING: &[&str] = &[
     "libs/protocols/src/socket.rs",
     "libs/protocols/src/volume.rs",
     "libs/shell/src/lib.rs",
-    "libs/sign/src/ed25519.rs",
-    "libs/sign/src/lib.rs",
-    "libs/sign/src/mldsa.rs",
-    "libs/sign/src/sha512.rs",
-    "libs/sign/src/slhdsa.rs",
-    "libs/tpm/src/endorsement.rs",
     "libs/tpm/src/probe.rs",
     "user/src/account.rs",
     "user/src/bin/ahci.rs",
@@ -269,13 +258,88 @@ const STARTING_PENDING: &[&str] = &[
     "user/src/virtio.rs",
 ];
 
+/// Where the IDL generates the code that reads what a client asks.
+const GENERATED: &str = "libs/protocols/src/";
+/// The servers that no fuzz target runs yet, in the debt entry
+/// `volume-requests-not-fuzzed`. Nothing joins it.
+const NOT_FUZZED: &[&str] = &[
+    "user/src/volume_desk.rs",
+    "user/src/volume_desk/settling.rs",
+];
+
+/// Whether `source` reads what a client asks, with the code the IDL
+/// generates, however it names a request.
+fn serves(source: &str) -> bool {
+    let source = source.replace("::<'_>", "");
+    let mut words = source.split_whitespace();
+    let mut names = vec!["Request"];
+    while let Some(word) = words.next() {
+        if word.ends_with("Request") && words.next() == Some("as") {
+            names.extend(
+                words
+                    .next()
+                    .map(|name| name.trim_end_matches([',', ';', '}'])),
+            );
+        }
+    }
+    let squeezed: String = source.split_whitespace().collect();
+    let is_read = |name| squeezed.contains(&format!("{name}::decode"));
+    let mut typed = squeezed.split("decode::<").skip(1);
+    names.into_iter().any(is_read)
+        || typed.any(|rest| {
+            rest.split('>')
+                .next()
+                .is_some_and(|of| of.contains("Request"))
+        })
+}
+
+/// Whether the fuzz target `name` builds messages of a protocol.
+fn sends_requests(workspace: &Path, name: &str) -> bool {
+    let target = workspace.join(format!("fuzz/fuzz_targets/{name}.rs"));
+    std::fs::read_to_string(target).is_ok_and(|source| source.contains("adkos_protocols::"))
+}
+
+/// A server that a client's message could end, for all its other clients,
+/// with no fuzz target that sends it any; or a name of `not_fuzzed` that has
+/// one now, or serves nothing.
+fn server_problems(
+    sources: &[(String, String)],
+    not_fuzzed: &[&str],
+    sends_requests: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let is_fuzzed = |source: &str| match written_answer(source) {
+        Ok(Some(Attacked(attacks))) => attacks
+            .iter()
+            .filter_map(|attack| attack.strip_prefix("fuzz "))
+            .any(sends_requests),
+        // Those that wait are on a list of their own, and the rest already fail.
+        _ => true,
+    };
+    let unfuzzed: Vec<&str> = sources
+        .iter()
+        .filter(|(path, source)| !path.starts_with(GENERATED) && serves(source))
+        .filter(|(_, source)| !is_fuzzed(source))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let new = unfuzzed.iter().filter(|path| !not_fuzzed.contains(path));
+    let gone = not_fuzzed.iter().filter(|path| !unfuzzed.contains(path));
+    new.map(|path| format!("{path} answers requests: name the `fuzz` target that sends it any"))
+        .chain(
+            gone.map(|path| {
+                format!("{path} is fuzzed or serves nothing: remove it from NOT_FUZZED")
+            }),
+        )
+        .collect()
+}
+
 /// What the checks read from the repository.
 struct Tree {
     /// Each production source file, relative to the workspace, with its text.
     sources: Vec<(String, String)>,
     /// The formats `docs/naming.md` lists.
     formats: Vec<String>,
-    /// The `examine_globs` of `.cargo/mutants.toml`.
+    /// The `examine_globs` of `.cargo/mutants.toml` that no `exclude_globs`
+    /// of it turns off.
     mutant_globs: Vec<String>,
 }
 
@@ -283,7 +347,10 @@ pub fn check(workspace: &Path) -> Result {
     let tree = Tree::read(workspace)?;
     let exists =
         |path: &str, attack: &str| attack_exists(workspace, &tree.mutant_globs, path, attack);
-    let problems = problems(&tree, &formats(), STARTING_PENDING, &exists);
+    let mut problems = problems(&tree, &formats(), STARTING_PENDING, &exists);
+    problems.extend(server_problems(&tree.sources, NOT_FUZZED, &|name| {
+        sends_requests(workspace, name)
+    }));
     if problems.is_empty() {
         Ok(())
     } else {
@@ -383,7 +450,7 @@ impl Tree {
                 .into_iter()
                 .map(String::from)
                 .collect(),
-            mutant_globs: examine_globs(&mutants),
+            mutant_globs: mutant_globs(&mutants),
         })
     }
 }
@@ -490,9 +557,22 @@ fn is_gated(gated: &[String], path: &str) -> bool {
     })
 }
 
-/// The quoted entries of the `examine_globs` list.
-fn examine_globs(mutants: &str) -> Vec<String> {
-    let Some((_, rest)) = mutants.split_once("examine_globs") else {
+/// The globs `cargo mutants` examines: it leaves out what `exclude_globs`
+/// covers, even when `examine_globs` names it.
+fn mutant_globs(mutants: &str) -> Vec<String> {
+    let excluded = quoted_list(mutants, "exclude_globs = ");
+    let covers = |excluded: &str, glob: &str| match excluded.strip_suffix("**") {
+        Some(directory) => glob.starts_with(directory),
+        None => glob == excluded,
+    };
+    let mut examined = quoted_list(mutants, "examine_globs = ");
+    examined.retain(|glob| !excluded.iter().any(|excluded| covers(excluded, glob)));
+    examined
+}
+
+/// The quoted entries of the list that `start` opens.
+fn quoted_list(mutants: &str, start: &str) -> Vec<String> {
+    let Some((_, rest)) = mutants.split_once(start) else {
         return Vec::new();
     };
     let list = rest.split_once(']').map_or(rest, |(list, _)| list);
@@ -752,6 +832,53 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_no_fuzz_target_sends_requests_fails() {
+        let serves = "\nfn serve() { echo::Request::decode(header) }\n";
+        let answering = |attack: &str| format!("//! Attack: {attack}\n{serves}");
+        let told = |path: &str, source: String, not_fuzzed: &[&str]| {
+            server_problems(&[(path.to_owned(), source)], not_fuzzed, &|name| {
+                name == "a"
+            })
+        };
+        let mutants = "`mutants user/src/a.rs`";
+        let path = "user/src/a.rs";
+        assert_eq!(told(path, answering(mutants), &[]).len(), 1);
+        assert!(told(path, answering(mutants), &[path]).is_empty());
+        let fuzzed = format!("{mutants}, `fuzz a`");
+        assert!(told(path, answering(&fuzzed), &[]).is_empty());
+        assert_eq!(told(path, answering(&fuzzed), &[path]).len(), 1);
+        assert!(told(path, answering("pending LF-9, it goes"), &[]).is_empty());
+        assert!(told("libs/protocols/src/a.rs", answering(mutants), &[]).is_empty());
+        let client = format!("//! Attack: {mutants}\n");
+        assert!(told(path, client, &[]).is_empty());
+        let rings = answering(&format!("{mutants}, `fuzz rings`"));
+        assert_eq!(told(path, rings, &[]).len(), 1);
+    }
+
+    #[test]
+    fn a_server_is_one_however_it_names_a_request() {
+        for source in [
+            "echo::Request::decode(header)",
+            "use echo::Request as Asked; Asked::decode(header)",
+            "use echo::{Kind, Request as Asked}; Asked::decode(header)",
+            "Request::<'_>::decode(header)",
+            "let read = Request::decode;",
+            "wire::decode::<UnlockRequest>(body)",
+            "wire::decode::<UnlockRequest<'_>>(body)",
+            "Request::\n    decode(header)",
+        ] {
+            assert!(serves(source), "{source}");
+        }
+        for source in [
+            "Header::decode(bytes); Request::Get(get).encode(1)",
+            "use echo::Request as Call; Response::decode(header); Call::Get(get)",
+            "wire::decode::<GetResponse>(body)",
+        ] {
+            assert!(!serves(source), "{source}");
+        }
+    }
+
+    #[test]
     fn a_file_without_an_answer_fails() {
         let tree = tree(&[("libs/a/src/new.rs", "")], &[]);
         let problems = problems(&tree, &[], &[], &only_fuzz_a);
@@ -899,9 +1026,12 @@ mod tests {
     }
 
     #[test]
-    fn examine_globs_are_read_from_their_list_only() {
+    fn a_mutant_glob_that_is_also_excluded_attacks_nothing() {
         let mutants =
             "examine_globs = [\n    \"a/*.rs\",\n    \"b.rs\",\n]\nexclude_globs = [\"c.rs\"]\n";
-        assert_eq!(examine_globs(mutants), ["a/*.rs", "b.rs"]);
+        assert_eq!(mutant_globs(mutants), ["a/*.rs", "b.rs"]);
+        for (excluded, left) in [("a/**", "b.rs"), ("b.rs", "a/*.rs")] {
+            assert_eq!(mutant_globs(&mutants.replace("c.rs", excluded)), [left]);
+        }
     }
 }

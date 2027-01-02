@@ -6,7 +6,6 @@
 //! whole range
 
 use alloc::vec::Vec;
-use core::ptr::with_exposed_provenance_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use adkos_acpi::io_apic::VERSION_REGISTER;
@@ -15,7 +14,7 @@ use adkos_acpi::{ISA_LINES, PhysicalMemory, Topology, event_timers};
 use adkos_bootinfo::MemoryRegion;
 
 use super::PAGE;
-use crate::registers;
+use crate::registers::{self, Mmio};
 use crate::sync::SpinLock;
 
 /// The top of the 32-bit space, which x86 chipsets keep for their own
@@ -33,7 +32,7 @@ const INTERRUPTS: [(u64, u64); 3] = [
 /// Chipsets place I/O APICs at steps of 1 KiB, so the registers of one never cross a page.
 const ALIGNMENT: u64 = 0x400;
 const SELECT: usize = 0;
-const WINDOW: usize = 4;
+const WINDOW: usize = 0x10;
 const LOW_ACTIVE: u32 = 1 << 13;
 const LEVEL: u32 = 1 << 15;
 const MASKED: u32 = 1 << 16;
@@ -91,23 +90,17 @@ pub fn driven_interrupt_controllers() -> Vec<(u64, u64)> {
     ranges
 }
 
-struct IoApic(*mut u32);
+struct IoApic(Mmio);
 
 impl IoApic {
     fn read(&self, register: u32) -> u32 {
-        // SAFETY: the pointer is a mapped, uncached I/O APIC register window; the select and window registers are 16 bytes apart.
-        unsafe {
-            self.0.add(SELECT).write_volatile(register);
-            self.0.add(WINDOW).read_volatile()
-        }
+        self.0.write(SELECT, register);
+        self.0.read(WINDOW)
     }
 
     fn write(&self, register: u32, value: u32) {
-        // SAFETY: as in `read`.
-        unsafe {
-            self.0.add(SELECT).write_volatile(register);
-            self.0.add(WINDOW).write_volatile(value);
-        }
+        self.0.write(SELECT, register);
+        self.0.write(WINDOW, value);
     }
 }
 
@@ -123,10 +116,9 @@ pub fn route_legacy(line: u8, owner: u32) -> Option<u8> {
         return None;
     }
     for controller in topology.controllers.iter().flatten() {
-        let Some(window) = crate::map_register_page(controller.address) else {
+        let Some(apic) = crate::map_register_page(controller.address).map(IoApic) else {
             continue;
         };
-        let apic = IoApic(with_exposed_provenance_mut(window.address() as usize));
         let Some(redirection) = controller.redirection(apic.read(VERSION_REGISTER), route.gsi)
         else {
             continue;

@@ -183,7 +183,10 @@ sealed from now on, as far as the TPM allows:
    hierarchy has no auth value, and the volume header then keeps the value
    it gives the hierarchy (item 7 below).
    The recovery slot does not use the machine secret, so the recovery code
-   still opens the disk, without releasing the secret that boot. A disk
+   still opens the disk, without releasing the secret that boot. When the
+   TPM does not start or fails later, the right password does not open the
+   disk, and the shell asks for the recovery code; a new disk is not made
+   when the machine has a TPM that does not start. A disk
    sealed before seals had an auth value is refused and installed again
    ([installer](installer.md#disks-made-before-the-installer)).
 3. **The boot counter was read without a session,** so a device answering for
@@ -208,14 +211,24 @@ closes in item 11 in two steps:
    first seal (whenever `users` seals to a TPM that does not hold the
    release index the header records, and so makes a new writer), `users`
    creates the endorsement key (EK) from the TCG EK Credential Profile's
-   ECC P-256 template (L-2), makes a random credential for it bound to the
-   storage primary's name (`TPM2_MakeCredential`, computed by `users`, with
-   the AES-128 the template fixes, which wraps only that one-use credential), and
-   asks the TPM to give it back with `TPM2_ActivateCredential`, the EK
-   authorized by `PolicySecret` with the endorsement hierarchy's empty auth
-   value. Only a TPM that holds both the EK's private key and an object of
-   that name can. When the credential comes back different or the TPM
-   refuses, nothing is sealed: `users unavailable reason=tpm not genuine`.
+   ECC P-256 template (L-2), draws an HMAC key for this one
+   proof, wraps it to the EK (with the AES-128 the template fixes, which
+   protects only that one-use key), and has the TPM import and load it under
+   the EK (`TPM2_Import`, `TPM2_Load`), the EK authorized by `PolicySecret`
+   with the endorsement hierarchy's empty auth value. With that key, which
+   signs only what the TPM itself states, the TPM then signs that it created
+   the storage primary (`TPM2_CertifyCreation`, against the ticket the
+   creation gave). Only a TPM that holds the EK's private key can sign it,
+   and only for an object it made. When the statement is of another kind,
+   names another object or does not check, or the TPM refuses, nothing is
+   sealed: `users unavailable reason=tpm not genuine`. This is the exchange
+   the TCG gives in *EK-Based Key Attestation with TPM Firmware Version*. It
+   takes the place of `TPM2_ActivateCredential`, which on a TPM whose
+   firmware lacks the fix for
+   [CVE-2026-6726](https://www.kb.cert.org/vuls/id/431093) can vouch for a
+   key that is not in the TPM, as `TPM2_Certify` can; the ticket of
+   `TPM2_CertifyCreation` holds on those TPMs too, so `users` asks for no
+   firmware version.
    A TPM that will not create the EK cannot be checked: a firmware TPM is
    sealed with `users tpm unverified chip=no reason=no endorsement key`,
    and one that may be a chip is judged as in step 2.
@@ -225,7 +238,7 @@ closes in item 11 in two steps:
    confirmed on real TPMs* ([debt](debt.md)). The proof above means nothing
    unless the EK's certificate is checked against its manufacturer's CA,
    since a device answering for the whole TPM can make an EK of its own and
-   answer the credential with it. Before the credential, `users`
+   answer the proof with it. Before the proof, `users`
    (`Tpm::check_endorsement`) reads the certificate from the TPM's NV index
    in pieces (`adkos_tpm::certificate`) and checks its chain
    (`adkos_tpm::genuine`) against the store of the manufacturers' CAs
@@ -316,7 +329,7 @@ closes in item 11 in two steps:
    (`users release raised keys=K floor=F`). Done for encrypted disks sealed
    from now on; what is left is the TPM bus row of
    [Known debt](debt.md#known-debt).
-5. Before the first seal, the proof with `TPM2_ActivateCredential` that the
+5. Before the first seal, the proof with `TPM2_CertifyCreation` that the
    storage primary lives in the TPM of the endorsement key
    ([The TPM bus](#the-tpm-bus), step 1). (done)
 6. The endorsement key's certificate checked against its manufacturer's CA
@@ -335,7 +348,10 @@ closes in item 11 in two steps:
 ## The TPM in the test report
 
 The `[tpm]` section of the test mode report ([self-test](boot/self-test.md#self-test)) gives the
-`interface` from the kernel's `adkos: tpm interface=` line and, when the
+`interface` from the kernel's `adkos: tpm interface=` line, the TPM's `place`
+that follows from it and from the vendor the TPM names (`chip`, `processor`,
+`processor, by its vendor` for a CRB of Intel's, or `chip or processor`;
+nothing tells whether the bus of a chip is within reach) and, when the
 kernel kept a TPM, `unreachable` with the step at which `selftest` failed
 to open it or to ask its first question, after which it asks nothing
 more (such as `locality`, `buffer`,
@@ -371,9 +387,11 @@ this machine's previous report on that stick, `changed`, or `first`,
 compared by keyed tags the record's header keeps and never by their
 values (`adkos_user::report::Marks`, below). In test mode the kernel
 hands the TPM and the event log to `selftest` instead of `users`, and
-`selftest` sends it only `GetCapability`, `PCR_Read` and `NV_ReadPublic`
-of those three indices, without sessions, the commands that change
-nothing in it: any other command is refused before it reaches the TPM
-(`adkos_user::tpm::ReadOnly`), so a test boot never seals, unseals,
+`selftest` sends it only `GetCapability`, `PCR_Read`, `NV_ReadPublic`
+of those three indices and of the boot counter, and `NV_Read` of the ECC
+P-256 certificate and of that counter with their empty passwords, the
+commands that change nothing in it: any other command is refused before it
+reaches the TPM (`adkos_user::tpm::ReadOnly`), but for a last `TPM2_Shutdown`
+in a [run of boots](boot/self-test.md#a-run-of-boots), so a test boot never seals, unseals,
 extends nor clears anything, and the report never carries a PCR value or
 a key.

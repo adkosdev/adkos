@@ -3,7 +3,11 @@
 //!
 //! Attack: `mutants user/src/refusal.rs`
 
-use adkos_protocols::account;
+use adkos_protocols::{account, clock};
+use adkos_vault::account::{DEVICE_PHRASE, MISTYPED};
+
+use crate::protocol::Fault;
+use crate::time::NotSet;
 
 type Failure = &'static str;
 
@@ -12,12 +16,15 @@ type Failure = &'static str;
 /// defined again for another writer.
 pub const NOT_HELD: Failure = "release index not held";
 
+/// Why a TPM that did not start keeps the machine secret.
+pub const NOT_STARTED: Failure = "tpm not started";
+
 /// What the disk prompt answers when the TPM keeps the machine secret for
 /// `failure`.
 #[must_use]
 pub fn unreleased(failure: Failure) -> Failure {
     match failure {
-        "boot options" => failure,
+        "boot options" | NOT_STARTED => failure,
         _ => "tpm changed",
     }
 }
@@ -44,11 +51,28 @@ pub fn code(failure: Failure) -> account::Failure {
         "storage corrupt" => Code::StorageCorrupt,
         "no storage" => Code::NoStorage,
         "weak password" => Code::WeakPassword,
+        "short without a tpm" => Code::ShortWithoutTpm,
         "tpm changed" => Code::TpmChanged,
         "reseal" => Code::Reseal,
         "boot options" => Code::BootOptions,
         "first unlock" => Code::FirstUnlock,
+        "out of step" => Code::OutOfStep,
+        "only read" => Code::OnlyRead,
+        "wrong code" => Code::WrongCode,
+        "opened by recovery code" => Code::OpenedByCode,
+        "bad time" => Code::BadTime,
+        MISTYPED => Code::MistypedKey,
+        DEVICE_PHRASE => Code::DevicePhrase,
         _ => Code::Unavailable,
+    }
+}
+
+/// Why the time service did not set the time.
+#[must_use]
+pub fn unset(why: NotSet) -> Failure {
+    match why {
+        Fault::Failed(clock::Failure::Refused) => "bad time",
+        _ => "no time service",
     }
 }
 
@@ -86,6 +110,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_time_that_is_refused_is_told_from_no_service() {
+        let refused = unset(Fault::Failed(clock::Failure::Refused));
+        assert_eq!(code(refused), Code::BadTime);
+        let gone = unset(Fault::Channel(crate::Error::PeerClosed));
+        assert_eq!(code(gone), Code::Unavailable);
+    }
+
+    #[test]
     fn every_reason_a_person_can_act_on_has_a_code_of_its_own() {
         for (failure, answer) in [
             ("bad request", Code::BadRequest),
@@ -107,10 +139,18 @@ mod tests {
             ("storage corrupt", Code::StorageCorrupt),
             ("no storage", Code::NoStorage),
             ("weak password", Code::WeakPassword),
+            ("short without a tpm", Code::ShortWithoutTpm),
             ("tpm changed", Code::TpmChanged),
             ("reseal", Code::Reseal),
             ("boot options", Code::BootOptions),
             ("first unlock", Code::FirstUnlock),
+            ("out of step", Code::OutOfStep),
+            ("bad time", Code::BadTime),
+            ("mistyped recovery key", Code::MistypedKey),
+            ("device phrase", Code::DevicePhrase),
+            ("only read", Code::OnlyRead),
+            ("wrong code", Code::WrongCode),
+            ("opened by recovery code", Code::OpenedByCode),
             ("no memory", Code::Unavailable),
             ("anything else", Code::Unavailable),
         ] {

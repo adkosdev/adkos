@@ -43,7 +43,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
 
     /// [`own_key::certify_and_stage`] with the key the volume header names. Its auth
     /// value is derived from the volume key, which a reseal keeps, so the
-    /// key outlives the machine secret on an encrypted volume.
+    /// key outlives the machine secret on an encrypted volume. A volume that is
+    /// only read keeps the certificate it has, and the disk what was staged.
     pub(super) fn certify_and_stage(&mut self) {
         let writer = self.writer_key();
         let (Some(tpm), Some(auth)) = (&mut self.tpm, self.signing_auth.as_ref()) else {
@@ -51,7 +52,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         };
         let auth = &auth.expose()[..];
         own_key::certify_and_stage(
-            self.machine.is_ok(),
+            self.machine.is_ok() && self.desk.check_writable().is_ok(),
             &self.desk.system,
             &self.desk.files,
             writer.map(|writer| Held { tpm, writer, auth }),

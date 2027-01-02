@@ -5,13 +5,14 @@
 //! (`xtask/miri-times.txt`), so that every runner ends at about the same
 //! time; a test the file does not list counts as `DEFAULT_SECONDS`. Each
 //! shard starts its listed tests longest first. `--since <rev>` keeps only
-//! the packages the changes since `rev` reach.
+//! the packages the changes since `rev` reach, and `--added <rev>` only the
+//! tests they add or change, to time them before their pull request opens.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, size, touched};
+use crate::{Result, USAGE, age, build, nightly_cargo, nightly_toolchain, run, size, touched};
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
@@ -145,6 +146,7 @@ impl Shard {
 pub struct Options {
     shard: Option<Shard>,
     since: Option<String>,
+    added: Option<String>,
 }
 
 impl Options {
@@ -158,9 +160,12 @@ impl Options {
                 [flag, value] if flag == "--since" && options.since.is_none() => {
                     options.since = Some(value.clone());
                 }
+                [flag, value] if flag == "--added" && args.len() == 2 => {
+                    options.added = Some(value.clone());
+                }
                 _ => {
                     return Err(format!(
-                        "miri takes only --shard <n>/<count> and --since <rev>\n\n{USAGE}"
+                        "miri takes only --shard <n>/<count> and --since <rev>, or --added <rev>\n\n{USAGE}"
                     )
                     .into());
                 }
@@ -173,6 +178,9 @@ impl Options {
 /// Runs the Miri tests, or this shard's part of them. cargo-nextest runs no
 /// doc tests, so the first shard runs those with Cargo.
 pub fn miri(options: &Options) -> Result {
+    if let Some(rev) = &options.added {
+        return miri_added(rev);
+    }
     let selected = match &options.since {
         Some(since) => touched::packages(since, PACKAGES)?,
         None => PACKAGES.to_vec(),
@@ -187,15 +195,11 @@ pub fn miri(options: &Options) -> Result {
         .iter()
         .flat_map(|package| ["--package", *package])
         .collect();
-    let mut tests = nightly_cargo(&toolchain);
-    tests
-        .args(["miri", "nextest", "run", "--no-fail-fast"])
-        .args(&packages);
     let times = read_times(&read(&build::workspace().join(TIMES))?)?;
-    let part = match options.shard {
+    let listed = listed_tests(&toolchain, &packages)?;
+    let tested = match options.shard {
         Some(shard) => {
-            let mut parts = split(listed_tests(&toolchain, &packages)?, &times, shard.count);
-            let part = parts.swap_remove(shard.index);
+            let part = split(listed, &times, shard.count).swap_remove(shard.index);
             if part.is_empty() {
                 let message = format!("shard {} of {} holds no test", shard.index, shard.count);
                 if options.since.is_none() || shard.index == 0 {
@@ -204,36 +208,15 @@ pub fn miri(options: &Options) -> Result {
                 println!("miri: {message}");
                 return Ok(());
             }
-            tests.args(["--filterset", &filterset(&part)]);
-            part
+            let filter = ["--filterset", &filterset(&part)];
+            run_tests(&toolchain, &packages, &part, &filter, &times)
         }
-        None => listed_tests(&toolchain, &packages)?,
+        None => run_tests(&toolchain, &packages, &listed, &[], &times),
     };
-    let index = options.shard.map_or(0, |shard| shard.index);
-    let config = build::target_directory().join(format!("nextest-miri-{index}.toml"));
-    let base = read(&build::workspace().join(".config/nextest.toml"))?;
-    std::fs::write(&config, overrides(&part, &times) + &base)?;
-    tests.arg("--config-file").arg(config);
-    let report = build::target_directory().join("nextest/default-miri/junit.xml");
-    if report.exists() {
-        std::fs::remove_file(&report)?;
-    }
-    let status = tests.status()?;
-    let tested = if status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "cargo miri nextest run failed with {status}\nif a tool is missing, miri needs cargo-nextest and: rustup toolchain install {toolchain} --component miri"
-        )
-        .into())
-    };
-    let tested = tested.and_then(|()| {
-        let junit = read(&report)
-            .map_err(|error| format!("{error}: the run left no JUnit report to time its tests"))?;
-        let measured = junit_times(&junit)?;
+    let tested = tested.and_then(|measured| {
         warn_drift(&times, &measured);
         if let Some(since) = &options.since {
-            refuse_unlisted(&times, &measured, &added_functions(since)?)?;
+            refuse_slow(&times, &measured, &functions_since(since)?)?;
         }
         Ok(())
     });
@@ -245,8 +228,80 @@ pub fn miri(options: &Options) -> Result {
     tested.and(run(&mut doc_tests))
 }
 
+/// Runs only the tests that the commits since the merge base with `rev` add
+/// or change, and those of the same name in the packages they touch, and
+/// fails if one is too slow for its line in `TIMES`, or to go without one.
+fn miri_added(rev: &str) -> Result {
+    if !age::git(&["status", "--porcelain", "--", "*.rs"])?.is_empty() {
+        return Err("miri --added only sees commits: commit the changed .rs files first".into());
+    }
+    let base = age::merge_base(rev)?;
+    let functions = functions_since(&base)?;
+    let changed = touched::changed(&base, PACKAGES)?;
+    if functions.changed.is_empty() || changed.is_empty() {
+        println!("miri: no change reaches a test of a package with Miri tests");
+        return Ok(());
+    }
+    let toolchain = nightly_toolchain();
+    let packages: Vec<&str> = changed
+        .iter()
+        .flat_map(|package| ["--package", *package])
+        .collect();
+    let tests = named(listed_tests(&toolchain, &packages)?, &functions.changed);
+    if tests.is_empty() {
+        println!("miri: no change reaches a test that runs under Miri");
+        return Ok(());
+    }
+    let times = read_times(&read(&build::workspace().join(TIMES))?)?;
+    let filter = ["--filterset", &filterset(&tests)];
+    let measured = run_tests(&toolchain, &packages, &tests, &filter, &times)?;
+    refuse_slow(&times, &measured, &functions)
+}
+
+/// The tests of `listed` whose function is one of `functions`.
+fn named(mut listed: Vec<Test>, functions: &BTreeSet<String>) -> Vec<Test> {
+    listed.retain(|(_, name)| functions.contains(function_of(name)));
+    listed
+}
+
+/// Runs `tests`, which `filter` selects from those of `packages`, and
+/// returns the seconds each took.
+fn run_tests(
+    toolchain: &str,
+    packages: &[&str],
+    tests: &[Test],
+    filter: &[&str],
+    times: &BTreeMap<Test, u32>,
+) -> Result<Vec<(Test, f64)>> {
+    let target = build::target_directory();
+    let config = target.join("nextest-miri.toml");
+    let base = read(&build::workspace().join(".config/nextest.toml"))?;
+    std::fs::write(&config, overrides(tests, times) + &base)?;
+    let report = target.join("nextest/default-miri/junit.xml");
+    if report.exists() {
+        std::fs::remove_file(&report)?;
+    }
+    let status = nightly_cargo(toolchain)
+        .args(["miri", "nextest", "run", "--no-fail-fast"])
+        .args(packages)
+        .args(filter)
+        .arg("--config-file")
+        .arg(config)
+        .status()?;
+    if !status.success() {
+        return Err(format!(
+            "cargo miri nextest run failed with {status}\nif a tool is missing, miri needs cargo-nextest and: rustup toolchain install {toolchain} --component miri"
+        )
+        .into());
+    }
+    let junit = read(&report)
+        .map_err(|error| format!("{error}: the run left no JUnit report to time its tests"))?;
+    junit_times(&junit)
+}
+
 /// Warns about each test that took more than `DRIFT_FACTOR` times its
-/// listed time, and how to fix it. It does not fail the run: a test's time
+/// listed time, and how to fix it. It does not fail the run, which
+/// [`refuse_drift`] does only for the tests a change reaches: a test's time
 /// under Miri changes up to two and a half times with the tests that share
 /// its runner, too close to `LIMIT_FACTOR` to tell drift from that.
 fn warn_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) {
@@ -255,6 +310,44 @@ fn warn_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) {
             "::warning::{slow}: shrink it under cfg(miri), or record its time in {TIMES} with `cargo xtask miri-times` on this run's miri-junit report"
         );
     }
+}
+
+/// Fails if a test that `functions` changes is now too slow for its line in
+/// `TIMES`, or any is too slow to go without one.
+fn refuse_slow(
+    times: &BTreeMap<Test, u32>,
+    measured: &[(Test, f64)],
+    functions: &Functions,
+) -> Result {
+    let drift = refuse_drift(times, measured, &functions.changed);
+    match (drift, refuse_unlisted(times, measured, &functions.added)) {
+        (Err(drift), Err(unlisted)) => Err(format!("{drift}\n{unlisted}").into()),
+        (drift, unlisted) => drift.and(unlisted),
+    }
+}
+
+/// Fails if a test whose function is one of `changed` took more than
+/// `DRIFT_FACTOR` times its listed time: the change most likely did it, and
+/// at `LIMIT_FACTOR` times it the test stops every later pull request.
+fn refuse_drift(
+    times: &BTreeMap<Test, u32>,
+    measured: &[(Test, f64)],
+    changed: &BTreeSet<String>,
+) -> Result {
+    let reached: Vec<_> = measured
+        .iter()
+        .filter(|(test, _)| times.contains_key(test) && changed.contains(function_of(&test.1)))
+        .cloned()
+        .collect();
+    let slow = drifted(times, &reached);
+    if slow.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "tests this change edits took over {DRIFT_FACTOR} times their time in {TIMES}; shrink them under cfg(miri), or list their new time:\n{}",
+        slow.join("\n")
+    )
+    .into())
 }
 
 /// Fails if a test `TIMES` does not list took more than
@@ -268,8 +361,7 @@ fn refuse_unlisted(
     added: &BTreeSet<String>,
 ) -> Result {
     let allowed = |(_, name): &Test| {
-        let function = name.rsplit("::").next().unwrap_or(name);
-        if added.contains(function) {
+        if added.contains(function_of(name)) {
             NEW_TEST_SECONDS
         } else {
             UNLISTED_DRIFT_SECONDS
@@ -290,29 +382,77 @@ fn refuse_unlisted(
     .into())
 }
 
-/// The names of the functions on the lines the changes from `since` to `HEAD`
-/// add: a test moved to another file counts, as its name in `TIMES` changes.
-fn added_functions(since: &str) -> Result<BTreeSet<String>> {
-    let diff = size::git(
-        &build::workspace(),
-        &[
-            "diff",
-            "--no-renames",
-            "--unified=0",
-            since,
-            "HEAD",
-            "--",
-            "*.rs",
-        ],
-    )?;
-    Ok(functions_added_by(&diff))
+/// The function of the test `name`, without the modules that hold it.
+fn function_of(name: &str) -> &str {
+    name.rsplit("::").next().unwrap_or(name)
 }
 
-/// The functions declared on the added lines of `diff`.
-fn functions_added_by(diff: &str) -> BTreeSet<String> {
-    diff.lines()
+/// The names of the functions that some commits touch.
+#[derive(Debug, PartialEq, Eq)]
+struct Functions {
+    /// Declared on an added line: a test moved to another file counts, as its
+    /// name in `TIMES` changes.
+    added: BTreeSet<String>,
+    /// Those, and the ones with a changed line in their body.
+    changed: BTreeSet<String>,
+}
+
+/// The functions that the commits from `since` to `HEAD` touch. A function
+/// that only calls a changed one is not among them.
+fn functions_since(since: &str) -> Result<Functions> {
+    let workspace = build::workspace();
+    let range = ["--no-renames", "--unified=0", since, "HEAD", "--", "*.rs"];
+    let diff = size::git(&workspace, &[&["diff"], &range[..]].concat())?;
+    Ok(functions_in(&diff, |path| {
+        std::fs::read_to_string(workspace.join(path)).unwrap_or_default()
+    }))
+}
+
+/// The functions that `diff`, without context, touches in the new files, whose text `read`
+/// gives by their path.
+fn functions_in(diff: &str, read: impl Fn(&str) -> String) -> Functions {
+    let added: BTreeSet<String> = diff
+        .lines()
         .filter_map(|line| function_name(line.strip_prefix('+')?))
-        .collect()
+        .collect();
+    let (mut changed, mut text) = (added.clone(), String::new());
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            text = read(path);
+        } else if let Some(touched) = touched_lines(line) {
+            let lines: Vec<&str> = text.lines().collect();
+            changed.extend(touched.filter_map(|index| function_around(&lines, index)));
+        }
+    }
+    Functions { added, changed }
+}
+
+/// The lines of the new file, from 0, that the hunk `header` starts adds,
+/// or the one before those it only deletes.
+fn touched_lines(header: &str) -> Option<std::ops::Range<usize>> {
+    let (_, new) = header.strip_prefix("@@ -")?.split_once(" +")?;
+    let (new, _) = new.split_once(" @@")?;
+    let (start, count) = new.split_once(',').unwrap_or((new, "1"));
+    let first = start.parse::<usize>().ok()?.saturating_sub(1);
+    Some(first..first + count.parse::<usize>().ok()?.max(1))
+}
+
+/// The function that line `index` of `lines` declares or is in, which the
+/// indentation that rustfmt gives every line tells.
+fn function_around(lines: &[&str], index: usize) -> Option<String> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let line = lines.get(index)?;
+    let mut inside = indent(line);
+    function_name(line).or_else(|| {
+        lines[..index].iter().rev().find_map(|line| {
+            let ends_signature = line.trim_start().starts_with([')', '{']);
+            if line.is_empty() || ends_signature || indent(line) >= inside {
+                return None;
+            }
+            inside = indent(line);
+            function_name(line)
+        })
+    })
 }
 
 /// The name of the function a line of Rust declares.
@@ -726,23 +866,92 @@ mod tests {
     }
 
     #[test]
-    fn functions_on_added_lines_are_found() {
+    fn a_changed_test_is_refused_once_it_drifts_from_its_line() {
+        let times = BTreeMap::from([
+            (test("adkos-fs", "tests::changed"), 135),
+            (test("adkos-fs", "tests::other"), 135),
+        ]);
+        let changed = BTreeSet::from(["changed".to_owned()]);
+        let took = |seconds| {
+            let measured =
+                ["tests::changed", "tests::other"].map(|name| (test("adkos-fs", name), seconds));
+            refuse_drift(&times, &measured, &changed)
+        };
+        assert!(took(270.0).is_ok());
+        let error = took(364.0).unwrap_err().to_string();
+        assert!(
+            error.ends_with("time:\nadkos-fs tests::changed: 364 s, listed 135 s"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn functions_with_an_added_or_a_changed_line_are_found() {
+        let file = "\
+impl Disk {
+    fn before() {}
+
+    /// A comment added with the next test.
+    #[test]
+    fn new_test() -> Result {
+        often(1)
+    }
+
+    fn kept(
+        value: u8,
+    ) -> Result {
+        fn inner() {
+            often(3);
+        }
+
+        if value > 1 {
+            often(2);
+        }
+    }
+
+    fn shorter() {
+        often(1);
+    }
+}
+";
         let diff = "\
 --- a/libs/fs/src/lib.rs
 +++ b/libs/fs/src/lib.rs
-@@ -1,2 +1,5 @@
--    fn moved() {
--pub fn removed() {}
+@@ -3,0 +4,6 @@ impl Disk {
++    /// A comment added with the next test.
++    #[test]
 +    fn new_test() -> Result {
-+    fn moved() -> Result {
-+pub const fn generic<T>(value: T) {}
-+    let call: fn (u8) = often(1);
-+    // no declaration
++        often(1)
++    }
++
+-pub fn removed() {}
+@@ -20 +18 @@ impl Disk {
+-            often(1);
++            often(2);
+@@ -25 +22,0 @@ impl Disk {
+-        often(2);
 ";
+        let named = |names: &[&str]| names.iter().copied().map(str::to_owned).collect();
+        let read = |path: &str| {
+            assert_eq!(path, "libs/fs/src/lib.rs");
+            file.to_owned()
+        };
         assert_eq!(
-            functions_added_by(diff),
-            ["generic", "moved", "new_test"].map(str::to_owned).into()
+            functions_in(diff, read),
+            Functions {
+                added: named(&["new_test"]),
+                changed: named(&["kept", "new_test", "shorter"]),
+            }
         );
+    }
+
+    #[test]
+    fn functions_are_told_from_what_looks_like_them() {
+        let declared = ["fn a() {", "pub const fn b<T>(value: T) {}"].map(function_name);
+        assert_eq!(declared, ["a", "b"].map(|name| Some(name.to_owned())));
+        for line in ["let call: fn (u8) = often(1);", "// no declaration"] {
+            assert_eq!(function_name(line), None);
+        }
     }
 
     #[test]
@@ -774,14 +983,22 @@ mod tests {
             Options::parse(&options("--shard 5/6"))?,
             Options {
                 shard: Some(Shard { index: 5, count: 6 }),
-                since: None
+                ..Options::default()
             }
         );
         assert_eq!(
             Options::parse(&options("--since HEAD^1 --shard 0/2"))?,
             Options {
                 shard: Some(Shard { index: 0, count: 2 }),
-                since: Some("HEAD^1".into())
+                since: Some("HEAD^1".into()),
+                added: None,
+            }
+        );
+        assert_eq!(
+            Options::parse(&options("--added HEAD^1"))?,
+            Options {
+                added: Some("HEAD^1".into()),
+                ..Options::default()
             }
         );
         for bad in [
@@ -795,6 +1012,10 @@ mod tests {
             "--shard 0/2 --shard 1/2",
             "--since",
             "--since a --since b",
+            "--added",
+            "--added a --added b",
+            "--added a --shard 0/2",
+            "--since a --added b",
             "--release",
         ] {
             assert!(Options::parse(&options(bad)).is_err(), "{bad}");
@@ -880,6 +1101,20 @@ mod tests {
              slow-timeout = { period = \"60s\", terminate-after = 5 }\n\n"
         );
         assert_eq!(overrides(&part[2..], &times), "");
+    }
+
+    #[test]
+    fn added_tests_are_found_by_their_function_in_any_module() {
+        let listed = vec![
+            test("b", "tests::new"),
+            test("b", "new"),
+            test("b", "new::old"),
+            test("b", "tests::newer"),
+        ];
+        assert_eq!(
+            named(listed, &["new".to_owned()].into()),
+            [test("b", "tests::new"), test("b", "new")]
+        );
     }
 
     #[test]

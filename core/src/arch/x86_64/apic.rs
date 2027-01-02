@@ -13,10 +13,11 @@ use adkos_bootinfo::{MINIMUM_PHYSICAL_WINDOW, rate};
 use adkos_kernel::cores::legacy_smt_bits;
 use adkos_kernel::speculation::family;
 
-use super::MAX_CPUS;
 use super::interrupts::{RESCHEDULE_VECTOR, SPURIOUS_VECTOR, TIMER_VECTOR};
 use super::port::Port;
 use super::{AMD_VENDOR, INTEL_VENDOR, cpu, read_msr, write_msr};
+use super::{MAX_CPUS, PAGE};
+use crate::registers::Mmio;
 
 const APIC_BASE: u32 = 0x1b;
 const MESSAGE_ADDRESS: u64 = 0xfee0_0000;
@@ -39,9 +40,13 @@ const ID: u32 = 0x20;
 const INTERRUPT_COMMAND: u32 = 0x300;
 const INTERRUPT_COMMAND_HIGH: u32 = 0x310;
 const DELIVERY_PENDING: u32 = 1 << 12;
+/// How many reads a message gets to leave: far more than any takes, so that a broken APIC does not
+/// keep a kernel that failed from restarting the machine.
+const DELIVERY_READS: u32 = 1 << 20;
 pub const INIT: u32 = 0x4500;
 pub const STARTUP: u32 = 0x4600;
 const ASSERT: u32 = 1 << 14;
+const NON_MASKABLE: u32 = 0b100 << 8;
 const NO_ID: u32 = u32::MAX;
 const SOFTWARE_ENABLE: u32 = 1 << 8;
 const MASKED: u32 = 1 << 16;
@@ -56,6 +61,9 @@ const PM_STUCK_READS: u32 = 100_000;
 static X2APIC: AtomicBool = AtomicBool::new(false);
 static REGISTERS: AtomicU64 = AtomicU64::new(0);
 static PERIOD: AtomicU32 = AtomicU32::new(0);
+/// The ticks of its own timer that a CPU takes before it counts as ready: a second one shows
+/// that the timer keeps ticking. None of them gives it a thread.
+pub const READY_TICKS: u64 = 2;
 static TICKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 /// The local APIC ID of each CPU whose timer has started.
 static IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(NO_ID) }; MAX_CPUS];
@@ -84,13 +92,15 @@ pub fn cpu_ticks(cpu: usize) -> u64 {
     reason = "`cpu` numbers CPUs below `MAX_CPUS`"
 )]
 pub extern "sysv64" fn tick(frame: *const u64) {
-    TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
+    let before = TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
     super::usage::tick(crate::scheduler::idle());
     write(END_OF_INTERRUPT, 0);
     if cpu() == 0 {
         crate::scheduler::expire(crate::clock());
     }
-    crate::scheduler::preempt();
+    if before >= READY_TICKS {
+        crate::scheduler::preempt();
+    }
     // SAFETY: the timer stub passes the stack pointer below the nine registers it saved, so the code segment the CPU pushed is ten words above it.
     if unsafe { frame.add(10).read() } & 3 == 3 {
         crate::user::unmap_expired();
@@ -157,7 +167,7 @@ pub fn start_local_timer() {
 fn prepare() {
     write(SPURIOUS, SOFTWARE_ENABLE | u32::from(SPURIOUS_VECTOR));
     if let Some(slot) = IDS.get(cpu()) {
-        slot.store(id(), Ordering::Relaxed);
+        slot.store(id(), Ordering::SeqCst);
     }
     write(DIVIDE, DIVIDE_BY_16);
     write(TIMER, MASKED);
@@ -227,8 +237,14 @@ pub fn x2apic() -> bool {
     X2APIC.load(Ordering::Relaxed)
 }
 
+/// Whether a message can go to the CPU `id` alone: the highest ID reaches every CPU.
 pub fn addressable(id: u32) -> bool {
-    X2APIC.load(Ordering::Relaxed) || u8::try_from(id).is_ok()
+    let everyone = if X2APIC.load(Ordering::Relaxed) {
+        u32::MAX
+    } else {
+        0xff
+    };
+    id < everyone
 }
 
 pub fn send(destination: u32, command: u32) {
@@ -241,7 +257,10 @@ pub fn send(destination: u32, command: u32) {
     } else {
         write(INTERRUPT_COMMAND_HIGH, destination << 24);
         write(INTERRUPT_COMMAND, command);
-        while read(INTERRUPT_COMMAND) & DELIVERY_PENDING != 0 {
+        for _ in 0..DELIVERY_READS {
+            if read(INTERRUPT_COMMAND) & DELIVERY_PENDING == 0 {
+                break;
+            }
             core::hint::spin_loop();
         }
     }
@@ -257,6 +276,18 @@ pub fn kick(cpu: usize) {
         .filter(|&id| id != NO_ID)
     {
         send(id, ASSERT | u32::from(RESCHEDULE_VECTOR));
+    }
+}
+
+/// Sends a non-maskable interrupt to every other CPU whose local APIC the
+/// layer has prepared. A CPU it misses, still starting, sees why once it
+/// prepared its own: the ID and what it checks then are in one order.
+pub fn interrupt_others() {
+    let others = IDS.iter().enumerate().filter(|&(other, _)| other != cpu());
+    for id in others.map(|(_, id)| id.load(Ordering::SeqCst)) {
+        if id != NO_ID {
+            send(id, ASSERT | NON_MASKABLE);
+        }
     }
 }
 
@@ -282,8 +313,7 @@ fn enable(physical_offset: u64) -> Result<&'static str, &'static str> {
 }
 
 fn calibrate_with_pm_timer(timer: PmTimer) -> Option<u32> {
-    // SAFETY: the port comes from the ACPI FADT and only the PM timer is read from it.
-    let port = unsafe { Port::new(timer.port) };
+    let port = Port::of_firmware(timer.port);
     let mask = if timer.wide { u32::MAX } else { PM_NARROW_MASK };
     let start = port.read_wide();
     (0..PM_STUCK_READS).find(|_| port.read_wide() != start)?;
@@ -339,8 +369,7 @@ fn write(offset: u32, value: u32) {
     if X2APIC.load(Ordering::Relaxed) {
         write_msr(x2apic_register(offset), u64::from(value));
     } else {
-        // SAFETY: the local APIC registers are mapped through the physical window and each CPU sees its own.
-        unsafe { register(offset).write_volatile(value) }
+        registers().write(offset as usize, value);
     }
 }
 
@@ -348,8 +377,7 @@ fn read(offset: u32) -> u32 {
     if X2APIC.load(Ordering::Relaxed) {
         read_msr(x2apic_register(offset)) as u32
     } else {
-        // SAFETY: the local APIC registers are mapped through the physical window and each CPU sees its own.
-        unsafe { register(offset).read_volatile() }
+        registers().read(offset as usize)
     }
 }
 
@@ -358,12 +386,10 @@ const fn x2apic_register(offset: u32) -> u32 {
     X2APIC_REGISTERS.saturating_add(offset / 16)
 }
 
-fn register(offset: u32) -> *mut u32 {
-    core::ptr::with_exposed_provenance_mut(
-        REGISTERS
-            .load(Ordering::Relaxed)
-            .saturating_add(u64::from(offset)) as usize,
-    )
+/// This CPU's local APIC registers, where each CPU sees its own.
+fn registers() -> Mmio {
+    // SAFETY: the address is the one `APIC_BASE` gives, where the CPU itself answers as its local APIC; `enable`, which runs before any access, checked that the physical window maps it.
+    unsafe { Mmio::at(REGISTERS.load(Ordering::Relaxed) as usize, PAGE as usize) }
 }
 
 pub(super) fn wait_for_interrupt() {

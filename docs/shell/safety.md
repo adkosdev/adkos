@@ -18,9 +18,8 @@ Every destructive or irreversible step supports `--dry`.
 
 **Owner steps.** There is no root: a change to accounts, owners, grants
 (`cap`), firewall rules, sources, services or the base needs, besides its
-level, an owner's confirmation on the trusted path with their PIN or
-fingerprint, which gives the shell a handle narrowed to that one action
-for a few minutes ([authority](../authority.md#owners)). A script gets none,
+level, an owner's confirmation on the trusted path with their PIN, which
+gives the shell a handle narrowed to that one action for a few minutes ([authority](../authority.md#owners)). A script gets none,
 so it makes such changes only through the profile, whose new generation an
 owner signs. `rm user` follows the account removal of
 [authority](../authority.md#owners): the account stays locked for the waiting
@@ -59,10 +58,14 @@ it takes to tell that disk from every other one attached, four at least.
 A disk that reports no serial number, or whose end would be all of it, is
 confirmed by its model, size and name; if another disk attached has the
 same model and size, the step is refused until one of them is removed,
-since a name alone does not tell the person which disk it is. `erase` on
-a disk without a key of adkos's own writes a new empty table over it, so
-its old contents are not readable through the system, which flash storage
-does not guarantee underneath.
+since a name alone does not tell the person which disk it is.
+
+`erase disk <name>`, also in install mode only, asks for the same
+confirmation. It destroys the key of every adkos volume the disk's table
+lists and writes a new empty table over it ([installer](../installer.md#erasing-a-disk)).
+On a disk without a volume of adkos's own, other tools may still read most of
+its old contents, and on one whose table cannot be read whole a volume may be left.
+The shell says which of the three it is before it asks; `--dry` stops there.
 
 ## Time
 

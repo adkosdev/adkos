@@ -1,15 +1,18 @@
 use std::fs;
+use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use adkos_bytes::Fields;
-use adkos_gpt::{BLOCK, Disk, ESP, Partition, Slot, TABLE_BUFFER, Table, installed};
+use adkos_gpt::{BLOCK, Disk, ESP, Header, Partition, Slot, TABLE_BUFFER, Table, installed};
 use adkos_vault::header::{COPY, Copies, read};
 
 use crate::Result;
 use crate::build::{INITRD_PATH, KERNEL_PATH, LOADER_PATH, RELEASE_PATH, SIGNATURE_PATH};
 
 const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
+/// Up to the end of the last field of a slot's header.
+const HEADER: usize = 56;
 const KERNEL_AT: usize = 4096;
 /// The unique GUIDs of an installed test disk's partitions, in order. The
 /// two slots' GUIDs differ where their boot tokens look, so a boot from one
@@ -68,12 +71,27 @@ pub fn fits_half_a_slot(bytes: usize) -> Result {
 
 /// Where the loader starts in a slot `image`.
 pub fn loader_offset(image: &[u8]) -> Result<usize> {
+    let [.., loader] = parts(image)?;
+    Ok(loader.start)
+}
+
+/// What the loader reads of a slot `image`: the fields of its header, the
+/// signature, the kernel, the initrd and the loader.
+pub fn parts(image: &[u8]) -> Result<[Range<usize>; 5]> {
     let length = |at: usize| -> Result<usize> {
         let length = Fields::new(image).u64_le(at).ok_or("short slot image")?;
         Ok(usize::try_from(length)?)
     };
-    let initrd_at = KERNEL_AT + length(16)?.next_multiple_of(BLOCK);
-    Ok(initrd_at + length(24)?.next_multiple_of(BLOCK))
+    let (kernel, initrd, loader) = (length(16)?, length(24)?, length(48)?);
+    let initrd_at = KERNEL_AT + kernel.next_multiple_of(BLOCK);
+    let loader_at = initrd_at + initrd.next_multiple_of(BLOCK);
+    Ok([
+        0..HEADER,
+        BLOCK..BLOCK + adkos_sign::SIGNATURE,
+        KERNEL_AT..KERNEL_AT + kernel,
+        initrd_at..initrd_at + initrd,
+        loader_at..loader_at + loader,
+    ])
 }
 
 pub struct File(Vec<[u8; BLOCK]>);
@@ -190,6 +208,47 @@ pub fn header_sector(path: &Path, place: usize) -> Result<u64> {
     let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
     let data = table.sole(adkos_gpt::DATA).ok_or("no data partition")?;
     Ok(data.first + u64::try_from(place * COPY / BLOCK)?)
+}
+
+/// Both copies of the volume header of the installed disk at `path`.
+pub fn volume_headers(path: &Path) -> Result<Vec<u8>> {
+    let first = header_sector(path, 0)?;
+    let mut copies = vec![0; 2 * COPY];
+    if !Sparse::open(path)?.read(first, &mut copies) {
+        return Err("cannot read the volume header".into());
+    }
+    Ok(copies)
+}
+
+/// Fails unless the disk at `path` has two tables without a partition and only
+/// zeros where both copies of its volume header were, from the sector `header`.
+pub fn is_erased(path: &Path, header: u64) -> Result {
+    let mut disk = Sparse::open(path)?;
+    let mut copies = vec![1; 2 * COPY];
+    if !disk.read(header, &mut copies) || copies.iter().any(|&byte| byte != 0) {
+        return Err("the erased disk keeps its volume header".into());
+    }
+    let last = disk.last_block();
+    for at in [1, last] {
+        let mut block = [0; BLOCK];
+        let read = disk.read(at, &mut block);
+        let table = Header::parse(&block, at)
+            .filter(|_| read)
+            .ok_or("no table")?;
+        let mut entries = vec![1; installed::TABLE];
+        let first = if at == last {
+            last - blocks(&entries)
+        } else {
+            2
+        };
+        if !disk.read(first, &mut entries) || !table.entries_valid(&entries) {
+            return Err("bad table on the erased disk".into());
+        }
+        if entries.iter().any(|&byte| byte != 0) {
+            return Err("the erased disk keeps a partition".into());
+        }
+    }
+    Ok(())
 }
 
 /// Replaces the volume header of the installed disk at `path` with what

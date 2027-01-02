@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::Result;
 use crate::build::{self, Profile};
+use crate::qemu::Machine;
 use crate::scenarios;
 
 const DEFAULT_SECONDS: u64 = 5;
@@ -73,7 +74,7 @@ pub fn run(profile: Profile, options: &[String]) -> Result {
         return measure(peer, peer, each);
     }
     let esp = scenarios::prepare(&build::system(profile, true)?, "bench-net")?;
-    let session = scenarios::boots_with_echo(&esp)?;
+    let session = scenarios::boots_with_echo(Machine::new(esp))?;
     let host = |port| SocketAddr::from(([127, 0, 0, 1], port));
     let measured = measure(
         host(session.echo_port()?),

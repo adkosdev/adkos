@@ -12,9 +12,16 @@ use std::path::{Path, PathBuf};
 
 use crate::Result;
 
-/// The files other than Rust that images are built from: the kernel's linker script and the
-/// certificates of the TPM makers, each a file or a directory.
-const DATA: &[&str] = &["core/linker.ld", "libs/tpm/manufacturers"];
+/// The files other than Rust that images are built from: the kernel's linker script, the
+/// certificates of the TPM makers, the common passwords, the words of a phrase and the profiles to
+/// optimise with, each a file or a directory.
+const DATA: &[&str] = &[
+    "core/linker.ld",
+    "libs/tpm/manufacturers",
+    "libs/vault/src/common_passwords.txt",
+    "libs/vault/src/phrase_words.txt",
+    "pgo",
+];
 
 /// Fails when `binary`, just built in `workspace`, was compiled from a file other than its Rust
 /// files, [`DATA`] and `root_public`, the key the loader trusts.

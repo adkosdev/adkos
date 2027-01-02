@@ -6,7 +6,7 @@ Part of [boot](../boot.md). How the kernel lays out memory, starts the other CPU
 
 | Virtual range | Maps | Rights |
 |---|---|---|
-| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely, without the kernel image, when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types, and 4 KiB pages around the image and at the ends of the framebuffer, which is left out; the loader prints how many of 1 GiB | read, write, no execute; the image's code, constants and relocated data read only |
+| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least the first 4 GiB, and nothing past the last memory, so a range that the firmware only reserves, as near 1 TiB on PCs with an AMD CPU, takes no page tables and a firmware table there is not read): 1 GiB pages for each gibibyte that RAM fills entirely, without the kernel image, when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types, and 4 KiB pages around the image and at the ends of the framebuffer, which is left out; the loader prints how many of 1 GiB | read, write, no execute; the image's code, constants and relocated data read only |
 | `0xffff_c000_0000_0000` plus a random 2 MiB step inside 16 TiB (KASLR) | Kernel heap, mapped by the kernel as it grows | read, write, no execute |
 | `0xffff_e000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Kernel thread stacks, mapped by the kernel | read, write, no execute |
 | `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
@@ -43,46 +43,64 @@ screen's, which never waits, leaves it held.
 ## Current limits
 
 - Only `x86_64` is supported.
-- An exception in the kernel is reported on the serial port, and on the boot
-  screen while it lasts, and stops that CPU;
-  only exceptions in user processes are recovered from.
+- Only exceptions in user processes are recovered from.
+
+## When the kernel fails
+
+On an exception in the kernel, a panic or a machine check, the CPU that failed
+stops the others with a non-maskable interrupt, so that a kernel that no longer
+holds its own rules writes nothing more, and reports the failure on the serial
+port and, while it lasts, on the boot screen, where the addresses of an
+exception are left out. It leaves the report for 2 to 10 seconds and restarts
+the machine (`core/src/stop.rs`): through the reset register of the ACPI FADT, or, when
+there is none or it does nothing, by a triple fault. A failure while it does
+so restarts the machine at once. The disk is left as by a power cut.
+
+In test mode, a [run of boots](self-test.md#a-run-of-boots) included, the machine stays stopped and the screen shows the addresses too.
+A non-maskable interrupt from outside, such as a button of some servers, that
+finds a CPU in the kernel counts as a failure. A
+machine the kernel refuses, such as one whose CPU leaves the kernel readable,
+stays stopped in every mode: a restart would only refuse it again.
 
 ## Starting the other CPUs
 
-The bootstrap CPU copies a small startup routine to four free pages below
-1 MiB taken from the memory map (code and parameters, then a temporary PML4,
+The bootstrap CPU copies a small startup routine to four free pages below 1
+MiB taken from the memory map (code and parameters, then a temporary PML4,
 PDPT and page directory that identity map the first 2 MiB and share the
-kernel's higher half). For each CPU it sends INIT, waits 20 ms, sends a
-STARTUP IPI and a second one if the CPU has not arrived after 20 ms, then
-waits up to 0.5 s.
+kernel's higher half). It starts them all at once, so that many CPUs take no
+longer than two: it sends INIT to each, waits 10 to 20 ms once, sends each a
+STARTUP IPI and a second one if some CPU has not arrived within two ticks,
+which those that run ignore, then waits up to 1 s until all are ready.
 
 The CPU runs the routine in real mode, loads a temporary GDT, enters protected
 mode, enables PAE, long mode, no-execute, paging and write protection, clears
-the cache-disable bits that INIT sets, and jumps to the kernel. There it switches to the kernel page tables and its own
-stack, GDT, TSS with a fault stack, and starts its local APIC timer in
-the same mode as the bootstrap CPU. After 10 of its own ticks it reports ready,
-stops its timer and halts. The kernel reports `cpus=` (enabled in the MADT)
-and `online=` (CPUs that reported ready). Only the first thread of each core
-is started (the SMT level of CPUID leaf 0xB, or leaf 0x8000001E on AMD CPUs
-without it, says which APIC ID bits number the threads), so two processes never
-run at once on siblings that share buffers. A CPU that reports neither leaf
-but has hyper-threading is read from the legacy fields (logical IDs per
-package in leaf 1, cores per package in leaf 4 on Intel; AMD had no SMT
-before Zen); without a core count only one processor per package starts. A guest trusts the topology its
-hypervisor reports. Up to 64 CPUs are
-started; xAPIC mode cannot address APIC IDs above 255.
+the cache-disable bits that INIT sets, and jumps to the kernel. There it
+switches to the kernel page tables, takes the next number, which gives it its
+own stack, GDT, TSS with a fault stack, and starts its local APIC timer in the
+same mode as the bootstrap CPU. After 2 of its own ticks it reports ready and
+takes threads from the scheduler. The kernel reports `cpus=` (enabled in the
+MADT) and `online=` (CPUs that reported ready). Only the first thread of each
+core is started (the SMT level of CPUID leaf 0xB, or leaf 0x8000001E on AMD
+CPUs without it, says which APIC ID bits number the threads), so two processes
+never run at once on siblings that share buffers. A CPU that reports neither
+leaf but has hyper-threading is read from the legacy fields (logical IDs per
+package in leaf 1, cores per package in leaf 4 on Intel; AMD had no SMT before
+Zen); without a core count only one processor per package starts. A guest
+trusts the topology its hypervisor reports. Up to 64 CPUs are started; xAPIC
+mode cannot address APIC IDs above 254.
 
 Each of those stacks sits above an unmapped guard page, so an overflow raises a
-page fault, reported from that CPU's own fault stack. If a CPU does not arrive, no
-further CPUs are started, so a late arrival can never share a stack. The other
-CPUs halt until the scheduler exists.
+page fault, reported from that CPU's own fault stack. A CPU that is not ready
+in time is left out, the rest run, and the kernel logs
+`adkos: cpus that did not start=<n>`. One that comes later has a number and a
+stack no other CPU has, and halts.
 
 Each CPU also has a 4 KiB entry stack, where the task state sends every
-interrupt and system call from user mode. The stub copies the frame to the
+interrupt from user mode and the stub of `syscall` moves first. The stub copies the frame to the
 kernel stack of the running thread and continues there; on the way back to
 user mode it copies the frame to the entry stack of the CPU it is on and
 returns from there. What passes through is zeroed at once, except the frame
-`iretq` reads. The scheduler records that CPU's entry stack just above
+the return reads. The scheduler records that CPU's entry stack just above
 the thread's kernel stack whenever it switches to the thread, so a thread that
 moved to another CPU leaves through the right one. Only the entry stacks, the
 stubs and the descriptor tables have to stay mapped while user code runs,
@@ -95,8 +113,8 @@ Exceptions, NMIs and machine checks among them, arrive on a fault stack of the
 CPU instead, because one can land on the first instruction of an entry, with
 the page tables and the stack of user mode still loaded. The stub loads the
 kernel's page tables first. An exception from user mode then moves to the
-kernel stack of its thread and ends its program; one from the kernel is reported and stops
-the CPU, so none returns and they can share the stack.
+kernel stack of its thread and ends its program; one from the kernel, and
+a machine check wherever it lands, makes the [kernel fail](#when-the-kernel-fails), so none returns and they can share the stack.
 
 ## Physical memory zones
 
@@ -228,7 +246,9 @@ kernel stack of the next thread on every switch.
   moves by a fixed rule is not detected, a row of [Known debt](../debt.md#known-debt). Nothing else is mapped,
   so a stack overflow or a stray pointer faults.
 - **Protections.** SMEP, SMAP and UMIP are turned on when the CPU reports them,
-  and boot prints which ones are active (`adkos: protections ...`). The kernel
+  and boot prints which ones are active (`adkos: protections ...`). Without
+  UMIP a program can learn the kernel image's address, a row of
+  [Known debt](../debt.md#known-debt). The kernel
   never reads user memory through user addresses: it checks each page in the
   process tables and copies it through the physical window.
 - **No vector or floating-point state.** Every CPU turns x87, MMX, SSE and AVX
@@ -238,6 +258,24 @@ kernel stack of the next thread on every switch.
   that uses it is killed (`invalid-opcode` or `device-not-available`) instead
   of reading what another process left, as it could on the boot CPU, where
   the firmware had left SSE on. A boot scenario shows the x87 and SSE faults.
+- **Segment registers.** Programs may load `ds`, `es`, `fs` and `gs`, and no
+  entry or exit of the kernel saves them, so the kernel clears them whenever
+  it loads a process's address space: a program reads nothing there that
+  another left, nor what it left itself once its CPU ran something else. A
+  boot scenario runs two programs in a row that load them all.
+- **One way in.** A program calls the kernel only with `syscall`. Every CPU
+  turns `sysenter` off (`IA32_SYSENTER_CS` clear), opens no interrupt to
+  programs, sets EFER, CR0, CR4 and DR7 whole and has no local descriptor
+  table. A boot scenario shows that a program that uses `sysenter` or the
+  interrupt calls once used is killed, and reads EFER, CR0, CR4, DR7 and the
+  descriptor table on every CPU.
+- **One list of CPU state.** `core/src/arch/x86_64/state.rs` lists what the
+  firmware could leave set, or one process to the next, and what the kernel
+  does with each. Every CPU sets the registers of its table whole and reads
+  them back, and once they run boot says so (`adkos: check cpu-state ok`, or `failed` with
+  their names). In the images of the boot scenarios each register first gets
+  another value, so one that the kernel stops setting fails there (the
+  speculation control only under KVM, as emulated CPUs have none).
 - **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user
@@ -295,9 +333,11 @@ kernel stack of the next thread on every switch.
   table (`xtask/src/jump_tables.rs`).
   Against L1TF, every page table entry that maps nothing is all zeros, so it
   points at frame 0, and the frame allocator never hands out the first MiB.
-- **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
-  number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
-  returns in `rax`; values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
+- **Syscalls.** `syscall` (no gate is open to user code) takes the call
+  number in `rax` and up to four arguments in `rdi`, `rsi`, `rdx` and `r10`, and
+  returns in `rax`. `rcx` and `r11`, which `syscall` overwrites, are lost and
+  every other register keeps its value. A program never owns the last page of
+  the lower half, where `sysretq` could not return. Values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
 a code the program does not know reads as `Unknown`, never as a value.
 `NO_HANDLE`, −4096, stands where a handle may be absent: `send` and
 `pressure` take it for none, and `receive` writes it when no handle came. Only `queue`, `submit` and
@@ -324,7 +364,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   process's table and the next 16 count how many times it was emptied, so a
   handle closed, sent away or expired is refused (`BadHandle`) even when its
   slot holds another object, until that slot has been emptied 65,536 times.
-- **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
+- **Heap.** `allocate` maps up to 4 MiB of fresh memory in whole pages, cleared, writable
   and never executable, at a random address, or right after a range the caller
   got from it before, which then grows, while each piece is freed on its own; a program that
   needs more than 4 MiB in one piece, as Argon2id does, asks for it in steps.
@@ -347,10 +387,12 @@ a code the program does not know reads as `Unknown`, never as a value.
   kernel heap the services' quotas can take, between them by weight, so
   their budgets never add up to more than was free: 8 for the shell, which
   lends from it to the programs it runs, 4 for `files` and for `users`, and 1
-  for every other service. Before that split `users` takes 64 MiB, or three
-  quarters of what there is on a smaller machine, since stretching a disk password takes
-  that much; what is too small for it starts, says so and keeps the disk
-  closed ([the least memory](../limits.md#services-shell-and-reports)). A
+  for every other service. Before that split `users`, or in test mode `selftest`, takes 64 MiB, since
+  stretching a disk password takes that much. A machine where that is over four fifths of
+  what there is splits it all by weight instead: it starts, says that it has no memory to
+  check the password and keeps the disk closed ([the least memory](../limits.md#services-shell-and-reports)); the scenarios
+  `asks_for_the_password_with_little_memory` and `rests_in_little_memory` hold the release
+  build to asking with 64 MiB and to keeping at most 32 MiB once the disk is open. A
   parent grants each program it launches a budget out of its own when it
   calls `spawn` or `load`, and gets it back when the program
   ends, less what the program still has out: its shared memory stays
@@ -424,9 +466,13 @@ a code the program does not know reads as `Unknown`, never as a value.
   `receive` installs it. A sender keeps at most 16 messages queued in
   each direction of a channel, so a peer that reads slowly cannot take its
   sender's whole message quota from the sender's other channels, and a
-  sender flooding an end it shares leaves the others their room; a sender
-  at that depth, a
-  sender out of its message quota or an empty queue answers "would block",
+  sender flooding an end it shares leaves the others their room. It queues a
+  second message or more on a channel only while it may still send more than it
+  has queued on all of them, so peers that read nothing take half of its quota,
+  rounded up, and then one message each: a service that lends no messages, with
+  no more channels than half its quota, always has one for its disk and for each
+  client. A channel it closed counts until its messages are read. A sender at that
+  depth, a sender out of its message quota or an empty queue answers "would block",
   and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
   All processes and channels live in one table behind one lock for now;
@@ -472,7 +518,8 @@ message are right, and that a value it carries across the calls (in a register
 or on its stack, as the compiler chooses) still matches a copy it wrote to
 memory. Each must exit with 0 and free its frames, and no channel may be left
 over (`adkos: check stress ok processes=6`). The check is an option because it
-costs half a second of every CPU: the scenarios that boot the whole system set
+costs half a second of every CPU, and a second of sleep before it that shows
+how well the clock keeps the time: the scenarios that boot the whole system set
 it, among them `boots_with_512_mib_and_4_cpus` on four CPUs and the ones on
 other CPU models, and they reject any panic or exception. The window is
 counted by the guest clock, so a slow emulator or KASAN makes fewer rounds,

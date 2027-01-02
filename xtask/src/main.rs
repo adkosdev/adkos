@@ -11,7 +11,9 @@
 
 mod age;
 mod attack_map;
+mod bad_network;
 mod bench;
+mod broken_slots;
 mod build;
 mod build_time;
 mod chaos;
@@ -26,7 +28,10 @@ mod doc_lines;
 mod ek;
 mod fail_open;
 mod fat;
+mod faults;
 mod firmware_keys;
+mod firmware_update;
+mod flush_cuts;
 mod fuzz_coverage;
 mod guarantees;
 #[cfg(test)]
@@ -34,11 +39,16 @@ mod handwritten;
 mod hidden_chars;
 mod idl;
 mod included_code;
+mod interrupts;
 mod jump_tables;
 mod kani;
 mod limit_mutants;
 mod limits;
+#[cfg(test)]
+mod listed;
+mod little_memory;
 mod markers;
+mod message_cost;
 mod miri;
 mod mutant_exclusions;
 #[cfg(test)]
@@ -50,12 +60,16 @@ mod power_cuts;
 mod qemu;
 mod qemu_aarch64;
 mod raw_bytes;
+mod recorded_disk;
+mod refused_frame;
+mod registers;
 #[cfg(test)]
 mod registries;
 mod release;
 mod report;
 mod scenarios;
 mod secrets;
+mod setup_cuts;
 mod size;
 mod slots;
 mod stub_kernel;
@@ -66,9 +80,12 @@ mod unsafe_api;
 mod unsafe_ledger;
 mod unsafe_ratchet;
 #[cfg(test)]
+mod waits;
+#[cfg(test)]
 mod workflows;
 
 use std::error::Error;
+use std::ffi::OsStr;
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -81,30 +98,34 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
        cargo xtask scenarios [<name>]
-       cargo xtask chaos [--seed <n>] [--boots <n> | --kept] [--release | --kasan]
+       cargo xtask chaos [--seed <n> [--shrink]] [--boots <n> | --kept] [--release | --kasan]
        cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
+       cargo xtask verify-crates <rev>
        cargo xtask semver [--since <rev>]
        cargo xtask size [--since <rev>]
+       cargo xtask idl-unused [--since <rev>]
        cargo xtask age [--since <rev>]
-       cargo xtask miri [--shard <n>/<count>] [--since <rev>]
+       cargo xtask miri [--shard <n>/<count>] [--since <rev>] | --added <rev>
        cargo xtask miri-packages <rev>
        cargo xtask miri-times <junit.xml>... | --since <rev>
        cargo xtask big-endian [--since <rev>]
        cargo xtask report <before> <after>
        cargo xtask nightly [<stage>...]
        cargo xtask vet [--update]
-       cargo xtask release --root-public <file>
+       cargo xtask release --root-public <file> [--profile <file>]
 
 commands:
   build      build the loader and the kernel into an EFI system partition
   release    build a release's payload (loader, kernel, initrd and release
              record, unsigned) into target/payload, the same bytes on any
-             machine, trusting the root public key in <file>; prints and
-             writes target/payload.sha512
+             machine, trusting the root public key in <file>; `--profile`
+             optimises it with that profile instead of the stored one; prints
+             and writes target/payload.sha512
   reproduce  build the payload here and in a second checkout of HEAD at
-             another path, and fail unless the bytes match; on a mismatch the
-             second payload stays in target/reproduce (nightly)
+             another path, with a toy profile and as a release is built, and
+             fail unless the bytes match; on a mismatch the second payload
+             stays in target/reproduce (nightly)
   run        build and boot adkos in QEMU: the screen in a window when there
              is a desktop, the serial console (kernel log) on stdio
   test       run host unit tests and boot scenarios in QEMU
@@ -113,15 +134,23 @@ commands:
   chaos      boot machines drawn from a seed (default: the clock), 8 unless
              `--boots` says how many: CPUs, threads per core, memory, CPU
              model and whether a reset, a power cut, a second cut while the
-             disk recovers, a stop, a slow disk, rotten bits or a failing
-             sector on the disk, the network cable out, or the TPM lost
-             while the disk is made interrupt a first boot, or the machine
-             has less memory than the system is built for;
-             ends with `chaos seed=<n> scenarios=<n> failed=<n>
-             skipped=<n>`, and a failed boot prints the command that boots
-             its machine again; `--kept` boots instead every seed kept in
-             xtask/chaos-seeds/, one file per seed that once failed, and
-             ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`
+             disk recovers, a stop, a slow disk, a disk taken out, one that
+             fills up, rotten bits or a failing sector or flush on it,
+             rotten bits in the system it boots, the network cable out, a
+             network that loses, doubles and reorders packets, the TPM
+             lost or answering errors while the disk is made, or drawn
+             power cuts interrupt a first boot, or the machine has less
+             memory than the system is built for; ends with `chaos seed=<n>
+             scenarios=<n> failed=<n> skipped=<n> power-cuts=<n> booted=<n>`
+             and the fastest, mean and slowest time from the loader to the
+             drivers, and a failed boot prints the command that boots its
+             machine again; `--kept` boots instead every seed kept in
+             xtask/chaos-seeds/, one file per seed that once failed and at
+             least one per kind of machine, and ends with the same line,
+             which starts with `chaos kept`;
+             `--shrink` looks for a plainer machine that fails as the
+             seed's does, booting each `--boots` times, and prints its line
+             for that folder
   bench      `bench net` measures the network from the host against the
              scenarios image's echo in test mode, or with `--peer` against any echo
              server on UDP and TCP at that address, 5 seconds a measure
@@ -131,6 +160,9 @@ commands:
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/protocols from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
+  idl-unused list the protocols that no program uses; fail if one was not so at
+             the merge base with <rev> (default origin/main) and its file does
+             not say which queue row it unblocks, or if one is past level 0
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64 and riscv64
@@ -165,6 +197,8 @@ commands:
              only the limits that the changes since the merge base touch
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
+  verify-crates
+             print the crates `verify` proves that the changes since rev reach
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   vet        fail if an external crate has no audit, trusted publisher or
@@ -184,7 +218,8 @@ commands:
              nightly miri component); `--shard <n>/<count>` runs only shard n (from 0)
              of count, for parallel runners; the shards are cut by the times in
              xtask/miri-times.txt; `--since <rev>` keeps only the packages that the
-             changes since rev reach, through their files or their dependencies
+             changes since rev reach, through their files or their dependencies;
+             `--added <rev>` runs only the tests that the branch adds or changes since rev
   miri-packages
              print the packages with Miri tests that the changes since rev reach
   miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload,
@@ -217,11 +252,12 @@ commands:
              stopped passing, more checks failed or a time grew by more
              than 25 %
   ci-fast    conflict markers, hidden characters, doc lines, port use,
-             idl --check, size, guarantees, limits, power cuts, attack map,
+             idl --check, unused protocols, size, guarantees, limits, power cuts, attack map,
              lint, build-time, host unit tests and, last, deny, unused and
              vet, which fail if their tool is missing: minutes, for every
              pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
+             the kept chaos seeds in release and under KASAN,
              coverage, miri, loom, secret-flow, a short fuzz, then verify: for
              every merge (the workflow adds timing at night)
   ci         same as ci-full
@@ -332,12 +368,14 @@ fn check_options(command: Option<&str>, options: &[String]) -> Result {
             "semver"
                 | "report"
                 | "age"
+                | "idl-unused"
                 | "limits"
                 | "limits-mutants"
                 | "chaos"
                 | "bench"
                 | "miri-times"
                 | "miri-packages"
+                | "verify-crates"
                 | "big-endian"
                 | "size"
                 | "mutants"
@@ -351,7 +389,22 @@ fn check_options(command: Option<&str>, options: &[String]) -> Result {
     Ok(())
 }
 
+/// Refuses to work on the workspace this was built in when Cargo runs it from
+/// `running`, another: two that share a target directory take each other's builds.
+fn check_workspace(running: Option<&OsStr>) -> Result {
+    let built = env!("CARGO_MANIFEST_DIR");
+    match running {
+        Some(running) if running != built => Err(format!(
+            "built in {built}, run in {}: give each worktree its own CARGO_TARGET_DIR",
+            running.display()
+        )
+        .into()),
+        _ => Ok(()),
+    }
+}
+
 fn execute(args: &[String]) -> Result {
+    check_workspace(std::env::var_os("CARGO_MANIFEST_DIR").as_deref())?;
     let profile = if args.iter().any(|arg| arg == "--kasan") {
         Profile::Kasan
     } else {
@@ -382,6 +435,10 @@ fn execute(args: &[String]) -> Result {
         Some("chaos") => chaos::run(profile, options),
         Some("bench") => bench::run(profile, options),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
+        Some("idl-unused") => idl::unused::check(
+            &tracked::texts(&build::workspace())?,
+            Some(since(options, "idl-unused")?),
+        ),
         Some("lint") => lint(),
         Some("size") => size(options),
         Some("fail-open") => fail_open::check(&build::workspace()),
@@ -406,6 +463,7 @@ fn execute(args: &[String]) -> Result {
         Some("build-time") => build_time::check(),
         Some("miri") => miri::miri(&miri_options),
         Some("miri-packages") => miri::print_reached(options),
+        Some("verify-crates") => print_reached_proofs(options),
         Some("miri-times") => miri::write_times(options),
         Some("big-endian") => miri::big_endian(options),
         Some("coverage") => coverage(),
@@ -432,6 +490,9 @@ fn ci_full() -> Result {
     scenarios::run_all(Profile::from_flag(false))?;
     scenarios::run_all(Profile::from_flag(true))?;
     scenarios::run_all(Profile::Kasan)?;
+    for profile in [Profile::Release, Profile::Kasan] {
+        chaos::run(profile, &["--kept".to_owned()])?;
+    }
     coverage()?;
     miri::miri(&miri::Options::default())?;
     miri::big_endian(&[])?;
@@ -454,6 +515,7 @@ fn ci_fast() -> Result {
     let since = std::env::var("ADKOS_SIZE_SINCE")
         .ok()
         .filter(|since| !since.is_empty());
+    idl::unused::check(&texts, since.as_deref())?;
     size::check(&build::workspace(), since.as_deref())?;
     if let Some(since) = &since {
         doc_lines::check_against(&build::workspace(), &texts, since)?;
@@ -552,6 +614,29 @@ fn verified_crates(options: &[String]) -> Result<Vec<&'static str>> {
         }
     }
     Ok(crates)
+}
+
+/// `cargo xtask verify-crates <rev>`: the crates of `VERIFIED` that the
+/// changes since `rev` reach, on one line, empty if none.
+fn print_reached_proofs(args: &[String]) -> Result {
+    let [since] = args else {
+        return Err(format!("verify-crates takes one revision\n\n{USAGE}").into());
+    };
+    let packages: Vec<String> = VERIFIED.iter().copied().map(package_of).collect();
+    let names: Vec<&str> = packages.iter().map(String::as_str).collect();
+    let reached = touched::packages(since, &names)?;
+    let crates: Vec<&str> = VERIFIED
+        .iter()
+        .copied()
+        .filter(|path| reached.contains(&package_of(path).as_str()))
+        .collect();
+    println!("{}", crates.join(" "));
+    Ok(())
+}
+
+/// The name of the package in the directory `path` of the workspace.
+fn package_of(path: &str) -> String {
+    format!("adkos-{}", path.trim_start_matches("libs/"))
 }
 
 /// Proves the crates named, or every crate of `VERIFIED` when none is. A
@@ -1416,6 +1501,12 @@ fn fuzz_figures() -> String {
     nightly::figures::fuzz(&fuzz, &targets)
 }
 
+/// Whether the CI runs this on an entry of the merge queue, where what a pull
+/// request must spare is there to be used.
+fn in_merge_queue() -> bool {
+    std::env::var_os("ADKOS_MERGE_QUEUE").is_some_and(|value| value == "true")
+}
+
 fn run(command: &mut Command) -> Result {
     let status = command.status()?;
     if status.success() {
@@ -1428,6 +1519,14 @@ fn run(command: &mut Command) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_only_on_the_workspace_it_was_built_in() {
+        let running = std::env::var_os("CARGO_MANIFEST_DIR");
+        assert!(check_workspace(running.as_deref()).is_ok());
+        assert!(check_workspace(None).is_ok());
+        assert!(check_workspace(Some(OsStr::new("elsewhere/xtask"))).is_err());
+    }
 
     #[test]
     fn a_fuzz_run_gives_the_edges_of_its_last_report_and_fails_when_it_fails() {
@@ -1671,14 +1770,18 @@ mod tests {
     fn hostile_bytes_reach_every_request_event_and_reply_of_every_protocol() -> Result {
         let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let protocols = workspace.join("libs/protocols/src");
-        let target =
-            std::fs::read_to_string(workspace.join("fuzz/fuzz_targets/protocol_bytes.rs"))?;
-        let (_, call) = target
-            .split_once("every_message!(")
-            .ok_or("no list of messages")?;
+        for (target, run) in [
+            ("protocols", "one_message"),
+            ("protocol_bytes", "every_message"),
+        ] {
+            let path = workspace.join(format!("fuzz/fuzz_targets/{target}.rs"));
+            assert!(std::fs::read_to_string(path)?.contains(&format!("every_protocol!({run},")));
+        }
+        let lib = std::fs::read_to_string(protocols.join("lib.rs"))?;
+        let (_, call) = lib.split_once("$($given,)*").ok_or("no list of messages")?;
         let lists: Vec<&str> = call.split(['[', ']']).skip(1).step_by(2).collect();
         let listed = |list: &str, module: &str| list.split(',').any(|name| name.trim() == module);
-        for module in protocol_modules(&std::fs::read_to_string(protocols.join("lib.rs"))?) {
+        for module in protocol_modules(&lib) {
             let source = std::fs::read_to_string(protocols.join(format!("{module}.rs")))?;
             let kinds: &[(&str, &[&str])] = &[
                 ("pub enum Request", &[" ", "<"]),
@@ -1690,7 +1793,7 @@ mod tests {
                     .iter()
                     .any(|after| source.contains(&format!("{kind}{after}")));
                 let fuzzed = lists.get(index).is_some_and(|list| listed(list, module));
-                assert_eq!(defined, fuzzed, "{module}::{kind} in protocol_bytes");
+                assert_eq!(defined, fuzzed, "{module}::{kind} in every_protocol");
             }
         }
         Ok(())
@@ -1794,18 +1897,34 @@ mod tests {
     }
 
     #[test]
+    fn every_verified_crate_is_the_package_of_its_directory() -> Result {
+        for path in VERIFIED {
+            let manifest =
+                std::fs::read_to_string(build::workspace().join(path).join("Cargo.toml"))?;
+            let name = format!("name = \"{}\"", package_of(path));
+            assert!(
+                manifest.lines().any(|line| line == name),
+                "{path}: no {name}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn ci_full_proves_every_verified_crate() -> Result {
         let workflow = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../.github/workflows/ci-full.yml"),
         )?;
-        let mut lines = workflow.lines().map(str::trim);
-        lines
-            .find(|line| *line == "crates:")
-            .ok_or("ci-full.yml has no Kani crates matrix")?;
-        let mut listed: Vec<&str> = lines
-            .map_while(|line| line.strip_prefix("- "))
-            .flat_map(str::split_whitespace)
+        let groups = workflow
+            .split_once("needs.reach.outputs.proofs)\n")
+            .and_then(|(_, rest)| rest.split_once("|| '")?.1.split_once('\''))
+            .ok_or("ci-full.yml has no Kani crates")?
+            .0;
+        let groups: Vec<String> = serde_json::from_str(groups)?;
+        let mut listed: Vec<&str> = groups
+            .iter()
+            .flat_map(|group| group.split_whitespace())
             .collect();
         let mut verified = VERIFIED.to_vec();
         listed.sort_unstable();

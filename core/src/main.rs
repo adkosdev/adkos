@@ -44,6 +44,8 @@ mod scheduler;
 #[cfg(target_arch = "x86_64")]
 mod screen;
 #[cfg(target_arch = "x86_64")]
+mod stop;
+#[cfg(target_arch = "x86_64")]
 mod sync;
 #[cfg(target_arch = "x86_64")]
 mod user;
@@ -52,6 +54,7 @@ mod user;
 use board::start;
 #[cfg(target_arch = "x86_64")]
 use pc::{
-    PAGE, STACK_SCALE, allocate_contiguous, allocate_frame, allocate_kernel_frame, allocate_large,
-    allocate_table, clock, free_frame, free_frames, lies_in, map_register_page, room_for, start,
+    PAGE, STACK_SCALE, allocate_contiguous, allocate_frame, allocate_kernel_frame,
+    allocate_kernel_table, allocate_large, allocate_table, clock, free_frame, free_frames, lies_in,
+    map_register_page, refusal, refused, room_for, start,
 };

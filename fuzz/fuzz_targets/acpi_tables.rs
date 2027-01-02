@@ -60,8 +60,9 @@ const KEEP_CHECKSUM: u8 = 2;
 const ACPI_1: u8 = 1;
 const EXTRA_ENTRY: u8 = 2;
 const STRAY_BYTE: u8 = 4;
-const SIGNATURES: [&[u8; 4]; 9] = [
-    b"APIC", b"FACP", b"DMAR", b"IVRS", b"MCFG", b"TPM2", b"HPET", b"SPCR", b"SSDT",
+const SIGNATURES: [&[u8; 4]; 11] = [
+    b"APIC", b"FACP", b"DMAR", b"IVRS", b"MCFG", b"TPM2", b"HPET", b"SPCR", b"SSDT", b"FPDT",
+    b"FBPT",
 ];
 const PORTS: u32 = 0x1_0000;
 const UART_REGISTERS: u64 = 8;
@@ -214,12 +215,17 @@ fn check_topology(memory: &Memory) {
     }
 }
 
-/// The FADT's timer has a port.
+/// The FADT's timer and its reset register have a port; the times of the
+/// firmware may be any.
 fn check_fadt(memory: &Memory) {
     if let Ok(Some(timer)) = adkos_acpi::pm_timer(memory, RSDP) {
-        assert_ne!(timer.port, 0);
+        assert_ne!(timer.port.number(), 0);
+    }
+    if let Ok(Some(reset)) = adkos_acpi::reset_register(memory, RSDP) {
+        assert_ne!(reset.port.number(), 0);
     }
     let _ = adkos_acpi::keyboard_controller(memory, RSDP);
+    let _ = adkos_acpi::fpdt::loader_started(memory, RSDP);
 }
 
 /// A console UART the kernel can drive: registers that do not wrap, ports
@@ -334,6 +340,9 @@ fn read_all(data: &[u8]) {
     check_config_space(kept);
     let _ = smbios::name(&memory, SMBIOS, smbios::SYSTEM);
     let _ = smbios::name(&memory, SMBIOS, smbios::BOARD);
+    if let Some(found) = smbios::error_correction(&memory, SMBIOS) {
+        assert!(found.wider <= found.modules);
+    }
     let _ = resources::root_bus(|at| data.get(at..)?.first_chunk().copied());
 }
 

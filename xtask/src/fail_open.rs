@@ -6,6 +6,8 @@
 
 mod syntax;
 
+pub use syntax::only_for_tests;
+
 use std::fs;
 use std::path::Path;
 
@@ -24,6 +26,11 @@ const TEST_ONLY: &[&str] = &[
 /// The sites allowed to turn an absent value into `true`: the file, a part
 /// of the site (see [`fail_open_sites`]), and why.
 const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "libs/vault/src/common.rs",
+        "(Some(first), Some(last)) = (first, last) else",
+        "`true` refuses the password: one without a letter is as easy to guess as a common one",
+    ),
     (
         "user/src/volume_desk/release.rs",
         "(Some(_), None) => true,",

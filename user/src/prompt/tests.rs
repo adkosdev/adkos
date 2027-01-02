@@ -20,6 +20,8 @@ pub struct Person {
     /// How many times the keys typed ahead were dropped.
     dropped: Vec<()>,
     drop_fails: bool,
+    /// The layout of the keyboard they type with.
+    pub layout: Layout,
 }
 
 impl Person {
@@ -81,6 +83,14 @@ impl Console for Person {
         let held = line.get_mut(..typed.len()).unwrap();
         held.copy_from_slice(typed.as_bytes());
         Ok(core::str::from_utf8(held).unwrap())
+    }
+
+    fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
     }
 }
 
@@ -161,9 +171,24 @@ impl Keys for Desk<'_> {
         self.keys.next().copied()
     }
 
+    fn lost(&mut self) -> bool {
+        false
+    }
+
     fn echo(&mut self, bytes: &[u8]) {
         self.screen.extend_from_slice(bytes);
     }
+
+    fn change_layout(&mut self) {
+        self.screen.push(b'\t');
+    }
+}
+
+/// The line that the keys of `desk` type.
+fn read(desk: &mut Desk<'_>, shown: bool) -> Option<Vec<u8>> {
+    let mut editor = Editor::new();
+    assert_eq!(type_line(desk, &mut editor, shown)?, Ok(()));
+    Some(Vec::from(editor.line()))
 }
 
 fn desk(keys: &[u8]) -> Desk<'_> {
@@ -176,8 +201,7 @@ fn desk(keys: &[u8]) -> Desk<'_> {
 #[test]
 fn a_line_is_read_up_to_its_enter_and_shown_as_typed() {
     let mut desk = desk(b"ls\nrest");
-    let mut line = [0; MAX_LINE];
-    assert_eq!(read_line(&mut desk, &mut line, true), Some(&b"ls"[..]));
+    assert_eq!(read(&mut desk, true).unwrap(), b"ls");
     assert_eq!(desk.screen, b"ls\n");
     assert_eq!(desk.keys.as_slice(), b"rest");
 }
@@ -185,8 +209,7 @@ fn a_line_is_read_up_to_its_enter_and_shown_as_typed() {
 #[test]
 fn a_hidden_line_shows_only_that_it_ended() {
     let mut desk = desk(b"pasx\x7fs\n");
-    let mut line = [0; MAX_LINE];
-    assert_eq!(read_line(&mut desk, &mut line, false), Some(&b"pass"[..]));
+    assert_eq!(read(&mut desk, false).unwrap(), b"pass");
     assert_eq!(desk.screen, b"\n");
 }
 
@@ -194,18 +217,41 @@ fn a_hidden_line_shows_only_that_it_ended() {
 fn keys_that_end_before_the_enter_give_no_line() {
     for shown in [true, false] {
         let mut desk = desk(b"half");
-        assert_eq!(read_line(&mut desk, &mut [0; MAX_LINE], shown), None);
+        assert_eq!(read(&mut desk, shown), None);
         assert_eq!(desk.screen.is_empty(), !shown);
     }
 }
 
 #[test]
 fn a_line_fills_at_most_its_buffer() {
-    let typed = [&[b'a'; 2 * MAX_LINE][..], b"\n"].concat();
-    let mut line = [0; MAX_LINE];
-    let read = read_line(&mut desk(&typed), &mut line, false).unwrap();
+    let typed = [&[b'a'; MAX_LINE][..], b"\n"].concat();
+    let read = read(&mut desk(&typed), false).unwrap();
     assert!(read.iter().all(|&key| key == b'a'));
     assert_eq!(read.len(), MAX_LINE);
+}
+
+#[test]
+fn a_tab_starts_a_hidden_line_again() {
+    let mut desk = desk(b"wo\x1b\tword\n");
+    assert_eq!(read(&mut desk, false).unwrap(), b"word");
+    assert_eq!(desk.screen, b"\t\n");
+}
+
+#[test]
+fn a_line_that_lost_something_is_told_and_forgotten() {
+    let long = "a".repeat(MAX_LINE + 1);
+    for (typed, shown, missed) in [
+        ("contrasen\u{303}a", false, Missed::Character),
+        ("pass\tword", true, Missed::Character),
+        (&long, false, Missed::End),
+    ] {
+        let typed = format!("{typed}\n");
+        let mut editor = Editor::new();
+        let read = type_line(&mut desk(typed.as_bytes()), &mut editor, shown);
+        assert_eq!(read, Some(Err(missed)));
+        assert!(editor.line().is_empty());
+    }
+    assert!(refusal(Missed::End).contains(&format!("{MAX_LINE} ")));
 }
 
 /// The lines `texts` print, one after the other.
@@ -247,12 +293,12 @@ fn a_long_line_is_cut_at_a_whole_character_and_the_next_is_not() {
 #[test]
 #[cfg_attr(miri, ignore = "a line of millions takes too long")]
 fn a_printed_line_stops_at_max_printed() {
-    assert_eq!(MAX_PRINTED, 320);
-    let full = "a".repeat(320);
-    for more in [0, 1, 320 * 9, 2_000_000] {
+    assert_eq!(MAX_PRINTED, 512);
+    let full = "a".repeat(512);
+    for more in [0, 1, 512 * 9, 2_000_000] {
         let long = "a".repeat(more);
         let lines = printed(&[&full, &long, "\nnext\n"]);
-        let cut = format!("{}~", "a".repeat(319));
+        let cut = format!("{}~", "a".repeat(511));
         let shown = if more == 0 { &full } else { &cut };
         assert_eq!(lines, [shown.as_str(), "next"], "{more}");
     }

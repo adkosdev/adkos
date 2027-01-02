@@ -5,11 +5,15 @@
 
 use core::fmt::{self, Display, Formatter};
 
+use adkos_hid::Layout;
+
+use crate::clock;
 use crate::disk;
 use crate::files::{self, Place};
 use crate::grammar::{self, Line};
 use crate::help::{self, Help};
 use crate::home;
+use crate::keyboard;
 use crate::net;
 use crate::run;
 use crate::{system, users};
@@ -25,7 +29,11 @@ pub enum Asked<'a> {
     /// A file of the user unlocked.
     Home(home::Request<'a>),
     Net(net::Ask<'a>),
-    Install(disk::Ask<'a>),
+    /// The keyboard writes in this layout from now on.
+    Layout(Layout),
+    /// It is this time, in nanoseconds since 1970.
+    Time(u64),
+    Disk(disk::Ask<'a>),
     Run(run::Launch<'a>),
     Help(Help),
     /// The records of a kind.
@@ -41,7 +49,9 @@ pub enum Refused<'a> {
     /// The line does not follow the grammar.
     Grammar(grammar::Error<'a>),
     Net(net::Refused),
-    Install(disk::Refused),
+    Layout(keyboard::Refused),
+    Time(clock::Refused),
+    Disk(disk::Refused),
     Run(run::Refused<'a>),
     Help(help::Refused),
     Records(system::Refused<'a>),
@@ -50,13 +60,16 @@ pub enum Refused<'a> {
     NotBuilt,
 }
 
-/// What `line` asks for in the directory `here`. The steps on users and
-/// their files see the line first, as typed: a word of it may be a secret,
-/// which their refusals never repeat, nor does that of a line that may be a
-/// mistyped one on a user.
+/// What `line` asks for in the directory `here`. The steps on users,
+/// their files and the disk's password see the line first, as typed: a word of
+/// it may be a secret, which their refusals never repeat, nor does that of a
+/// line that may be a mistyped one on a user or the disk.
 pub fn asked<'a>(line: &'a str, here: &Place) -> Result<Asked<'a>, Refused<'a>> {
     if let Some(asked) = users::ask(line) {
         return asked.map(Asked::User).map_err(Refused::User);
+    }
+    if let Some(asked) = disk::change(line) {
+        return asked.map(Asked::Disk).map_err(Refused::Disk);
     }
     if let Some(asked) = home::ask(line) {
         return asked.map(Asked::Home).map_err(Refused::Home);
@@ -64,6 +77,8 @@ pub fn asked<'a>(line: &'a str, here: &Place) -> Result<Asked<'a>, Refused<'a>> 
     step(line, here).map_err(|refused| match refused {
         Refused::Help(_) => refused,
         _ if users::is_on_a_user(line) => Refused::User(users::Refused::Unknown),
+        _ if disk::hides(line) => Refused::Disk(disk::Refused::Password),
+        _ if home::hides(line) => Refused::Home(home::Refused::Form),
         _ => refused,
     })
 }
@@ -77,8 +92,14 @@ fn step<'a>(line: &'a str, here: &Place) -> Result<Asked<'a>, Refused<'a>> {
     if let Some(asked) = net::ask(&line) {
         return asked.map(Asked::Net).map_err(Refused::Net);
     }
+    if let Some(asked) = keyboard::ask(&line) {
+        return asked.map(Asked::Layout).map_err(Refused::Layout);
+    }
+    if let Some(asked) = clock::ask(&line) {
+        return asked.map(Asked::Time).map_err(Refused::Time);
+    }
     if let Some(asked) = disk::ask(&line) {
-        return asked.map(Asked::Install).map_err(Refused::Install);
+        return asked.map(Asked::Disk).map_err(Refused::Disk);
     }
     if let Some(asked) = run::ask(&line, here) {
         return asked.map(Asked::Run).map_err(Refused::Run);
@@ -99,7 +120,9 @@ impl Display for Refused<'_> {
             Self::Home(refused) => refused.fmt(f),
             Self::Grammar(error) => error.fmt(f),
             Self::Net(refused) => refused.fmt(f),
-            Self::Install(refused) => refused.fmt(f),
+            Self::Layout(refused) => refused.fmt(f),
+            Self::Time(refused) => refused.fmt(f),
+            Self::Disk(refused) => refused.fmt(f),
             Self::Run(refused) => refused.fmt(f),
             Self::Help(refused) => refused.fmt(f),
             Self::Records(refused) => refused.fmt(f),

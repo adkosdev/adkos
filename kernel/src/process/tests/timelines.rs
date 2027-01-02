@@ -331,7 +331,7 @@ fn only_a_timeline_has_points() {
         .into_iter()
         .map(|object| shared.waiting.system.grant(B, object, Rights::ALL).unwrap())
         .collect();
-    let memory = shared.waiting.b(call::SHARE, [1, 0, 0, 0]);
+    let memory = shared.waiting.b(call::SHARE, [PAGE, 0, 0, 0]);
     handles.extend([0, memory]);
     let before = shared.waiting.spare();
     for handle in handles {

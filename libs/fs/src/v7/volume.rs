@@ -51,10 +51,17 @@ pub enum Error {
     Full,
     NotFound,
     Exists,
+    /// The next file made will have another handle than the one given.
+    OtherHandle,
     NotEmpty,
     NotDirectory,
     IsDirectory,
+    /// The content does not come as that file keeps it: encrypted and in whole
+    /// blocks if it has a key of its own, and in clear otherwise.
+    WrongContent,
     BadName,
+    /// As many files are aside as may be.
+    TooManyAside,
 }
 
 impl From<Refused> for Error {
@@ -120,6 +127,8 @@ pub struct Volume<D> {
     /// Whether the disk refused blocks written straight to their places, so
     /// what they hold is unknown and the changes cannot be kept.
     half_written: bool,
+    /// Whether nothing is written until the next mount.
+    only_read: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,7 +227,21 @@ impl<D: Device> Volume<D> {
             state: State::InUse,
             unsafe_writes: false,
             half_written: false,
+            only_read: false,
         }
+    }
+
+    /// Writes nothing more to the disk, whatever it would take, and forgets
+    /// every change since the last commit: from here on a change is answered
+    /// [`Error::ReadOnly`].
+    pub(super) fn only_read(&mut self) {
+        self.abort();
+        self.only_read = true;
+    }
+
+    /// Whether [`Self::only_read`] was asked.
+    pub(super) const fn is_only_read(&self) -> bool {
+        self.only_read
     }
 
     /// The superblock with the changes made since the last commit.
@@ -486,12 +509,12 @@ impl<D: Device> Volume<D> {
 
     /// Whether the volume can take changes now. A replay changes only what is in
     /// memory.
-    fn check_writable(&mut self) -> Result<(), Error> {
+    pub(super) fn check_writable(&mut self) -> Result<(), Error> {
         self.recover()?;
         if self.state == State::Replaying {
             return Ok(());
         }
-        if self.current.flags.access() != Ok(Access::Write) {
+        if self.only_read || self.current.flags.access() != Ok(Access::Write) {
             return Err(Error::ReadOnly);
         }
         if self.held.is_some() && !self.land() {

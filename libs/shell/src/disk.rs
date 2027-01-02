@@ -1,6 +1,9 @@
-//! Installing in the grammar: `install disk <name>`, with `--dry` or a `mode`,
-//! and `check sys`, which says whether adkos can be installed on this machine;
-//! and the records of `ls disk`.
+//! Disks in the grammar: `install disk <name>`, with `--dry` or a `mode`,
+//! `erase disk <name>`, with `--dry`,
+//! `check sys`, which says whether adkos can be installed on this machine, and
+//! `set disk password` and `new disk recovery`; and the records of `ls disk`.
+//! A secret never goes on the line: one that changes the disk never shows,
+//! logs or repeats a word past `password` or `recovery`.
 //!
 //! Attack: `fuzz shell_line`
 
@@ -8,12 +11,22 @@ use core::fmt::{self, Display, Formatter, Write};
 
 use crate::grammar::{Action, Head, Kind, Line, Object};
 
-/// What a line asks about installing.
+/// The words that name the disk, its password and its recovery code on a line.
+const DISK: &str = "disk";
+const PASSWORD: &str = "password";
+const RECOVERY: &str = "recovery";
+
+/// What a line asks about a disk or installing on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask<'a> {
     /// `check sys`.
     Check,
     Install(Install<'a>),
+    Erase(Erase<'a>),
+    /// `set disk password`, which the shell asks for afterwards.
+    Password,
+    /// `new disk recovery`, a new recovery code in place of the one it has.
+    Recovery,
 }
 
 /// `install disk <name>`, which installs adkos on that disk once the person
@@ -26,6 +39,15 @@ pub struct Install<'a> {
     pub disk: &'a str,
     pub dry: bool,
     pub mode: InstallMode,
+}
+
+/// `erase disk <name>`, which erases that disk once the person confirms it, or
+/// with `--dry` says what it holds. `--force` is accepted and skips nothing, as
+/// in [`Install`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Erase<'a> {
+    pub disk: &'a str,
+    pub dry: bool,
 }
 
 /// The install mode `install disk` asks for.
@@ -59,15 +81,20 @@ processor's own, a device on its bus could read the disk's secret now",
     }
 }
 
-/// Why a line about installing cannot run. Its text says what to type instead.
+/// Why a line about a disk cannot run. Its text says what to type instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
     /// `check sys` with anything more.
     Check,
     /// `install disk` without one name, or with a part it does not take.
     Install,
+    /// `erase disk` without one name, or with a part it does not take.
+    Erase,
     /// A field that is not one `mode` it has.
     Mode,
+    /// `set disk` or `new disk` with anything but
+    /// `password` after `set` or `recovery` after `new`.
+    Password,
 }
 
 impl Display for Refused {
@@ -77,13 +104,78 @@ impl Display for Refused {
             Self::Install => {
                 "install disk takes the name of one disk, which ls disk shows, and --dry"
             }
+            Self::Erase => {
+                "erase disk takes the name of one disk, which ls disk shows, and --dry"
+            }
             Self::Mode => "the install modes are mode=no-iommu and mode=unproven-tpm; without one, the secure mode",
+            Self::Password => {
+                "the disk takes set disk password and new disk recovery, with nothing more on the line; each password is asked for afterwards"
+            }
         })
     }
 }
 
-/// What `line` asks about installing, or `None` when it is neither
-/// `install disk` nor `check sys`.
+/// What `text` asks to change of the open disk, or `None` when it starts as
+/// no line that does. It is seen as typed, before the grammar, whose refusals
+/// could repeat a secret typed by mistake.
+#[must_use]
+pub fn change(text: &str) -> Option<Result<Ask<'static>, Refused>> {
+    is_change(text).then(|| {
+        let is = |words| text.split_whitespace().eq(words);
+        if is(["set", DISK, PASSWORD]) {
+            Ok(Ask::Password)
+        } else if is(["new", DISK, RECOVERY]) {
+            Ok(Ask::Recovery)
+        } else {
+            Err(Refused::Password)
+        }
+    })
+}
+
+/// Whether `text` starts as a line that changes the disk.
+fn is_change(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    matches!(words.next(), Some("set" | "new")) && words.next() == Some(DISK)
+}
+
+/// Whether `text` changes the disk or may be a mistyped line that does, so
+/// that a word of it may be a secret and [`write_shown`] writes its echo: any
+/// word before `disk password` or `disk recovery`, or `set password` or
+/// `new recovery` without the disk.
+#[must_use]
+pub fn hides(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let words = [words.next(), words.next(), words.next()].map(Option::unwrap_or_default);
+    is_change(text)
+        || matches!(
+            words,
+            [_, DISK, PASSWORD | RECOVERY]
+                | [DISK, PASSWORD | RECOVERY, _]
+                | [
+                    "set" | "new",
+                    PASSWORD | RECOVERY | "disk-password" | "disk-recovery",
+                    _,
+                ]
+        )
+}
+
+/// Writes what may be shown of `text`, a line that [`hides`]: its first word
+/// and, after it, `disk`, `password` and `recovery`, and nothing else.
+///
+/// # Errors
+///
+/// Fails when `out` does.
+pub fn write_shown(text: &str, out: &mut impl Write) -> fmt::Result {
+    let mut words = text.split_whitespace();
+    out.write_str(words.next().unwrap_or_default())?;
+    words
+        .take(2)
+        .take_while(|word| [DISK, PASSWORD, RECOVERY].contains(word))
+        .try_for_each(|word| write!(out, " {word}"))
+}
+
+/// What `line` asks about installing or erasing, or `None` when it is none of
+/// `install disk`, `erase disk` and `check sys`.
 #[must_use]
 pub fn ask<'a>(line: &Line<'a>) -> Option<Result<Ask<'a>, Refused>> {
     let Some(Object::System { kind, words }) = line.object else {
@@ -94,6 +186,7 @@ pub fn ask<'a>(line: &Line<'a>) -> Option<Result<Ask<'a>, Refused>> {
     match (line.head, kind) {
         (Head::Action(Action::Check), Kind::Sys) => Some(check(line, words)),
         (Head::Action(Action::Install), Kind::Disk) => Some(install(line, words).map(Ask::Install)),
+        (Head::Action(Action::Erase), Kind::Disk) => Some(erase(line, words).map(Ask::Erase)),
         _ => None,
     }
 }
@@ -125,6 +218,19 @@ fn install<'a>(line: &Line<'a>, words: [Option<&'a str>; 2]) -> Result<Install<'
         disk,
         dry: line.options.has("dry"),
         mode,
+    })
+}
+
+fn erase<'a>(line: &Line<'a>, words: [Option<&'a str>; 2]) -> Result<Erase<'a>, Refused> {
+    let [Some(disk), None] = words else {
+        return Err(Refused::Erase);
+    };
+    if !line.fields.is_empty() || !takes_only(line, &["dry", "force"]) {
+        return Err(Refused::Erase);
+    }
+    Ok(Erase {
+        disk,
+        dry: line.options.has("dry"),
     })
 }
 

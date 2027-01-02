@@ -208,14 +208,26 @@ impl<D: Device> Volume<D> {
     /// next call.
     pub fn commit(&mut self) -> Result<(), Error> {
         self.check_writable()?;
+        if self.is_changed() || self.is_logged() || self.half_written {
+            self.commit_always()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// [`Self::commit`], which writes on the disk also when nothing changed, so
+    /// that it answers whether the disk takes writes.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::commit`].
+    pub(in crate::v7) fn commit_always(&mut self) -> Result<(), Error> {
+        self.check_writable()?;
         if self.half_written {
             self.abort();
             return Err(Error::Device);
         }
         let was_logged = self.is_logged();
-        if !self.is_changed() && !was_logged {
-            return Ok(());
-        }
         self.keep();
         let prepared = match self.prepare() {
             Ok(prepared) => prepared,

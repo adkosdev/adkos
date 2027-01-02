@@ -11,7 +11,7 @@ use adkos_console::{
     BACKGROUND, CURSOR, Cell, Grid, HEIGHT, LEVELS, MARGIN, MAX_COLUMNS, MAX_ROWS, PALETTE, Screen,
     Shades, WIDTH, glyph, glyph_row, mix,
 };
-use adkos_user::screen::{Request, SINCE, TextRequest};
+use adkos_user::screen::{Request, SINCE, TextRequest, speaks};
 use adkos_user::{Framebuffer, MAX_MESSAGE, Text, clock, display, driver, protocol, write};
 use zeroize::Zeroize;
 
@@ -20,6 +20,8 @@ adkos_user::entry!(main);
 const SCREEN: u64 = 0;
 const CONSOLE: u64 = 1;
 const TEXT: u64 = 2;
+/// The only level spoken with a writer, since it sends no `hello`.
+const LEVEL: u32 = speaks::<SINCE>().max;
 /// How many lines test mode writes on a full grid, each scrolling it, to
 /// time it.
 const SCROLLS: usize = 16;
@@ -35,14 +37,14 @@ fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
     }
 }
 
-/// Paints `framebuffer` with the background color in one pass and reads a
-/// sample of it back, so a mapping that does not reach the screen is caught
-/// without drawing anything but the background.
+/// Paints `framebuffer` with the background color in one pass, a glyph's
+/// width at a time, and reads a sample of it back, so a mapping that does not
+/// reach the screen is caught without drawing anything but the background.
 fn clear_and_check(framebuffer: &mut Framebuffer) -> bool {
     let paper = pixel(framebuffer, BACKGROUND);
     for y in 0..framebuffer.height() {
-        for x in 0..framebuffer.width() {
-            framebuffer.set(x, y, paper);
+        for x in (0..framebuffer.width()).step_by(WIDTH) {
+            framebuffer.set_row(x, y, &[paper; WIDTH]);
         }
     }
     (0..framebuffer.height())
@@ -149,7 +151,7 @@ fn main(argument: u64) -> u64 {
             )]
             let _ = adkos_user::close(handle);
         } else if let Ok(Request::Text(TextRequest { data, .. })) =
-            Request::decode(&header, body, &[], SINCE)
+            Request::decode(&header, body, &[], LEVEL)
         {
             let mut cells = Cells {
                 framebuffer: &mut framebuffer,

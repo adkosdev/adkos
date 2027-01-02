@@ -4,6 +4,7 @@
 //! Attack: `mutants user/src/shell_loop.rs`
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
@@ -11,23 +12,25 @@ use adkos_console::Editor;
 use adkos_crypto::Secret;
 use adkos_shell::Echo;
 use adkos_shell::asked::{Asked, asked};
+use adkos_shell::clock;
 use adkos_shell::disk;
 use adkos_shell::files::Place;
+use adkos_shell::home;
 use adkos_shell::run::Launch;
-use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, LARGEST, deliver, on_file};
+use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, deliver, on_file};
 use adkos_shell::system::Query;
+use adkos_vault::phrase;
 use zeroize::Zeroize;
 
-use crate::account_steps::{Unlocked, Users};
+use crate::account_steps::{self, Unlocked, Users};
 use crate::install_steps::{self, Installer};
 use crate::lending::Lent;
 use crate::net_steps::{self, Network};
-use crate::prompt;
+use crate::prompt::{self, Console as _};
 use crate::protocol::{self, patience};
 use crate::run_steps::{self, Program, Programs};
-use crate::storage::whole;
 use crate::terminal::{Device, Terminal};
-use crate::{Child, Error, MAX_MESSAGE, file, then_wiped};
+use crate::{Child, Error, MAX_MESSAGE, files, then_wiped};
 
 /// The boot's modes in which the shell starts with something else than a
 /// prompt. In any other, install mode or an unknown one, the disk and the
@@ -37,7 +40,7 @@ const MODE_TEST: u64 = 1;
 
 /// The terminal's device and what the shell reaches besides.
 pub trait Machine: Device + Programs {
-    type Files: Files<Fault = file::Fault>;
+    type Files: Files<Fault = files::Fault>;
     type Installer: Installer;
     type Network: Network;
     type Program: Program;
@@ -49,6 +52,10 @@ pub trait Machine: Device + Programs {
     /// Waits until the checks of test mode have shown their results and saved
     /// their report, or have stopped.
     fn wait_for_checks(&self);
+    /// The time of day in nanoseconds since 1970, if there is a time service.
+    fn now(&self) -> Option<u64>;
+    /// Nanoseconds since the start.
+    fn clock(&self) -> u64;
     /// The kernel's records at `path`.
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error>;
 }
@@ -85,14 +92,30 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
     let mut here = Place::root();
     let mut editor = Editor::new();
     loop {
-        let shown = shell.prompt();
-        if prompt::type_line(shell, &mut editor, shown).is_none() {
-            return Stopped::Keys;
+        shell.prompt();
+        match prompt::type_line(shell, &mut editor, true) {
+            None => return Stopped::Keys,
+            Some(Ok(())) => {}
+            Some(Err(missed)) => {
+                if shell.refuse(prompt::refusal(missed)).is_err() {
+                    return Stopped::Console;
+                }
+                continue;
+            }
         }
         let line = Secret::new(Vec::from(editor.line()));
         let text = core::str::from_utf8(line.expose()).unwrap_or_default();
-        let echo = format!("{}", Echo(text));
-        editor.finish(echo.split_whitespace().eq(text.split_whitespace()));
+        let echo = Secret::new(format!("{}", Echo(text)));
+        let echo = echo.expose();
+        let whole = echo.split_whitespace().eq(text.split_whitespace());
+        let words = !home::writes(text) && then_wiped(|| has_a_key(text, &here));
+        editor.finish(whole && !words);
+        if words {
+            if shell.refuse(prompt::WORDS).is_err() {
+                return Stopped::Console;
+            }
+            continue;
+        }
         let run = || {
             shell.log(format_args!("> {echo}"))?;
             protocol::within(patience::LINE, || {
@@ -104,6 +127,20 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
         }
         reply.expose_mut().zeroize();
     }
+}
+
+/// Words in a row of the list of the recovery keys, which have 24, for which a
+/// line that the shell takes is refused: one with three filters may have 13,
+/// as `where`, `name`, `like` and `sort` are in the list.
+const KEY_ROW: usize = 20;
+/// The same for a line that the shell does not take, and so never runs.
+const STRAY_ROW: usize = 6;
+
+/// Whether `line` may hold the words of a recovery key or of the device
+/// phrase, or a part of them, typed where a command goes.
+fn has_a_key(line: &str, here: &Place) -> bool {
+    phrase::has_row(line, KEY_ROW)
+        || (phrase::has_row(line, STRAY_ROW) && asked(line, here).is_err())
 }
 
 /// Says that this is test mode and waits for the checks to end.
@@ -133,15 +170,32 @@ fn execute(
         Asked::User(asked) => session.user(&asked.request, asked.care, reply, shell),
         Asked::Home(request) => session.item(&request, reply, shell),
         Asked::Net(asked) => net_steps::on_net(&shell.device.network(), asked, shell),
-        Asked::Install(disk::Ask::Check) => {
+        Asked::Disk(disk::Ask::Password) => session.disk_password(shell),
+        Asked::Disk(disk::Ask::Recovery) => session.disk_recovery(shell),
+        Asked::Disk(disk::Ask::Check) => {
             install_steps::check_machine(&shell.device.installer(), shell)
         }
-        Asked::Install(disk::Ask::Install(install)) => {
+        Asked::Disk(disk::Ask::Install(install)) => {
             install_steps::install_disk(&shell.device.installer(), &install, shell)
+        }
+        Asked::Disk(disk::Ask::Erase(erase)) => {
+            install_steps::erase_disk(&shell.device.installer(), erase, shell)
+        }
+        Asked::Layout(layout) => {
+            shell.set_layout(layout);
+            writeln!(
+                shell,
+                "the keyboard layout is {} until the machine stops",
+                layout.name()
+            )
+        }
+        Asked::Time(nanoseconds) => {
+            let at = shell.device.clock();
+            session.set_time((nanoseconds, at), shell)
         }
         Asked::Run(launch) => run(&launch, session.of_grant(launch.grant), reply, shell),
         Asked::Help(help) => write!(shell, "{help}"),
-        Asked::Records(query) => show_records(&query, here, reply, shell),
+        Asked::Records(query) => show_records(&query, session, here, reply, shell),
         Asked::File(request) => on_file(&shell.device.files(), &request, here, shell),
     }
 }
@@ -154,12 +208,23 @@ fn run(
     reply: &mut [u8; MAX_MESSAGE],
     shell: &mut Terminal<impl Machine>,
 ) -> fmt::Result {
-    let child = match run_steps::start(&shell.device, launch) {
-        Ok(child) => child,
+    let file = match run_steps::open_lent(&shell.device, launch.grant.as_ref()) {
+        Ok(file) => file,
         Err(why) => return writeln!(shell, "error: {why}"),
     };
-    let mut program = Lent::new(shell.device.program(child), launch.grant, user);
+    let child = match run_steps::start(&shell.device, launch) {
+        Ok(child) => child,
+        Err(why) => {
+            if let Some(file) = file {
+                Programs::release(&shell.device, file);
+            }
+            return writeln!(shell, "error: {why}");
+        }
+    };
+    let program = shell.device.program(child);
+    let mut program = Lent::new(program, launch.grant.as_ref(), file, user);
     let followed = shell.follow(&mut program, reply);
+    program.close();
     program.lender().close();
     followed.say(shell)
 }
@@ -167,21 +232,36 @@ fn run(
 /// Runs `ls`, `get` or `help` on a kind with records.
 fn show_records(
     asked: &Query<'_>,
+    session: &Unlocked<impl Users>,
     here: &Place,
     reply: &mut [u8; MAX_MESSAGE],
     shell: &mut Terminal<impl Machine>,
 ) -> fmt::Result {
-    let disks;
+    let (held, listed, told);
     let records = if asked.on_disks() {
-        disks = install_steps::disks(&shell.device.installer());
-        match &disks {
+        held = install_steps::disks(&shell.device.installer());
+        match &held {
             Ok(records) => records.as_str(),
             Err(_) => return writeln!(shell, "error: {}", install_steps::UNLISTED),
+        }
+    } else if asked.on_users() {
+        listed = session.accounts();
+        match &listed {
+            Ok(records) => records.as_str(),
+            Err(fault) => return account_steps::refused(*fault, shell),
         }
     } else {
         let path = format!("{}", asked.path());
         match shell.device.query(&path, reply) {
-            Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
+            Ok(records) => {
+                let records = core::str::from_utf8(records).unwrap_or_default();
+                if asked.on_sys() {
+                    told = clock::with_now(records, || shell.device.now());
+                    &told
+                } else {
+                    records
+                }
+            }
             Err(error) => return writeln!(shell, "error: {}", unanswered(error)),
         }
     };
@@ -195,31 +275,34 @@ fn show_records(
     )
 }
 
-/// An entry of a directory as the steps on files take it.
+/// What `about` tells of the entry `name` as the steps on files take it.
 #[must_use]
-pub fn entry<'a>(found: &file::Entry<'a>) -> Entry<'a> {
+pub fn entry<'a>(name: &'a str, about: &files::About) -> Entry<'a> {
     Entry {
-        name: found.name.0,
-        kind: if found.kind == file::Kind::Directory {
+        name,
+        kind: if about.kind == files::Kind::Directory {
             Kind::Directory
         } else {
             Kind::File
         },
-        size: found.size,
+        size: about.size,
+        modified: about.modified,
     }
 }
 
-/// The whole of the file at `path`, `suffix` added to its name, up to
-/// [`LARGEST`] bytes. `get` appends what a file holds from an offset on.
-pub fn read(
-    path: &str,
-    suffix: &[u8],
-    mut get: impl FnMut(&str, u64, &mut Vec<u8>) -> Result<usize, file::Fault>,
-) -> Result<Vec<u8>, file::Fault> {
-    let name = [path.as_bytes(), suffix].concat();
-    let name = core::str::from_utf8(&name).map_err(|_| file::Fault::Channel(Error::BadAddress))?;
-    whole(LARGEST, |offset, into| get(name, offset, into))?
-        .ok_or(file::Fault::Channel(Error::NoMemory))
+/// Hands `each` the entries that `gather` finds, in the order of the bytes of
+/// their names, also when it fails.
+pub fn sorted(
+    gather: impl FnOnce(&mut Vec<(String, files::About)>) -> Result<(), files::Fault>,
+    each: &mut dyn FnMut(Entry<'_>),
+) -> Result<(), files::Fault> {
+    let mut found = Vec::new();
+    let gathered = gather(&mut found);
+    found.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
+    for (name, about) in &found {
+        each(entry(name, about));
+    }
+    gathered
 }
 
 /// Why the kernel's namespace did not answer a query.

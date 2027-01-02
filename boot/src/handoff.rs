@@ -1,9 +1,9 @@
 //! Attack: pending COB-4, fuzz the boot handoff and the release index
 
 use adkos_bootinfo::{
-    BootInfo, Buses, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion,
-    PHYSICAL_OFFSET, PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, TPM_RANDOM, covers,
-    kernel_map, overlaps, slide, tpm_random,
+    BootInfo, Buses, Clock, Display, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
+    PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, TPM_RANDOM, covers, kernel_map, overlaps,
+    physical_window, slide, tpm_random,
 };
 use adkos_gpt::installed::Mode;
 
@@ -89,7 +89,6 @@ pub fn prepare(
     command_line: &'static [u8],
     verified: &Verified,
 ) -> Result<Handoff, BootError> {
-    arch::prepare_cpu().map_err(BootError::CpuUnsupported)?;
     let info = allocate_info(firmware)?;
     let display = firmware.display();
     let (pci, takeover) = prepare_dma_block(firmware, display.is_usable());
@@ -100,12 +99,7 @@ pub fn prepare(
         say!(firmware, "adkos-boot: framebuffer listed as RAM, not used");
     }
     let display = shown;
-    let top = map
-        .descriptors()
-        .map(|descriptor| end_of(&descriptor))
-        .fold(MINIMUM_PHYSICAL_WINDOW, u64::max)
-        .checked_next_multiple_of(GIB)
-        .ok_or(Status::OUT_OF_RESOURCES)?;
+    let top = physical_window(ram(&map)).ok_or(Status::OUT_OF_RESOURCES)?;
     let room = WINDOW_AREA
         .checked_sub(top)
         .ok_or(Status::OUT_OF_RESOURCES)?;
@@ -395,7 +389,9 @@ fn map_kernel(
 }
 
 impl Handoff {
-    pub fn start(self, firmware: Firmware) -> Status {
+    /// Leaves the firmware and enters the kernel; `started` is the CPU's counter when the
+    /// loader started.
+    pub fn start(self, firmware: Firmware, started: u64) -> Status {
         say!(&firmware, "adkos-boot: starting kernel");
         let Self {
             map,
@@ -426,6 +422,7 @@ impl Handoff {
             pci,
             kept,
         } = self;
+        firmware.restart_within(0);
         let map = match firmware.exit_boot_services(map) {
             Ok(map) => map,
             Err(status) => return status,
@@ -461,6 +458,7 @@ impl Handoff {
         info.root_buses = root_buses;
         info.random = random;
         info.devicetree = devicetree;
+        info.loader_started = started;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { arch::enter(address_space.root(), entry, argument) }

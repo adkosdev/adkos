@@ -6,7 +6,7 @@ protocol echo = 1 @since(0) {
     const MAX_LABEL = 16;
 
     /// Hands a handle to the peer, with a label saying what it is.
-    @0 lend(label: string<MAX_LABEL>, handle: handle);
+    @0 lend(label: string<MAX_LABEL> @text, handle: handle);
 
     /// Asks the peer to send `round` back.
     @1 ping(round: u64) -> (round: u64);

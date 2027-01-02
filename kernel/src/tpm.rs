@@ -406,4 +406,23 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn only_a_machine_without_a_table_lists_no_tpm() {
+        let lists_none = |status: Result<Tpm, Missing>| {
+            let log = alloc::format!("adkos: idle\n{}\nadkos: idle\n", Line(&status));
+            adkos_report::lists_no_tpm(&log)
+        };
+        assert!(lists_none(Err(Missing::NoTable)));
+        assert!(!lists_none(Err(Missing::Unreadable)));
+        assert!(!lists_none(Err(Missing::Refused("registers"))));
+        let unsupported = Missing::Unsupported {
+            start_method: 2,
+            control: 1,
+        };
+        assert!(!lists_none(Err(unsupported)));
+        let fifo = Tpm::new(0xfed4_0040, Interface::Fifo, &MEMORY, |_| unreachable!());
+        assert!(!lists_none(Ok(fifo.unwrap())));
+        assert!(!adkos_report::lists_no_tpm(""));
+    }
 }

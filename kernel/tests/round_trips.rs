@@ -262,7 +262,10 @@ impl Memory {
 }
 
 impl UserAccess for Memory {
-    const USER_END: u64 = 1 << 47;
+    const USER_END: u64 = (1 << 47) - 4096;
+    fn own_calls(&self) -> core::ops::Range<u64> {
+        call::PORT_IN..call::PORT_OUT + 1
+    }
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         self.range(address, len)
             .and_then(|range| self.0.get(range))

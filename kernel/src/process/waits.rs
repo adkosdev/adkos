@@ -138,9 +138,6 @@ impl<L: Locks> System<L> {
         if !process.handles.with(|handles| handles.lend(1)) {
             return Err(Error::NoMemory);
         }
-        if let Object::Pressure { id, .. } = object {
-            self.pressure_changed(id);
-        }
         let watch = Watch {
             object,
             asked,
@@ -149,6 +146,9 @@ impl<L: Locks> System<L> {
         };
         let number = self.set(id).ok_or(Error::BadHandle)?.add(watch);
         self.list((object, asked.point), (id, number));
+        if let Object::Pressure { id, .. } = object {
+            self.pressure_changed(id);
+        }
         if let Some(process) = self.processes.get_mut(call.id) {
             process.registered.insert((asked.handle, id, number));
         }
@@ -342,14 +342,11 @@ impl<L: Locks> System<L> {
         let when = |holds, signal| if holds { signal } else { 0 };
         match object {
             Object::Channel { id, end } => {
-                let sender = self
-                    .processes
-                    .get(owner)
-                    .map(|process| ((owner, process.serial), process.messages));
+                let sender = self.processes.get(owner);
                 self.with_channel(id, |channel| {
                     let closed = channel.peer_closed(end);
-                    let room = sender.is_some_and(|(sender, messages)| {
-                        messages > 0 && !closed && channel.queued(end, sender) < CHANNEL_DEPTH
+                    let room = sender.is_some_and(|sender| {
+                        !closed && sender.may_queue(channel.queued(end, (owner, sender.serial)))
                     });
                     when(!channel.inbox(end).is_empty(), READABLE)
                         | when(room, WRITABLE)
@@ -413,22 +410,55 @@ impl<L: Locks> System<L> {
     /// Signals that `end` of channel `id` has room again, if it had none for
     /// `sender` until one of its messages was received.
     pub(super) fn signal_room(&mut self, (id, end): (usize, usize), sender: Owner) {
-        let room = self.with_channel(id, |channel| {
-            !channel.watchers_mut(end).is_empty()
-                && channel.queued(end, sender).saturating_add(1) == CHANNEL_DEPTH
+        let watched = Object::Channel { id, end };
+        let queued = self.with_channel(id, |channel| {
+            (!channel.watchers_mut(end).is_empty()).then(|| channel.queued(end, sender))
         });
-        if room == Some(true) {
-            self.signal_to(Object::Channel { id, end }, WRITABLE, Some(sender));
+        let Some(Some(queued)) = queued else {
+            return;
+        };
+        if queued.saturating_add(1) == CHANNEL_DEPTH {
+            self.signal_to(watched, WRITABLE, Some(sender));
+        }
+        if queued == 0 {
+            self.uncrowd(watched, sender.0);
         }
     }
 
-    /// Remembers this registration of process `id` until it has messages, if
-    /// it cannot send for want of them.
+    /// Tells the registrations of process `id` that watch `object`, where
+    /// none of its messages waits any more, that were refused because one did.
+    fn uncrowd(&mut self, object: Object, id: u32) {
+        let listed = self.with_watchers(object, |watchers| watchers.clone());
+        for watcher in listed.unwrap_or_default() {
+            let process = self.processes.get_mut(id);
+            if process.is_some_and(|process| process.crowded.remove(&watcher)) {
+                self.mark(watcher, WRITABLE);
+            }
+        }
+    }
+
+    /// Remembers this registration of process `id` until it has messages to
+    /// send there, if it cannot for want of them.
     fn starve(&mut self, id: u32, watcher: Watcher) {
-        if let Some(process) = self.processes.get_mut(id)
-            && process.messages == 0
-        {
+        let Some(Object::Channel { id: channel, end }) =
+            self.registration(watcher).map(|watch| watch.object)
+        else {
+            return;
+        };
+        let Some(serial) = self.processes.get(id).map(|process| process.serial) else {
+            return;
+        };
+        let queued = self.with_channel(channel, |channel| channel.queued(end, (id, serial)));
+        let (Some(queued), Some(process)) = (queued, self.processes.get_mut(id)) else {
+            return;
+        };
+        if process.may_queue(queued) {
+            return;
+        }
+        if queued == 0 {
             process.starved.insert(watcher);
+        } else if queued < CHANNEL_DEPTH {
+            process.crowded.insert(watcher);
         }
     }
 
@@ -441,7 +471,7 @@ impl<L: Locks> System<L> {
     }
 
     /// Tells the registrations that waited for process `id` to have messages
-    /// to send that it has some.
+    /// to send that it has enough for them.
     pub(super) fn feed(&mut self, id: u32) {
         let Some(process) = self
             .processes
@@ -450,16 +480,25 @@ impl<L: Locks> System<L> {
         else {
             return;
         };
-        for watcher in core::mem::take(&mut process.starved) {
+        let mut fed = core::mem::take(&mut process.starved);
+        if process.messages > process.unread {
+            fed.append(&mut process.crowded);
+        }
+        for watcher in fed {
             self.mark(watcher, WRITABLE);
         }
     }
 
     /// Notes the memory pressure of process `id`, whose use or budget may
     /// have changed, and if it is higher than before signals it to those
-    /// that watch it and last read a lower one.
+    /// that watch it and last read a lower one. Nothing is noted while none
+    /// watches it, so a registration asks for this once it is listed.
     pub(super) fn pressure_changed(&mut self, id: u32) {
-        let Some(serial) = self.processes.get(id).map(|process| process.serial) else {
+        let watched = self
+            .processes
+            .get(id)
+            .filter(|process| !process.watchers.is_empty());
+        let Some(serial) = watched.map(|process| process.serial) else {
             return;
         };
         let target = (id, serial);
@@ -556,6 +595,7 @@ impl<L: Locks> System<L> {
         {
             process.handles.with(|handles| handles.repay(1));
             process.starved.remove(&watcher);
+            process.crowded.remove(&watcher);
             process
                 .registered
                 .remove(&(watch.asked.handle, watcher.0, watcher.1));

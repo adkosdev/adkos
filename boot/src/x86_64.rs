@@ -95,20 +95,28 @@ pub fn random(firmware: Option<[u8; 32]>) -> Option<u64> {
     Some(le::u64(word))
 }
 
+/// A word from `RDSEED` or `RDRAND`, named by the instruction, or `None` when 16 tries give
+/// none; only for a CPU that reports the instruction.
+macro_rules! hardware_word {
+    ($instruction:literal) => {
+        (0..16).find_map(|_| {
+            let (value, ok): (u64, u8);
+            // SAFETY: the caller checked in CPUID that the CPU has the instruction, which only writes its output registers.
+            unsafe {
+                core::arch::asm!(concat!($instruction, " {}"), "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
+            }
+            (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
+        })
+    };
+}
+
 fn hardware_seed() -> Option<u64> {
     use core::arch::x86_64::{__cpuid, __cpuid_count};
     const RDSEED: u32 = 1 << 18;
     if __cpuid(0).eax < 7 || __cpuid_count(7, 0).ebx & RDSEED == 0 {
         return None;
     }
-    (0..16).find_map(|_| {
-        let (value, ok): (u64, u8);
-        // SAFETY: CPUID above reports RDSEED, which only writes its output registers.
-        unsafe {
-            core::arch::asm!("rdseed {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
-        }
-        (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
-    })
+    hardware_word!("rdseed")
 }
 
 fn hardware_random() -> Option<u64> {
@@ -117,14 +125,7 @@ fn hardware_random() -> Option<u64> {
     if __cpuid(1).ecx & RDRAND == 0 {
         return None;
     }
-    (0..16).find_map(|_| {
-        let (value, ok): (u64, u8);
-        // SAFETY: CPUID above reports RDRAND, which only writes its output registers.
-        unsafe {
-            core::arch::asm!("rdrand {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
-        }
-        (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
-    })
+    hardware_word!("rdrand")
 }
 
 /// Whether the CPU maps 1 GiB pages (CPUID `0x8000_0001`, EDX bit 26).
@@ -192,6 +193,11 @@ pub const fn make_executable(_image: &[u8]) {}
 /// Checks that the loader can hand over on this CPU, and turns on no-execute pages, which W^X
 /// needs.
 pub fn prepare_cpu() -> Result<(), &'static str> {
+    if five_level_paging() {
+        return Err(
+            "the firmware runs with 5-level paging, which the loader cannot leave yet; turn it off in the firmware settings",
+        );
+    }
     if enable_no_execute() {
         Ok(())
     } else {
@@ -199,6 +205,18 @@ pub fn prepare_cpu() -> Result<(), &'static str> {
             "this CPU cannot mark pages no-execute, which W^X needs; turn on NX (Execute Disable) in the firmware settings",
         )
     }
+}
+
+/// Whether the firmware left 5-level paging on (CR4.LA57). The CPU would then read the loader's
+/// four levels as five, and it cannot turn the fifth off in 64-bit mode.
+fn five_level_paging() -> bool {
+    const LA57: u64 = 1 << 12;
+    let cr4: u64;
+    // SAFETY: the loader runs in ring 0, where reading CR4 has no side effects.
+    unsafe {
+        core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+    }
+    cr4 & LA57 != 0
 }
 
 /// Turns on no-execute pages; false if the CPU lacks them or the firmware hides them (Execute

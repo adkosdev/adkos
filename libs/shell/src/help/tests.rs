@@ -2,6 +2,8 @@ extern crate std;
 
 use std::string::{String, ToString};
 
+use adkos_hid::Layout;
+
 use super::{DISKS, FILES, HOME, Help, NET, OTHERS, QUERIES, Refused, Step, USERS, ask};
 use crate::danger::Level;
 use crate::grammar::Line;
@@ -125,6 +127,10 @@ fn removing_is_destructive_on_a_file_and_irreversible_on_a_user() {
         ),
         Some(Level::Irreversible)
     );
+    assert_eq!(
+        level(&DISKS, "erase disk <name> [--dry]"),
+        Some(Level::Irreversible)
+    );
     assert_eq!(level(&FILES, "ls [path] [--deep]"), Some(Level::Normal));
     let all = Help::All.to_string();
     assert!(all.contains("  cp <from> <to>: copies a file, or what a * pattern matches (destructive when it replaces a file)\n"));
@@ -136,4 +142,11 @@ fn the_levels_read_as_words() {
     assert_eq!(Level::Normal.to_string(), "normal");
     assert_eq!(Level::Destructive.to_string(), "destructive");
     assert_eq!(Level::Irreversible.to_string(), "irreversible");
+}
+
+#[test]
+fn every_keyboard_layout_is_named() {
+    let names: std::vec::Vec<_> = Layout::ALL.iter().map(|layout| layout.name()).collect();
+    let form = std::format!("set dev input layout={}", names.join("|"));
+    assert!(QUERIES.iter().any(|step| step.form == form), "{form}");
 }

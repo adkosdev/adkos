@@ -81,7 +81,7 @@ fn described(said: &str) -> Option<(Option<&str>, String)> {
     let value = match kind {
         "device" => kept(rest, DEVICE_WORDS),
         "keyboard" => String::from("use=keyboard"),
-        "storage" => String::from("use=storage"),
+        "storage" => format!("use=storage {}", kept(rest, &["flush="])),
         "hub" => format!("use=hub {}", kept(rest, &["ports="])),
         "unused" => String::from("use=none"),
         _ => return None,

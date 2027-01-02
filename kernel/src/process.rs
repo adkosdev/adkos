@@ -9,12 +9,12 @@ use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
+use core::ops::Range;
 
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
-    Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS,
-    MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, options_size,
-    pressure, queue, timeline as timeline_abi, wait_set,
+    Error, FOREVER, MAX_ALLOCATION, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED, NO_HANDLE,
+    PROGRAM_DOMAIN, VERSION, call, options_size, pressure, queue, timeline as timeline_abi, wait_set,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};
@@ -112,8 +112,26 @@ pub const RESERVE_TABLES: u64 = 64;
 /// one and its first allocation can take, wherever they are placed.
 const LEAST_TABLES: u64 = start_tables(1) + tables_for(1);
 const LAUNCH_SHARE: u64 = 4;
-const PAGE_BYTES: u64 = 4096;
-/// One past the highest call number.
+const PAGE_BYTES: u64 = adkos_abi::PAGE;
+
+/// The pages that `bytes` of memory are, up to `most` bytes: the sizes of
+/// the ABI are whole pages, so that none is rounded without a word.
+fn pages_in(bytes: u64, most: u64) -> Result<u64, Error> {
+    ((1..=most).contains(&bytes) && bytes.is_multiple_of(PAGE_BYTES))
+        .then_some(bytes / PAGE_BYTES)
+        .ok_or(Error::BadAddress)
+}
+
+/// What a process may use, with its memory in pages.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Quota {
+    pub pages: u64,
+    pub handles: u64,
+    pub messages: u64,
+    pub programs: u64,
+}
+
+/// One past the highest number of the calls every architecture has.
 const CALLS: u64 = call::COLLECT + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
@@ -266,6 +284,7 @@ impl Rights {
     pub const TRANSFER: Self = Self(adkos_abi::rights::TRANSFER);
     pub const MAP: Self = Self(adkos_abi::rights::MAP);
     pub const ALL: Self = Self(adkos_abi::rights::ALL);
+    pub const DEBUG: Self = Self(adkos_abi::rights::DEBUG);
     pub const PROTOCOL: Self = Self(adkos_abi::rights::PROTOCOL);
 
     #[must_use]
@@ -283,6 +302,16 @@ impl Rights {
         self.0 & Self::PROTOCOL.0
     }
 
+    /// These rights as a handle holds them: what lets it debug a process
+    /// stays with who was given it.
+    const fn held(self) -> Self {
+        if self.contains(Self::DEBUG) {
+            self.without(Self::DUPLICATE.with(Self::TRANSFER))
+        } else {
+            self
+        }
+    }
+
     const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
@@ -294,6 +323,9 @@ pub trait UserAccess {
     /// One past the highest user address, which the architecture layer
     /// sets: no call places anything of a program's at or above it.
     const USER_END: u64;
+    /// The numbers of the calls only the CPU's architecture has
+    /// (`call::own`), which the architecture layer gives.
+    fn own_calls(&self) -> Range<u64>;
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>>;
     /// Fills `buffer` from user memory at `address`; false, with `buffer`
     /// in any state, if any of it is not readable user memory. Override it
@@ -534,6 +566,8 @@ struct Process<L: Locks> {
     overhead: u64,
     /// Messages it may still send.
     messages: u64,
+    /// Messages charged to it that wait to be received.
+    unread: u64,
     /// Slots of messages it sent that were received, kept for its next
     /// sends so that sending does not allocate; never more than `messages`.
     spare: Inbox,
@@ -548,8 +582,12 @@ struct Process<L: Locks> {
     /// Its registrations in wait sets: the handle each watches, the set and
     /// the number there.
     registered: BTreeSet<(u64, usize, u64)>,
-    /// Those that wait for it to have `messages` to send again.
+    /// Those of channels where none of its messages wait, until it has
+    /// `messages` to send again.
     starved: BTreeSet<Watcher>,
+    /// Those of channels where some do, until more `messages` are left than
+    /// `unread` ones wait, or none waits there.
+    crowded: BTreeSet<Watcher>,
     /// The registrations in wait sets that watch its memory pressure.
     watchers: BTreeSet<Watcher>,
     /// Its memory pressure when last looked at, so that those hear of a
@@ -565,6 +603,24 @@ impl<L: Locks> Process<L> {
         self.messages = self.messages.saturating_sub(count);
         let kept = usize::try_from(self.messages).unwrap_or(usize::MAX);
         let _freed = self.spare.split_off(kept.min(self.spare.len()));
+    }
+
+    /// Whether it may send on a channel where `queued` of its messages wait.
+    /// The first there needs only one left to send. More need more left than
+    /// wait on all its channels, so peers that read nothing take at most half
+    /// of its messages in depth and then one for each channel.
+    const fn may_queue(&self, queued: usize) -> bool {
+        match queued {
+            0 => self.messages > 0,
+            _ if queued < CHANNEL_DEPTH => self.messages > self.unread,
+            _ => false,
+        }
+    }
+
+    /// Counts one more of its messages as waiting to be received.
+    const fn charge_message(&mut self) {
+        self.messages = self.messages.saturating_sub(1);
+        self.unread = self.unread.saturating_add(1);
     }
 
     /// The page tables it may still take or lend.
@@ -628,6 +684,9 @@ pub struct System<L: Locks> {
     launched: BTreeMap<u32, Launched>,
     exits: Vec<Option<Exit>>,
     doomed: BTreeSet<u32>,
+    /// The processes with mappings in [`Process::revoked`]: every call asks
+    /// whether there are any, which must not take longer with more processes.
+    revoking: BTreeSet<u32>,
     serial: u64,
     testing: bool,
     expiry: u64,
@@ -704,6 +763,7 @@ impl<L: Locks> System<L> {
             launched: BTreeMap::new(),
             exits: Vec::new(),
             doomed: BTreeSet::new(),
+            revoking: BTreeSet::new(),
             serial: 0,
             testing: false,
             expiry: FOREVER,
@@ -738,6 +798,7 @@ impl<L: Locks> System<L> {
                 owned: 0,
                 overhead: 0,
                 messages: quota.messages,
+                unread: 0,
                 spare: Inbox::new(),
                 programs: quota.programs,
                 serial: self.serial,
@@ -748,6 +809,7 @@ impl<L: Locks> System<L> {
                 seen: BTreeMap::new(),
                 registered: BTreeSet::new(),
                 starved: BTreeSet::new(),
+                crowded: BTreeSet::new(),
                 watchers: BTreeSet::new(),
                 level: pressure::NONE,
                 quiet: Quiet::new(),
@@ -811,8 +873,16 @@ impl<L: Locks> System<L> {
         ]
     }
 
+    /// A new channel to process `id`, which gets one end; answers the other.
+    pub fn channel_to(&mut self, id: u32) -> Object {
+        let [served, client] = self.channel();
+        self.grant(id, served, Rights::READ.with(Rights::WRITE));
+        client
+    }
+
     pub fn remove(&mut self, id: u32) {
         self.stop_waiting(id);
+        self.revoking.remove(&id);
         if let Some(process) = self.processes.remove(id) {
             let objects: Vec<Object> = process.handles.with(|handles| handles.drain().collect());
             for object in objects {
@@ -846,18 +916,23 @@ impl<L: Locks> System<L> {
             .and_then(|supervision| supervision.device)
     }
 
-    pub fn restart(&mut self, id: u32, killed: bool) -> Option<(u8, u8)> {
+    /// Readies a supervised process that `failed`, killed or never
+    /// started, to start again, and returns which attempt this is and of
+    /// how many; `None` when it is not to start again.
+    pub fn restart(&mut self, id: u32, failed: bool) -> Option<(u8, u8)> {
         let supervision = self
             .supervised
             .get_mut(&id)
-            .filter(|supervision| killed && supervision.left > 0)?;
+            .filter(|supervision| failed && supervision.left > 0)?;
         let process = self.processes.get_mut(id)?;
         process.used = process.lent;
         (process.owned, process.overhead, process.tables) = (0, 0, 0);
         process.heap.clear();
+        process.seen.clear();
         self.doomed.remove(&id);
         let mut mapped = core::mem::take(&mut process.mapped);
         mapped.append(&mut process.revoked);
+        self.revoking.remove(&id);
         process.reserved.clear();
         supervision.left = supervision.left.saturating_sub(1);
         let attempt = supervision.attempts.saturating_sub(supervision.left);
@@ -980,6 +1055,13 @@ impl<L: Locks> System<L> {
                 ..launched.lent
             };
             self.repay_tables(launched.parent, launched.tables);
+            if let Some(parent) = self
+                .processes
+                .get_mut(launched.parent.0)
+                .filter(|parent| parent.serial == launched.parent.1)
+            {
+                parent.unread = parent.unread.saturating_add(kept.messages);
+            }
             self.repay(launched.parent, lent);
         }
         self.doomed.remove(&id);
@@ -1150,6 +1232,9 @@ impl<L: Locks> System<L> {
                 .mapped
                 .extract_if(.., |mapping| mapping.until <= now);
             process.revoked.extend(revoked);
+            if !process.revoked.is_empty() {
+                self.revoking.insert(id);
+            }
             let objects = process.handles.with(|handles| handles.expire(now));
             if !objects.is_empty() {
                 let quiet = (id, Some(&process.quiet));

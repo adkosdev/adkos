@@ -8,7 +8,9 @@ use adkos_wire::control::{HELLO, Hello};
 use adkos_wire::{self as wire, Header, Kind};
 
 use super::*;
-use crate::account::{ClaimRequest, CreateRequest, DiskRequest, GetRequest, SetRequest};
+use crate::account::{
+    ClaimRequest, CreateRequest, DiskRequest, GetRequest, PasswordRequest, SetRequest,
+};
 use crate::volume_desk::Channels;
 use crate::{Error, account};
 
@@ -20,6 +22,8 @@ const STRAY: u64 = 77;
 enum From {
     Shell,
     Session(usize),
+    /// No one, until the time it was told to wait to.
+    Nobody,
 }
 
 /// What reaches the service: a message and the handle in it, or none when
@@ -36,6 +40,8 @@ struct Talk {
     answers: RefCell<Vec<(u64, Kind)>>,
     /// The channels it waited on last.
     waited: RefCell<Vec<u64>>,
+    /// How long it waited to last.
+    until: Cell<u64>,
     /// The handles closed, each with how many answers came before.
     released: RefCell<Vec<(u64, usize)>>,
     /// The channel it said was ready.
@@ -69,18 +75,23 @@ impl<'t> Channels for &'t Talk {
         Channel(self, handle)
     }
 
-    fn ready(&self, channels: &[u64]) -> Result<usize, Error> {
+    fn ready(&self, channels: &[u64], until: u64) -> Result<Option<usize>, Error> {
+        self.until.set(until);
         self.waited.replace(channels.to_vec());
         let mut script = self.script.borrow_mut();
         let ready = match script.front().ok_or(Error::PeerClosed)?.0 {
             From::Shell => 0,
             From::Session(at) => at.checked_add(1).unwrap(),
+            From::Nobody => {
+                script.pop_front();
+                return Ok(None);
+            }
         };
         match channels.get(ready) {
             Some(channel) => self.speaking.set(*channel),
             None => drop(script.pop_front()),
         }
-        Ok(ready)
+        Ok(Some(ready))
     }
 
     fn receive<'b>(
@@ -274,4 +285,36 @@ fn each_channel_agrees_on_its_level_once() {
         .collect();
     let once = [Kind::Response, Kind::Error];
     assert_eq!(kinds, [once; 3].concat());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn it_anchors_the_disk_between_requests_and_when_no_one_asks() {
+    let (world, _) = ready();
+    let mut desk = world.boot();
+    start(&mut desk, PASSWORD).unwrap();
+    let opened = world.disk.epoch.get();
+    let talk = Talk::default();
+    let change = PasswordRequest::default()
+        .with_name(Text("ana"))
+        .with_old(Text(PASSWORD))
+        .with_new(Text(OTHER_PASSWORD));
+    talk.says(From::Shell, &Request::Password(change), None);
+    let state = Request::Disk(DiskRequest::default());
+    talk.says(From::Shell, &state, None);
+    desk.serve(&&talk, SHELL);
+    assert_eq!(world.disk.epoch.get(), opened.checked_add(1).unwrap());
+
+    let talk = Talk::default();
+    talk.says(From::Nobody, &state, None);
+    let now = world.kernel.now.get();
+    world.disk.written.set(true);
+    desk.serve(&&talk, SHELL);
+    assert!(
+        talk.until.get() > now,
+        "it waits no longer than to the check"
+    );
+    world.kernel.now.set(talk.until.get());
+    desk.serve(&&talk, SHELL);
+    assert_eq!(world.disk.epoch.get(), opened.checked_add(2).unwrap());
 }

@@ -3,8 +3,9 @@ extern crate std;
 use std::vec::Vec;
 
 use super::{
-    ACK, Address, BOOTP, BROADCAST, COOKIE, ETHERNET, Event, FRAME, IP, IPV4, Lease, Limit, Mac,
-    OFFER, Stack, UDP_DATA, checksum, dns, ethernet, ipv4, option, parse_ipv4, parse_udp, udp,
+    ACK, ANY, Address, BOOTP, BROADCAST, COOKIE, ETHERNET, EVERYONE, Event, FRAME, IP, IPV4, Lease,
+    Limit, Mac, OFFER, Phase, Stack, UDP_DATA, checksum, dns, ethernet, ipv4, option, parse_ipv4,
+    parse_udp, udp,
 };
 
 pub(crate) const OWN: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
@@ -227,6 +228,93 @@ fn echoes_ping_and_udp() {
     let other = udp_frame((SERVER, [10, 0, 2, 16]), (4000, 7), b"adkos");
     stack.receive(&other, &mut out);
     assert_eq!(stack.receive_from(0, 7, &mut buffer), None);
+}
+
+#[test]
+fn remote_senders_never_push_the_router_out_of_the_neighbors() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let mut buffer = [0; 16];
+    assert!(stack.bind(0, 7));
+    stack.receive(&udp_frame((SERVER, GIVEN), (4000, 7), b"hi"), &mut out);
+    stack.receive_from(0, 7, &mut buffer);
+    for last in 0..=u8::MAX {
+        let remote = [203, 0, 113, last];
+        stack.receive(&udp_frame((remote, GIVEN), (4000, 7), b"hi"), &mut out);
+        assert_eq!(
+            stack.receive_from(0, 7, &mut buffer),
+            Some((remote, 4000, 2))
+        );
+        let (sent, _) = stack.send_to(0, 7, (remote, 4000), b"back", &mut out);
+        assert!(sent, "the answer to sender {last} did not leave");
+        assert_eq!(out[..6], ROUTER);
+    }
+}
+
+#[test]
+fn a_router_outside_the_subnet_is_a_neighbor_too() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let lease = stack.lease().unwrap();
+    stack.phase = Phase::Bound(Lease {
+        mask: EVERYONE,
+        ..lease
+    });
+    assert!(stack.bind(0, 7));
+    let (sent, _) = stack.send_to(0, 7, ([203, 0, 113, 1], 4000), b"x", &mut out);
+    assert!(!sent);
+    let router = udp_frame((lease.router, GIVEN), (4000, 7), b"hi");
+    stack.receive(&router, &mut out);
+    let (sent, _) = stack.send_to(0, 7, ([203, 0, 113, 1], 4000), b"x", &mut out);
+    assert!(sent);
+    assert_eq!(out[..6], ROUTER);
+}
+
+#[test]
+fn a_host_of_the_subnet_is_learned_from_its_datagram() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    assert!(stack.bind(0, 7));
+    let host = [10, 0, 2, 9];
+    stack.receive(&udp_frame((host, GIVEN), (4000, 9), b"hi"), &mut out);
+    assert!(stack.send_to(0, 7, (host, 4000), b"x", &mut out).0);
+}
+
+#[test]
+fn without_a_router_only_the_subnet_is_reached_and_remembered() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let lease = stack.lease().unwrap();
+    stack.phase = Phase::Bound(Lease {
+        router: ANY,
+        ..lease
+    });
+    assert!(stack.bind(0, 7));
+    let host = [10, 0, 2, 9];
+    stack.receive(&udp_frame((host, GIVEN), (4000, 9), b"hi"), &mut out);
+    for last in 0..=u8::MAX {
+        let remote = [203, 0, 113, last];
+        stack.receive(&udp_frame((remote, GIVEN), (4000, 9), b"hi"), &mut out);
+        let sent = stack.send_to(0, 7, (remote, 4000), b"x", &mut out);
+        assert_eq!(sent, (false, 0));
+    }
+    assert!(stack.send_to(0, 7, (host, 4000), b"x", &mut out).0);
+}
+
+#[test]
+fn a_crowded_subnet_never_pushes_the_router_out() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    assert!(stack.bind(0, 7));
+    let router = stack.lease().unwrap().router;
+    stack.receive(&udp_frame((router, GIVEN), (4000, 9), b"hi"), &mut out);
+    for last in 100..=u8::MAX {
+        let host = [10, 0, 2, last];
+        stack.receive(&udp_frame((host, GIVEN), (4000, 9), b"hi"), &mut out);
+        assert!(stack.send_to(0, 7, (host, 4000), b"x", &mut out).0);
+        let remote = ([203, 0, 113, 1], 4000);
+        assert!(stack.send_to(0, 7, remote, b"x", &mut out).0);
+    }
 }
 
 fn dns_reply(id: u16, answers: &[&[u8]], code: u8) -> Vec<u8> {

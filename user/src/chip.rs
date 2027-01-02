@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use adkos_crypto::Secret;
 use adkos_gpt::installed::Mode;
 use adkos_tpm::revocation::Index;
-use adkos_tpm::{Hash, MODULUS, Profile, Requirement};
+use adkos_tpm::{Hash, MODULUS, Profile, ReleasePolicy, Requirement};
 use adkos_vault::header::{SECRET, Secret32};
 
 use crate::own_key::Measured;
@@ -82,6 +82,35 @@ pub struct Sealable {
     pub mode: Mode,
 }
 
+impl Sealable {
+    /// What the volume's header records of this boot (see
+    /// [`adkos_tpm::boot_record`]).
+    #[must_use]
+    pub fn record(&self) -> Vec<u8> {
+        let [manager, secure, _] = &self.measured;
+        adkos_tpm::boot_record(self.hash, manager, secure)
+    }
+
+    /// Whether this can be the boot `recorded`: its record in another bank
+    /// says nothing about it.
+    #[must_use]
+    pub fn may_be(&self, recorded: &[u8]) -> bool {
+        self.record() == recorded
+            || adkos_tpm::recorded_manager(recorded).is_some_and(|(hash, _)| hash != self.hash)
+    }
+
+    /// Whether a seal to this boot and to what is `required` opens under one
+    /// of the `branches` of a seal that the TPM opened before: then every PCR
+    /// it was made from is as it was, whatever a device on the TPM's bus
+    /// answers now.
+    #[must_use]
+    pub fn is_sealed_by(&self, branches: &[Vec<u8>], required: Requirement<'_>) -> bool {
+        let options = adkos_tpm::options_pcr(self.hash, self.mode.mark());
+        ReleasePolicy::new(self.hash, &self.measured, &options, required, None)
+            .is_some_and(|policy| branches.contains(&policy.digest))
+    }
+}
+
 /// The TPM, as `users` uses it.
 pub trait Chip: Measured {
     /// Starts the TPM; one the firmware started already is no failure.
@@ -100,8 +129,10 @@ pub trait Chip: Measured {
     fn release(&mut self, sealed: &[u8], auth: &[u8]) -> Result<MachineSecret, Failure>;
     /// Extends PCR 15, so that `sealed` opens no more until the next boot.
     fn cap(&mut self, sealed: &[u8], auth: &[u8]) -> Result<(), Failure>;
-    /// What this boot measured, when it may seal.
-    fn sealable(&mut self) -> Result<Sealable, Failure>;
+    /// What this boot measured, in the `bank` of a seal it follows or else in
+    /// the best one, when it may seal: PCR 15 was extended, by [`Self::cap`],
+    /// when `is_capped`, and not when it is not.
+    fn sealable(&mut self, bank: Option<Hash>, is_capped: bool) -> Result<Sealable, Failure>;
     /// Seals `secret` with the auth value `auth` to `boot` and `required`, or
     /// also to the values a raise moves the index to, under the `proved`
     /// primary.

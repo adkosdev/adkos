@@ -56,11 +56,21 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   serial port (read only, the kernel still writes logs there) and its line.
   `input` sleeps until one of them interrupts, polling every 10 ms only when
   it did not get a port's line, could not turn the keyboard's interrupt on or
-  was restarted, translates PS/2 scancodes (set 1, US layout
-  with shift) and sends each key to the shell as `key` events of the
-  `input` protocol (`idl/input.adl`). The arrows, home, end and delete
-  become the VT sequences a serial terminal sends for them, so the shell
-  reads the keyboard and the serial port the same way.
+  was restarted, tells the shell of each key of a PS/2 keyboard
+  (scancode set 1), and of whether shift, Ctrl or the right alt is held, as a
+  `press` event of the `input` protocol (`idl/input.adl`), and of each byte of
+  the serial port as a `key` event. `xhci` tells of its keys the same way, and
+  only the shell knows what a key writes, from one table for both
+  (`libs/hid`), in the US layout or, after `set dev input layout=es`, in the
+  Spanish one, where the right alt gives a third sign and an accent waits
+  for its letter; the shell starts in the layout that last typed the disk's
+  secret, which [the header of the disk](../volume.md#slots-and-records)
+  keeps, or in the US one, and wherever it asks
+  for a secret the screen shows the layout, which Tab changes. The keypad
+  always sends its digits, and the key that European keyboards add next to the left shift, `<` and `>`. The
+  arrows, home, end and delete become the VT sequences a serial terminal
+  sends for them, so a line reads the keyboard and the serial port the same
+  way.
 
 - **Text on screen.** After its self-test, which leaves the framebuffer in
   the terminal's background color, `display` becomes the text terminal: it
@@ -92,7 +102,17 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   serial port only where it is a full console. It echoes
   what is typed as it is typed, with the line editor of `libs/console`:
   backspace, delete, the arrows to move and to go through the last 32 lines,
-  home and end. Secrets typed at a prompt are not echoed and not kept.
+  home and end. A line can have printable ASCII, the letters and signs of
+  Latin-1, such as `ñ` and `é`, and `€`, so it is always in Unicode normalization
+  form C, as the names of new files are. One that reached the shell with a tab,
+  another character or one after Escape, or that went past 256 bytes, does nothing
+  and is not kept, and the shell says why: what is left of it could name another
+  file. The keys typed after it with no pause are dropped, since they may be
+  a password that it would have asked for. Secrets typed at a prompt are not
+  echoed and not kept, and one that lost something, or that has a character
+  that is not ASCII, is asked for again: not every keyboard has the others. A tab in one changes
+  the layout of the keyboard and starts it again. The log is
+  ASCII, so the shell writes `ñ` there as `\u{f1}`.
 
 The boot scenarios take a QEMU screen dump after the shell session and compare
 every pixel of the lines it printed that are still on screen with the font:
@@ -112,8 +132,6 @@ PCI devices without MSI-X but with plain MSI (AHCI on q35) get one vector
 programmed into the capability, with INTx turned off. `ahci` enables the
 port's completion and task-file-error interrupts and sleeps on its handle
 between checks.
-
-Not done yet: there is one keyboard layout.
 
 ## PCI bridges
 
@@ -292,7 +310,8 @@ claim it as a BAR.
   the kernel keeps every frame of that process until reboot instead of
   reusing memory the device may still reach, and leaves bus mastering off
   outside test mode.
-  Then it starts the same program again, up to three times, with the same
+  Then it starts the same program again, up to three times (thirteen in test
+  mode for `xhci` and the service that `selftest` crashes), with the same
   handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back once the new instance
   takes DMA memory, which every driver does only after it has reset or
@@ -302,9 +321,11 @@ claim it as a BAR.
   one's bus addresses (`keeps_late_dma_out_of_new_memory_behind_an_iommu`). Where
   no IOMMU holds the device back (`no-iommu` or test mode) the kernel keeps
   every frame of a killed driver until reboot too, and says
-  `keeps its frames`, so at most the memory of four instances of each driver
+  `keeps its frames`, so at most the memory of four instances of each driver,
+  fourteen of an `xhci` in test mode
   (`keeps_late_dma_out_of_new_memory_without_an_iommu`). The kernel
-  leaves bus mastering off for a driver it does not start again. A clean exit is never restarted,
+  leaves bus mastering off for a driver it does not start again. A program that could
+  not start is tried again as one that was killed. A clean exit is never restarted,
   and neither is `users`, whose count of wrong disk secrets lives in its memory.
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
@@ -382,7 +403,7 @@ claim it as a BAR.
   the kernel counts it as isolated from the feature word it offers at boot,
   and trusts the hypervisor to keep its DMA behind the IOMMU whatever its
   driver then accepts, as QEMU does ([Known debt](../debt.md#known-debt)).
-- **DMA memory.** `map` on a DMA handle allocates 1 to 16 frames, clears
+- **DMA memory.** `map` on a DMA handle allocates up to 64 KiB of frames, clears
   them, maps them writable and never executable at a random address, and
   returns the address the device uses for them too: one of the device's own
   domain, below 4 GiB on a machine with 64 MiB of memory in a row there, that
@@ -402,7 +423,7 @@ claim it as a BAR.
   for none. When any byte of the buffer would lie past those bits, `map` fails
   with `NoMemory` and keeps nothing. `ahci` and `xhci` ask for 32 bits when
   their controller says it takes no more.
-- **Large DMA buffers.** `map` also takes 512 pages, 2 MiB, for a pool that a
+- **Large DMA buffers.** `map` also takes 2 MiB, for a pool that a
   driver keeps for its life. While the kernel has a free run of memory that
   size, aligned to it, the pool takes one large page in the program's tables
   and one in the domain's, on every AMD-Vi unit and on a VT-d unit that says
@@ -412,19 +433,26 @@ claim it as a BAR.
   AMD-Vi twin, `…_behind_an_amd_iommu`, have a card write into one. No driver of the base asks for one yet.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
-  size, the start of sector 0, the disk's model and the last four characters
-  of its serial number (`block ok sectors=… first=… serial=… model=…`, the model last so text in it cannot stand for another field; the
+  size, the start of sector 0, the disk's model, whether it keeps writes in a cache
+  that the power takes with it (`cache=volatile|none|unknown`), and the last four characters
+  of its serial number (`block ok sectors=… first=… serial=… cache=… model=…`, the model last so text in it cannot stand for another field; the
   whole serial never goes to the log), then serves the `block` protocol of
   `idl/block.adl` (`adkos_user::block`): `size`, `read`, `write` and
   `flush` travel on a lane (`user::lane`, the `lane` protocol of
   `idl/lane.adl`: two 8 KiB shared-memory rings per client with `kick` on the
   channel as the doorbell). Sectors travel inside the messages, up to 7 per call, so the
-  protocol works with copies alone; a local client such as `files` lends one
+  protocol works with copies alone; a local client such as `install` lends one
   shared page with `buffer` on the channel, and then up to 8 sectors per call
   move through that page instead. The driver answers `hello` too. A client that sends what does not
   decode gets an error, and one that stops reading its answers only loses
-  them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
-  and move each request in one command. What their controllers and disks
+  them: the driver keeps serving. On the same channel it also serves `block_queue`
+  (`idl/block_queue.adl`), which `files` uses for the volume: sectors move to
+  and from any place of up to two regions of memory the client lent, and a
+  `flush` that the disk refuses is told apart from one that failed. `nvme` and
+  `ahci` serve the same protocols
+  and move each request in one command. Through `block_queue` the three move
+  up to 32 KiB at once, less if an `nvme` controller (`MDTS`) or a virtio disk
+  (`size_max`) takes less, and USB sticks 4 KiB. What their controllers and disks
   report is read in `libs/disk`, tested and fuzzed on the host: `nvme`
   takes a namespace only in an LBA format it lists with 512-byte sectors
   and no metadata (formats past 16 included), and `ahci` a disk only with
@@ -524,20 +552,26 @@ every keyboard without knowing where they come from. The driver:
   the first request after a reset that finds them already configured, as when
   the driver starts again after a crash. In between it frees the device's slot
   (Disable Slot). A device is not tried again when the controller does not
-  free its slot or still owes an answer to a command, nor 10 seconds after
+  free its slot or stop a command it does not answer, nor 10 seconds after
   the ports got power (`adkos_hid::xhci::identify`, tested on the host);
-- reads the configuration descriptor and looks for a HID boot keyboard
+- reads the configuration descriptor, asking for 255 bytes as Windows does,
+  since some devices fail other lengths, and looks for a HID boot keyboard
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
   sets the configuration, the boot protocol and idle rate 0, and configures
   that endpoint;
 - keeps one 8-byte report request queued for each keyboard, and for each
-  report sends every key that was not down in the previous one (US layout with
-  shift, and the arrows, home, end and delete as VT sequences, as `input` sends
+  report tells of every key that was not down in the previous one (as `input` tells
   them); a device that is both a keyboard and a stick is used as a stick once
   another keyboard was found;
-- gives a command, a control transfer or a bulk transfer one second. After a
-  command that takes longer it sends no other until that one's completion
-  comes, matched by the address of the command. A device whose control or bulk
+- gives a command, a control transfer or a bulk transfer one second. A
+  command that takes longer, as one to address a device that never answers
+  can, is aborted before the next one (xHCI specification, 4.6.1.2): the
+  driver waits up to another second for the command ring to stop, reads the
+  answers still due, for a second at most, and starts the ring anew. While
+  the ring does not stop it sends no command, and asks again before the next.
+  In test mode a driver that found a device proves it on a command it does not
+  tell the controller of, and logs `xhci aborted-command=yes`, or `no` when
+  the controller did not tell of the stop or the next command failed. A device whose control or bulk
   transfer takes longer gets no more of that kind until the next boot, unless
   it is tried again from its port's reset on. Each
   device has its own buffers, so one that answers late changes nothing of
@@ -553,7 +587,8 @@ interfaces (each one's first alternate setting, as many as fit the line), the po
 `5.2`; then what it made of it, `xhci hub`, `xhci keyboard`, `xhci storage`
 or `xhci unused port=<port>`; and for a device it could not set up, `xhci
 port=<port> skipped at <stage>: <error> code=<completion code>`, the stage
-being `reset`, `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
+being `reset`, `address`, `packet size`, `identity` (its device
+descriptor), `configuration`, `hub`, `keyboard`,
 `storage` or, for a hub's port, `hub port`, and the code that of the last
 transfer or command the controller failed for that device (0 for none). Each
 attempt after which the device could be tried again is logged the same way,

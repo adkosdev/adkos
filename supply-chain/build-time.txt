@@ -2,7 +2,9 @@
 # (build.rs), a procedural macro, a build dependency, or anything those
 # depend on. Such code can read and write anything the build can, so a new
 # one, or a new version, is added here by hand and checked by
-# `cargo xtask build-time`. Its review is the crate's `cargo vet` audit.
+# `cargo xtask build-time`. A `cargo vet` audit covers it only where there is
+# one: some are exempted, and nothing is asked of what libcrux brings in to be
+# proved and tested (docs/debt/supply-chain.md).
 # Covers the lock files of the workspace, fuzz/ and loom/, for every target,
 # so some crates are listed that no build of ours compiles; those say so.
 #
