@@ -93,7 +93,7 @@ counts in [Known debt](debt.md#known-debt).
 | Messages one sender keeps queued in one direction of a channel | `libs/abi/src/lib.rs::CHANNEL_DEPTH` | `kernel/src/process/tests/extreme.rs::a_channel_flooded_ten_times_over_its_depth_fails_cleanly_and_recovers`, `kernel/src/process/tests/extreme.rs::a_sender_with_an_unbounded_quota_still_queues_only_the_channel_depth`, `kernel/src/process/tests/extreme.rs::extreme_millions_of_floods_never_grow_a_channel` |
 | Bytes of one message, header included | `libs/abi/src/lib.rs::MAX_MESSAGE` | `kernel/src/process/tests/extreme.rs::messages_far_over_the_largest_are_refused_without_charge` |
 | Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | `libs/wire/tests/limits.rs::a_message_fills_max_message_and_one_byte_more_is_refused`, `libs/wire/tests/limits.rs::a_message_ten_times_max_message_is_refused_and_decodes_as_nothing` |
-| Handles the kernel moves in one message | `libs/abi/src/lib.rs::MAX_MESSAGE_HANDLES` | `kernel/src/process/tests/many_handles.rs::a_message_carries_up_to_sixteen_handles_in_order`, `kernel/src/process/tests/many_handles.rs::a_word_far_past_sixteen_handles_or_with_a_reserved_bit_is_refused` |
+| Handles the kernel moves in one message | `libs/abi/src/lib.rs::MAX_MESSAGE_HANDLES` | `kernel/src/process/tests/many_handles.rs::a_message_carries_up_to_sixteen_handles_in_order`, `kernel/src/process/tests/many_handles.rs::a_word_far_past_sixteen_handles_or_with_a_reserved_bit_is_refused`, `kernel/src/process/tests/many_handles.rs::only_who_receives_sets_a_limit_and_for_its_own_end_alone` |
 | Handles carried in one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_HANDLES` | `libs/wire/tests/limits.rs::a_message_carries_max_handles_and_ten_times_over_is_refused`, `libs/wire/tests/limits.rs::a_handle_past_max_handles_writes_nothing`, `libs/wire/tests/limits.rs::decoders_refuse_ten_times_max_handles_and_indices_of_u32_max` |
 | Bytes of the name of a third-party protocol in its `hello` | `libs/wire/src/lib.rs::MAX_PROTOCOL_NAME` | `libs/wire/src/tests.rs::a_hello_takes_a_name_up_to_the_limit_and_refuses_longer_ones` |
 
@@ -216,6 +216,7 @@ counts in [Known debt](debt.md#known-debt).
 | Characters of the last column of a shell table | `libs/shell/src/records/table.rs::MAX_LAST` | `libs/shell/src/records/tests.rs::the_last_column_grows_to_max_last` |
 | Characters of a shell table column | `libs/shell/src/records/table.rs::MAX_WIDTH` | Not tested yet |
 | Bytes of one report record | `user/src/report.rs::MAX_TEXT` | Not tested yet |
+| Records read of a reports zone | `user/src/report.rs::MAX_RECORDS` | `user/src/report/tests.rs::a_zone_that_always_promises_one_more_record_is_not_read_for_ever` |
 | Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | `libs/console/src/limits.rs::an_edited_line_stops_at_max_line` |
 | Bytes of a line the shell prints | `user/src/prompt.rs::MAX_PRINTED` | `user/src/prompt/tests.rs::a_printed_line_stops_at_max_printed` |
 | Keys typed while a program holds the console | `libs/console/src/ahead.rs::MAX_AHEAD` | `libs/console/src/limits.rs::keys_typed_ahead_stop_at_max_ahead` |

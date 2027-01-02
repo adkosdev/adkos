@@ -22,6 +22,9 @@ use super::{Error, Interrupts, channel, clock, release, yield_now};
 pub const SLOTS: usize = MAX_DEPTH as usize;
 /// How many packets are taken from the card before its client is heard again.
 const PACKETS: usize = 32;
+/// The most handles that a message of either protocol brings.
+const MOST_HANDLES: usize = network::MESSAGE_HANDLES;
+const _: () = assert!(queue::MESSAGE_HANDLES == MOST_HANDLES);
 /// Milliseconds between two looks at the card, should an interrupt be lost.
 const PAUSE: u64 = 10;
 
@@ -71,6 +74,7 @@ enum Heard<'b> {
 
 impl Peer {
     fn new(channel: u64) -> Self {
+        protocol::limit(channel, MOST_HANDLES);
         Self {
             channel,
             session: protocol::Session::default(),
